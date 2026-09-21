@@ -9,10 +9,12 @@ import {
 import { TerminalWriteContext } from '../hooks/useTerminalNotification.js';
 import Box from './Box.js';
 import { TerminalSizeContext } from './TerminalSizeContext.js';
+import StdinContext from './StdinContext.js';
 
 type Props = PropsWithChildren<{
   /** Enable SGR mouse tracking (wheel + click/drag). Default true. */
   mouseTracking?: boolean;
+  active?: boolean;
 }>;
 
 /**
@@ -35,9 +37,10 @@ type Props = PropsWithChildren<{
  * from scrolling content) and so signal-exit cleanup can exit the alt
  * screen if the component's own unmount doesn't run.
  */
-export function AlternateScreen({ children, mouseTracking = true }: Props): React.ReactNode {
+export function AlternateScreen({ children, mouseTracking = true, active = true }: Props): React.ReactNode {
   const size = useContext(TerminalSizeContext);
   const writeRaw = useContext(TerminalWriteContext);
+  const stdin = useContext(StdinContext);
 
   // useInsertionEffect (not useLayoutEffect): react-reconciler calls
   // resetAfterCommit between the mutation and layout commit phases, and
@@ -50,8 +53,8 @@ export function AlternateScreen({ children, mouseTracking = true }: Props): Reac
   // Cleanup timing is unchanged: both insertion and layout effect cleanup
   // run in the mutation phase on unmount, before resetAfterCommit.
   useInsertionEffect(() => {
-    const ink = instances.get(process.stdout);
-    if (!writeRaw) return;
+    const ink = instances.get(stdin.internal_stdout ?? process.stdout);
+    if (!writeRaw || !active) return;
 
     writeRaw(ENTER_ALT_SCREEN + '\x1b[2J\x1b[H' + (mouseTracking ? ENABLE_MOUSE_TRACKING : ''));
     ink?.setAltScreenActive(true, mouseTracking);
@@ -61,10 +64,10 @@ export function AlternateScreen({ children, mouseTracking = true }: Props): Reac
       ink?.clearTextSelection();
       writeRaw((mouseTracking ? DISABLE_MOUSE_TRACKING : '') + EXIT_ALT_SCREEN);
     };
-  }, [writeRaw, mouseTracking]);
+  }, [writeRaw, mouseTracking, active, stdin.internal_stdout]);
 
   return (
-    <Box flexDirection="column" height={size?.rows ?? 24} width="100%" flexShrink={0}>
+    <Box flexDirection="column" height={active ? size?.rows ?? 24 : undefined} width="100%" flexShrink={0}>
       {children}
     </Box>
   );

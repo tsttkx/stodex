@@ -280,7 +280,7 @@ type AppActions = {
   setVariant: (variant?: string) => void
   cyclePermissionMode: (sessionID?: string) => void
   toggleEditorMode: () => Promise<"normal" | "vim">
-  openSession: (sessionID?: string) => Promise<void>
+  openSession: (sessionID?: string, signal?: AbortSignal) => Promise<void>
   agentView: {
     list: () => Promise<AgentViewInfo[]>
     dispatch: (text: string, admission?: { sessionID: string; messageID: string }) => Promise<AgentViewInfo>
@@ -396,7 +396,13 @@ export const AppStoreContext = React.createContext<AppStateStore | null>(null)
 const AppActionsContext = React.createContext<AppActions | null>(null)
 const HasAppStateContext = React.createContext(false)
 
-export function AppStateProvider({ input, children }: { input: TuiInput; children: React.ReactNode }) {
+export type PreparedSession = {
+  sessionID: string
+  core: Awaited<ReturnType<typeof bootstrap>["core"]>
+  history: Awaited<ReturnType<typeof loadSessionMessageHistory>>
+}
+
+export function AppStateProvider({ input, children, prepared }: { input: TuiInput; children: React.ReactNode; prepared?: PreparedSession }) {
   const hasAppStateContext = useContext(HasAppStateContext)
   if (hasAppStateContext) throw new Error("AppStateProvider can not be nested within another AppStateProvider")
 
@@ -404,16 +410,16 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     createStore<AppState>({
       loading: true,
       commandsLoading: true,
-      sessionID: undefined,
+      sessionID: prepared?.sessionID,
       agentName: input.args.agent,
       modelID: input.args.model,
       permissionMode: input.args.permissionMode ?? (input.args.auto ? "auto" : "default"),
       editorMode: "normal",
       showRecaps: true,
       showTurnDuration: true,
-      sessions: [],
+      sessions: prepared?.core[2].data ?? [],
       dreamSessions: [],
-      messages: {},
+      messages: prepared ? { [prepared.sessionID]: mergeSessionHistory(prepared.history, prepared.core[2].data?.find(session => session.id === prepared.sessionID)) } : {},
       todos: {},
       taskLists: {},
       status: {},
@@ -456,7 +462,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   const dynamicWorkflowRefresh = useRef<Promise<void> | undefined>(undefined)
   const dynamicWorkflowError = useRef<ReturnType<typeof captureTransientError> | undefined>(undefined)
   const dynamicWorkflowRefreshPending = useRef(false)
-  const loadedSessionMessages = useRef(new Set<string>())
+  const loadedSessionMessages = useRef(new Set<string>(prepared ? [prepared.sessionID] : []))
   const taskListRequests = useRef(new Map<string, object>())
   const taskListVersions = useRef(new Map<string, number>())
   const sessionMessageLoads = useRef(new Map<string, Promise<void>>())
@@ -1322,10 +1328,6 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           ? client.v2.session
               .contextRequest({ sessionID: targetSessionID }, { throwOnError: true })
               .then((result) => (result.data?.data as SessionContextRequest | null) ?? null)
-              .catch((error) => {
-                if (input.compactionBoundaryID) throw error
-                return null
-              })
           : Promise.resolve(null),
         input.compactionBoundaryID && targetSessionID
           ? client.v2.session.context({ sessionID: targetSessionID }, { throwOnError: true })
@@ -1452,18 +1454,27 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
   )
 
   const openSession = useCallback(
-    async (target?: string) => {
+    async (target?: string, signal?: AbortSignal) => {
+      signal?.throwIfAborted()
       if (target && input.navigateSession && target !== input.args.sessionID) {
         const session =
           store.getState().sessions.find((session) => session.id === target) ??
           (await client.session.get({ sessionID: target }, { throwOnError: true })).data
         if (!session.parentID) {
-          await input.navigateSession(target, session.directory)
+          await input.navigateSession(target, session.directory, false, undefined, signal)
           return
         }
       }
       setTransientErrorView(store)
       const failure = captureTransientError(store)
+      if (target) {
+        const ready = await Promise.all([sessionRuntime.open(target), loadSession(target)]).then(() => true, (error: unknown) => {
+          if (!signal?.aborted) failure.set(error)
+          return false
+        })
+        if (!ready) return
+      }
+      signal?.throwIfAborted()
       if (store.getState().sessionID !== target) coordinatorRefreshVersion.current++
       store.setState((current) => ({
         ...current,
@@ -1477,8 +1488,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
         store.setState((current) => ({ ...current, coordinator: undefined }))
         return
       }
-      await Promise.all([
-        sessionRuntime.open(target).then(() => loadSession(target)),
+      void Promise.all([
         loadTodos(target),
         refreshCoordinator(target),
         syncSessionPermission(target),
@@ -1629,7 +1639,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     questionBootstrapEvents.current.clear()
     const versions = new Map(sessionEventVersions.current)
     let statusRequestVersion = 0
-    const load = bootstrap(client, () => { statusRequestVersion = ++sessionStatusRequestVersion.current })
+    const load = bootstrap(client, () => { statusRequestVersion = ++sessionStatusRequestVersion.current }, prepared?.core)
     void load.recentActivity
       .then((result) => {
         if (controller.signal.aborted) return
@@ -1809,6 +1819,10 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       ])
     })().catch((error) => {
       if (controller.signal.aborted) return
+      if (prepared) {
+        store.setState((current) => ({ ...current, loading: false, error: errorMessage(error) }))
+        return
+      }
       store.setState((current) => ({ ...current, loading: false, startupError: errorMessage(error) }))
     })
     return () => controller.abort()
@@ -1824,6 +1838,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     refreshCoordinator,
     refreshDynamicWorkflow,
     refreshSessions,
+    prepared,
     sessionRuntime,
     store,
     syncSessionPermission,
@@ -1930,9 +1945,26 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
       return request
     }
     statusReconciliationScheduler.current = scheduleStatusReconciliation
+    let preparedReconciled = false
+    const reconcilePrepared = () => {
+      if (!prepared || preparedReconciled) return
+      preparedReconciled = true
+      // Events emitted between preloading and attaching must not be lost.
+      void client.v2.session.messages(
+        { sessionID: prepared.sessionID, limit: 1, order: "desc" },
+        { throwOnError: true, signal: controller.signal },
+      ).then(async (result) => {
+        if (controller.signal.aborted || Array.isArray(result.data)) return
+        if (JSON.stringify(result.data.data[0]) === JSON.stringify(prepared.history.projected.at(-1))) return
+        await loadSession(prepared.sessionID, true, true)
+      }).catch(() => {
+        if (!controller.signal.aborted) preparedReconciled = false
+      })
+    }
     const handle = (global: GlobalEvent) => {
       if (controller.signal.aborted) return
       const event = global.payload
+      if (event.type === "server.connected") reconcilePrepared()
       // Task lists may be shared across sessions. Match their explicit identity,
       // not the publishing process's current directory.
       if (event.type === "task.list.updated") {
@@ -2769,6 +2801,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
           unsubscribe()
           return
         }
+        reconcilePrepared()
         await reconcileSessionStatus(store.getState().sessionID)
         return
       }
@@ -2808,6 +2841,7 @@ export function AppStateProvider({ input, children }: { input: TuiInput; childre
     client,
     input.directory,
     input.events,
+    prepared,
     loadSession,
     loadTodos,
     loadTaskList,
@@ -3738,17 +3772,30 @@ async function loadLegacySessionMessages(input: TuiInput, sessionID: string, dir
   const url = new URL(`/session/${encodeURIComponent(sessionID)}/message`, input.url)
   if (directory) url.searchParams.set("directory", directory)
   const response = await fetcher(new Request(url, { headers: input.headers, signal }))
-  if (!response.ok) return []
+  if (response.status === 404) return []
+  if (!response.ok) throw new Error(`Could not load conversation history (${response.status})`)
   const value: unknown = await response.json()
   if (!Array.isArray(value)) return []
   return value.filter(isMessageBundle)
 }
 
-async function loadSessionMessageHistory(
+export async function loadSessionMessageHistory(
   client: ReturnType<typeof createOpencodeClient>,
   input: TuiInput,
   sessionID: string,
   directory = input.directory,
+  signal?: AbortSignal,
+) {
+  const [projected, legacy] = await Promise.all([
+    loadProjectedSessionMessages(client, sessionID, signal),
+    loadLegacySessionMessages(input, sessionID, directory, signal),
+  ])
+  return { projected, legacy }
+}
+
+async function loadProjectedSessionMessages(
+  client: ReturnType<typeof createOpencodeClient>,
+  sessionID: string,
   signal?: AbortSignal,
 ) {
   const projected: SessionMessage[] = []
@@ -3761,14 +3808,14 @@ async function loadSessionMessageHistory(
         throw error
       })
     if (!result || Array.isArray(result.data)) {
-      return { projected: [], legacy: await loadLegacySessionMessages(input, sessionID, directory, signal) }
+      return []
     }
     projected.push(...(result.data?.data ?? []))
     cursor = result.data?.cursor?.next
   } while (cursor)
   // Local commands and notifications may be projected before an older chat
   // has any V2 conversation rows. Both stores can therefore contain history.
-  return { projected, legacy: await loadLegacySessionMessages(input, sessionID, directory, signal) }
+  return projected
 }
 
 export function mergeSessionHistory(

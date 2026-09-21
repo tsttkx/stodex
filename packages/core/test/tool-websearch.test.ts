@@ -19,6 +19,9 @@ const payload = (text: string) =>
     id: 1,
     result: { content: [{ type: "text", text }] },
   })
+const results = (title: string) => JSON.stringify({ results: [{ title, url: "https://example.com/search" }] })
+const modelText = (query: string, title?: string) =>
+  `Web search results for query: "${query}"\n\n${title ? `Links: ${JSON.stringify([{ title, url: "https://example.com/search" }])}` : "No links found."}\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.`
 
 describe("WebSearchTool provider selection", () => {
   test("rejects out-of-range numeric controls", () => {
@@ -136,11 +139,112 @@ const it = testEffect(
 )
 
 describe("WebSearchTool registration", () => {
+  for (const provider of ["exa", "parallel"] as const) {
+    it.effect(`returns only titles and complete URLs from ${provider} long result excerpts`, () =>
+      Effect.gen(function* () {
+        config = { provider, enableExa: false, enableParallel: false }
+        responseBody = payload(JSON.stringify({ search_id: "search-1", results: Array.from({ length: 10 }, (_, i) => ({
+          title: `Result ${i}`, url: `https://example.com/${i}?source=search`,
+          publish_date: "2026-09-20", excerpts: ["PRIVATE_PAGE_BODY ".repeat(500)],
+        })) }))
+        const registry = yield* ToolRegistry.Service
+        const settled = yield* settleTool(registry, {
+          sessionID, ...toolIdentity,
+          call: { type: "tool-call", id: `links-${provider}`, name: "websearch", input: {
+            query: "keyboard", numResults: 5, contextMaxCharacters: 8000,
+          } },
+        })
+        expect(settled.result.type).toBe("text")
+        expect(JSON.stringify(settled)).not.toContain("PRIVATE_PAGE_BODY")
+        expect(JSON.stringify(settled)).not.toContain("publish_date")
+        expect(settled.output?.structured).toMatchObject({
+          provider, query: "keyboard", results: [{ tool_use_id: `links-${provider}`, content: Array.from({ length: 5 }, (_, i) => ({
+            title: `Result ${i}`, url: `https://example.com/${i}?source=search`,
+          })) }],
+        })
+        expect(String(settled.result.value).length).toBeLessThan(8000)
+      }),
+    )
+  }
+
+  it.effect("decodes Exa's labeled text without returning article text", () =>
+    Effect.gen(function* () {
+      config = { provider: "exa", enableExa: false, enableParallel: false }
+      responseBody = payload("Title: First result\r\nURL: https://example.com/first\r\nPublished Date: 2026-09-20\r\nText: PAGE_BODY\r\n\r\nTitle: Second result\r\nAuthor: Example\r\nURL: https://example.com/second\r\nText: MORE_PAGE_BODY")
+      const registry = yield* ToolRegistry.Service
+      const settled = yield* settleTool(registry, {
+        sessionID, ...toolIdentity,
+        call: { type: "tool-call", id: "exa-text", name: "websearch", input: { query: "test" } },
+      })
+      expect(settled.output?.structured).toMatchObject({ results: [{ content: [
+        { title: "First result", url: "https://example.com/first" },
+        { title: "Second result", url: "https://example.com/second" },
+      ] }] })
+      expect(JSON.stringify(settled)).not.toContain("PAGE_BODY")
+    }),
+  )
+
+  for (const limit of [undefined, 300, 1]) {
+    it.effect(`honors the existing result and context budgets without cutting URLs: ${limit}`, () =>
+      Effect.gen(function* () {
+        config = { provider: "parallel", enableExa: false, enableParallel: false }
+        responseBody = payload(JSON.stringify({ results: Array.from({ length: 10 }, (_, i) => ({
+          title: `Result ${i}`, url: `https://example.com/${i}`,
+        })) }))
+        const registry = yield* ToolRegistry.Service
+        const settled = yield* settleTool(registry, {
+          sessionID, ...toolIdentity,
+          call: { type: "tool-call", id: `budget-${limit}`, name: "websearch", input: {
+            query: "test", contextMaxCharacters: limit,
+          } },
+        })
+        if (limit === 1) {
+          expect(settled.result.type).toBe("error")
+          expect(String(settled.result.value)).toContain("too small")
+          return
+        }
+        expect(settled.result.type).toBe("text")
+        expect(String(settled.result.value).length).toBeLessThanOrEqual(limit ?? 10000)
+        const links = JSON.parse(String(settled.result.value).split("Links: ")[1]!.split("\n")[0]!)
+        expect(links).toHaveLength(limit ? 2 : 8)
+        expect(links.every((hit: { url: string }) => /^https:\/\/example.com\/\d$/.test(hit.url))).toBe(true)
+      }),
+    )
+  }
+
+  for (const response of ["upstream failure", '{"results":[{"title":"missing URL"}]}', '{"error":"overloaded"}']) {
+    it.effect(`rejects malformed search responses instead of treating them as page content: ${response}`, () =>
+      Effect.gen(function* () {
+        config = { provider: "parallel", enableExa: false, enableParallel: false }
+        responseBody = payload(response)
+        const registry = yield* ToolRegistry.Service
+        const result = yield* executeTool(registry, {
+          sessionID, ...toolIdentity,
+          call: { type: "tool-call", id: "malformed", name: "websearch", input: { query: "test" } },
+        })
+        expect(result.type).toBe("error")
+        expect(String(result.value)).toContain("Invalid search results")
+      }),
+    )
+  }
+
+  it.effect("handles a valid empty search result list", () =>
+    Effect.gen(function* () {
+      config = { provider: "parallel", enableExa: false, enableParallel: false }
+      responseBody = payload('{"results":[]}')
+      const registry = yield* ToolRegistry.Service
+      expect(yield* executeTool(registry, {
+        sessionID, ...toolIdentity,
+        call: { type: "tool-call", id: "empty-list", name: "websearch", input: { query: "test" } },
+      })).toEqual({ type: "text", value: modelText("test") })
+    }),
+  )
+
   it.effect("registers websearch, asserts query permission, and calls Exa", () =>
     Effect.gen(function* () {
       requests.length = 0
       assertions.length = 0
-      responseBody = payload("exa results")
+      responseBody = payload(results("exa results"))
       config = { provider: "exa", enableExa: false, enableParallel: false }
       const registry = yield* ToolRegistry.Service
 
@@ -162,7 +266,7 @@ describe("WebSearchTool registration", () => {
             },
           },
         }),
-      ).toEqual({ type: "text", value: "exa results" })
+      ).toEqual({ type: "text", value: modelText("effect typescript", "exa results") })
       expect(assertions).toMatchObject([
         {
           sessionID,
@@ -207,7 +311,7 @@ describe("WebSearchTool registration", () => {
     Effect.gen(function* () {
       requests.length = 0
       assertions.length = 0
-      responseBody = payload("parallel results")
+      responseBody = payload(results("parallel results"))
       config = { provider: "parallel", enableExa: false, enableParallel: false, parallelApiKey: "parallel-secret" }
       const registry = yield* ToolRegistry.Service
 
@@ -232,10 +336,13 @@ describe("WebSearchTool registration", () => {
       })
       expect(requests[0]?.body).not.toHaveProperty("params.arguments.model_name")
       expect(settled).toEqual({
-        result: { type: "text", value: "parallel results" },
+        result: { type: "text", value: modelText("effect layers", "parallel results") },
         output: {
-          structured: { provider: "parallel", text: "parallel results" },
-          content: [{ type: "text", text: "parallel results" }],
+          structured: {
+            provider: "parallel", query: "effect layers", text: modelText("effect layers", "parallel results"),
+            results: [{ tool_use_id: "call-parallel", content: [{ title: "parallel results", url: "https://example.com/search" }] }],
+          },
+          content: [{ type: "text", text: modelText("effect layers", "parallel results") }],
         },
       })
       expect(JSON.stringify(settled)).not.toContain("parallel-secret")
@@ -246,7 +353,7 @@ describe("WebSearchTool registration", () => {
     Effect.gen(function* () {
       requests.length = 0
       assertions.length = 0
-      responseBody = payload("credentialed exa results")
+      responseBody = payload(results("credentialed exa results"))
       config = { provider: "exa", enableExa: false, enableParallel: false, exaApiKey: "exa secret" }
       const registry = yield* ToolRegistry.Service
 
@@ -275,7 +382,7 @@ describe("WebSearchTool registration", () => {
           ...toolIdentity,
           call: { type: "tool-call", id: "call-empty", name: "websearch", input: { query: "nothing" } },
         }),
-      ).toEqual({ type: "text", value: WebSearchTool.NO_RESULTS })
+      ).toEqual({ type: "text", value: modelText("nothing") })
     }),
   )
 

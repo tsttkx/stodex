@@ -15,6 +15,7 @@ import { Tools } from "./tools"
 
 export const name = "webfetch"
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+export const MAX_OUTPUT_CHARACTERS = 30_000
 export const DEFAULT_TIMEOUT_SECONDS = 30
 export const MAX_TIMEOUT_SECONDS = 120
 const MAX_REDIRECTS = 10
@@ -146,6 +147,11 @@ const convert = (content: string, contentType: string, format: Format) => {
   return content
 }
 
+const boundOutput = (output: string) =>
+  output.length <= MAX_OUTPUT_CHARACTERS
+    ? output
+    : `${output.slice(0, MAX_OUTPUT_CHARACTERS)}\n\n[WebFetch output truncated at ${MAX_OUTPUT_CHARACTERS} characters. Fetch a narrower page or use a more targeted URL.]`
+
 const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
@@ -213,7 +219,7 @@ const layer = Layer.effectDiscard(
                   try: () => convert(new TextDecoder().decode(body), contentType, input.format),
                   catch: (error) => error,
                 })
-                return { output, bytes: body.byteLength, contentType, code: response.status }
+                return { output: boundOutput(output), bytes: body.byteLength, contentType, code: response.status }
               }).pipe(
                 Effect.timeoutOrElse({
                   duration: Duration.seconds(input.timeout ?? DEFAULT_TIMEOUT_SECONDS),

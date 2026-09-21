@@ -1,198 +1,101 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pelican Day Ride</title>
-  <style>
-    * { box-sizing: border-box; }
-    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
-    body { background: #bde9ec; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; color: #254d4c; }
-    canvas { display: block; width: 100%; height: 100%; }
-    header { position: absolute; top: max(30px, env(safe-area-inset-top)); left: 6%; pointer-events: none; }
-    .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0; opacity: .7; }
-    h1 { font-size: 30px; font-weight: 600; margin: 8px 0; letter-spacing: 0; }
-    .weather { position: absolute; right: 6%; top: 38px; display: flex; gap: 10px; align-items: center; font-size: 14px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #ecae35; transition: background 1s; }
-    .track { position: absolute; top: 29px; right: 0; height: 2px; width: 64px; background: #254d4c20; }
-    .progress { width: 100%; height: 100%; background: #254d4c80; transform-origin: left; }
-    footer { position: absolute; bottom: max(24px, env(safe-area-inset-bottom)); left: 6%; font-size: 11px; opacity: .6; pointer-events: none; }
-    @media (max-width: 540px) { h1 { font-size: 24px; } header { top: 28px; } .weather { top: 33px; } }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鹈鹕的海岸骑行</title>
+<style>
+  *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}
+  body{background:#cbeef0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#244d48}
+  canvas{display:block;width:100%;height:100%}
+  header{position:absolute;top:32px;left:36px;right:36px;display:flex;align-items:flex-start;justify-content:space-between;gap:20px;pointer-events:none}
+  h1{font-size:26px;font-weight:650;letter-spacing:0;margin:0 0 7px}
+  .subtitle{font-size:12px;letter-spacing:0;color:#4b736c}
+  .weather{display:flex;align-items:center;gap:9px;font-size:15px;white-space:nowrap;padding-top:5px}
+  .dot{width:10px;height:10px;border-radius:50%;background:#efb949;transition:background 1s}
+  .progress{position:absolute;bottom:0;height:3px;background:#427e71;width:100%;transform-origin:left;opacity:.5}
+  @media(max-width:540px){header{top:24px;left:22px;right:22px}h1{font-size:20px}.subtitle{font-size:11px}.weather{font-size:13px}}
+</style>
 </head>
 <body>
-  <canvas id="scene" role="img" aria-label="A pelican riding a bicycle by the sea in changing daytime weather"></canvas>
-  <header><div class="eyebrow">A LITTLE SEASIDE JOURNEY</div><h1>Pelican Day Ride</h1></header>
-  <div class="weather"><span class="dot"></span><span id="weather" aria-live="polite">&#26228;&#22825;</span><div class="track"><div class="progress"></div></div></div>
-  <footer>COASTAL ROUTE &nbsp; / &nbsp; DAYTIME</footer>
-  <script>
-    'use strict';
-    const canvas = document.getElementById('scene');
-    const ctx = canvas.getContext('2d');
-    const label = document.getElementById('weather');
-    const dot = document.querySelector('.dot');
-    const progress = document.querySelector('.progress');
-    const states = [
-      { name: '\u6674\u5929', sky: '#bde9ec', sea: '#69c4c4', hill: '#91b9a0', grass: '#a8c788', cloud: '#ffffff', road: '#e6e5d7' },
-      { name: '\u9634\u5929', sky: '#c7d6dc', sea: '#83aeb7', hill: '#8da69a', grass: '#a3b595', cloud: '#edf0f0', road: '#d5d9d4' },
-      { name: '\u96e8\u5929', sky: '#a7bdc8', sea: '#739daa', hill: '#819b92', grass: '#91a68b', cloud: '#cbd6dc', road: '#bccbd0' }
-    ];
-    const viewport = { width: 0, height: 0, ratio: 1 };
-    const timing = { start: performance.now(), index: -1 };
-    function resize() {
-      viewport.width = innerWidth;
-      viewport.height = innerHeight;
-      viewport.ratio = Math.min(devicePixelRatio || 1, 2);
-      canvas.width = Math.round(innerWidth * viewport.ratio);
-      canvas.height = Math.round(innerHeight * viewport.ratio);
-    }
-    addEventListener('resize', resize);
-    resize();
-    function mix(a, b, amount) {
-      const left = parseInt(a.slice(1), 16);
-      const right = parseInt(b.slice(1), 16);
-      return `rgb(${[16, 8, 0].map(shift => Math.round(((left >> shift) & 255) * (1 - amount) + ((right >> shift) & 255) * amount)).join(',')})`;
-    }
-    function ellipse(x, y, rx, ry, color) {
-      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill();
-    }
-    function path(points, color, width) {
-      ctx.beginPath(); ctx.moveTo(points[0][0], points[0][1]);
-      points.slice(1).forEach(point => ctx.lineTo(point[0], point[1]));
-      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
-    }
-    function shape(draw, fill, stroke, width = 2) {
-      ctx.beginPath(); draw(); ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
-      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
-    }
-    function cloud(x, y, scale, color) {
-      ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
-      shape(() => { ctx.moveTo(-76, 15); ctx.bezierCurveTo(-96, -12, -66, -34, -43, -25); ctx.bezierCurveTo(-35, -75, 26, -77, 40, -35); ctx.bezierCurveTo(78, -43, 100, -10, 77, 15); }, color);
-      ctx.restore();
-    }
-    function wheel(x, y, angle) {
-      ellipse(x, y, 67, 67, '#284c50'); ellipse(x, y, 59, 59, '#e8eddf'); ellipse(x, y, 54, 54, '#a9c2bd');
-      ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
-      Array.from({ length: 12 }, (_, i) => {
-        const a = i * Math.PI / 6;
-        path([[0, 0], [Math.cos(a) * 54, Math.sin(a) * 54]], '#eaf0e8', 2);
-      });
-      ctx.restore(); ellipse(x, y, 7, 7, '#36595c');
-      ctx.beginPath(); ctx.arc(x, y, 71, Math.PI * 1.08, Math.PI * 1.92); ctx.strokeStyle = '#f5b55b'; ctx.lineWidth = 5; ctx.stroke();
-    }
-    function rider(t, scale, x, y) {
-      const angle = t * 4.4;
-      const pedal = { x: 18 + Math.cos(angle) * 25, y: 7 + Math.sin(angle) * 25 };
-      const back = { x: 18 - Math.cos(angle) * 25, y: 7 - Math.sin(angle) * 25 };
-      ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
-      ellipse(0, 98, 196, 13, '#365a541c');
-      wheel(-112, 25, angle); wheel(132, 25, angle);
-      path([[-29, -83], [-35, -32], [back.x, back.y]], '#bf893a', 12);
-      path([[back.x - 12, back.y + 3], [back.x + 13, back.y + 3]], '#334f51', 5);
-      path([[-112, 25], [-54, -69], [18, 25], [-112, 25]], '#da6550', 9);
-      path([[-54, -69], [102, -69], [18, 25]], '#ed8063', 9);
-      path([[102, -88], [132, 25]], '#da6550', 9);
-      path([[-54, -69], [-60, -91]], '#345457', 6);
-      path([[-82, -93], [-39, -93]], '#284c50', 10);
-      path([[102, -87], [96, -111], [120, -120], [141, -118]], '#35595c', 6);
-      path([[132, -118], [144, -117]], '#dd7054', 9);
-      ellipse(18, 25, 19, 19, '#e8ede4'); ellipse(18, 25, 12, 12, '#698481');
-      path([[18, 25], [pedal.x, pedal.y]], '#385b5e', 5);
-      const bounce = Math.sin(angle * 2) * 2.5;
-      ctx.save(); ctx.translate(0, bounce);
-      shape(() => { ctx.moveTo(-83, -148); ctx.lineTo(-138, -169); ctx.lineTo(-118, -140); ctx.lineTo(-146, -142); ctx.quadraticCurveTo(-112, -107, -79, -112); }, '#fffaf0', '#d1dcd5');
-      shape(() => { ctx.moveTo(-99, -166); ctx.bezierCurveTo(-59, -211, 19, -195, 37, -152); ctx.bezierCurveTo(53, -110, 13, -88, -42, -91); ctx.bezierCurveTo(-83, -90, -116, -121, -99, -166); }, '#fffdf1', '#d0dbd5');
-      shape(() => { ctx.moveTo(9, -140); ctx.bezierCurveTo(57, -165, 7, -222, 34, -267); ctx.bezierCurveTo(47, -291, 81, -280, 80, -258); ctx.bezierCurveTo(66, -225, 61, -206, 74, -165); ctx.bezierCurveTo(84, -124, 47, -109, 13, -115); }, '#fffdf1', '#d0dbd5');
-      ellipse(63, -267, 32, 30, '#fffdf1');
-      shape(() => { ctx.moveTo(82, -270); ctx.lineTo(192, -251); ctx.bezierCurveTo(165, -245, 149, -221, 119, -220); ctx.bezierCurveTo(95, -221, 86, -242, 82, -270); }, '#f3bd61', '#d39d4f');
-      shape(() => { ctx.moveTo(81, -272); ctx.quadraticCurveTo(141, -277, 195, -252); ctx.lineTo(83, -254); }, '#f7d477', '#d39d4f');
-      path([[88, -254], [183, -252]], '#b7803d', 1.4);
-      ellipse(70, -275, 4.5, 5.5, '#294a4c'); ellipse(71, -277, 1.4, 1.4, '#ffffff');
-      path([[60, -287], [70, -290]], '#68827c', 2);
-      shape(() => { ctx.moveTo(22, -224); ctx.lineTo(63, -218); ctx.lineTo(65, -207); ctx.lineTo(23, -212); }, '#df705b');
-      shape(() => { ctx.moveTo(26, -219); ctx.bezierCurveTo(-4, -230, -15, -209 + Math.sin(t * 8) * 5, -46, -226); ctx.lineTo(-38, -209); ctx.bezierCurveTo(-8, -196, 9, -222, 26, -209); }, '#df705b');
-      shape(() => { ctx.moveTo(-69, -162); ctx.bezierCurveTo(-36, -174, -9, -148, 23, -131); ctx.quadraticCurveTo(47, -113, 104, -120); ctx.quadraticCurveTo(92, -101, 54, -105); ctx.bezierCurveTo(7, -102, -61, -107, -69, -162); }, '#e6ede4', '#c6d4ca');
-      path([[-51, -150], [-19, -132], [7, -122]], '#c4d3c8', 2);
-      ctx.restore();
-      path([[-28, -89 + bounce], [-13, -40], [pedal.x, pedal.y]], '#e1a13f', 12);
-      shape(() => { ctx.moveTo(pedal.x - 8, pedal.y - 3); ctx.lineTo(pedal.x + 21, pedal.y + 2); ctx.lineTo(pedal.x + 28, pedal.y + 10); ctx.lineTo(pedal.x - 9, pedal.y + 10); }, '#efb64d');
-      path([[pedal.x - 11, pedal.y + 12], [pedal.x + 17, pedal.y + 12]], '#345356', 5);
-      ctx.restore();
-    }
-    function frame(now) {
-      const t = (now - timing.start) / 1000;
-      const index = Math.floor(t / 5) % 3;
-      const phase = t % 5;
-      const blend = Math.min(phase / 1.1, 1);
-      const from = states[t < 5 ? 0 : (index + 2) % 3];
-      const to = states[index];
-      const rain = index === 2 ? blend : index === 0 && t >= 15 ? 1 - blend : 0;
-      const sun = index === 0 ? (t < 5 ? 1 : blend) : index === 1 ? 1 - blend : 0;
-      if (index !== timing.index) {
-        timing.index = index; label.textContent = to.name;
-        document.body.dataset.weather = ['sunny', 'cloudy', 'rainy'][index];
-        dot.style.background = ['#ecae35', '#849ca6', '#588fba'][index];
-      }
-      progress.style.transform = `scaleX(${1 - phase / 5})`;
-      const w = viewport.width;
-      const h = viewport.height;
-      const ground = h * .76;
-      ctx.setTransform(viewport.ratio, 0, 0, viewport.ratio, 0, 0);
-      ctx.fillStyle = mix(from.sky, to.sky, blend); ctx.fillRect(0, 0, w, h);
-      ctx.globalAlpha = sun;
-      ellipse(w * .77, h * .24, 48, 48, '#fff2ae');
-      ctx.save(); ctx.translate(w * .77, h * .24); ctx.rotate(t * .04);
-      Array.from({ length: 12 }, (_, i) => {
-        const a = i * Math.PI / 6;
-        path([[Math.cos(a) * 61, Math.sin(a) * 61], [Math.cos(a) * 70, Math.sin(a) * 70]], '#fff1aa', 3);
-      }); ctx.restore(); ctx.globalAlpha = 1;
-      Array.from({ length: 6 }, (_, i) => {
-        const x = ((i * (w + 400) / 5 - t * (7 + i % 2 * 4) + 200) % (w + 400) + w + 400) % (w + 400) - 200;
-        cloud(x, h * (.22 + i % 3 * .072), .65 + i % 3 * .22, mix(from.cloud, to.cloud, blend));
-      });
-      shape(() => { ctx.moveTo(0, h * .57); ctx.bezierCurveTo(w * .18, h * .36, w * .23, h * .53, w * .43, h * .58); ctx.bezierCurveTo(w * .68, h * .43, w * .83, h * .43, w, h * .56); ctx.lineTo(w, h); ctx.lineTo(0, h); }, mix(from.hill, to.hill, blend));
-      ctx.fillStyle = mix(from.sea, to.sea, blend); ctx.fillRect(0, h * .58, w, h * .16);
-      Array.from({ length: 22 }, (_, i) => {
-        const x = ((i * 143 - t * 16) % (w + 120) + w + 120) % (w + 120) - 60;
-        path([[x, h * .59 + i % 5 * h * .023], [x + 22 + i % 3 * 18, h * .59 + i % 5 * h * .023]], '#d4eeea70', 2);
-      });
-      ctx.fillStyle = mix(from.grass, to.grass, blend); ctx.fillRect(0, h * .71, w, h * .29);
-      ctx.fillStyle = mix(from.road, to.road, blend); ctx.fillRect(0, ground, w, h * .16);
-      ctx.fillStyle = '#f5f1dc'; ctx.fillRect(0, ground, w, 3);
-      Array.from({ length: Math.ceil(w / 160) + 2 }, (_, i) => {
-        const x = i * 160 - t * 145 % 160;
-        path([[x, h * .877], [x + 62, h * .877]], '#ffffecaa', 3);
-      });
-      Array.from({ length: Math.ceil(w / 210) + 2 }, (_, i) => {
-        const x = i * 210 - t * 80 % 210;
-        path([[x, ground - 8], [x, ground - 39]], '#f6efe0', 5);
-        path([[x - 106, ground - 27], [x + 106, ground - 27]], '#f6efe0', 3);
-      });
-      if (rain > 0) {
-        ctx.globalAlpha = rain * .4;
-        Array.from({ length: 7 }, (_, i) => ellipse((i * 243 - t * 145 % 243), ground + 32 + i % 3 * 12, 43, 4, '#7eabb6'));
-        ctx.globalAlpha = 1;
-      }
-      const scale = Math.min(w / 530, h / 630, 1.45);
-      rider(t, scale, w * .49, ground + h * .077 - 92 * scale);
-      Array.from({ length: Math.ceil(w / 130) + 2 }, (_, i) => {
-        const x = i * 130 - t * 190 % 130;
-        const y = h * .96 + Math.sin(i * 4) * 8;
-        path([[x - 5, y], [x - 9, y - 9], [x, y], [x + 4, y - 13]], '#688f6877', 2);
-        if (i % 3 === 0) ellipse(x + 4, y - 14, 3, 3, '#f9edb2');
-      });
-      if (rain > 0) {
-        ctx.globalAlpha = rain;
-        Array.from({ length: Math.ceil(w * h / 5500) }, (_, i) => {
-          const x = ((i * 137.3 - t * 290) % (w + 80) + w + 80) % (w + 80) - 40;
-          const y = (i * 97.1 + t * 680) % (h + 40) - 20;
-          path([[x, y], [x - 7, y + 18]], '#e8f6fc99', 1.5);
-        });
-        ctx.globalAlpha = 1;
-      }
-      requestAnimationFrame(frame);
-    }
-    requestAnimationFrame(frame);
-  </script>
+<header><div><h1>鹈鹕的海岸骑行</h1><div class="subtitle">PELICAN · COASTAL RIDE</div></div><div class="weather" role="status" aria-live="polite"><span class="dot"></span><span id="weather">晴天</span></div></header>
+<canvas id="scene" role="img" aria-label="一只白色鹈鹕在白天的海岸公路骑自行车，天气在晴天、阴天和雨天之间自动切换。"></canvas>
+<div class="progress" aria-hidden="true"></div>
+<script>
+'use strict';
+const canvas=document.getElementById('scene'),ctx=canvas.getContext('2d');
+const label=document.getElementById('weather'),dot=document.querySelector('.dot'),progress=document.querySelector('.progress');
+const names=['晴天','阴天','雨天'],colors=['#efb949','#899ba0','#5488a6'];
+const skies=[[199,237,240],[192,211,218],[157,185,201]];
+let width=0,height=0,dpr=1,previous=-1;
+const start=performance.now();
+function resize(){width=innerWidth;height=innerHeight;dpr=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)}
+addEventListener('resize',resize);resize();
+function ellipse(x,y,rx,ry,color,rotation=0){ctx.beginPath();ctx.ellipse(x,y,rx,ry,rotation,0,Math.PI*2);ctx.fillStyle=color;ctx.fill()}
+function line(points,color,size=3){ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.strokeStyle=color;ctx.lineWidth=size;ctx.lineCap='round';ctx.lineJoin='round';ctx.stroke()}
+function cloud(x,y,s,color){ctx.save();ctx.translate(x,y);ctx.scale(s,s);ellipse(0,0,54,18,color);ellipse(-22,-12,27,23,color);ellipse(12,-24,31,31,color);ellipse(39,-7,26,21,color);ctx.restore()}
+function wheel(x,y,a){ellipse(x,y,64,64,'#2c494b');ellipse(x,y,56,56,'#d7e1d8');ellipse(x,y,51,51,'#aec7be');for(let i=0;i<12;i++){const r=a+i*Math.PI/6;line([[x,y],[x+50*Math.cos(r),y+50*Math.sin(r)]],'#edf1e8',1.4)}ellipse(x,y,7,7,'#3a5654');ctx.beginPath();ctx.arc(x,y,60,Math.PI*1.1,Math.PI*1.85);ctx.lineWidth=2;ctx.strokeStyle='#647a76';ctx.stroke()}
+function leg(hip,foot,color){const dx=foot[0]-hip[0],dy=foot[1]-hip[1],dist=Math.hypot(dx,dy);const bend=Math.sqrt(Math.max(0,48*48-dist*dist/4));const knee=[(hip[0]+foot[0])/2+dy/dist*bend,(hip[1]+foot[1])/2-dx/dist*bend];line([hip,knee,foot],color,9);line([[foot[0]-7,foot[1]],[foot[0]+15,foot[1]+1]],color,10)}
+function pelican(t){
+  const a=t*4.8,bob=Math.sin(a*2)*2;
+  ctx.save();ctx.translate(0,bob);
+  ellipse(-4,77,173,13,'rgba(48,81,70,.13)');
+  wheel(-104,0,-a);wheel(110,0,-a);
+  line([[-106,-70],[-32,-77],[110,-72]],'#799289',3);
+  line([[-104,0],[-39,-82],[0,0],[-104,0],[-39,-82],[69,-82],[0,0]],'#cf6653',8);
+  line([[0,0],[110,0],[69,-82],[59,-113]],'#cf6653',8);
+  line([[-39,-82],[-45,-107]],'#405f5a',6);
+  line([[-66,-107],[-28,-107]],'#2e4846',10);
+  line([[59,-113],[78,-126],[91,-124]],'#405f5a',5);
+  line([[84,-124],[96,-122]],'#2e4846',8);
+  ellipse(0,0,19,19,'#365650');ellipse(0,0,12,12,'#e1e7d7');
+  const front=[Math.cos(a)*27,Math.sin(a)*27],back=[-front[0],-front[1]];
+  line([back,[0,0],front],'#e8e8d5',5);
+  leg([-27,-85],back,'#c78638');line([[back[0]-11,back[1]+5],[back[0]+11,back[1]+5]],'#334f4c',5);
+  // The tail, body, neck and bill overlap to keep a continuous silhouette.
+  ctx.beginPath();ctx.moveTo(-69,-127);ctx.lineTo(-115,-153);ctx.quadraticCurveTo(-107,-114,-69,-104);ctx.fillStyle='#e4e9dc';ctx.fill();
+  ellipse(-27,-130,61,42,'#f8f7eb',-.25);
+  ctx.beginPath();ctx.moveTo(2,-117);ctx.bezierCurveTo(55,-121,58,-174,43,-203);ctx.bezierCurveTo(34,-221,7,-213,14,-193);ctx.bezierCurveTo(28,-166,11,-163,-9,-153);ctx.closePath();ctx.fillStyle='#faf9ee';ctx.fill();
+  ellipse(29,-211,28,31,'#fffdf1',-.2);
+  ctx.beginPath();ctx.moveTo(43,-207);ctx.lineTo(143,-198);ctx.quadraticCurveTo(91,-156,49,-185);ctx.closePath();ctx.fillStyle='#edbf66';ctx.fill();
+  ctx.beginPath();ctx.moveTo(43,-218);ctx.quadraticCurveTo(112,-218,150,-197);ctx.lineTo(48,-200);ctx.closePath();ctx.fillStyle='#efa943';ctx.fill();
+  line([[51,-200],[143,-198]],'#bd853d',1.5);
+  ellipse(36,-219,5.5,6,'#254845');ellipse(38,-221,1.7,1.7,'#ffffff');
+  line([[10,-239],[3,-249]],'#fffdf1',5);line([[16,-242],[13,-252]],'#fffdf1',4);
+  ellipse(-36,-132,39,24,'#d8e1d5',-.28);
+  ctx.beginPath();ctx.moveTo(-68,-134);ctx.quadraticCurveTo(-36,-107,-9,-137);ctx.quadraticCurveTo(-41,-119,-68,-134);ctx.fillStyle='#b8cabe';ctx.fill();
+  line([[5,-148],[32,-118],[81,-125]],'#f8f7eb',13);
+  line([[73,-125],[87,-125]],'#edb057',7);
+  leg([-27,-85],front,'#e4a344');line([[front[0]-11,front[1]+5],[front[0]+11,front[1]+5]],'#334f4c',5);
+  ctx.restore();
+}
+function frame(now){
+  const t=Math.max(0,(now-start)/1000),index=Math.floor(t/5)%3,phase=t%5;
+  if(index!==previous){label.textContent=names[index];dot.style.background=colors[index];canvas.dataset.weather=String(index);previous=index}
+  progress.style.transform='scaleX('+(1-phase/5)+')';
+  const blend=Math.min(phase/1.2,1),from=t<5?0:(index+2)%3;
+  const rgb=skies[index].map((v,i)=>Math.round(skies[from][i]+(v-skies[from][i])*blend));
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='rgb('+rgb.join(',')+')';ctx.fillRect(0,0,width,height);
+  const horizon=height*.56,road=height*.78;
+  const sunAlpha=index===0?blend:index===1?1-blend:0;
+  ctx.globalAlpha=sunAlpha;ellipse(width*.77,height*.24,35,35,'#f8ce65');
+  for(let i=0;i<12;i++){const a=i*Math.PI/6+t*.06;line([[width*.77+46*Math.cos(a),height*.24+46*Math.sin(a)],[width*.77+53*Math.cos(a),height*.24+53*Math.sin(a)]],'#f1c56a',3)}ctx.globalAlpha=1;
+  for(let i=0;i<5;i++){const x=((i*width*.32-t*(8+i*2))%(width+200)+width+200)%(width+200)-100;cloud(x,height*(.19+(i%3)*.065),.7+i*.13,index===0?'#f4f7ed':index===1?'#e3e9e5':'#c4d1d6')}
+  ctx.fillStyle='#81bcb9';ctx.fillRect(0,horizon,width,height-horizon);
+  ctx.beginPath();ctx.moveTo(0,horizon+15);for(let x=0;x<=width+20;x+=20)ctx.lineTo(x,horizon+12+Math.sin(x*.008+1)*18);ctx.lineTo(width,horizon-12);ctx.lineTo(0,horizon-12);ctx.fillStyle='#90b4a2';ctx.fill();
+  for(let i=0;i<20;i++){const x=((i*137-t*18)%(width+160)+width+160)%(width+160)-80;const y=horizon+30+(i%4)*17;line([[x,y],[x+35+(i%3)*12,y]],'#b5d8cd',2)}
+  ctx.fillStyle='#a6c99b';ctx.fillRect(0,road-30,width,height-road+30);
+  ctx.fillStyle='#e5e6d6';ctx.fillRect(0,road,width,height-road);
+  ctx.fillStyle='#f6f3e6';ctx.fillRect(0,road+7,width,3);
+  for(let i=0;i<Math.ceil(width/140)+2;i++){const x=i*140-(t*115)%140;line([[x,road+height*.13],[x+62,road+height*.13]],'#fcfaf0',5)}
+  const scale=Math.min(width/420,height/540,1.5);
+  ctx.save();ctx.translate(width*.48,road-64*scale+12);ctx.scale(scale,scale);pelican(t);ctx.restore();
+  for(let i=0;i<Math.ceil(width/180)+2;i++){const x=i*180-(t*115)%180;const y=road-15;line([[x,y+8],[x-4,y-2],[x-10,y-5]],'#6c9c72',2);ellipse(x+11,y+4,3,3,'#e7ba58')}
+  const rain=index===2?blend:index===0&&t>5?1-blend:0;
+  if(rain>0){ctx.globalAlpha=rain*.65;for(let i=0;i<110;i++){const x=((i*97.3-t*175)%(width+70)+width+70)%(width+70)-35;const y=(i*71.7+t*530)%(height+40)-20;line([[x,y],[x-7,y+19]],'#eff7f8',1.4)}for(let i=0;i<15;i++){const x=(i*137.3)%width;const p=(t*2+i*.37)%1;ctx.beginPath();ctx.ellipse(x,road+24+(i%3)*18,3+p*12,1+p*2,0,0,Math.PI*2);ctx.strokeStyle='rgba(91,133,145,'+(1-p)+')';ctx.lineWidth=1;ctx.stroke()}ctx.globalAlpha=1}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
 </body>
 </html>

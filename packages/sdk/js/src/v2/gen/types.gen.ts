@@ -5457,6 +5457,7 @@ export type AgentViewInfo = {
   createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   updatedAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   error?: string
+  preview?: string
 }
 
 export type PermissionV2Effect = "allow" | "deny" | "ask"

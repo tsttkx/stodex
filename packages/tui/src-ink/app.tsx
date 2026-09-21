@@ -1,7 +1,6 @@
 import { useIsModalOverlayActive } from "../src-claude/context/overlayContext"
 import { useTurnRecap } from "./turn-recap"
 import {
-  AlternateScreen,
   Ansi,
   Box,
   Byline,
@@ -24,6 +23,7 @@ import { pathToFileURL } from "node:url"
 import { BusySpinner } from "./busy-spinner"
 import { AnimatedTerminalTitle } from "./terminal-title"
 import { ClaudeSpinner } from "./claude-spinner"
+import { SessionScreen } from "./session-screen"
 import { GoalCommand, GoalStatus } from "./goal"
 import { buildPrompt, USAGE_MESSAGE } from "@opencode-ai/schema/loop"
 import { buildContinuationPrompt } from "@opencode-ai/schema/goal-prompts"
@@ -191,18 +191,20 @@ type TuiAppProps = {
   input: TuiInput
   keybindingWarnings?: KeybindingWarning[]
   onExit: () => void
+  onScreenModeChange?: (active: boolean) => void
 }
 
 export function TuiApp(props: TuiAppProps) {
   // Keep the committed screen visible while a Workflow navigation loads its
   // panel. The boundary must outlive both the task dialog and fullscreen view.
-  return <React.Suspense fallback={null}><TuiAppView {...props} /></React.Suspense>
+  return <React.Suspense fallback={<Box><ClaudeSpinner /><Text> Loading conversation...</Text></Box>}><TuiAppView {...props} /></React.Suspense>
 }
 
 function TuiAppView({
   input,
   keybindingWarnings = [],
   onExit,
+  onScreenModeChange,
 }: TuiAppProps) {
   const { columns, rows } = useTerminalSize()
   const titleDisabled = useMemo(() => isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE), [])
@@ -607,6 +609,9 @@ function TuiAppView({
   const hasSuppressedDialogs = isPromptInputActive && Boolean(permission || question)
   const modalOverlayActive = useIsModalOverlayActive()
   const dialogOpen = Boolean(focusedInputDialog || overlay || pendingSnapshot)
+  useLayoutEffect(() => {
+    onScreenModeChange?.(isFullscreenEnvEnabled() && !(expanded && !dialogOpen && (!virtualScrollActive || dumpMode)))
+  }, [dialogOpen, dumpMode, expanded, onScreenModeChange, virtualScrollActive])
   const permissionDialogOpen = focusedInputDialog === "permission"
   const previousPermissionDialogOpen = useRef(permissionDialogOpen)
   useLayoutEffect(() => {
@@ -791,37 +796,49 @@ function TuiAppView({
   }, [sessionID])
   const showContext = useCallback((args?: string) => {
     const sessionID = contextSessionID
-    const afterMessageID = sessionID ? store.getState().messages[sessionID]?.at(-1)?.info.id ?? null : null
+    const rootSessionID = localOutputSessionRef.current
+    const messages = messagesForAgentTranscript(
+      sessionID ? store.getState().messages[sessionID] ?? [] : [],
+      viewingAgentID ? viewedAgentTask?.prompt : undefined,
+    )
     const id = nextContextOutputID.current++
     const detailed = args?.trim() === "all"
-    void actions.getContextData({ sessionID, terminalWidth: Math.max(0, columns - 5) }).then(async (data) => {
+    void (async () => {
       const { LOCAL_COMMAND_STDOUT_TAG } = await import("../src-claude/constants/xml")
       const { createUserMessage, formatCommandInputTags } = await import("../src-claude/utils/uiMessages")
+      const { adaptMessageBundles } = await import("../src-claude/stodex/message-adapter")
+      if (localOutputSessionRef.current !== rootSessionID) return
+      const afterMessageID = Array.from(adaptMessageBundles(messages).messageIDByUUIDPrefix.values()).at(-1) ?? null
+      const timestamp = Date.now()
+      const command = createUserMessage({
+        content: formatCommandInputTags("context", detailed ? "all" : ""),
+        timestamp: new Date(timestamp).toISOString(),
+      })
+      setLocalCommandOutputs((current) => [...current, { id, afterMessageID, messages: [command] }])
+      const data = await actions.getContextData({ sessionID, terminalWidth: Math.max(0, columns - 5) })
       const { renderToAnsiString } = await import("../src-claude/utils/staticRender")
       const output = await renderToAnsiString(
         <ContextVisualization data={data} detailed={detailed} />,
         columns,
       )
-      const timestamp = Date.now()
-      setLocalCommandOutputs((current) => [
-        ...current,
-        {
-          id,
-          afterMessageID,
-          messages: [
-            createUserMessage({
-              content: formatCommandInputTags("context", detailed ? "all" : ""),
-              timestamp: new Date(timestamp).toISOString(),
-            }),
-            createUserMessage({
-              content: `<${LOCAL_COMMAND_STDOUT_TAG}>${output}</${LOCAL_COMMAND_STDOUT_TAG}>`,
-              timestamp: new Date(timestamp + 1).toISOString(),
-            }),
-          ],
-        },
-      ])
-    }).catch(() => {})
-  }, [actions, columns, contextSessionID, setLocalCommandOutputs, store])
+      // Replace only the reserved row. A session switch/clear may have removed it.
+      setAllLocalCommandOutputs((current) => current.map((entry) => entry.id !== id ? entry : {
+        ...entry,
+        messages: [
+          command,
+          createUserMessage({
+            content: `<${LOCAL_COMMAND_STDOUT_TAG}>${output}</${LOCAL_COMMAND_STDOUT_TAG}>`,
+            timestamp: new Date(timestamp + 1).toISOString(),
+          }),
+        ],
+      }))
+    })().catch((error: unknown) => {
+      setAllLocalCommandOutputs((current) => current.map((entry) => entry.id !== id ? entry : {
+        ...entry,
+        content: <SystemTextMessage error text={`Failed to load context: ${error instanceof Error ? error.message : String(error)}`} />,
+      }))
+    })
+  }, [actions, columns, contextSessionID, setLocalCommandOutputs, store, viewedAgentTask?.prompt, viewingAgentID])
   const promptCommandHandlers = useMemo<StodexCommandHandler[]>(
     () => [
       { name: "clear", aliases: ["new", "reset"], description: "Clear conversation and start a new session", run: actions.newSession },
@@ -2180,7 +2197,7 @@ function TuiAppView({
       </>
     )
     if (transcriptScrollRef) {
-      return <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>{transcript}</AlternateScreen>
+      return <SessionScreen mouseTracking={isMouseTrackingEnabled()}>{transcript}</SessionScreen>
     }
     return transcript
   }
@@ -2309,8 +2326,19 @@ function TuiAppView({
       <React.Suspense fallback={null}>
         <AgentViewPanel
           initialSessionID={sessionID}
+          onQuit={onExit}
+          returnToSession={input.args.agentViewReturn
+            ? input.args.agentViewReturn !== "shell"
+            : !!sessionID && !input.args.agentView && !input.args.fromAgentView}
           onDone={async () => {
-            if (input.args.agentView || input.args.fromAgentView) {
+            const destination = input.args.agentViewReturn
+            if (destination && destination !== "shell") {
+              if (!input.navigateSession) throw new Error("This connection does not provide independent local session hosts")
+              await input.navigateSession(destination.sessionID, destination.directory)
+              closeOverlay()
+              return
+            }
+            if (input.args.agentView || input.args.fromAgentView || destination === "shell") {
               onExit()
               return
             }
@@ -2318,10 +2346,14 @@ function TuiAppView({
               await input.host.connect(sessionID, session?.directory ?? input.directory ?? process.cwd())
             closeOverlay()
           }}
-          onAttach={async (session) => {
+          onAttach={async (target) => {
             if (!input.navigateSession)
               throw new Error("This connection does not provide independent local session hosts")
-            await input.navigateSession(session.sessionID, session.directory, true)
+            await input.navigateSession(target.sessionID, target.directory, true, undefined, undefined,
+              input.args.agentViewReturn ?? (input.args.agentView || input.args.fromAgentView || !sessionID
+                ? "shell"
+                : { sessionID, directory: session?.directory ?? input.directory ?? process.cwd() }))
+            closeOverlay()
           }}
         />
       </React.Suspense>
@@ -2424,28 +2456,29 @@ function TuiAppView({
 
   if (overlay === "agentView" && !permissionApproval && !questionDialog) {
     return (
-      <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
+      <SessionScreen mouseTracking={isMouseTrackingEnabled()}>
         {terminalTitle}
         <Box width="100%" height="100%" flexDirection="column" overflow="hidden" opaque>
           {overlayView}
         </Box>
-      </AlternateScreen>
+      </SessionScreen>
     )
   }
 
   if (workflowFullscreen && !permissionApproval && !questionDialog) {
     return (
-      <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
+      <SessionScreen mouseTracking={isMouseTrackingEnabled()}>
         {terminalTitle}
         <Box width="100%" height="100%" paddingX={2} paddingY={1} flexDirection="column" overflow="hidden" opaque>
           {overlayView}
         </Box>
-      </AlternateScreen>
+      </SessionScreen>
     )
   }
 
   const mainTranscript = (
     <>
+    {loading || (sessionID && !taskMessages[sessionID]) ? <Box><ClaudeSpinner /><Text> Loading conversation...</Text></Box> : null}
     <Transcript
       key={viewingAgentID ?? "main"}
       version={input.version}
@@ -2503,13 +2536,20 @@ function TuiAppView({
               </Box>
             ) : null}
       {!showBusySpinner && !visibleCompactionCompletion && showTodos && (todos?.length || nativeTasks?.length) ? (
-              <Box width="100%" flexDirection="column">
+              <Box
+                width="100%"
+                flexDirection="column"
+                flexShrink={1}
+                maxHeight={Math.max(3, Math.floor(rows / 2) - 7)}
+                overflow="hidden"
+              >
                 <TodoList key={viewingAgentID ?? session?.id} tasks={todos} nativeTasks={nativeTasks} isStandalone />
               </Box>
             ) : null}
       {cursor ? (
       <MessageActionsBar cursor={cursor} />
     ) : (
+        <Box flexShrink={0} width="100%">
         <PromptInput
           value={prompt}
           active={taskSelection === undefined}
@@ -2610,13 +2650,14 @@ function TuiAppView({
               }}
           hasSuppressedDialogs={hasSuppressedDialogs}
         />
+        </Box>
       )}
     </>
   )
 
   if (isFullscreenEnvEnabled()) {
     return (
-      <AlternateScreen mouseTracking={isMouseTrackingEnabled()}>
+      <SessionScreen mouseTracking={isMouseTrackingEnabled()}>
         {terminalTitle}
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         <ScrollKeybindingHandler
@@ -2651,7 +2692,7 @@ function TuiAppView({
             </ModalContext>
           ) : undefined}
         />
-      </AlternateScreen>
+      </SessionScreen>
     )
   }
 
@@ -3439,9 +3480,10 @@ function OverlayView({
         loadMetadata={actions.getResumeSessionMetadata}
         onRename={(sessionID, title) => actions.renameSession(title, sessionID)}
         onDone={onResumeDone}
-        onSelect={(sessionID) => {
+        onSelect={async (sessionID, signal) => {
+          await actions.openSession(sessionID, signal)
+          if (signal.aborted) return
           close()
-          queueMicrotask(() => void actions.openSession(sessionID))
         }}
       />
     )

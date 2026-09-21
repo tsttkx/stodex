@@ -38,6 +38,7 @@ import { ContextSnapshotDecodeError } from "@opencode-ai/core/session/error"
 import { SessionEvent } from "@opencode-ai/core/session/event"
 import { SessionInput } from "@opencode-ai/core/session/input"
 import { SessionAgentTask } from "@opencode-ai/core/session/agent-task"
+import { TaskNotification } from "@opencode-ai/core/session/task-notification"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Prompt } from "@opencode-ai/core/session/prompt"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
@@ -78,6 +79,7 @@ import {
 } from "@opencode-ai/core/session/sql"
 import { SessionStore } from "@opencode-ai/core/session/store"
 import { SessionGoal } from "@opencode-ai/core/session/goal"
+import { SessionTodo } from "@opencode-ai/core/session/todo"
 import { SessionTranscript } from "@opencode-ai/core/session/transcript"
 import { SystemContext } from "@opencode-ai/core/system-context"
 import { SystemContextBuiltIns } from "@opencode-ai/core/system-context/builtins"
@@ -504,7 +506,7 @@ let snapshotCapture: Effect.Effect<Snapshot.ID | undefined> = Effect.succeed(und
 const snapshots = Layer.effect(Snapshot.Service, Snapshot.Service.pipe(
   Effect.map(service => ({ ...service, capture: () => snapshotCapture })),
 )).pipe(Layer.provide(Snapshot.noopLayer))
-const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, GoalTool.node]), [
+const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, SessionTodo.node, GoalTool.node]), [
   [Snapshot.node, snapshots],
   [Global.node, testGlobal],
   [LayerNodePlatform.llmClient, client],
@@ -521,7 +523,7 @@ const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node,
   [MCPInstructions.node, mcpInstructions],
   [SessionRecovery.node, recovery],
 ])
-const taskRunnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, TaskTool.node, SendMessageTool.locationNode]), [
+const taskRunnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, SessionTodo.node, TaskTool.node, SendMessageTool.locationNode]), [
   [Snapshot.node, snapshots],
   [Global.node, testGlobal],
   [LayerNodePlatform.llmClient, client],
@@ -589,6 +591,7 @@ const it = testEffect(
       Config.node,
       Snapshot.node,
       SessionRunnerLLM.node,
+      SessionTodo.node,
       SessionPlugin.node,
       SessionExecution.node,
       SessionV2.node,
@@ -644,6 +647,7 @@ const taskIt = testEffect(
       Config.node,
       Snapshot.node,
       SessionRunnerLLM.node,
+      SessionTodo.node,
       SessionPlugin.node,
       SessionExecution.node,
       SessionV2.node,
@@ -2765,6 +2769,9 @@ describe("SessionRunnerLLM", () => {
         resume: false,
       })
       response = fragmentFixture("text", "budget-answer", ["Budgeted answer"]).completeEvents
+        .map(event => event.type === "step-finish"
+          ? LLMEvent.stepFinish({ ...event, usage: { inputTokens: 10, nonCachedInputTokens: 10, outputTokens: 3 } })
+          : event)
 
       yield* session.resume(sessionID)
 
@@ -3039,6 +3046,9 @@ describe("SessionRunnerLLM", () => {
       modelTurnCost = 1
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Bounded spending" }), resume: false })
       response = fragmentFixture("text", "spending-final", ["Partial budget result"]).completeEvents
+        .map(event => event.type === "step-finish"
+          ? LLMEvent.stepFinish({ ...event, usage: { inputTokens: 10, nonCachedInputTokens: 10, outputTokens: 3 } })
+          : event)
       expect(yield* runner.query({ sessionID, force: false, querySource: "agent:builtin:general", maxBudgetUsd: 0.5 }))
         .toMatchObject({ reason: "max-budget", text: "Partial budget result" })
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Truncated response" }), resume: false })
@@ -3675,8 +3685,8 @@ describe("SessionRunnerLLM", () => {
       ])
       expect(forked.totalUsage.tokens).toEqual({
         input: 400,
-        output: 70,
-        reasoning: 10,
+        output: 150,
+        reasoning: 30,
         cache: { read: 900, write: 200 },
       })
       expect(
@@ -3888,8 +3898,9 @@ describe("SessionRunnerLLM", () => {
       expect(requests.map((request) => request.querySource)).toEqual(["compact", "agent:builtin:fork"])
       expect(userTexts(requests[0]!)[0]).toContain("Parent inherited context")
       expect(userTexts(requests[0]!).at(-1)).toContain("## Goal")
-      expect(userTexts(requests[1]!).join("\n")).toContain("Preserve inherited fork work")
-      expect(userTexts(requests[1]!).join("\n")).not.toContain(parentText)
+      expect(userTexts(requests.at(-1)!).join("\n")).toContain("Preserve inherited fork work")
+      expect(userTexts(requests.at(-1)!).join("\n")).not.toContain(parentText)
+      expect(requests.at(-1)!.system.map(part => part.text)).not.toContain(TaskNotification.reportingGuidance)
 
       yield* runner.releaseCacheSafeParams(forked.session.id)
       yield* replaySessionProjection(forked.session.id, true)
@@ -4882,8 +4893,8 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context", modelIdentity(model)],
-        ["Initial context", modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
       ])
       expect(requests[1]?.messages.map((message) => message.role)).toEqual(["user", "user", "system"])
       expect(requests[1]?.messages.at(-1)?.content).toEqual([{ type: "text", text: "Changed context" }])
@@ -4916,6 +4927,7 @@ describe("SessionRunnerLLM", () => {
       expect(requests.at(-1)?.system.map((part) => part.text)).toEqual([
         "Provider baseline",
         "Initial context",
+        TaskNotification.reportingGuidance,
         modelIdentity(model),
       ])
     }),
@@ -4957,11 +4969,14 @@ describe("SessionRunnerLLM", () => {
         }),
       })
       const session = yield* SessionV2.Service
+      const todos = yield* SessionTodo.Service
+      yield* todos.update({ sessionID, todos: [{ content: "Saved unfinished task", status: "in_progress", priority: "high" }] })
       response = fragmentFixture("text", "text-todo-guidance", ["Done"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Implement and verify" }), resume: false })
       yield* session.resume(sessionID)
       expect(requests.at(-1)?.tools.map((tool) => tool.name)).toContain("todowrite")
       expect(requests.at(-1)?.system.map((part) => part.text).join("\n")).toContain("with todowrite")
+      expect(userTexts(requests.at(-1)!).at(-1)).toContain("Saved unfinished task")
 
       yield* session.prompt({
         sessionID,
@@ -4971,6 +4986,59 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
       expect(requests.at(-1)?.tools.map((tool) => tool.name)).not.toContain("todowrite")
       expect(requests.at(-1)?.system.map((part) => part.text).join("\n")).not.toContain("with todowrite")
+      expect(userTexts(requests.at(-1)!).join("\n")).not.toContain("Current saved todo list")
+    }),
+  )
+
+  it.effect("refreshes durable todos between provider turns without persisting or inferring completion", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const todos = yield* SessionTodo.Service
+      const registry = yield* ToolRegistry.Service
+      yield* registry.register({
+        todowrite: Tool.make({
+          description: "Track session tasks",
+          shouldDefer: true,
+          input: Schema.Struct({ todos: Schema.Array(SessionTodo.Info) }),
+          output: Schema.String,
+          execute: (input, context) => todos.update({ sessionID: context.sessionID, todos: input.todos }).pipe(Effect.as("updated")),
+        }),
+      })
+      const initial = [{ content: "Implementation", status: "in_progress", priority: "high" }]
+      const updated = [
+        { content: "Implementation", status: "completed", priority: "high" },
+        { content: "Regression tests", status: "in_progress", priority: "high" },
+      ]
+      yield* todos.update({ sessionID, todos: initial })
+      const other = SessionV2.ID.make("ses_todo_isolation")
+      yield* insertSession(other)
+      yield* todos.update({ sessionID: other, todos: [{ content: "Other session secret task", status: "pending", priority: "low" }] })
+      const session = yield* SessionV2.Service
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue saved work" }), resume: false })
+      responses = [
+        [
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.toolCall({ id: "update-progress", name: "todowrite", input: { todos: updated } }),
+          LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+          LLMEvent.finish({ reason: "tool-calls" }),
+        ],
+        fragmentFixture("text", "todo-progress-report", ["Everything is done"]).completeEvents,
+      ]
+      yield* session.resume(sessionID)
+      expect(requests).toHaveLength(2)
+      expect(userTexts(requests[0]!).at(-1)).toContain(JSON.stringify(initial))
+      expect(userTexts(requests[1]!).at(-1)).toContain(JSON.stringify(updated))
+      expect(userTexts(requests[1]!).filter((text) => text.includes("Current saved todo list"))).toHaveLength(1)
+      expect(userTexts(requests[1]!).join("\n")).not.toContain("Other session secret task")
+      expect(yield* todos.get(sessionID)).toEqual(updated)
+      expect(JSON.stringify(yield* session.context(sessionID))).not.toContain("Current saved todo list")
+
+      yield* todos.update({ sessionID, todos: [] })
+      response = fragmentFixture("text", "todo-cleared", ["Done"]).completeEvents
+      responses = undefined
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Report" }), resume: false })
+      yield* session.resume(sessionID)
+      expect(userTexts(requests.at(-1)!).join("\n")).not.toContain("Current saved todo list")
     }),
   )
 
@@ -4995,6 +5063,7 @@ describe("SessionRunnerLLM", () => {
       expect(requests.at(-1)?.system.map((part) => part.text)).toEqual([
         "Build agent instructions",
         "Initial context",
+        TaskNotification.reportingGuidance,
         modelIdentity(model),
       ])
     }),
@@ -5025,6 +5094,7 @@ describe("SessionRunnerLLM", () => {
       expect(requests.at(-1)?.system.map((part) => part.text)).toEqual([
         "Reviewer instructions",
         "Initial context",
+        TaskNotification.reportingGuidance,
         modelIdentity(model),
       ])
       expect((yield* session.messages({ sessionID }))[0]).toMatchObject({ type: "assistant", agent: "reviewer" })
@@ -5058,6 +5128,7 @@ describe("SessionRunnerLLM", () => {
       expect(requests.at(-1)?.system.map((part) => part.text)).toEqual([
         "Reviewer instructions",
         "Initial context",
+        TaskNotification.reportingGuidance,
         modelIdentity(model),
       ])
       expect((yield* session.messages({ sessionID }))[0]).toMatchObject({ type: "assistant", agent: "reviewer" })
@@ -5086,8 +5157,8 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context\n\nBuild skills", modelIdentity(model)],
-        ["Initial context\n\nBuild skills", modelIdentity(model)],
+        ["Initial context\n\nBuild skills", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Initial context\n\nBuild skills", TaskNotification.reportingGuidance, modelIdentity(model)],
       ])
       expect(systemTexts(requests[1]!)).toContainEqual(expect.stringContaining("Reviewer skills"))
     }),
@@ -5235,7 +5306,7 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context\n\nBuild skills", modelIdentity(model)],
+        ["Initial context\n\nBuild skills", TaskNotification.reportingGuidance, modelIdentity(model)],
       ])
     }),
   )
@@ -5265,7 +5336,7 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
       expect(requests.map((request) => request.model)).toEqual([model])
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context", modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
       ])
     }),
   )
@@ -5315,9 +5386,9 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context", modelIdentity(model)],
-        ["Initial context", modelIdentity(model)],
-        ["Initial context", modelIdentity(replacementModel)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(replacementModel)],
       ])
       expect(requests[1]?.messages.map((message) => message.role)).toEqual(["user", "user", "system"])
       expect(requests[2]?.messages.filter((message) => message.role === "system")).toHaveLength(2)
@@ -5361,9 +5432,9 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context", modelIdentity(model)],
-        ["Initial context", modelIdentity(replacementModel)],
-        ["Initial context", modelIdentity(replacementModel)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(replacementModel)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(replacementModel)],
       ])
     }),
   )
@@ -5398,8 +5469,8 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context", modelIdentity(model)],
-        ["Replacement context", modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Replacement context", TaskNotification.reportingGuidance, modelIdentity(model)],
       ])
       yield* replaySessionProjection(sessionID)
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Third" }), resume: false })
@@ -5996,6 +6067,7 @@ describe("SessionRunnerLLM", () => {
       const session = yield* SessionV2.Service
       const jobs = yield* BackgroundJob.Service
       const running = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(running, undefined))
       yield* jobs.start({
         id: "ses_async_running",
         type: "task",
@@ -6682,12 +6754,16 @@ describe("SessionRunnerLLM", () => {
   }
 
   for (const reporting of ["completed", "delivery-failed", "cancelled"] as const)
-  taskAcceptance(`ordinary named agents wait for a resumed sibling's result: ${reporting}`, () => Effect.gen(function* () {
+  taskAcceptanceIt.live(`ordinary named agents wait for a resumed sibling's result: ${reporting}`, () => Effect.gen(function* () {
     const previousFork = process.env.STODEX_FORK_SUBAGENT
+    const previousTeams = process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
     process.env.STODEX_FORK_SUBAGENT = "0"
+    process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = "0"
     yield* Effect.addFinalizer(() => Effect.sync(() => {
       if (previousFork === undefined) delete process.env.STODEX_FORK_SUBAGENT
       else process.env.STODEX_FORK_SUBAGENT = previousFork
+      if (previousTeams === undefined) delete process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+      else process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = previousTeams
     }))
     yield* setup
     const session = yield* SessionV2.Service
@@ -6709,6 +6785,7 @@ describe("SessionRunnerLLM", () => {
     runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
     const verificationStarted = yield* Deferred.make<void>()
     const releaseVerification = yield* Deferred.make<void>()
+    yield* Effect.addFinalizer(() => Deferred.succeed(releaseVerification, undefined))
     const handingBack = yield* Deferred.make<void>()
     routedResponses = new Map([
       ["repl_main_thread", [
@@ -6749,8 +6826,8 @@ describe("SessionRunnerLLM", () => {
     ])
     yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Delegate parser review and caller verification", execution: { interactive: true } }), resume: false })
     const parentRun = yield* session.resume(sessionID).pipe(Effect.forkScoped)
-    yield* Deferred.await(verificationStarted)
-    yield* Deferred.await(handingBack)
+    yield* Deferred.await(verificationStarted).pipe(Effect.timeout("5 seconds"))
+    yield* Deferred.await(handingBack).pipe(Effect.timeout("5 seconds"))
     const waiting = (yield* jobs.list()).find((job) => job.metadata?.agent === "peer-reviewer")!
     expect(waiting.status).toBe("running")
     expect(requests.filter((request) => request.querySource === "repl_main_thread")).toHaveLength(2)
@@ -6813,6 +6890,36 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(requests.findLast((request) => request.querySource === "agent:builtin:peer-reviewer")!).join("\n"))
       .toContain("Verified parser callers from the sibling request.")
   }), 20_000)
+
+  for (const testCase of [
+    { label: "ordinary main session", querySource: "repl_main_thread", expected: 1 },
+    { label: "child opened as main session", querySource: "repl_main_thread", child: true, expected: 0 },
+    { label: "agent turn", querySource: "agent:builtin:general", expected: 0 },
+    { label: "summary turn", querySource: "agent_summary", expected: 0 },
+    { label: "Static Workflow", querySource: "repl_main_thread", metadata: { staticWorkflow: {} }, expected: 0 },
+    { label: "Dynamic Workflow", querySource: "repl_main_thread", metadata: { dynamicWorkflow: {} }, expected: 0 },
+  ] as const) {
+    it.effect(`background reporting guidance scope: ${testCase.label}`, () => Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const runner = yield* SessionRunner.Service
+      const database = yield* Database.Service
+      const parentID = SessionV2.ID.make("ses_reporting_parent")
+      if ("child" in testCase) yield* insertSession(parentID)
+      yield* database.db.update(SessionTable).set({
+        parent_id: "child" in testCase ? parentID : null,
+        metadata: "metadata" in testCase ? testCase.metadata : {},
+      }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
+      response = fragmentFixture("text", "reporting-scope-answer", ["Ready"]).completeEvents
+      for (const text of ["Inspect the project", "Also build the website"]) {
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text }), resume: false })
+        yield* runner.query({ sessionID, force: true, querySource: testCase.querySource, maxTurns: 1 })
+        expect(requests.at(-1)!.system.filter(part => part.text === TaskNotification.reportingGuidance))
+          .toHaveLength(testCase.expected)
+      }
+      expect(JSON.stringify(yield* session.context(sessionID))).not.toContain(TaskNotification.reportingGuidance)
+    }))
+  }
 
   const waitForTaskNotification = (taskID: string) => Effect.gen(function* () {
     const database = yield* Database.Service
@@ -6907,6 +7014,11 @@ describe("SessionRunnerLLM", () => {
       expect(notification.text).toContain("<usage><total_tokens>")
       expect(requests.some((request) => request.querySource === "repl_main_thread" &&
         userTexts(request).includes(`A background agent completed a task:\n${notification.text}`))).toBe(true)
+      for (const request of requests) {
+        const guidance = request.system.map(part => part.text).join("\n")
+        if (request.querySource === "repl_main_thread") expect(guidance).toContain(TaskNotification.reportingGuidance)
+        if (request.querySource?.startsWith("agent:")) expect(guidance).not.toContain(TaskNotification.reportingGuidance)
+      }
 
       const beforeReplay = notification
       yield* replaySessionProjection(sessionID)
@@ -6915,6 +7027,21 @@ describe("SessionRunnerLLM", () => {
           (message) => message.type === "user" && message.text.trimStart().startsWith("<task-notification>"),
         ),
       ).toEqual([beforeReplay])
+
+      routedResponses = new Map([
+        ["repl_main_thread", [fragmentFixture("text", "text-new-task", ["Starting the website task."]).completeEvents]],
+      ])
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "Also build the website" }),
+        resume: false,
+      })
+      yield* session.resume(sessionID)
+      const nextRequest = requests.at(-1)!
+      expect(nextRequest.querySource).toBe("repl_main_thread")
+      expect(userTexts(nextRequest)).toContain("Also build the website")
+      expect(userTexts(nextRequest)).toContain(`A background agent completed a task:\n${notification.text}`)
+      expect(nextRequest.system.map(part => part.text).join("\n")).toContain(TaskNotification.reportingGuidance)
     }),
   )
 
@@ -7491,7 +7618,7 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
       expect(requests.some(request => request.querySource === "compact")).toBe(false)
 
-      currentModel = Model.make({ ...compactModel, route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 1_000 } }) })
+      currentModel = Model.make({ ...compactModel, route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 1_500 } }) })
       requests.length = 0
       responses = [
         fragmentFixture("text", "configured-summary", ["## Objective\n- Preserve the task"]).completeEvents,
@@ -7500,7 +7627,8 @@ describe("SessionRunnerLLM", () => {
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Recent exact request ".repeat(180) }), resume: false })
       yield* session.resume(sessionID)
       expect(requests.map(request => request.querySource)).toEqual(["compact", "repl_main_thread"])
-      expect(requests[1]?.model.route.defaults.limits?.autoCompactTokens).toBe(1_000)
+      expect(requests[1]?.model.route.defaults.limits?.autoCompactTokens).toBe(1_500)
+      expect(Token.estimate(JSON.stringify({ system: requests[1]!.system, messages: requests[1]!.messages, tools: requests[1]!.tools }))).toBeLessThan(1_500)
       const store = yield* SessionStore.Service
       expect((yield* store.context(sessionID))[0]?.type).toBe("compaction")
     }),
@@ -7519,7 +7647,8 @@ describe("SessionRunnerLLM", () => {
       })
       yield* session.resume(sessionID)
 
-      currentModel = compactModel
+      // Leave room for fixed system/tool instructions after history is summarized.
+      currentModel = Model.make({ ...compactModel, route: OpenAIChat.route.with({ limits: { context: 4_000, output: 50, autoCompactTokens: 1_500 } }) })
       requests.length = 0
       responses = [
         fragmentFixture("text", "text-summary", ["## Objective\n- Preserve the task"]).completeEvents,
@@ -7715,7 +7844,7 @@ describe("SessionRunnerLLM", () => {
       })
       yield* session.resume(resetSessionID)
 
-      currentModel = compactModel
+      currentModel = Model.make({ ...compactModel, route: OpenAIChat.route.with({ limits: { context: 4_000, output: 50, autoCompactTokens: 1_500 } }) })
       requests.length = 0
       const run = (name: string, prompt: string, summary: LLMEvent[]) =>
         Effect.gen(function* () {
@@ -7914,7 +8043,7 @@ describe("SessionRunnerLLM", () => {
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Third" }), resume: false })
       yield* session.resume(sessionID)
 
-      expect(requests.at(-1)?.system.map((part) => part.text)).toEqual(["Initial context", modelIdentity(model)])
+      expect(requests.at(-1)?.system.map((part) => part.text)).toEqual(["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)])
       expect(systemTexts(requests.at(-1)!)).toContain("Changed context")
     }),
   )
@@ -8539,8 +8668,8 @@ describe("SessionRunnerLLM", () => {
 
       expect(requests.map((request) => request.model)).toEqual([model, replacementModel])
       expect(requests.map((request) => request.system.map((part) => part.text))).toEqual([
-        ["Initial context", modelIdentity(model)],
-        ["Initial context", modelIdentity(replacementModel)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(model)],
+        ["Initial context", TaskNotification.reportingGuidance, modelIdentity(replacementModel)],
       ])
       expect(systemTexts(requests[1]!)).toContain("Replacement context")
     }),
@@ -10258,6 +10387,7 @@ describe("SessionRunnerLLM", () => {
   it.effect("explains that partial tool input was never executed after a provider error", () =>
     Effect.gen(function* () {
       yield* setup
+      executions.length = 0
       const session = yield* SessionV2.Service
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Write in durable batches" }), resume: false })
 

@@ -108,6 +108,7 @@ test("Agent View uses the live runner and questions, survives detach, and preser
       return values[0]
     }).pipe(Effect.repeat({ until: (value) => value !== undefined }))
     expect((yield* view.status(session.id)).status).toBe("needs_input")
+    expect((yield* view.status(session.id)).preview).toBe("Continue?")
     expect((yield* view.requests(session.id)).questions[0]?.id).toBe(pending!.id)
     yield* view.answer(session.id, { kind: "question", requestID: pending!.id, answers: [["Continue"]] })
     yield* Fiber.join(ask)
@@ -161,7 +162,9 @@ test("Agent View uses the live runner and questions, survives detach, and preser
     const before = (yield* sessions.messages({ sessionID: session.id })).length
     expect(yield* view.list()).toHaveLength(1)
     expect((yield* view.list())[0]?.status).toBe("completed")
+    expect((yield* view.list())[0]?.preview).toBe("ACTUAL_FINISHED")
     expect((yield* view.peek(session.id)).info.status).toBe("completed")
+    expect((yield* view.peek(session.id)).text).toBe("ACTUAL_FINISHED")
     yield* view.update({ sessionID: session.id, removed: true })
     expect(yield* view.list()).toHaveLength(0)
     expect((yield* sessions.messages({ sessionID: session.id })).length).toBe(before)
@@ -371,6 +374,49 @@ test("Agent View uses the live runner and questions, survives detach, and preser
     expect((yield* view.status(unavailable.id)).status).toBe("completed")
     expect((yield* view.status(unavailable.id)).error).toBeUndefined()
     expect(calls).toHaveLength(5)
+    const previews = yield* sessions.create({
+      location: session.location,
+      metadata: { agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false } },
+    })
+    expect((yield* view.peek(previews.id)).text).toBe("")
+    for (const kind of ["text", "tool", "reasoning", "streaming", "whitespace", "unicode-whitespace", "new-text"] as const) {
+      const assistantMessageID = SessionMessage.ID.create()
+      yield* events.publish(SessionEvent.Step.Started, {
+        sessionID: previews.id, assistantMessageID, agent: "build",
+        model: { providerID: ProviderV2.ID.make("controlled"), id: ModelV2.ID.make("agent-view-test") },
+        timestamp: yield* DateTime.now,
+      })
+      if (kind === "tool") {
+        yield* events.publish(SessionEvent.Tool.Input.Started, {
+          sessionID: previews.id, assistantMessageID, callID: "preview-tool", name: "Bash", timestamp: yield* DateTime.now,
+        })
+        yield* events.publish(SessionEvent.Tool.Called, {
+          sessionID: previews.id, assistantMessageID, callID: "preview-tool", tool: "Bash", input: { command: "git status" },
+          provider: { executed: false }, timestamp: yield* DateTime.now,
+        })
+      }
+      if (kind === "reasoning") {
+        yield* events.publish(SessionEvent.Reasoning.Started, {
+          sessionID: previews.id, assistantMessageID, reasoningID: kind, timestamp: yield* DateTime.now,
+        })
+        yield* events.publish(SessionEvent.Reasoning.Ended, {
+          sessionID: previews.id, assistantMessageID, reasoningID: kind, text: "PRIVATE_REASONING", timestamp: yield* DateTime.now,
+        })
+      }
+      if (kind !== "tool" && kind !== "reasoning") {
+        yield* events.publish(SessionEvent.Text.Started, {
+          sessionID: previews.id, assistantMessageID, textID: kind, timestamp: yield* DateTime.now,
+        })
+        if (kind !== "streaming") yield* events.publish(SessionEvent.Text.Ended, {
+          sessionID: previews.id, assistantMessageID, textID: kind,
+          text: kind === "whitespace" ? " \t\r\n" : kind === "unicode-whitespace" ? "\u3000\u00a0" : kind === "new-text" ? "NEW_REAL_REPLY" : "PREVIOUS_REAL_REPLY",
+          timestamp: yield* DateTime.now,
+        })
+      }
+      const expected = kind === "new-text" ? "NEW_REAL_REPLY" : "PREVIOUS_REAL_REPLY"
+      expect((yield* view.peek(previews.id)).text).toBe(expected)
+      expect((yield* view.list()).find(item => item.sessionID === previews.id)?.preview).toBe(expected)
+    }
   }).pipe(
     Effect.provide(
       AppNodeBuilder.build(

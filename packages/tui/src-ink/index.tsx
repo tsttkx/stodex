@@ -1,9 +1,14 @@
 import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, setThemeConfigCallbacks, ThemeProvider } from "@anthropic/ink"
 import type { KeybindingWarning } from "@anthropic/ink"
 import { Effect } from "effect"
+import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { TuiApp } from "./app"
-import { AppStateProvider } from "./state"
+import { AppStateProvider, loadSessionMessageHistory } from "./state"
+import type { PreparedSession } from "./state"
+import { loadBootstrapCore } from "./bootstrap"
+import { SessionScreen } from "./session-screen"
+import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
 import type { TuiInput } from "./types"
 import { updateLastInteractionTime } from "./interaction"
 import { DEFAULT_BINDINGS } from "./claude/defaultBindings"
@@ -67,7 +72,7 @@ export const run: typeof import("./public/entrypoint").run = Effect.fn("Tui.run"
   })
 })
 
-function TuiRoot({
+export function TuiRoot({
   input,
   keybindings,
   onExit,
@@ -78,18 +83,27 @@ function TuiRoot({
 }) {
   const [keybindingWarnings, setKeybindingWarnings] = useState<KeybindingWarning[]>([])
   const [currentInput, setCurrentInput] = useState(input)
+  const [prepared, setPrepared] = useState<PreparedSession>()
+  const [screenActive, setScreenActive] = useState(isFullscreenEnvEnabled)
   const current = useRef(input)
   const navigation = useRef(0)
+  const pendingNavigation = useRef<{ sessionID: string; controller: AbortController } | undefined>(undefined)
+  useEffect(() => () => { pendingNavigation.current?.controller.abort() }, [])
   useEffect(() => {
     keybindings.setDirectory(currentInput.directory)
   }, [currentInput.directory, keybindings])
   const navigateSession = useCallback(
-    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string) => {
+    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string, cancellation?: AbortSignal, agentViewReturn?: TuiInput["args"]["agentViewReturn"]) => {
       if (!input.host) throw new Error("This connection does not provide independent local session hosts")
+      pendingNavigation.current?.controller.abort()
+      const controller = new AbortController()
+      pendingNavigation.current = { sessionID, controller }
+      const signal = cancellation ? AbortSignal.any([cancellation, controller.signal]) : controller.signal
+      signal.throwIfAborted()
       const attempt = ++navigation.current
       const connection = await input.host.connect(sessionID, directory)
-      if (attempt !== navigation.current) {
-        if (current.current.args.sessionID !== sessionID) await input.host.release(sessionID)
+      if (attempt !== navigation.current || signal.aborted) {
+        if (current.current.args.sessionID !== sessionID && (attempt === navigation.current || pendingNavigation.current.sessionID !== sessionID)) await input.host.release(sessionID)
         return
       }
       const previous = current.current.args.sessionID
@@ -99,16 +113,38 @@ function TuiRoot({
         directory,
         fetch: undefined,
         events: undefined,
-        args: { sessionID, fromAgentView, prompt },
+        args: {
+          sessionID, fromAgentView, prompt,
+          agentViewReturn: fromAgentView
+            ? agentViewReturn ?? current.current.args.agentViewReturn ?? (current.current.args.agentView || !previous
+              ? "shell" as const
+              : { sessionID: previous, directory: current.current.directory ?? directory })
+            : undefined,
+        },
+      }
+      const client = createOpencodeClient({ baseUrl: next.url, directory, headers: next.headers })
+      const ready = await Promise.all([
+        loadBootstrapCore(client, undefined, signal),
+        loadSessionMessageHistory(client, next, sessionID, directory, signal),
+        client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal }),
+      ]).catch(async (error: unknown) => {
+        controller.abort()
+        if (current.current.args.sessionID !== sessionID && (attempt === navigation.current || pendingNavigation.current?.sessionID !== sessionID)) await input.host?.release(sessionID).catch(logError)
+        throw error
+      })
+      if (attempt !== navigation.current || signal.aborted) {
+        if (current.current.args.sessionID !== sessionID && (attempt === navigation.current || pendingNavigation.current?.sessionID !== sessionID)) await input.host.release(sessionID)
+        return
       }
       current.current = next
+      setPrepared({ sessionID, core: ready[0], history: ready[1] })
       setCurrentInput(next)
-      if (previous && previous !== sessionID) await input.host.release(previous)
+      if (previous && previous !== sessionID) await input.host.release(previous).catch(logError)
     },
     [input],
   )
   const activeInput = { ...currentInput, ...(input.host ? { navigateSession } : {}) }
-  return (
+  const view = (
     <KeybindingSetup
       loadBindings={keybindings.load}
       subscribeToChanges={keybindings.subscribe}
@@ -116,12 +152,13 @@ function TuiRoot({
       onWarnings={setKeybindingWarnings}
     >
       <ClaudeAppStateProvider settings={{ syntaxHighlightingDisabled: input.config.syntax_highlighting_disabled ?? false }}>
-        <AppStateProvider key={`${currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput}>
-          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} />
+        <AppStateProvider key={`${currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput} prepared={prepared}>
+          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} onScreenModeChange={setScreenActive} />
         </AppStateProvider>
       </ClaudeAppStateProvider>
     </KeybindingSetup>
   )
+  return isFullscreenEnvEnabled() ? <SessionScreen active={screenActive} mouseTracking={isMouseTrackingEnabled()}>{view}</SessionScreen> : view
 }
 
 export function loadBindings(overrides: Record<string, unknown> = {}): ReturnType<typeof import("./public/entrypoint").loadBindings> {

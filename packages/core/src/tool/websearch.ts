@@ -1,6 +1,6 @@
 export * as WebSearchTool from "./websearch"
 
-import { Context, Duration, Effect, Layer, Schema } from "effect"
+import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { makeLocationNode } from "../effect/app-node"
 import { LayerNodePlatform } from "../effect/app-node-platform"
@@ -32,7 +32,9 @@ export const description = `Search the web using the session's local web search 
 
 This is a provider-independent local tool backed by Exa or Parallel. Provider-hosted web search tools are separate and execute at the model provider.
 
-Optional controls support result count, live crawling ('fallback' or 'preferred'), search type ('auto', 'fast', or 'deep'), and maximum context characters.
+Returns result titles and URLs, not page contents. Use webfetch to read a result page. Include the sources in your response using markdown hyperlinks.
+
+Optional controls support result count and maximum context characters. Live crawling and search type apply to the Exa backend only.
 
 The current year is ${new Date().getFullYear()}. Use this year when searching for recent information or current events.`
 
@@ -183,9 +185,46 @@ const callMcp = <F extends Schema.Struct.Fields>(
     )
   })
 
+const SearchHit = Schema.Struct({ title: Schema.String, url: Schema.String })
+const decodeSearchResults = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  results: Schema.Array(SearchHit),
+})))
+
 const Output = Schema.Struct({
   provider: Provider,
   text: Schema.String,
+  query: Schema.String,
+  results: Schema.Array(Schema.Struct({ tool_use_id: Schema.String, content: Schema.Array(SearchHit) })),
+})
+
+const searchOutput = Effect.fn("WebSearchTool.searchOutput")(function* (
+  text: string | undefined,
+  provider: Provider,
+  input: typeof Input.Type,
+  callID: string,
+) {
+  const decoded = text ? decodeSearchResults(text) : Option.none()
+  // Exa's MCP text protocol labels each hit; page text follows its Text: field.
+  const hits = Option.isSome(decoded) ? decoded.value.results.map((hit) => ({ title: hit.title, url: hit.url }))
+    : provider === "exa" && text ? text.split(/^Title: /m).slice(1).flatMap((block) => {
+        const header = block.split(/^Text: /m, 1)[0]!
+        const url = header.match(/^URL: (https?:\/\/\S+)\r?$/m)?.[1]
+        return url ? [{ title: header.split(/\r?\n/, 1)[0]!, url }] : []
+      }) : []
+  if (text?.trim() && text.trim() !== NO_RESULTS && Option.isNone(decoded) && hits.length === 0)
+    return yield* Effect.fail(new Error("Invalid search results: expected result titles and URLs"))
+  const prefix = `Web search results for query: "${input.query}"\n\n`
+  const reminder = "\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks."
+  const format = (content: typeof hits) =>
+    `${prefix}${content.length ? `Links: ${JSON.stringify(content)}` : "No links found."}\n\n${reminder}`.trim()
+  const selected = hits.slice(0, input.numResults ?? 8)
+  const content = selected.reduce<typeof hits>((result, hit, index) => {
+    if (result.length < index) return result
+    return format([...result, hit]).length <= (input.contextMaxCharacters ?? 10_000) ? [...result, hit] : result
+  }, [])
+  if ((selected.length > 0 && content.length === 0) || format(content).length > (input.contextMaxCharacters ?? 10_000))
+    return yield* Effect.fail(new Error("contextMaxCharacters is too small to return search titles and complete URLs"))
+  return { provider, query: input.query, text: format(content), results: [{ tool_use_id: callID, content }] }
 })
 
 const layer = Layer.effectDiscard(
@@ -242,10 +281,7 @@ const layer = Layer.effectDiscard(
                         ...(config.parallelApiKey ? { Authorization: `Bearer ${config.parallelApiKey}` } : {}),
                       },
                     )
-              return {
-                provider,
-                text: text ?? NO_RESULTS,
-              }
+              return yield* searchOutput(text, provider, input, context.toolCallID)
             }).pipe(Effect.mapError((error) => Tool.executionFailure(error, `Unable to search the web for ${input.query}`)))
           },
         }),

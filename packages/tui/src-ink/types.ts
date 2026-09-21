@@ -20,6 +20,7 @@ export type TuiArgs = {
   permissionMode?: PermissionMode
   agentView?: boolean
   fromAgentView?: boolean
+  agentViewReturn?: "shell" | { sessionID: string; directory: string }
 }
 
 export type TuiInput = {
@@ -41,5 +42,5 @@ export type TuiInput = {
     release: (sessionID: string) => Promise<void>
     close?: (sessionID: string) => Promise<void>
   }
-  navigateSession?: (sessionID: string, directory: string, fromAgentView?: boolean, prompt?: string) => Promise<void>
+  navigateSession?: (sessionID: string, directory: string, fromAgentView?: boolean, prompt?: string, signal?: AbortSignal, agentViewReturn?: TuiArgs["agentViewReturn"]) => Promise<void>
 }

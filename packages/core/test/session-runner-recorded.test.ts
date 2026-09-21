@@ -150,7 +150,7 @@ const it = testEffect(
 const sessionID = SessionV2.ID.make("ses_runner_recorded")
 
 describe("SessionRunnerLLM recorded", () => {
-  it.effect("executes one recorded V2 prompt through the recorded HTTP transport", () =>
+  it.live("executes one recorded V2 prompt through the recorded HTTP transport", () =>
     Effect.gen(function* () {
       const { db } = yield* Database.Service
       yield* db

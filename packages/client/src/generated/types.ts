@@ -115,6 +115,7 @@ export type AgentViewsListOutput = {
     readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly updatedAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly error?: string
+    readonly preview?: string
   }>
 }["data"]
 
@@ -277,6 +278,7 @@ export type AgentViewsDispatchOutput = {
     readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly updatedAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly error?: string
+    readonly preview?: string
   }
 }["data"]
 
@@ -294,6 +296,7 @@ export type AgentViewsBackgroundOutput = {
     readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly updatedAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly error?: string
+    readonly preview?: string
   }
 }["data"]
 
@@ -337,6 +340,7 @@ export type AgentViewsForkOutput = {
     readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly updatedAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly error?: string
+    readonly preview?: string
   }
 }["data"]
 
@@ -354,6 +358,7 @@ export type AgentViewsStatusOutput = {
     readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly updatedAt: number | "Infinity" | "-Infinity" | "NaN"
     readonly error?: string
+    readonly preview?: string
   }
 }["data"]
 
@@ -372,6 +377,7 @@ export type AgentViewsPeekOutput = {
       readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
       readonly updatedAt: number | "Infinity" | "-Infinity" | "NaN"
       readonly error?: string
+      readonly preview?: string
     }
     readonly text: string
     readonly requests?: {

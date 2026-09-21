@@ -45,7 +45,7 @@ test("Agent View HTTP admits each dispatch once, answers the real pending questi
   const final = [
     LLMEvent.stepStart({ index: 0 }),
     LLMEvent.textStart({ id: "answer" }),
-    LLMEvent.textDelta({ id: "answer", text: "ANSWER_DELIVERED" }),
+    LLMEvent.textDelta({ id: "answer", text: "The background review is complete." }),
     LLMEvent.textEnd({ id: "answer" }),
     LLMEvent.stepFinish({ index: 0, reason: "stop" }),
     LLMEvent.finish({ reason: "stop" }),
@@ -100,7 +100,7 @@ test("Agent View HTTP admits each dispatch once, answers the real pending questi
               const text = JSON.stringify(request.messages)
               calls.push(text)
               return Stream.fromIterable<LLMEvent>(
-                text.includes("ASK_A_REAL_QUESTION") && !text.includes("Approved answer")
+                text.includes("Please review the current session") && !text.includes("Approved answer")
                   ? [
                       LLMEvent.stepStart({ index: 0 }),
                       LLMEvent.toolCall({
@@ -180,7 +180,7 @@ test("Agent View HTTP admits each dispatch once, answers the real pending questi
       messageID: SessionMessage.ID.create(),
       directory: directory.path,
       agent: "build",
-      prompt: "ASK_A_REAL_QUESTION",
+      prompt: "Please review the current session and report the important findings.",
     }
     expect((await request("/api/agent-view", input)).status).toBe(200)
     await settled(id, "needs_input")
@@ -194,6 +194,9 @@ test("Agent View HTTP admits each dispatch once, answers the real pending questi
     const answer = { answer: { kind: "question", requestID: question.id, answers: [["Approved answer"]] } }
     expect((await request(`/api/agent-view/${id}/answer`, answer)).status).toBe(204)
     await settled(id, "completed")
+    const listed = await (await request("/api/agent-view")).json()
+    expect(listed.data.find((item: { sessionID: string }) => item.sessionID === id)?.preview).toBe("The background review is complete.")
+    expect((await (await request(`/api/agent-view/${id}/peek`)).json()).data.text).toBe("The background review is complete.")
     expect((await request(`/api/agent-view/${id}/answer`, answer)).status).toBe(400)
     expect(calls).toHaveLength(2)
     const forkID = SessionSchema.ID.create()

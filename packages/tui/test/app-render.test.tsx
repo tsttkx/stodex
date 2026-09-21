@@ -14,6 +14,7 @@ import type { StylePool } from "../../ink/src/core/screen.js"
 import { cellAt } from "../../ink/src/core/screen.js"
 import { finishSelection, getSelectedText, startSelection, updateSelection } from "../../ink/src/core/selection.js"
 import { TuiApp } from "../src-ink/app"
+import { TuiRoot } from "../src-ink/index"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 import { getExternalEditor } from "../src-claude/utils/editor"
 import { TuiConfig } from "../src-ink/config"
@@ -403,7 +404,388 @@ test("Team panel opens the real member transcript, messages its Session and inte
   }
 }, 20000)
 
-test("Agent View keyboard owns selection, scrolling, peek, editing, pin and rename", async () => {
+test.each([70, 123])("Agent View renders persisted reply previews and screenshot reply layout at %s columns", async (columns) => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  const fallback = agentsFetch()
+  const items = [
+    { sessionID: "ses_preview_wait", title: "WAITING_SESSION", status: "needs_input", preview: "REAL_QUESTION_FROM_SESSION" },
+    { sessionID: "ses_preview_done", title: "FINISHED_SESSION", status: "completed", preview: "REAL_FINAL_REPLY_FROM_OTHER_HOST" },
+  ].map(item => ({ ...item, directory: "D:/project", sourceDirectory: "D:/project", connected: false, pinned: false, createdAt: 1, updatedAt: 20001 }))
+  const harness = renderTestApp({
+    args: { agentView: true }, columns, rows: 32,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: items })
+      if (pathname.endsWith("/peek")) return Response.json({ data: { info: items[1], text: items[1]!.preview } })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("REAL_FINAL_REPLY_FROM_OTHER_HOST"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("entertocollapse"))
+    harness.stdin.write("\x1b[B")
+    await Bun.sleep(100)
+    const lines = frontScreen(harness).split("\n")
+    const row = lines.findIndex(line => line.includes("FINISHED_SESSION"))
+    expect(lines[row]).toContain("REAL_FINAL_REPLY_FROM_OTHER_HOST")
+    expect(lines[row]).not.toContain("❯")
+    expect(lines[row]).not.toContain("completed")
+    const heading = lines.findIndex(line => line.includes("Completed"))
+    expect(lines[heading - 1]!.trim()).toBe("")
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool }
+    const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("FINISHED_SESSION"), row)!
+    expect(ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")).toContain("48;2;58;58;58")
+    harness.stdin.write(" ")
+    await waitForFrame(harness, frame => frame.includes("spacetoclose") && !frame.includes("Working…"))
+    const expanded = frontScreen(harness)
+    expect(expanded).toContain("╭")
+    expect(expanded).toContain("╰")
+    expect(expanded).toContain("reply")
+    expect(expanded).not.toContain("reply to")
+    expect(expanded.split("\n").filter(line => line.includes("REAL_FINAL_REPLY_FROM_OTHER_HOST"))).toHaveLength(2)
+    expect(expanded.split("\n").map(line => line.trimEnd()).join("\n")).toMatchSnapshot(`agent-view-reply-${columns}`)
+    harness.stdin.write(" ")
+    await waitForFrame(harness, frame => frame.includes("spacetoreply"))
+    items[1]!.preview = "新的审阅结果：已经完成检查，需要修复具体问题。".repeat(50)
+    await waitForFrame(harness, frame => frame.includes("新的审阅结果"))
+    const updated = frontScreen(harness).split("\n")
+    const previewRows = updated.filter(line => line.includes("新的审阅结果"))
+    expect(previewRows).toHaveLength(1)
+    expect(previewRows[0]).toContain("20s")
+    expect(updated).toHaveLength(32)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    chalk.level = colorLevel
+  }
+})
+
+test("Agent View group selection collapses, expands and deletes only that group; Ctrl+C exits without stopping", async () => {
+  const fallback = agentsFetch()
+  const items = [
+    { sessionID: "ses_group_work", title: "KEEP_WORKING", status: "working" },
+    { sessionID: "ses_group_done", title: "DELETE_COMPLETED", status: "completed" },
+  ].map(item => ({ ...item, directory: "D:/project", sourceDirectory: "D:/project", connected: false, pinned: false, createdAt: 1, updatedAt: 20001 }))
+  const stopped: string[] = []
+  const removed: string[] = []
+  const exits: boolean[] = []
+  const harness = renderTestApp({
+    args: { agentView: true }, columns: 123, rows: 32,
+    onExit: () => { exits.push(true) },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: items.filter(item => !removed.includes(item.sessionID)) })
+      const item = items.find(item => pathname.includes(item.sessionID))
+      if (item && pathname.endsWith("/stop")) { stopped.push(item.sessionID); return new Response(null, { status: 204 }) }
+      if (item && value.method === "PATCH") { removed.push(item.sessionID); return new Response(null, { status: 204 }) }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("DELETE_COMPLETED"))
+    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, frame => frame.includes("entertocollapse"))
+    expect(frontScreen(harness)).toContain("enter to collapse · ctrl+x to delete all · ? for shortcuts")
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("entertoexpand") && !frame.includes("DELETE_COMPLETED"))
+    expect(frontScreen(harness)).toContain("KEEP_WORKING")
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("entertocollapse") && frame.includes("DELETE_COMPLETED"))
+    harness.stdin.write("?")
+    await waitForFrame(harness, frame => frame.includes("ctrl+tpin"))
+    harness.stdin.write("\x1b")
+    await waitForFrame(harness, frame => !frame.includes("ctrl+tpin"))
+    expect(exits).toEqual([])
+    harness.stdin.write("\x18")
+    await waitForFrame(harness, frame => frame.includes("again to delete".replaceAll(" ", "")))
+    expect(stopped).toEqual(["ses_group_done"])
+    expect(removed).toEqual([])
+    harness.stdin.write("\x18")
+    await waitFor(() => removed.length === 1)
+    expect(removed).toEqual(["ses_group_done"])
+    await waitForFrame(harness, frame => !frame.includes("Working…") && !frame.includes("DELETE_COMPLETED"))
+    await Bun.sleep(100)
+    harness.stdin.write("\x03")
+    await waitForFrame(harness, frame => frame.includes("pressctrl+cagaintoquit"))
+    expect(exits).toEqual([])
+    harness.stdin.write("\x03")
+    await waitFor(() => exits.length === 1)
+    expect(stopped).toEqual(["ses_group_done"])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each(["group-disappears", "moves-into-collapsed-group", "initial-selection-reorders"])("Agent View reconciles refreshed selection: %s", async (scenario) => {
+  const fallback = agentsFetch()
+  const items = [
+    { sessionID: "ses_refresh_target", title: "SELECTED_REFRESH_TARGET", status: "working" },
+    { sessionID: "ses_refresh_other", title: "OTHER_REFRESH_TARGET", status: "completed" },
+  ].map(item => ({ ...item, directory: "D:/project", sourceDirectory: "D:/project", connected: false, pinned: false, createdAt: 1, updatedAt: 1 }))
+  const attached: string[] = []
+  const harness = renderTestApp({
+    args: { agentView: true },
+    navigateSession: async id => { attached.push(id) },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: items })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("SELECTED_REFRESH_TARGET"))
+    if (scenario === "group-disappears") {
+      harness.stdin.write("\x1b[A")
+      await waitForFrame(harness, frame => frame.includes("entertocollapse"))
+      items[0]!.status = "completed"
+      await waitForFrame(harness, frame => frame.includes("0working"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, frame => frame.includes("entertoexpand") && !frame.includes("SELECTED_REFRESH_TARGET") && !frame.includes("OTHER_REFRESH_TARGET"))
+      expect(attached).toEqual([])
+      return
+    }
+    if (scenario === "moves-into-collapsed-group") {
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, frame => frame.includes("entertocollapse"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, frame => frame.includes("entertoexpand") && !frame.includes("OTHER_REFRESH_TARGET"))
+      harness.stdin.write("\x1b[A")
+      await waitForFrame(harness, frame => frame.includes("spacetoreply"))
+      items[0]!.status = "completed"
+      await waitForFrame(harness, frame => frame.includes("0working") && frame.includes("SELECTED_REFRESH_TARGET") && frame.includes("OTHER_REFRESH_TARGET"))
+    }
+    if (scenario === "initial-selection-reorders") {
+      items[1]!.status = "needs_input"
+      await waitForFrame(harness, frame => frame.includes("1awaitinginput"))
+    }
+    harness.stdin.write("\r")
+    await waitFor(() => attached.length === 1)
+    expect(attached).toEqual(["ses_refresh_target"])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each(["permission", "single", "multiple", "custom"])("Agent View double Ctrl+C exits from the %s request without answering or stopping", async (kind) => {
+  const fallback = agentsFetch()
+  const item = { sessionID: "ses_request_quit", title: "REQUEST_QUIT_TARGET", directory: "D:/project", sourceDirectory: "D:/project", status: "needs_input", connected: true, pinned: false, createdAt: 1, updatedAt: 1 }
+  const requests = {
+    permissions: kind === "permission" ? [{ id: "permission-quit", sessionID: item.sessionID, action: "Bash", resources: ["git status"] }] : [],
+    questions: kind === "permission" ? [] : [{ id: "question-quit", sessionID: item.sessionID, questions: [{ header: "Choice", question: "REQUEST_QUIT_QUESTION", multiple: kind === "multiple", custom: kind === "custom", options: [{ label: "Continue", description: "Continue task" }] }] }],
+  }
+  const mutations: string[] = []
+  const exits: boolean[] = []
+  const harness = renderTestApp({
+    args: { agentView: true }, onExit: () => { exits.push(true) },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+      if (pathname.endsWith("/peek")) return Response.json({ data: { info: item, text: "REQUEST_QUIT_OUTPUT", requests } })
+      if (value.method === "POST") mutations.push(pathname)
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes(item.title))
+    harness.stdin.write(" ")
+    await waitForFrame(harness, frame => frame.includes("tabtoreviewpendingrequests") && !frame.includes("Working…"))
+    harness.stdin.write("\t")
+    await waitForFrame(harness, frame => kind === "permission" ? frame.includes("Allowonce") : frame.includes("Question1of1"))
+    if (kind === "custom") {
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, frame => frame.includes("Typeyouranswer"))
+      harness.stdin.write("UNSENT_CUSTOM_ANSWER")
+      await waitForFrame(harness, frame => frame.includes("UNSENT_CUSTOM_ANSWER"))
+    }
+    harness.stdin.write("\x03")
+    await waitForFrame(harness, frame => frame.includes("pressctrl+cagaintoquit"))
+    expect(exits).toEqual([])
+    expect(frontScreen(harness)).toContain(kind === "permission" ? "Allow once" : "Question 1 of 1")
+    harness.stdin.write("\x03")
+    await waitFor(() => exits.length === 1)
+    expect(mutations).toEqual([])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each([50, 100])("Agent View separates status color from host liveness at %s columns", async (columns) => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  const fallback = agentsFetch()
+  const statuses = ["working", "needs_input", "idle", "completed", "failed", "stopped"] as const
+  const items = statuses.flatMap((status, index) => [true, false].map((connected) => ({
+    sessionID: `ses_indicator_${index}_${connected}`,
+    title: `S${index}_${connected ? "LIVE" : "EXIT"}`,
+    directory: "D:/project",
+    sourceDirectory: "D:/project",
+    status, connected, pinned: false, createdAt: 1, updatedAt: 1,
+  })))
+  const harness = renderTestApp({
+    args: { agentView: true }, columns, rows: 40,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: items })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => items.every(item => frame.includes(item.title)))
+    if (columns === 100) {
+      const screen = frontScreen(harness)
+      expect(screen).toContain("Stodex")
+      expect(screen).toContain("Needs input")
+      expect(screen).toContain("Completed")
+      expect(screen).toContain("4 awaiting input")
+      expect(screen).toContain("2 working")
+      expect(screen).toContain("2 completed")
+      expect(screen).toContain("describe a task for a new session")
+      expect(screen).toContain("enter to open · space to reply · ctrl+x to delete")
+      expect(screen).not.toMatch(/等待输入|执行中|已完成|独立后台会话|预览\/回复|输入新会话的任务/)
+    }
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool }
+    const lines = frontScreen(harness).split("\n")
+    for (const item of items) {
+      const row = lines.findIndex(line => line.includes(item.title))
+      const column = lines[row]!.search(/[✻✽∙]/)
+      const cell = cellAt(ink.frontFrame.screen, column, row)!
+      expect(item.connected ? ["✻", "✽"] : ["∙"]).toContain(cell.char)
+      const color = item.status === "idle" ? "inactive" : item.status === "failed" ? "error" : item.status === "needs_input" ? "warning" : item.status === "completed" ? "success" : item.status === "stopped" ? "subtle" : "text"
+      const styles = ink.stylePool.get(cell.styleId).map(style => style.code)
+      if (color !== "text") expect(styles.join(" ")).toContain(`38;2;${getTheme("dark")[color].slice(4, -1).replaceAll(",", ";")}`)
+    }
+    await waitForFrame(harness, frame => frame.includes("✻S0_LIVE"))
+    await waitForFrame(harness, frame => frame.includes("✽S0_LIVE"))
+    const frame = await currentFrame(harness)
+    for (const item of items.filter(item => item.status !== "working" || !item.connected))
+      expect(frame).toContain(`${item.connected ? "✻" : "∙"}${item.title}`)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    chalk.level = colorLevel
+  }
+})
+
+test.each([
+  ["shell", "left"], ["attached-shell", "left"], ["attached-origin", "left"],
+  ["attached-shell", "exit"], ["attached-origin", "exit"],
+] as const)("Agent View returns to its %s destination via %s without stopping work", async (entry, detach) => {
+  const current = session("ses_navigation", "NAVIGATION_TARGET")
+  const fallback = agentsFetch()
+  const calls: string[] = []
+  const item = { sessionID: current.id, title: current.title, directory: current.directory, sourceDirectory: current.directory, status: "working", connected: true, pinned: false, createdAt: 1, updatedAt: 1 }
+  const harness = renderTestApp({
+    args: entry === "shell" ? { agentView: true } : {
+      sessionID: current.id, fromAgentView: true,
+      agentViewReturn: entry === "attached-origin" ? { sessionID: "ses_origin", directory: "D:/origin" } : "shell",
+    },
+    onExit: () => { calls.push("exit") },
+    navigateSession: async (id, directory, fromAgentView, prompt, signal, destination) => {
+      calls.push(`navigate:${id}:${directory}`)
+      if (fromAgentView) expect(destination).toEqual(entry === "attached-origin" ? { sessionID: "ses_origin", directory: "D:/origin" } : "shell")
+    },
+    host: {
+      connect: async () => ({ url: "http://same-host.invalid", headers: {} }),
+      release: async id => { calls.push(`release:${id}`) },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "ATTACHED_HISTORY")])
+      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+      if (pathname.endsWith("/background")) { calls.push("background"); return Response.json({ data: item }) }
+      if (pathname.endsWith("/runtime/close") || pathname.endsWith("/stop")) calls.push("stop")
+      return fallback(value)
+    },
+  })
+  try {
+    if (entry !== "shell") {
+      await waitForFrame(harness, frame => frame.includes("ATTACHED_HISTORY"))
+      if (detach === "left") harness.stdin.write("\x1b[D")
+      if (detach === "exit") {
+        harness.stdin.write("/exit")
+        await Bun.sleep(50)
+        harness.stdin.write("\r")
+      }
+    }
+    await waitForFrame(harness, frame => frame.includes("spacetoreply") && frame.includes("NAVIGATION_TARGET") && !frame.includes("Working…"))
+    expect(frontScreen(harness).includes("Your conversation moved to the background")).toBe(entry === "attached-origin")
+    harness.stdin.write("\x1b")
+    await waitFor(() => calls.includes(entry === "attached-origin" ? "navigate:ses_origin:D:/origin" : "exit"))
+    expect(calls).not.toContain("stop")
+    if (entry !== "shell") expect(calls).toContain(`release:${current.id}`)
+    if (entry === "attached-origin") expect(calls).not.toContain("exit")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each(["same-enter", "same-right", "other-enter", "other-right", "connect-error"])("Agent View really opens the selected transcript and closes the list: %s", async (scenario) => {
+  const current = session("ses_view_root", "CURRENT_CONVERSATION")
+  const selected = scenario.startsWith("other") ? session("ses_view_other", "OTHER_CONVERSATION") : current
+  const item = { sessionID: selected.id, title: selected.title, directory: selected.directory, sourceDirectory: selected.directory, status: "completed", connected: true, pinned: false, createdAt: 1, updatedAt: 1 }
+  const fallback = agentsFetch()
+  const connections: string[] = []
+  const routes: string[] = []
+  const fetcher: typeof fetch = async (request, init) => {
+    const value = request instanceof Request ? request : new Request(request, init)
+    const pathname = new URL(value.url).pathname
+    routes.push(pathname)
+    if (pathname === "/global/event") return new Response("", { headers: { "Content-Type": "text/event-stream" } })
+    if (pathname === "/session") return Response.json(selected === current ? [current] : [current, selected])
+    if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+    if (pathname.endsWith("/background")) return Response.json({ data: item })
+    if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "CURRENT_TRANSCRIPT")])
+    if (pathname === `/session/${selected.id}/message`) return Response.json([userMessage(selected.id, "OTHER_TRANSCRIPT")])
+    return fallback(value)
+  }
+  const server = Bun.serve({ port: 0, fetch: request => fetcher(request) })
+  const harness = renderTestApp({
+    root: true,
+    args: { sessionID: current.id, fromAgentView: true, agentViewReturn: "shell" },
+    fetch: fetcher,
+    host: {
+      connect: async id => {
+        connections.push(id)
+        if (scenario === "connect-error" && connections.length === 1) throw new Error("ATTACH_FAILED")
+        return { url: server.url.toString(), headers: {} }
+      },
+      release: async () => {},
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CURRENT_TRANSCRIPT"))
+    // The second attach uses the same provider key, so closing cannot rely on a remount.
+    for (let cycle = 0; cycle < 2; cycle++) {
+      harness.stdin.write("\x1b[D")
+      await waitForFrame(harness, frame => frame.includes("spacetoreply") && frame.includes(selected.title))
+      harness.stdin.write(scenario.endsWith("right") ? "\x1b[C" : "\r")
+      if (scenario === "connect-error" && cycle === 0) {
+        await waitForFrame(harness, frame => frame.includes("ATTACH_FAILED") && frame.includes("spacetoreply"))
+        harness.stdin.write("\r")
+      }
+      await waitForFrame(harness, frame => frame.includes(selected === current ? "CURRENT_TRANSCRIPT" : "OTHER_TRANSCRIPT") && !frame.includes("spacetoreply"))
+    }
+    expect(connections).toEqual(Array(scenario === "connect-error" ? 3 : 2).fill(selected.id))
+    expect(routes.some(route => route.endsWith("/stop") || route.endsWith("/runtime/close"))).toBe(false)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    server.stop(true)
+  }
+}, 20_000)
+
+test.each([[50, 12], [100, 12], [100, 30]])("Agent View keyboard owns selection, scrolling, peek, editing, pin and rename at %sx%s", async (columns, rows) => {
   const fallback = agentsFetch()
   const items = Array.from({ length: 22 }, (_, i) => ({
     sessionID: `ses_view_${i}`,
@@ -420,7 +802,7 @@ test("Agent View keyboard owns selection, scrolling, peek, editing, pin and rena
   const attached: string[] = []
   const harness = renderTestApp({
     args: { agentView: true },
-    rows: 12,
+    columns, rows,
     navigateSession: async (id) => {
       attached.push(id)
     },
@@ -453,11 +835,11 @@ test("Agent View keyboard owns selection, scrolling, peek, editing, pin and rena
       harness.stdin.write("\x1b[B")
       await Bun.sleep(25)
     }
-    await waitForFrame(harness, (frame) => frame.includes("❯◌LOCAL_AGENT_15"))
+    await waitForFrame(harness, (frame) => /[✻✽]LOCAL_AGENT_15/.test(frame))
     harness.stdin.write(" ")
     await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_15"))
     harness.stdin.write("\x1b[6~")
-    await waitForFrame(harness, (frame) => frame.includes("LINE_8") && !frame.includes("OUTPUT_ses_view_15"))
+    await waitForFrame(harness, (frame) => frame.includes("LINE_") && !frame.includes("OUTPUT_ses_view_15") && frame.includes("LOCAL_AGENT_15"))
     harness.stdin.write("\x1b[B")
     await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_16"))
     harness.stdin.write("hello teammate")
@@ -467,13 +849,14 @@ test("Agent View keyboard owns selection, scrolling, peek, editing, pin and rena
     expect(replies[0]!.path).toBe("/api/agent-view/ses_view_16/reply")
     expect(replies[0]!.body.text).toBe("hello teammate")
     await Bun.sleep(100)
-    harness.stdin.write("\x1b")
-    await waitForFrame(harness, (frame) => frame.includes("Spacepeek"))
+    harness.stdin.write(" ")
+    await waitForFrame(harness, (frame) => frame.includes("spacetoreply"))
+    expect(await currentFrame(harness)).not.toContain("OUTPUT_ses_view_16")
     harness.stdin.write("\x14")
     await waitFor(() => items[16]!.pinned)
     await Bun.sleep(100)
     harness.stdin.write("\x12")
-    await waitForFrame(harness, (frame) => frame.includes("Enterrename"))
+    await waitForFrame(harness, (frame) => frame.includes("entertorename"))
     harness.stdin.write("\x15")
     await Bun.sleep(50)
     harness.stdin.write("RENAMED_AGENT")
@@ -604,7 +987,7 @@ test("Agent View pending approvals call the real answer endpoint, while yes rema
   try {
     await waitForFrame(harness, (frame) => frame.includes("APPROVAL_WORKER"))
     harness.stdin.write(" ")
-    await waitForFrame(harness, (frame) => frame.includes("Tabreviewpendingrequests"))
+    await waitForFrame(harness, (frame) => frame.includes("tabtoreviewpendingrequests"))
     harness.stdin.write("yes")
     await Bun.sleep(70)
     harness.stdin.write("\r")
@@ -680,17 +1063,17 @@ test("Agent View retries a failed stop before arming removal and Escape cancels 
   try {
     await waitForFrame(harness, (frame) => frame.includes("STOP_RETRY_WORKER"))
     harness.stdin.write("\x18")
-    await waitForFrame(harness, (frame) => frame.includes("STOP_UNAVAILABLE") && !frame.includes("Connecting…"))
+    await waitForFrame(harness, (frame) => frame.includes("STOP_UNAVAILABLE") && !frame.includes("Working…"))
     expect(deleted).toHaveLength(0)
     harness.stdin.write("\x18")
     await waitFor(() => stops === 2)
-    await waitForFrame(harness, (frame) => frame.includes("againtoremovethissession") && !frame.includes("Connecting…"))
+    await waitForFrame(harness, (frame) => frame.includes("pressctrl+xagaintodelete") && !frame.includes("Working…"))
     harness.stdin.write("\x1b")
-    await waitForFrame(harness, (frame) => !frame.includes("againtoremovethissession"))
+    await waitForFrame(harness, (frame) => !frame.includes("pressctrl+xagaintodelete"))
     expect(exits).toBe(0)
     expect(deleted).toHaveLength(0)
     harness.stdin.write("\x18")
-    await waitForFrame(harness, (frame) => frame.includes("againtoremovethissession") && !frame.includes("Connecting…"))
+    await waitForFrame(harness, (frame) => frame.includes("pressctrl+xagaintodelete") && !frame.includes("Working…"))
     harness.stdin.write("\x18")
     await waitFor(() => deleted.length === 1)
     expect(stops).toBe(3)
@@ -745,7 +1128,7 @@ test("Agent View starts the removal window after a slow stop completes", async (
     await Bun.sleep(2200)
     expect(operations).toEqual(["stop"])
     stopped.resolve()
-    await waitForFrame(harness, (frame) => frame.includes("againtoremovethissession") && !frame.includes("Connecting…"))
+    await waitForFrame(harness, (frame) => frame.includes("pressctrl+xagaintodelete") && !frame.includes("Working…"))
     harness.stdin.write("\x18")
     await waitFor(() => operations.includes("removed"))
     expect(operations).toEqual(["stop", "stopped", "removed"])
@@ -969,7 +1352,7 @@ test("Agent View /bg detaches its lease and Escape reattaches without closing th
     await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
     for (const character of "/bg") harness.stdin.write(character)
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("AgentView") && frame.includes("Backgroundowner"))
+    await waitForFrame(harness, (frame) => frame.includes("spacetoreply") && frame.includes("Backgroundowner"))
     expect(leases).toEqual([`detach:${current.id}`])
     harness.stdin.write("\x1b")
     await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
@@ -5780,6 +6163,150 @@ test("the CCB context command renders locally without creating a session or call
   }
 }, 15_000)
 
+for (const fullscreen of ["0", "1"]) {
+  for (const tail of ["memory", "running", "only-memory"] as const) {
+    test(`the CCB context command remains visible with a ${tail} tail in fullscreen=${fullscreen}`, async () => {
+      const previous = process.env.CLAUDE_CODE_NO_FLICKER
+      process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+      const current = session(`context-${tail}`, "Context tail")
+      const before = assistantMessage(current.id, "VISIBLE_BEFORE_CONTEXT", 100, 20, 0, undefined, "before")
+      const last = assistantMessage(current.id, "HIDDEN_CONTEXT_TAIL", 100, 20, 0, undefined, "tail", "shell", undefined, tail !== "running")
+      const hidden = { ...last, parts: last.parts.map(part => ({
+        ...part, ...(tail !== "running" ? { synthetic: true, metadata: { memorySavedPaths: ["MEMORY.md"], memorySavedVerb: "saved" } } : {}),
+      })) }
+      const history = tail === "only-memory" ? [hidden] : [before, hidden]
+      const fallback = agentsFetch()
+      const pending = Promise.withResolvers<Response>()
+      let requested = false
+      const harness = renderTestApp({
+        args: { sessionID: current.id }, columns: 140, rows: 80, trackState: true,
+        fetch: async (request, init) => {
+          const value = request instanceof Request ? request : new Request(request, init)
+          const pathname = new URL(value.url).pathname
+          if (pathname === "/session") return Response.json([current])
+          if (pathname === "/session/status") return Response.json(tail === "running" ? { [current.id]: { type: "busy" } } : {})
+          if (pathname === `/session/${current.id}/todo`) return Response.json([])
+          if (pathname === `/api/session/${current.id}/message`) return Response.json([])
+          if (pathname === `/session/${current.id}/message`) return Response.json(history)
+          if (pathname === `/api/session/${current.id}/context/request`) { requested = true; return pending.promise }
+          return fallback(value)
+        },
+      })
+      try {
+        await waitFor(() => harness.appState()?.messages[current.id]?.length === history.length)
+        await waitForFrame(harness, frame => frame.includes("shift+tabtocycle"))
+        for (const character of "/context") harness.stdin.write(character)
+        harness.stdin.write("\r")
+        await waitFor(() => requested)
+        const waiting = await waitForFrame(harness, frame => frame.includes("❯/context"))
+        expect(waiting).not.toContain("ContextUsage")
+        pending.resolve(Response.json({ data: null }))
+        const output = await waitForFrame(harness, frame => frame.includes("ContextUsage"))
+        expect(output.match(/ContextUsage/g)).toHaveLength(1)
+        expect(output).not.toContain("HIDDEN_CONTEXT_TAIL")
+        expect(harness.appState()?.messages[current.id]).toHaveLength(history.length)
+        if (tail === "running") expect(harness.appState()?.status[current.id]?.type).toBe("busy")
+      } finally {
+        pending.resolve(Response.json({ data: null }))
+        harness.instance.unmount()
+        harness.instance.cleanup()
+        if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+        else process.env.CLAUDE_CODE_NO_FLICKER = previous
+      }
+    }, 15000)
+  }
+}
+
+test("the CCB context command reports request failure and succeeds on retry", async () => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  const current = session("context-error", "Context error")
+  const before = assistantMessage(current.id, "CONTEXT_ERROR_BEFORE", 100, 20, 0)
+  const fallback = agentsFetch()
+  let fail = true
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, columns: 140, rows: 80, trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === `/session/${current.id}/todo`) return Response.json([])
+      if (pathname === `/api/session/${current.id}/message`) return Response.json([])
+      if (pathname === `/session/${current.id}/message`) return Response.json([before])
+      if (pathname === `/api/session/${current.id}/context/request`) {
+        if (fail) throw new Error("context connection lost")
+        return Response.json({ data: null })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CONTEXT_ERROR_BEFORE"))
+    for (const character of "/context") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    const failed = await waitForFrame(harness, frame => frame.includes("Failedtoloadcontext:"))
+    expect(failed).toContain("contextconnectionlost")
+    expect(failed).not.toContain("ContextUsage")
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+      frontFrame: Frame; stylePool: StylePool
+    }
+    const lines = frontScreen(harness).split("\n")
+    const row = lines.findIndex(line => line.includes("Failed to load context:"))
+    const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("Failed to load context:"), row)!
+    const styles = ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")
+    expect(styles).toContain(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)
+    fail = false
+    for (const character of "/context all") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("ContextUsage"))
+    expect(harness.appState()?.messages[current.id]).toHaveLength(1)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    chalk.level = colorLevel
+  }
+}, 15000)
+
+test("the CCB context command cannot publish a delayed result into a cleared session", async () => {
+  const current = session("context-clear", "Context clear")
+  const before = assistantMessage(current.id, "CONTEXT_CLEAR_BEFORE", 100, 20, 0)
+  const fallback = agentsFetch()
+  const pending = Promise.withResolvers<Response>()
+  let requested = false
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, columns: 140, rows: 80, trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === `/session/${current.id}/todo`) return Response.json([])
+      if (pathname === `/api/session/${current.id}/message`) return Response.json([])
+      if (pathname === `/session/${current.id}/message`) return Response.json([before])
+      if (pathname === `/api/session/${current.id}/context/request`) { requested = true; return pending.promise }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("CONTEXT_CLEAR_BEFORE"))
+    for (const character of "/context") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => requested)
+    for (const character of "/clear") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.sessionID === undefined)
+    pending.resolve(Response.json({ data: null }))
+    await Bun.sleep(200)
+    expect(await currentFrame(harness)).not.toContain("ContextUsage")
+    expect(await currentFrame(harness)).not.toContain("❯/context")
+  } finally {
+    pending.resolve(Response.json({ data: null }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)
+
 test("the CCB context command stays before replies that arrive later", async () => {
   const current = session("context-order", "Context order")
   const before = assistantMessage(current.id, "BEFORE_CONTEXT_REPLY", 100, 20, 0, undefined, "before-context")
@@ -6555,6 +7082,153 @@ test("the resume slash command finishes with Claude's empty result instead of le
     harness.instance.cleanup()
   }
 })
+
+test.each(["history", "narrow-history", "paged-history", "bootstrap", "connect-error", "history-error", "cancel-history", "cancel-connect", "live-update"])("resume host transition preserves the screen and recovers from %s", async (scenario) => {
+  const previousEnv = process.env.CLAUDE_CODE_NO_FLICKER
+  const previousColor = chalk.level
+  chalk.level = 3
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const previous = session("resume-previous", "Original conversation")
+  const selected = session("resume-selected", "Target conversation")
+  const gate = Promise.withResolvers<void>()
+  const fallback = agentsFetch()
+  const released: string[] = []
+  let attempts = 0
+  let legacyReads = 0
+  let projectedReads = 0
+  let providerReads = 0
+  let connected = false
+  const failedReads = { legacy: 0, projected: 0, providers: 0 }
+  const missed: SessionMessage = { id: "missed-during-attach", type: "user", text: "MISSED_DURING_ATTACH", time: { created: 2 } }
+  const pages: SessionMessage[] = Array.from({ length: 201 }, (_, index) => ({ id: `page-${index}`, type: "user", text: index === 200 ? "TARGET_HISTORY_READY" : `History message ${index}`, time: { created: index + 2 } }))
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (request) => {
+      const pathname = new URL(request.url).pathname
+      if (pathname === "/global/event") {
+        connected = true
+        return new Response(`data: ${JSON.stringify({ payload: { type: "server.connected", properties: {} } })}\n\n`, { headers: { "Content-Type": "text/event-stream" } })
+      }
+      if (pathname === "/config/providers") {
+        providerReads++
+        if (scenario === "bootstrap") await gate.promise
+      }
+      if (pathname === "/session") return Response.json([selected, previous])
+      if (pathname === `/api/session/${selected.id}/message`) {
+        if (new URL(request.url).searchParams.get("limit") !== "1") projectedReads++
+        if (scenario === "paged-history") {
+          const url = new URL(request.url)
+          if (url.searchParams.get("limit") === "1") return Response.json({ data: pages.slice(-1), cursor: {} })
+          const offset = Number(url.searchParams.get("cursor") ?? 0)
+          if (offset === 200) await gate.promise
+          return Response.json({ data: pages.slice(offset, offset + 100), cursor: offset < 200 ? { next: String(offset + 100) } : {} })
+        }
+        return Response.json({ data: scenario === "live-update" && connected ? [missed] : [], cursor: {} })
+      }
+      if (pathname === `/session/${selected.id}/message`) {
+        legacyReads++
+        if (scenario === "history" || scenario.endsWith("-history")) await gate.promise
+        if (scenario === "history-error" && attempts === 1) return new Response("unavailable", { status: 503 })
+        return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
+      }
+      return fallback(request)
+    },
+  })
+  const harness = renderTestApp({
+    root: true,
+    columns: scenario === "narrow-history" ? 60 : 100,
+    rows: scenario === "narrow-history" ? 18 : 30,
+    args: { sessionID: previous.id },
+    host: {
+      connect: async () => {
+        attempts++
+        if (scenario === "cancel-connect") await gate.promise
+        if (scenario === "connect-error" && attempts === 1) throw new Error("HOST_CONNECT_FAILED")
+        return { url: server.url.toString(), headers: {} }
+      },
+      release: async (id) => { released.push(id) },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([selected, previous])
+      if (pathname === `/session/${previous.id}/message`) return Response.json([userMessage(previous.id, "ORIGINAL_HISTORY_VISIBLE", 1)])
+      if (pathname === `/session/${selected.id}/message`) return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("ORIGINAL_HISTORY_VISIBLE"))
+    for (const character of "/resume") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
+    const start = harness.chunks.length
+    harness.stdin.write("\r")
+    if (scenario.startsWith("cancel")) {
+      await waitForFrame(harness, frame => frame.includes("Restoringconversation"))
+      if (scenario === "cancel-history") await waitFor(() => legacyReads === 1)
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, frame => frame.includes("ORIGINAL_HISTORY_VISIBLE") && !frame.includes("ResumeSession"))
+      gate.resolve()
+      await waitFor(() => released.includes(selected.id))
+      expect(released).not.toContain(previous.id)
+      expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+      expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
+      return
+    }
+    if (scenario.endsWith("error")) {
+      await waitForFrame(harness, frame => frame.includes(scenario === "connect-error" ? "HOST_CONNECT_FAILED" : "503"))
+      failedReads.legacy = legacyReads
+      failedReads.projected = projectedReads
+      failedReads.providers = providerReads
+      const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool }
+      const lines = frontScreen(harness).split("\n")
+      const marker = scenario === "connect-error" ? "HOST_CONNECT_FAILED" : "Could not load"
+      const row = lines.findIndex(line => line.includes(marker))
+      const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(marker), row)!
+      expect(ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")).toContain(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)
+      expect(released).not.toContain(previous.id)
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, frame => frame.includes("ORIGINAL_HISTORY_VISIBLE") && !frame.includes("ResumeSession"))
+      for (const character of "/resume") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitForFrame(harness, frame => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
+      harness.stdin.write("\r")
+    } else if (scenario !== "live-update") {
+      await waitForFrame(harness, frame => frame.includes("Restoringconversation"))
+      await waitFor(() => legacyReads === 1 && projectedReads === (scenario === "paged-history" ? 3 : 1) && providerReads === 1)
+      expect(frontScreen(harness)).toContain("Target conversation")
+      expect(released).toEqual([])
+      gate.resolve()
+    }
+    await waitForFrame(harness, frame => frame.includes("TARGET_HISTORY_READY") && !frame.includes("Restoringconversation"))
+    if (scenario === "live-update") await waitForFrame(harness, frame => frame.includes("MISSED_DURING_ATTACH"))
+    await waitFor(() => released.includes(previous.id))
+    expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
+    expect(legacyReads).toBe(failedReads.legacy + (scenario === "live-update" ? 2 : 1))
+    expect(projectedReads).toBe(failedReads.projected + (scenario === "paged-history" ? 3 : scenario === "live-update" ? 2 : 1))
+    expect(providerReads).toBe(failedReads.providers + 1)
+    if (scenario === "history") {
+      harness.stdin.write("\u000f")
+      await waitForFrame(harness, frame => frame.includes("TARGET_HISTORY_READY") && frame.includes("transcript"))
+      const dumpStart = harness.chunks.length
+      harness.stdin.write("[")
+      await waitFor(() => harness.chunks.slice(dumpStart).join("").includes("\u001b[?1049l"))
+      await waitFor(() => text(harness.chunks.slice(dumpStart)).includes("TARGET_HISTORY_READY"))
+      harness.stdin.write("\u000f")
+      await waitFor(() => harness.chunks.slice(dumpStart).join("").includes("\u001b[?1049h"))
+      await waitForFrame(harness, frame => frame.includes("TARGET_HISTORY_READY"))
+    }
+  } finally {
+    gate.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    server.stop(true)
+    if (previousEnv === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousEnv
+    chalk.level = previousColor
+  }
+}, 30_000)
 
 test("the resume slash command uses the first user prompt instead of an opaque session ID", async () => {
   const current = session("ses_current_resume", "Current session")
@@ -14185,6 +14859,7 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, opt
 }
 
 function renderTestApp(options?: {
+  root?: boolean
   args?: TuiInput["args"]
   onExit?: () => void
   configDirectory?: string
@@ -14239,7 +14914,7 @@ function renderTestApp(options?: {
       }),
     events: options?.events === null ? undefined : options?.events ?? { subscribe: async () => () => {} },
   }
-  const app = (
+  const app = options?.root ? <TuiRoot input={input} onExit={options?.onExit ?? (() => {})} keybindings={{ load: loadBindings, subscribe: subscribeToChanges, initWatcher: () => {}, setDirectory: () => {}, dispose: () => {} }} /> : (
     <ClaudeAppStateProvider>
       <AppStateProvider input={input}>
         {options?.trackPermissionMode ? <PermissionModeProbe onChange={(mode) => (permissionMode = mode)} /> : null}
@@ -14263,6 +14938,7 @@ function renderTestApp(options?: {
       stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
+      exitOnCtrlC: false,
       onFrame: options?.onFrame,
     },
   )

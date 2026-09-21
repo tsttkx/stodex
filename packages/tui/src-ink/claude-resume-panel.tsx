@@ -10,7 +10,7 @@ import {
   HIDE_CURSOR,
 } from "@anthropic/ink"
 import type { Session } from "@opencode-ai/sdk/v2"
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Select } from "./claude/CustomSelect"
 import TextInput from "./claude/TextInput"
 import { truncateToWidth } from "./claude/truncate"
@@ -37,7 +37,7 @@ export function ClaudeResumePanel({
   currentSessionID?: string
   loadMetadata: (session: Session) => Promise<ResumeSessionMetadata>
   onRename: (sessionID: string, title: string) => Promise<void>
-  onSelect: (sessionID: string) => void
+  onSelect: (sessionID: string, signal: AbortSignal) => void | Promise<void>
   onDone: (message?: string) => void
 }) {
   const insideModal = useIsInsideModal()
@@ -59,6 +59,10 @@ export function ClaudeResumePanel({
   const [focusedSessionID, setFocusedSessionID] = useState<string>()
   const [renameValue, setRenameValue] = useState("")
   const [renameCursorOffset, setRenameCursorOffset] = useState(0)
+  const [restoring, setRestoring] = useState<string>()
+  const [restoreError, setRestoreError] = useState<string>()
+  const restoringRef = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => restoringRef.current?.abort(), [])
 
   useEffect(() => {
     let active = true
@@ -103,7 +107,7 @@ export function ClaudeResumePanel({
     if (!metadata || logs.length > 0) return
     onDone("No conversations found to resume")
   }, [logs.length, metadata, onDone])
-  const visibleCount = Math.max(1, Math.floor((rows - 10 - (tags.length > 1 ? 1 : 0)) / 3))
+  const visibleCount = Math.max(1, Math.floor((rows - 10 - (tags.length > 1 ? 1 : 0) - (restoring || restoreError ? 1 : 0)) / 3))
   const focusedIndex = Math.max(1, filtered.findIndex((log) => log.session.id === focusedSessionID) + 1)
 
   useEffect(() => {
@@ -111,6 +115,14 @@ export function ClaudeResumePanel({
   }, [filtered, focusedSessionID])
 
   useInput((input, key, event) => {
+    if (restoring) {
+      if (key.escape) {
+        event.stopImmediatePropagation()
+        restoringRef.current?.abort()
+        onDone("Resume cancelled")
+      }
+      return
+    }
     if (viewMode === "rename") {
       if (key.escape) {
         event.stopImmediatePropagation()
@@ -243,6 +255,8 @@ export function ClaudeResumePanel({
         </Box>
       )}
       <ClaudeSearchBox query={query} isFocused={viewMode === "search"} cursorOffset={cursorOffset} />
+      {restoring ? <Box><ClaudeSpinner /><Text> Restoring conversation...</Text></Box> : null}
+      {restoreError ? <Text color="error" wrap="truncate-end">{restoreError}</Text> : null}
       <Box flexShrink={0}>
         <Text> </Text>
       </Box>
@@ -254,6 +268,7 @@ export function ClaudeResumePanel({
         </Box>
       ) : (
         <Select
+          isDisabled={Boolean(restoring)}
           key={`${selectedTag}:${query}`}
           options={filtered.map((log) => ({
             value: log.session.id,
@@ -261,10 +276,23 @@ export function ClaudeResumePanel({
             description: `${relativeTime(log.session.time.updated)} · ${log.messageCount} messages${log.tag ? ` · #${log.tag}` : ""}`,
             dimDescription: true,
           }))}
-          onChange={onSelect}
+          onChange={(sessionID) => {
+            if (restoringRef.current) return
+            const controller = new AbortController()
+            restoringRef.current = controller
+            setRestoreError(undefined)
+            setRestoring(sessionID)
+            void Promise.resolve().then(() => onSelect(sessionID, controller.signal)).catch((error: unknown) => {
+              if (controller.signal.aborted) return
+              setRestoreError(error instanceof Error ? error.message : String(error))
+            }).finally(() => {
+              restoringRef.current = undefined
+              setRestoring(undefined)
+            })
+          }}
           onFocus={setFocusedSessionID}
           onCancel={
-            viewMode === "search"
+            restoring ? () => { restoringRef.current?.abort(); onDone("Resume cancelled") } : viewMode === "search"
               ? () => {
                   setQuery("")
                   setCursorOffset(0)

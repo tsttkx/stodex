@@ -70,6 +70,7 @@ import { SessionRecovery } from "../recovery"
 import { SessionMessage } from "../message"
 import { Prompt } from "../prompt"
 import { SessionGoal } from "../goal"
+import { SessionTodo } from "../todo"
 import { AutoMode } from "../../permission/auto-mode"
 import { PlanModePrompt } from "../plan-mode-prompt"
 import { SessionPlan } from "../plan"
@@ -340,6 +341,7 @@ const layer = Layer.effect(
     const models = yield* SessionRunnerModel.Service
     const store = yield* SessionStore.Service
     const goals = yield* SessionGoal.Service
+    const todos = yield* SessionTodo.Service
     const autoMode = AutoMode.make(llm)
     const recovery = yield* SessionRecovery.Service
     const location = yield* Location.Service
@@ -1920,10 +1922,17 @@ const layer = Layer.effect(
       const toolGuidance = agent.info?.system
         ? undefined
         : ToolGuidance.render(toolMaterialization?.definitions ?? [], deferred.enabled)
-      // Memory sidechains reuse the exact parent prefix, including the position of tool guidance.
+      // Memory sidechains reuse the exact parent prefix. Ordinary child agents
+      // must not inherit the parent's user-facing reporting responsibility.
       const preserveToolGuidance = inheritedCacheSafeParams !== undefined && inheritedCacheSafeParams.useExactTools !== false
       const rosterPrompt = cacheSafeParams.userContext["agent-roster"]
         ? `<system-reminder>\n${cacheSafeParams.userContext["agent-roster"]}\n</system-reminder>`
+        : undefined
+      // Read durable state each turn, including after resume/compaction. Keep the
+      // snapshot out of persisted history and inherited sidechain cache prefixes.
+      const todoReminder = querySource === "repl_main_thread" && !session.parentID &&
+        toolMaterialization?.definitions.some((tool) => tool.name === "todowrite")
+        ? ToolGuidance.todoReminder(yield* todos.get(session.id), deferred.enabled)
         : undefined
       const request = yield* sessionPlugin.transformRequest({
         sessionID: session.id,
@@ -1952,6 +1961,8 @@ const layer = Layer.effect(
             ...cacheSafeParams.systemPrompt.filter(
               (part) =>
                 !/^You are powered by the model [^/\s]+\/[^\s]+\.$/.test(part.text) &&
+                (part.text !== TaskNotification.reportingGuidance ||
+                  (preserveToolGuidance && ["session_memory", "extract_memories", "auto_dream"].includes(querySource))) &&
                 (preserveToolGuidance || !part.text.startsWith(ToolGuidance.heading + "\n")),
             ),
             ...(toolGuidance && !preserveToolGuidance ? [SystemPart.make(toolGuidance)] : []),
@@ -1962,9 +1973,15 @@ const layer = Layer.effect(
               .filter((part) => part.length > 0)
               .map(SystemPart.make),
             ...(structuredFormat ? [SystemPart.make(StructuredOutput.SYSTEM_PROMPT)] : []),
+            // Manual compaction estimates the next conversation request, not its summary prompt.
+            ...((querySource === "repl_main_thread" || manualCompact !== undefined) && !session.parentID &&
+              session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
+              ? [SystemPart.make(TaskNotification.reportingGuidance)] : []),
             SystemPart.make(`You are powered by the model ${model.provider}/${model.id}.`),
           ],
-          messages: messagesWithMCPInstructions,
+          messages: todoReminder
+            ? [...messagesWithMCPInstructions, Message.make({ role: "user", content: todoReminder })]
+            : messagesWithMCPInstructions,
           tools: deferred.tools,
           toolChoice: structuredFormat ? "required" : undefined,
         }),
@@ -3717,6 +3734,7 @@ export const node: LocationNode<Service, FSUtil.Error> = makeLocationNode({
     SessionRunnerModel.node,
     SessionStore.node,
     SessionGoal.node,
+    SessionTodo.node,
     SessionRecovery.node,
     Location.node,
     MCPInstructions.node,

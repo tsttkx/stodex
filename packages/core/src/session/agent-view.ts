@@ -1,7 +1,7 @@
 export * as AgentView from "./agent-view"
 
 import { Context, DateTime, Effect, Layer, RcMap, Schema } from "effect"
-import { and, desc, eq, isNull, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, lt, sql } from "drizzle-orm"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { SessionV1 } from "@opencode-ai/schema/v1/session"
@@ -113,6 +113,35 @@ const layer = Layer.effect(
       )
     const connection = (session: SessionSchema.Info) =>
       hosts.ensure({ sessionID: session.id, directory: session.location.directory }).pipe(Effect.mapError(failure))
+    const latestOutput = Effect.fn("AgentView.latestOutput")(function* (sessionID: SessionSchema.ID) {
+      let before: number | undefined
+      while (true) {
+        const latest = yield* database.db
+          .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
+          .from(SessionMessageTable)
+          .where(and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "assistant"),
+            before === undefined ? undefined : lt(SessionMessageTable.seq, before),
+            sql`EXISTS (
+              SELECT 1 FROM json_each(${SessionMessageTable.data}, '$.content') AS part
+              WHERE json_extract(part.value, '$.type') = 'text'
+                AND json_extract(part.value, '$.text') <> ''
+            )`,
+          ))
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (!latest) return ""
+        const message = yield* sessions.message({ sessionID, messageID: latest.id })
+        const text = message?.type === "assistant"
+          ? message.content.filter(part => part.type === "text").map(part => part.text).join("\n\n")
+          : ""
+        if (text.trim()) return text
+        before = latest.seq
+      }
+    })
     const row = (session: SessionSchema.Info, status: AgentView.Status, connected: boolean, error?: string): Info => {
       const saved = state(session.metadata?.agentView).valueOrUndefined
       return {
@@ -219,7 +248,10 @@ const layer = Layer.effect(
       const current = yield* pending(sessionID)
       const descendants = current.descendants
       if (current.requests.questions.length || current.requests.permissions.length)
-        return row(session, "needs_input", true)
+        return {
+          ...row(session, "needs_input", true),
+          preview: current.requests.questions[0]?.questions[0]?.question ?? current.requests.permissions[0]?.action,
+        }
       const active = yield* sessions.active
       if (
         [...active].some((id) => descendants.has(id)) ||
@@ -400,12 +432,13 @@ const layer = Layer.effect(
             Effect.gen(function* () {
               const session = fromRow(item)
               const host = connections.find((connection) => connection.sessionID === session.id)
-              if (!host) return yield* settled(session, false)
-              return yield* request(host, `/api/agent-view/${session.id}/status`).pipe(
+              const info = host ? yield* request(host, `/api/agent-view/${session.id}/status`).pipe(
                 Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Info }))),
                 Effect.map((value) => value.data),
                 Effect.catch(() => settled(session, false)),
-              )
+              ) : yield* settled(session, false)
+              // Read persisted output here: other hosts' transcripts are not in the TUI cache.
+              return { ...info, preview: (info.preview ?? (yield* latestOutput(session.id))).replace(/\s+/g, " ").trim().slice(0, 1000) }
             }),
           { concurrency: 8 },
         )
@@ -467,21 +500,7 @@ const layer = Layer.effect(
       }),
       peek: Effect.fn("AgentView.peek")(function* (sessionID) {
         const session = yield* get(sessionID)
-        const messages = yield* sessions
-          .messages({ sessionID, limit: 12, order: "desc" })
-          .pipe(Effect.mapError(failure))
-        const text = messages
-          .toReversed()
-          .flatMap((message) => {
-            if (message.type === "user" || message.type === "system" || message.type === "synthetic")
-              return [message.text]
-            if (message.type !== "assistant") return []
-            return message.content.flatMap((part) =>
-              part.type === "text" ? [part.text] : part.type === "tool" ? [`${part.name} · ${part.state.status}`] : [],
-            )
-          })
-          .join("\n\n")
-          .slice(-12000)
+        const text = (yield* latestOutput(sessionID)).slice(0, 12000)
         const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find((item) => item.sessionID === sessionID)
         const info = host
           ? yield* request(host, `/api/agent-view/${sessionID}/status`).pipe(

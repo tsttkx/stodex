@@ -24,6 +24,7 @@ export const Info = Schema.Struct({
   createdAt: Schema.Number,
   updatedAt: Schema.Number,
   error: optional(Schema.String),
+  preview: optional(Schema.String),
 }).annotate({ identifier: "AgentView.Info" })
 
 export interface Dispatch extends Schema.Schema.Type<typeof Dispatch> {}
