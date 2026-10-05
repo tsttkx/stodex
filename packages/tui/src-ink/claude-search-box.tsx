@@ -1,5 +1,6 @@
 import { Box, Text, useTerminalFocus } from "@anthropic/ink"
 import React from "react"
+import { firstGrapheme } from "./claude/intl"
 
 export function ClaudeSearchBox({
   query,
@@ -14,6 +15,7 @@ export function ClaudeSearchBox({
 }) {
   const isTerminalFocused = useTerminalFocus()
   const offset = cursorOffset ?? query.length
+  const cursor = firstGrapheme(query.slice(offset))
   return (
     <Box
       flexShrink={0}
@@ -29,16 +31,16 @@ export function ClaudeSearchBox({
             isTerminalFocused ? (
               <>
                 <Text>{query.slice(0, offset)}</Text>
-                <Text inverse>{offset < query.length ? query[offset] : " "}</Text>
-                {offset < query.length ? <Text>{query.slice(offset + 1)}</Text> : null}
+                <Text inverse>{cursor || " "}</Text>
+                {cursor ? <Text>{query.slice(offset + cursor.length)}</Text> : null}
               </>
             ) : (
               <Text>{query}</Text>
             )
           ) : isTerminalFocused ? (
             <>
-              <Text inverse>{placeholder.charAt(0)}</Text>
-              <Text dimColor>{placeholder.slice(1)}</Text>
+              <Text inverse>{firstGrapheme(placeholder)}</Text>
+              <Text dimColor>{placeholder.slice(firstGrapheme(placeholder).length)}</Text>
             </>
           ) : (
             <Text dimColor>{placeholder}</Text>

@@ -1,4 +1,5 @@
-import { ProviderHelper, CommonRequest, CommonResponse, CommonChunk } from "./provider"
+import { ProviderHelper, CommonRequest, CommonResponse } from "./provider"
+import { readEvent } from "./sse"
 
 type Usage = {
   prompt_tokens?: number
@@ -42,16 +43,17 @@ export const oaCompatHelper: ProviderHelper = ({ adjustCacheUsage }) => ({
 
     return {
       parse: (chunk: string) => {
-        if (!chunk.startsWith("data: ")) return
+        const data = readEvent(chunk).data
+        if (!data) return
 
         let json
         try {
-          json = JSON.parse(chunk.slice(6)) as { usage?: Usage }
+          json = JSON.parse(data) as { usage?: Usage } | null
         } catch {
           return
         }
 
-        if (!json.usage) return
+        if (!json?.usage) return
         usage = json.usage
       },
       retrieve: () => usage,
@@ -89,7 +91,7 @@ export function fromOaCompatibleRequest(body: any): CommonRequest {
   for (const m of msgsIn) {
     if (!m || !m.role) continue
 
-    if (m.role === "system") {
+    if (m.role === "system" || m.role === "developer") {
       if (typeof m.content === "string" && m.content.length > 0) msgsOut.push({ role: "system", content: m.content })
       continue
     }
@@ -198,11 +200,7 @@ export function toOaCompatibleRequest(body: CommonRequest) {
   const tools = Array.isArray(body.tools)
     ? body.tools.map((tool: any) => ({
         type: "function",
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters,
-        },
+        function: tool.function,
       }))
     : undefined
 
@@ -272,16 +270,14 @@ export function fromOaCompatibleResponse(resp: any): CommonResponse {
       prompt_tokens: u.prompt_tokens,
       completion_tokens: u.completion_tokens,
       total_tokens: u.total_tokens,
-      ...(u.prompt_tokens_details?.cached_tokens
-        ? { prompt_tokens_details: { cached_tokens: u.prompt_tokens_details.cached_tokens } }
-        : {}),
+      ...(u.prompt_tokens_details ? { prompt_tokens_details: u.prompt_tokens_details } : {}),
     }
   })()
 
   return {
     id: (resp as any).id,
     object: "chat.completion" as const,
-    created: Math.floor(Date.now() / 1000),
+    created: resp.created ?? Math.floor(Date.now() / 1000),
     model: (resp as any).model,
     choices: [
       {
@@ -398,158 +394,4 @@ export function toOaCompatibleResponse(resp: CommonResponse) {
     ],
     ...(usage ? { usage } : {}),
   }
-}
-
-export function fromOaCompatibleChunk(chunk: string): CommonChunk | string {
-  if (!chunk.startsWith("data: ")) return chunk
-
-  let json
-  try {
-    json = JSON.parse(chunk.slice(6))
-  } catch {
-    return chunk
-  }
-
-  if (!json.choices || !Array.isArray(json.choices) || json.choices.length === 0) {
-    return chunk
-  }
-
-  const choice = json.choices[0]
-  const delta = choice.delta
-
-  if (!delta) return chunk
-
-  const result: CommonChunk = {
-    id: json.id ?? "",
-    object: "chat.completion.chunk",
-    created: json.created ?? Math.floor(Date.now() / 1000),
-    model: json.model ?? "",
-    choices: [],
-  }
-
-  if (delta.content) {
-    result.choices.push({
-      index: choice.index ?? 0,
-      delta: { content: delta.content },
-      finish_reason: null,
-    })
-  }
-
-  if (delta.tool_calls) {
-    for (const toolCall of delta.tool_calls) {
-      result.choices.push({
-        index: choice.index ?? 0,
-        delta: {
-          tool_calls: [
-            {
-              index: toolCall.index ?? 0,
-              id: toolCall.id,
-              type: toolCall.type ?? "function",
-              function: toolCall.function,
-            },
-          ],
-        },
-        finish_reason: null,
-      })
-    }
-  }
-
-  if (choice.finish_reason) {
-    result.choices.push({
-      index: choice.index ?? 0,
-      delta: {},
-      finish_reason: choice.finish_reason,
-    })
-  }
-
-  if (json.usage) {
-    const usage = json.usage
-    result.usage = {
-      prompt_tokens: usage.prompt_tokens,
-      completion_tokens: usage.completion_tokens,
-      total_tokens: usage.total_tokens,
-      ...(usage.prompt_tokens_details?.cached_tokens
-        ? { prompt_tokens_details: { cached_tokens: usage.prompt_tokens_details.cached_tokens } }
-        : {}),
-    }
-  }
-
-  return result
-}
-
-export function toOaCompatibleChunk(chunk: CommonChunk): string {
-  const result: any = {
-    id: chunk.id,
-    object: "chat.completion.chunk",
-    created: chunk.created,
-    model: chunk.model,
-    choices: [],
-  }
-
-  if (!chunk.choices || chunk.choices.length === 0) {
-    return `data: ${JSON.stringify(result)}`
-  }
-
-  const choice = chunk.choices[0]
-  const delta = choice.delta
-
-  if (delta?.role) {
-    result.choices.push({
-      index: choice.index,
-      delta: { role: delta.role },
-      finish_reason: null,
-    })
-  }
-
-  if (delta?.content) {
-    result.choices.push({
-      index: choice.index,
-      delta: { content: delta.content },
-      finish_reason: null,
-    })
-  }
-
-  if (delta?.tool_calls) {
-    for (const tc of delta.tool_calls) {
-      result.choices.push({
-        index: choice.index,
-        delta: {
-          tool_calls: [
-            {
-              index: tc.index,
-              id: tc.id,
-              type: tc.type,
-              function: tc.function,
-            },
-          ],
-        },
-        finish_reason: null,
-      })
-    }
-  }
-
-  if (choice.finish_reason) {
-    result.choices.push({
-      index: choice.index,
-      delta: {},
-      finish_reason: choice.finish_reason,
-    })
-  }
-
-  if (chunk.usage) {
-    result.usage = {
-      prompt_tokens: chunk.usage.prompt_tokens,
-      completion_tokens: chunk.usage.completion_tokens,
-      total_tokens: chunk.usage.total_tokens,
-      ...(chunk.usage.prompt_tokens_details?.cached_tokens
-        ? {
-            prompt_tokens_details: {
-              cached_tokens: chunk.usage.prompt_tokens_details.cached_tokens,
-            },
-          }
-        : {}),
-    }
-  }
-
-  return `data: ${JSON.stringify(result)}`
 }

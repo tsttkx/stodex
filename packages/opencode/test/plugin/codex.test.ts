@@ -260,6 +260,7 @@ describe("plugin.codex", () => {
                 expires: input.body.expires,
                 ...(input.body.accountId && { accountId: input.body.accountId }),
               }
+              return { data: true }
             },
           },
         } as never,

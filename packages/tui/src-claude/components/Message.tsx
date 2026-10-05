@@ -5,6 +5,7 @@ import { feature } from 'bun:bundle';
 import type { BetaContentBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
 import type { TextBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import React from 'react';
+import { isDeepStrictEqual } from 'node:util';
 import type { Command } from '../types/command.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Box } from '../ink.js';
@@ -624,7 +625,9 @@ export function areMessagePropsEqual(prev: Props, next: Props): boolean {
   // containerWidth is an absolute number in the no-metadata path (wrapper
   // Box is skipped). Static messages must re-render on terminal resize.
   if (prev.containerWidth !== next.containerWidth) return false;
-  if (prev.isStatic && next.isStatic) return true;
+  // Durable history can update an older tool result during resume/reconnect.
+  // A stable UUID alone does not mean the displayed content is unchanged.
+  if (prev.isStatic && next.isStatic) return isDeepStrictEqual(prev.message, next.message);
   return false;
 }
 export const Message = React.memo(MessageImpl, areMessagePropsEqual);

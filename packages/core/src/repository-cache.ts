@@ -144,10 +144,16 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | Git.Service | EffectFl
                 yield* cacheOperation(fs.ensureDir(path.dirname(localPath)), "ensure cache directory", localPath)
 
                 const exists = yield* fs.existsSafe(localPath)
-                const existing = yield* git.repo.discover(AbsolutePath.make(localPath))
+                const existing = exists ? yield* git.repo.discover(AbsolutePath.make(localPath)) : undefined
+                const isRoot = existing
+                  ? path.relative(
+                      existing.worktree,
+                      yield* cacheOperation(fs.realPath(localPath), "resolve cache directory", localPath),
+                    ) === ""
+                  : false
                 const origin = existing ? yield* git.remote.get(existing) : undefined
                 const originReference = origin ? Repository.parse(origin) : undefined
-                const reuse = Boolean(existing && originReference && Repository.same(originReference, cloneTarget))
+                const reuse = Boolean(isRoot && originReference && Repository.same(originReference, cloneTarget))
                 if (exists && !reuse) {
                   yield* cacheOperation(fs.remove(localPath, { recursive: true }), "remove stale cache", localPath)
                 }

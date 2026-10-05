@@ -3,7 +3,6 @@ export * as PluginHost from "./host"
 import type { PluginContext as Interface } from "@opencode-ai/plugin/v2/effect"
 import type { Definition } from "@opencode-ai/plugin/v2/effect/tool"
 import type { SkillV2Source } from "@opencode-ai/sdk/v2/types"
-import { ToolFailure } from "@opencode-ai/llm"
 import { Effect, Exit, Option, Schema, Scope } from "effect"
 import { AgentV2 } from "../agent"
 import { AISDK } from "../aisdk"
@@ -310,9 +309,7 @@ function canonicalTool(
         })
       }).pipe(
         Effect.mapError((error) =>
-          error instanceof ToolFailure
-            ? error
-            : new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
+          Tool.executionFailure(error, error instanceof Error ? error.message : String(error)),
         ),
       ),
   })

@@ -1,8 +1,7 @@
-import { Billing } from "../src/billing.js"
 import { Database, eq } from "../src/drizzle/index.js"
-import { BillingTable } from "../src/schema/billing.sql.js"
+import { BillingTable, PaymentTable } from "../src/schema/billing.sql.js"
 import { WorkspaceTable } from "../src/schema/workspace.sql.js"
-import { microCentsToCents } from "../src/util/price.js"
+import { Identifier } from "../src/identifier.js"
 
 // get input from command line
 const workspaceID = process.argv[2]
@@ -25,15 +24,25 @@ if (!workspace) {
   process.exit(1)
 }
 
-const billing = await Database.use((tx) =>
-  tx
-    .select()
+const amountInMicroCents = await Database.transaction(async (tx) => {
+  const billing = await tx
+    .select({ balance: BillingTable.balance })
     .from(BillingTable)
     .where(eq(BillingTable.workspaceID, workspaceID))
-    .then((rows) => rows[0]),
-)
+    .for("update")
+    .then((rows) => rows[0])
+  if (!billing) throw new Error("Billing not found")
+  if (!Number.isSafeInteger(billing.balance)) throw new Error("Invalid balance")
 
-const amountInDollars = microCentsToCents(billing.balance) / 100
-await Billing.grantCredit(workspaceID, 0 - amountInDollars)
+  await tx.update(BillingTable).set({ balance: 0 }).where(eq(BillingTable.workspaceID, workspaceID))
+  // Preserve the credit ledger in micro-cents; a dollars round trip can lose precision.
+  await tx.insert(PaymentTable).values({
+    workspaceID,
+    id: Identifier.create("payment"),
+    amount: 0 - billing.balance,
+    enrichment: { type: "credit" },
+  })
+  return billing.balance
+})
 
-console.log(`Removed payment of $${amountInDollars.toFixed(2)} from workspace ${workspaceID}`)
+console.log(`Removed payment of $${(amountInMicroCents / 100000000).toFixed(2)} from workspace ${workspaceID}`)

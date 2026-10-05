@@ -52,6 +52,7 @@ import { ScrollKeybindingHandler } from "../src-claude/components/ScrollKeybindi
 import { GlobalKeybindingHandlers } from "../src-claude/hooks/useGlobalKeybindings"
 import { useSearchInput } from "../src-claude/hooks/useSearchInput"
 import { useShortcutDisplay } from "../src-claude/keybindings/useShortcutDisplay"
+import { useKeybinding } from "../src-claude/keybindings/useKeybinding"
 import { getExternalEditor, openFileInExternalEditor } from "../src-claude/utils/editor"
 import { editFileInEditor } from "../src-claude/utils/promptEditor"
 import type { LocalJSXCommandOnDone } from "../src-claude/types/command"
@@ -79,7 +80,7 @@ import { ERROR_MESSAGE_USER_ABORT } from "../src-claude/stodex/ui-boundary"
 import type { ClaudePermissionData } from "./claude-permissions-panel"
 import type { ConfigData } from "./claude-config-panel"
 import { ClaudeTeamsPanel, normalizeTeams } from "./claude-teams-panel"
-import { defaultClaudeExportFilename, renderClaudeMessagesToPlainText } from "./claude-export"
+import { defaultClaudeExportFilename, exportPathForDirectory, renderClaudeMessagesToPlainText } from "./claude-export"
 import { formatClaudeSessionCost } from "./claude-cost"
 import { copyClaudeContent, extractClaudeCodeBlocks, selectClaudeCopyText } from "./claude-copy"
 import { openClaudeKeybindings } from "./claude-keybindings"
@@ -97,6 +98,7 @@ import {
 import type { MessageActionCaps, MessageActionsNav, MessageActionsState } from "./message-actions"
 import { displayedEffort } from "./effort-display"
 import { PromptInputNotifications, useNotifications } from "./notifications"
+import { claudeSessionDisplayTitle, claudeFirstPromptTitle, resumePromptText } from "./claude-resume"
 import { getStodexConfigDirectory } from "./stodex-paths"
 import { McpPanel } from "./mcp-panel"
 import { UserTextMessage } from "../src-claude/components/messages/UserTextMessage"
@@ -215,10 +217,9 @@ function TuiAppView({
   const exiting = useRef(false)
   const exit = useCallback(() => {
     if (input.args.fromAgentView) {
-      const target = store.getState().sessionID
-      void (target && input.host ? input.host.release(target) : Promise.resolve())
-        .then(() => setOverlay("agentView"))
-        .catch((error: unknown) => captureTransientError(store).set(error))
+      // The board still uses this host as its control API. Navigation or actual
+      // terminal exit releases the lease; opening the board must keep it alive.
+      setOverlay("agentView")
       return
     }
     if (exiting.current) return
@@ -232,6 +233,9 @@ function TuiAppView({
       })
   }, [actions.closeRuntime, input.args.fromAgentView, input.host, onExit, store])
   const { addNotification } = useNotifications()
+  const notifySelectionCopied = useCallback((text: string) => {
+    addNotification({ key: "selection-copied", text: `copied ${text.length} chars to clipboard`, color: "suggestion", priority: "immediate", timeoutMs: 2000 })
+  }, [addNotification])
   useAttentionNotifications(input.config.attention)
   const model = useAppState(selectModel)
   const sessionID = useAppState((state) => state.sessionID)
@@ -388,6 +392,13 @@ function TuiAppView({
     return state.messages[viewingAgentID ?? state.sessionID ?? ""] ?? []
   }, [store, viewingAgentID])
   const session = useAppState(selectSession)
+  const displaySessionTitle = useMemo(() => {
+    if (!session) return "Stodex"
+    const prompt = resumePromptText(
+      (taskMessages[session.id] ?? []).filter((message) => message.info.role === "user").flatMap((message) => message.parts),
+    )
+    return claudeSessionDisplayTitle(session, claudeFirstPromptTitle(prompt ?? "")) || "Stodex"
+  }, [session, taskMessages])
   const mainAgent = useAppState(selectAgent)
   const viewedSession = useAppState((state) =>
     viewingAgentID ? state.sessions.find((candidate) => candidate.id === viewingAgentID) : selectSession(state),
@@ -416,7 +427,7 @@ function TuiAppView({
       Boolean(target && state.compactionProgress?.[target]) ||
       Boolean(target && state.pendingInputs[target]?.length)
   })
-  const showBusySpinner = busy || Boolean(userInputOnProcessing) || (!viewingAgentID && taskView.agents.some((task) => task.status === "running"))
+  const showBusySpinner = busy || Boolean(userInputOnProcessing)
   // ccb 的状态行按阶段换动画节奏与措辞：等首包 / 正在输出 / 工具执行中
   const spinnerMode = useAppState((state): import("./state").SpinnerMode => {
     const target = viewingAgentID ?? state.sessionID
@@ -867,7 +878,7 @@ function TuiAppView({
             ])
             return
           }
-          if (choice) actions.setModel(choice)
+          actions.setModel(choice)
           setLocalCommandOutputs((current) => [
             ...current,
             { id: Date.now(), content: <SystemTextMessage text={choice ? `Set model to ${choice.model.name}` : "Using the configured default model"} /> },
@@ -894,7 +905,7 @@ function TuiAppView({
           const content = renderClaudeMessagesToPlainText(messages)
           const filename = args?.trim()
           if (filename) {
-            const target = path.join(input.directory ?? process.cwd(), filename.endsWith(".txt") ? filename : `${filename.replace(/\.[^.]+$/, "")}.txt`)
+            const target = exportPathForDirectory(input.directory ?? process.cwd(), filename)
             void Bun.write(target, content).then(() => {
               setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Conversation exported to: ${target}`} /> }])
             }).catch((error) => {
@@ -1013,7 +1024,7 @@ function TuiAppView({
             return
           }
           const variants = selected?.model.variants ?? {}
-          const options = variants[requested]
+          const options = Object.hasOwn(variants, requested) ? variants[requested] : undefined
           if (!options || ("disabled" in options && options.disabled === true)) {
             const available = Object.entries(variants)
               .filter(([, value]) => !("disabled" in value) || value.disabled !== true)
@@ -1600,7 +1611,6 @@ function TuiAppView({
           }
           void actions.agentView
             .background(target)
-            .then(() => input.host?.release(target))
             .then(() => setOverlay("agentView"))
             .catch((error: unknown) => captureTransientError(store).set(error))
         },
@@ -1863,6 +1873,30 @@ function TuiAppView({
     },
   )
 
+  const openAgentView = useCallback(() => {
+    if (!input.host || !sessionID) return
+    void actions.agentView.background(sessionID)
+      .then(() => setOverlay("agentView"))
+      .catch((error: unknown) => captureTransientError(store).set(error))
+  }, [actions.agentView, input.host, sessionID, store])
+
+  const foregroundTask = useAppState((state) => {
+    const target = viewingAgentID ?? state.sessionID
+    if (!target || state.status[target]?.type !== "busy") return false
+    return state.messages[target]?.some((message) => message.parts.some((part) =>
+      part.type === "tool" && part.state.status === "running" &&
+      ["task", "bash"].includes(part.tool.toLowerCase()) && part.state.metadata?.background !== true,
+    )) ?? false
+  })
+  const backgrounding = useRef(false)
+  const backgroundTasks = useCallback(() => {
+    const target = viewingAgentID ?? sessionID
+    if (!target || backgrounding.current) return
+    backgrounding.current = true
+    const failure = captureTransientError(store)
+    void actions.backgroundTasks(target).catch(failure.set).finally(() => { backgrounding.current = false })
+  }, [actions, sessionID, store, viewingAgentID])
+
   // Claude's transcript escape hatches. Search-bar input owns printable
   // characters while open; after `[` switches to scrollback, `v` remains
   // available exactly as in REPL.tsx.
@@ -2047,16 +2081,12 @@ function TuiAppView({
       }
       if (key.leftArrow && !prompt && session?.parentID) {
         event.stopImmediatePropagation()
-        void actions.openSession(session.parentID)
+        void actions.openSession(session.parentID).catch(() => undefined)
         return
       }
       if (key.leftArrow && !prompt && input.host && sessionID) {
         event.stopImmediatePropagation()
-        void actions.agentView
-          .background(sessionID)
-          .then(() => input.host?.release(sessionID))
-          .then(() => setOverlay("agentView"))
-          .catch((error: unknown) => captureTransientError(store).set(error))
+        openAgentView()
       }
     },
     { isActive: !dialogOpen && !modalOverlayActive },
@@ -2076,7 +2106,7 @@ function TuiAppView({
   const terminalTitle = (
     <AnimatedTerminalTitle
       key="terminal-title"
-      title={session?.title || "Stodex"}
+      title={displaySessionTitle}
       busy={showBusySpinner || backgroundDialogTasks.some((task) => task.status === "running")}
       waiting={Boolean(permission || question || pendingSnapshot || (overlay && overlay !== "workflow" && overlay !== "backgroundTasks"))}
       disabled={titleDisabled}
@@ -2179,6 +2209,7 @@ function TuiAppView({
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         {transcriptScrollRef ? (
           <ScrollKeybindingHandler
+            onCopied={notifySelectionCopied}
             scrollRef={transcriptRef}
             isActive
             isModal={!transcriptSearchOpen}
@@ -2187,10 +2218,11 @@ function TuiAppView({
         ) : null}
         <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null} />
         {transcriptScrollRef ? (
-          <FullscreenLayout key="transcript" scrollRef={transcriptScrollRef} scrollable={transcriptScrollable} bottom={transcriptBottom} />
+          <FullscreenLayout key="transcript" scrollRef={transcriptScrollRef} scrollable={transcriptScrollable} bottom={<Box flexDirection="column"><PromptInputNotifications position="above-input" />{transcriptBottom}</Box>} />
         ) : (
           <>
             {transcriptScrollable}
+            <PromptInputNotifications position="above-input" />
             {transcriptBottom}
           </>
         )}
@@ -2251,7 +2283,7 @@ function TuiAppView({
   }
   const finishCommandOverlay: LocalJSXCommandOnDone = (message, options) => {
     const command = activeCommandRef.current
-    if (message && options?.display !== "skip") {
+    if (message && options?.display !== "skip" && command?.name !== "effort" && overlay !== "effort") {
       addNotification({
         key: `immediate-${command?.name ?? overlay ?? "command"}`,
         text: message,
@@ -2325,6 +2357,8 @@ function TuiAppView({
     ) : overlay === "agentView" ? (
       <React.Suspense fallback={null}>
         <AgentViewPanel
+          commands={promptCommands}
+          directory={input.directory ?? process.cwd()}
           initialSessionID={sessionID}
           onQuit={onExit}
           returnToSession={input.args.agentViewReturn
@@ -2504,15 +2538,10 @@ function TuiAppView({
   )
   const mainBottom = (
     <>
-      {!busy && !viewingAgentID && taskView.workflows.some(task => task.status === "running") ? (
-        <Box paddingX={2} marginTop={1}>
-          <Text dimColor>
-            ✻ Waiting for {taskView.workflows.filter(task => task.status === "running").length}{" "}
-            {taskView.workflows.every(task => task.workflowKind === "dynamic") ? "dynamic " : ""}workflow
-            {taskView.workflows.filter(task => task.status === "running").length === 1 ? "" : "s"} to finish
-          </Text>
-        </Box>
-      ) : null}
+      <TaskBackgroundKeybinding
+        active={foregroundTask && !dialogOpen && !modalOverlayActive}
+        onBackground={backgroundTasks}
+      />
       {error ? (
               <Box paddingX={2} height={1} overflow="hidden">
                 <Text color="error" wrap="truncate-end">
@@ -2521,7 +2550,7 @@ function TuiAppView({
               </Box>
             ) : null}
       {showBusySpinner || visibleCompactionCompletion ? (
-              <Box paddingX={2}>
+              <Box paddingX={viewingAgentID ? 2 : 0}>
                 <BusySpinner
                   key={viewingAgentID ?? sessionID}
                   mode={spinnerMode}
@@ -2558,7 +2587,10 @@ function TuiAppView({
           viewingAgentTitle={viewedAgentTask?.description}
           commands={promptCommands}
           commandHandlers={commandHandlers}
-          header={<GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />}
+          header={<>
+            <GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />
+            <PromptModelStatus sessionID={viewingAgentID} />
+          </>}
           footer={
             <>
               <StatusLine
@@ -2573,6 +2605,7 @@ function TuiAppView({
                       setOverlay("backgroundTasks")
                     }}
                     onOpenAgent={viewAgent}
+                    onOpenAgentView={input.host && sessionID ? openAgentView : undefined}
                   />
               <Box paddingX={2} justifyContent="flex-end" width="100%">
                     <PromptInputNotifications />
@@ -2661,6 +2694,7 @@ function TuiAppView({
         {terminalTitle}
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
         <ScrollKeybindingHandler
+          onCopied={notifySelectionCopied}
           scrollRef={transcriptRef}
           isActive={overlay !== "mcp" && (Boolean(questionDialog || modal) || !focusedInputDialog || focusedInputDialog === "permission")}
           wheelOnly={Boolean(questionDialog)}
@@ -2708,6 +2742,13 @@ function TuiAppView({
       {questionDialog ?? (permissionApproval || modal ? null : mainBottom)}
     </>
   )
+}
+
+// Mount before PromptInput: a parent hook runs after the child's readline
+// handler and would move the cursor as well as backgrounding the task.
+function TaskBackgroundKeybinding(props: { active: boolean; onBackground: () => void }) {
+  useKeybinding("task:background", props.onBackground, { context: "Task", isActive: props.active })
+  return null
 }
 
 function TranscriptModeFooter({
@@ -2853,6 +2894,21 @@ function TranscriptSearchBar({
   )
 }
 
+export const PromptModelStatus = React.memo(function PromptModelStatus({ sessionID }: { sessionID?: string }) {
+  const { columns } = useTerminalSize()
+  const session = useAppState(selectSession)
+  const model = useAppState(selectModel)
+  const variant = useAppState((state) => state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant)
+  const providers = useAppState((state) => state.providers)
+  const copying = useAppState((state) => state.notifications.current?.key === "selection-copied")
+  const effort = displayedEffort(model, variant, providers.find(provider => provider.id === model?.providerID)?.options)
+  if (copying) return <PromptInputNotifications position="above-input" />
+  if (sessionID || session?.parentID) return null
+  return <Box height={1} width={columns} justifyContent="flex-end" paddingRight={2} overflow="hidden">
+    <Text wrap="truncate">{model?.model.name ?? "No model"}{effort ? <Text dimColor> · {effort}</Text> : null}</Text>
+  </Box>
+})
+
 function StatusLineInner({
   sessionID,
   suppressHint = false,
@@ -2861,6 +2917,7 @@ function StatusLineInner({
   showTodos = false,
   onOpenTasks = () => {},
   onOpenAgent = () => {},
+  onOpenAgentView,
 }: {
   sessionID?: string
   suppressHint?: boolean
@@ -2869,6 +2926,7 @@ function StatusLineInner({
   showTodos?: boolean
   onOpenTasks?: () => void
   onOpenAgent?: (taskID: string) => void
+  onOpenAgentView?: () => void
 }) {
   const { columns } = useTerminalSize()
   const session = useAppState((state) => sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state))
@@ -2886,11 +2944,7 @@ function StatusLineInner({
         )
       : state.permissionMode,
   )
-  const variant = useAppState((state) =>
-    state.variant ?? (sessionID ? state.sessions.find((candidate) => candidate.id === sessionID)?.model?.variant : (selectSession(state)?.model?.variant ?? selectAgent(state)?.variant)),
-  )
-  const providers = useAppState((state) => state.providers)
-  const effort = displayedEffort(model, variant, providers.find(provider => provider.id === model?.providerID)?.options)
+  const pendingPermissionMode = useAppState((state) => state.permissionModePending?.[sessionID ?? state.sessionID ?? ""])
   const contextMessage = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     return contextUsageMessage(target ? (state.messages[target] ?? []) : [])
@@ -2924,7 +2978,7 @@ function StatusLineInner({
     return target ? (state.todos?.[target]?.length ?? 0) + (state.taskLists?.[target]?.tasks.length ?? 0) > 0 : false
   })
   const child = Boolean(sessionID || session?.parentID)
-  const mode = permissionModeDisplay[permissionMode]
+  const mode = permissionModeDisplay[pendingPermissionMode ?? permissionMode]
   const hasBackgroundTasks = backgroundTasks.length > 0
   const primaryItemCount = 1 + (hasBackgroundTasks ? 1 : 0)
   const shouldShowModeHint = child || primaryItemCount < 2 || backgroundTasks.some(task => task.type === "local_workflow")
@@ -2949,6 +3003,8 @@ function StatusLineInner({
       selected={tasksSelected}
       onOpenDialog={(taskID) => taskID ? onOpenAgent(taskID) : onOpenTasks()}
     />
+  ) : !child && session && onOpenAgentView ? (
+    <Box onClick={onOpenAgentView}><Text dimColor>← 1 agent</Text></Box>
   ) : null
   const parts = [
     ...(!sessionID && session?.parentID && !suppressHint
@@ -2969,7 +3025,7 @@ function StatusLineInner({
   if (parts.length === 0 && !tasksPart && !modePart && !suppressHint) {
     parts.push(<Text dimColor key="shortcuts-hint">? for shortcuts</Text>)
   }
-  if (tasksPart && !suppressHint) {
+  if (hasBackgroundTasks && tasksPart && !suppressHint) {
     parts.push(
       <Text dimColor key="manage-tasks">
         {tasksSelected
@@ -2979,13 +3035,8 @@ function StatusLineInner({
     )
   }
   return (
-    <Box flexDirection="column" flexShrink={0} width={columns}>
-      {!child && <Box flexDirection="row" flexShrink={0} justifyContent="space-between" gap={1} height={1} overflow="hidden" paddingLeft={2} width={columns}>
-        <Box flexDirection="row" flexShrink={1}>
-          <Text>{model?.model.name ?? "No model"}</Text>{effort ? <Text dimColor> · {effort}</Text> : null}
-        </Box><Spacer /><ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated} />
-      </Box>}
-      <Box height={1} overflow="hidden" paddingX={2}>
+    <Box height={1} flexShrink={0} width={columns} paddingLeft={2} paddingRight={child ? 2 : 0} gap={1}>
+      <Box height={1} flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
         {modePart ? (
           <Box flexShrink={0}>
             {modePart}
@@ -3000,6 +3051,7 @@ function StatusLineInner({
         ) : null}
         {parts.length > 0 ? <Text wrap="truncate"><Byline>{parts}</Byline></Text> : <Text> </Text>}
       </Box>
+      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated} />}
     </Box>
   )
 }

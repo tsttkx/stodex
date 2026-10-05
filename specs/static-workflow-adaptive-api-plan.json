@@ -1,0 +1,16 @@
+{
+  "status": "registered-before-model-execution",
+  "model": "tiaohe/gpt-5.6-luna",
+  "host": "D:/stodex-tests/contract-review-host-1790667134880/session-host.exe",
+  "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+  "mechanism": "Unchanged from the CLI screen: first Worker medium, subsequent Workers for the same task high; Reviewer and Main high; baseline all high.",
+  "task": "notes-api: complete persistent HTTP application, real HTTP tests, conditional revisions, simultaneous mutations, storage-error rollback, filtering, recycle bin, restart, corrupt-store rejection and runnable CLI",
+  "order": ["api-baseline-a1", "api-adaptive-b1", "api-adaptive-b2", "api-baseline-a2"],
+  "budgetPerRun": {"wallMs": 900000, "requests": 60},
+  "quality": "Full independent review and frozen external HTTP/CLI acceptance; complete provider accounting, unchanged scaffold/harness, hosts cleaned. Preserve all failures and retries. Each Worker/Reviewer must finish below 600 seconds; failed whole delivery cannot count as a performance win.",
+  "continuation": "First complete pair screens cross-domain behavior. If candidate fails quality/time/usage integrity or is both slower and more token-expensive, stop this policy's API replication rather than extend limits or tune the task. Otherwise complete the reverse pair and report all runs.",
+  "criterion": "Candidate mean end-to-end time at least 10% lower with no increase in mean all-provider tokens and all quality/integrity gates satisfied. Assess API separately from CLI; do not hide a domain regression in a pooled average.",
+  "repairEvidence": "If a real Reviewer fails an artifact, audit high on the subsequent Worker and independent high re-review using raw provider dispatch markers. Worker self-test repairs do not satisfy this requirement. If no such failure occurs, this gate stays pending.",
+  "invariants": ["Same runtime binary as CLI", "No extra model instructions or human artifact repair", "No tests/builds/source changes during timed model work", "Fixed graph excludes planning", "API acceptance code is measurement infrastructure, not runtime optimization", "No production adoption"],
+  "pendingBeyondThisScreen": ["Frontend interactions", "Real review-fail repair if not observed here", "Full planning", "External benchmark", "Stable replicated gains"]
+}

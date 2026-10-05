@@ -1,0 +1,5452 @@
+{
+  "date": "2026-09-22T08:28:48.371Z",
+  "unixStartMs": 1790065714682,
+  "sampleCount": 1,
+  "boundary": "Before native selection/ensure to actual empty-home TuiRoot frame with provider model and prompt, without Starting or No model. Independent Python health polling starts immediately after host registration.",
+  "actualNativeVerified": true,
+  "nativeBuild": "startup-native-profile",
+  "ownedPID": 31012,
+  "selectedMs": 348.9928,
+  "cacheValidation": {
+    "elapsedMs": 348.8209999999999,
+    "officialCacheValid": true
+  },
+  "ensureStartMs": 350.8745999999992,
+  "hostReadyMs": 4195.4359,
+  "leaseAttachedMs": 4379.215399999999,
+  "renderStartMs": 4409.152899999999,
+  "observed": {
+    "startingMs": 5149.7453000000005,
+    "noModelMs": 5149.7467,
+    "readyFrameMs": 11251.716199999999,
+    "last": {
+      "starting": false,
+      "noModel": false,
+      "prompt": true,
+      "manualMode": true
+    }
+  },
+  "counts": {
+    "providers": 5,
+    "models": 9,
+    "forbiddenWrites": 0
+  },
+  "requests": [
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 5165.2863,
+      "responseHeadersMs": 7649.701499999999,
+      "endMs": 7649.776099999999,
+      "durationMs": 2484.4897999999994
+    },
+    {
+      "path": "/session",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 5165.654999999999,
+      "responseHeadersMs": 7666.9761,
+      "endMs": 7667.0061000000005,
+      "durationMs": 2501.3511000000017
+    },
+    {
+      "path": "/permission",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 5166.0931,
+      "responseHeadersMs": 7773.1167000000005,
+      "endMs": 7773.278699999999,
+      "durationMs": 2607.185599999999
+    },
+    {
+      "path": "/question",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 5166.132299999999,
+      "responseHeadersMs": 7773.562099999999,
+      "endMs": 7773.5892,
+      "durationMs": 2607.456900000001
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 5166.1775,
+      "responseHeadersMs": 7773.650599999999,
+      "endMs": 7773.6720000000005,
+      "durationMs": 2607.4945000000007
+    },
+    {
+      "path": "/config/permission-source/userSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 5165.8019,
+      "responseHeadersMs": 7935.7371,
+      "endMs": 7935.7958,
+      "durationMs": 2769.9938999999995
+    },
+    {
+      "path": "/config/permission-source/projectSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 5165.8776,
+      "responseHeadersMs": 7936.011399999999,
+      "endMs": 7936.0236,
+      "durationMs": 2770.1460000000006
+    },
+    {
+      "path": "/config/permission-source/localSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 5165.9264,
+      "responseHeadersMs": 7936.339099999999,
+      "endMs": 7936.3626,
+      "durationMs": 2770.4362
+    },
+    {
+      "path": "/agent",
+      "method": "GET",
+      "status": 200,
+      "bytes": 77498,
+      "startMs": 5166.045399999999,
+      "responseHeadersMs": 8158.717199999999,
+      "endMs": 8158.870199999999,
+      "durationMs": 2992.8248000000003
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 7697.2881,
+      "responseHeadersMs": 8337.9468,
+      "endMs": 8337.9972,
+      "durationMs": 640.7091
+    },
+    {
+      "path": "/config/providers",
+      "method": "GET",
+      "status": 200,
+      "bytes": 10079,
+      "startMs": 5165.9807,
+      "responseHeadersMs": 11212.718799999999,
+      "endMs": 11213.4466,
+      "durationMs": 6047.465899999999
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 7667.244199999999,
+      "responseHeadersMs": 11213.77,
+      "endMs": 11213.8148,
+      "durationMs": 3546.570600000001
+    },
+    {
+      "path": "/session/recent-activity",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 11250.8206,
+      "responseHeadersMs": 11314.3881,
+      "endMs": 11314.4454,
+      "durationMs": 63.624800000001414
+    },
+    {
+      "path": "/api/permission/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 11251.1589,
+      "responseHeadersMs": 11381.684,
+      "endMs": 11381.725199999999,
+      "durationMs": 130.5662999999986
+    },
+    {
+      "path": "/api/question/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 11251.2364,
+      "responseHeadersMs": 11381.9422,
+      "endMs": 11381.9529,
+      "durationMs": 130.71650000000045
+    },
+    {
+      "path": "/global/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2686,
+      "startMs": 11251.2964,
+      "responseHeadersMs": 11382.0029,
+      "endMs": 11382.0078,
+      "durationMs": 130.71140000000014
+    },
+    {
+      "path": "/mcp/project",
+      "method": "GET",
+      "status": 200,
+      "bytes": 26,
+      "startMs": 11255.7294,
+      "responseHeadersMs": 11421.5788,
+      "endMs": 11421.6513,
+      "durationMs": 165.92189999999937
+    },
+    {
+      "path": "/experimental/dynamic-workflow/state",
+      "method": "GET",
+      "status": 200,
+      "bytes": 22,
+      "startMs": 11251.3571,
+      "responseHeadersMs": 11529.516499999998,
+      "endMs": 11529.9414,
+      "durationMs": 278.58430000000044
+    },
+    {
+      "path": "/api/skill",
+      "method": "GET",
+      "status": 200,
+      "bytes": 21100,
+      "startMs": 11251.087099999999,
+      "responseHeadersMs": 11624.564599999998,
+      "endMs": 11624.7471,
+      "durationMs": 373.6600000000017
+    },
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 11605.9451,
+      "responseHeadersMs": 11625.793999999998,
+      "endMs": 11625.8358,
+      "durationMs": 19.890699999999924
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 11648.8707,
+      "responseHeadersMs": 11722.9021,
+      "endMs": 11722.9447,
+      "durationMs": 74.07400000000052
+    },
+    {
+      "path": "/command",
+      "method": "GET",
+      "status": 200,
+      "bytes": 51298,
+      "startMs": 11250.966,
+      "responseHeadersMs": 11966.6979,
+      "endMs": 11966.7484,
+      "durationMs": 715.7824
+    }
+  ],
+  "observationEndMs": 13688.9398,
+  "commits": [
+    {
+      "phase": "mount",
+      "actualDurationMs": 553.7745999999879,
+      "baseDurationMs": 530.9882000000107,
+      "timeMs": 5061.127999999999
+    },
+    {
+      "phase": "nested-update",
+      "actualDurationMs": 29.381399999994755,
+      "baseDurationMs": 382.29140000000007,
+      "timeMs": 5136.3284
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.3804999999883876,
+      "baseDurationMs": 382.868199999999,
+      "timeMs": 5277.430699999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.7663999999986117,
+      "baseDurationMs": 382.39630000000034,
+      "timeMs": 5365.269199999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 3.1664999999975407,
+      "baseDurationMs": 384.746000000001,
+      "timeMs": 5496.3521
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.7045999999900232,
+      "baseDurationMs": 382.2612999999983,
+      "timeMs": 5648.400799999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.808099999994738,
+      "baseDurationMs": 382.36319999999796,
+      "timeMs": 5791.1502
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.1750999999912892,
+      "baseDurationMs": 382.759,
+      "timeMs": 5995.4956
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.1102000000100816,
+      "baseDurationMs": 382.70840000000135,
+      "timeMs": 6059.1536
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.12980000000970904,
+      "baseDurationMs": 382.73169999999845,
+      "timeMs": 6112.619699999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.6775999999954365,
+      "baseDurationMs": 382.3025000000016,
+      "timeMs": 6358.8719
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4026999999987311,
+      "baseDurationMs": 382.015199999998,
+      "timeMs": 6363.7924
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.1762000000126136,
+      "baseDurationMs": 382.8086999999996,
+      "timeMs": 6592.771999999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.8638000000064494,
+      "baseDurationMs": 382.51510000000235,
+      "timeMs": 6750.521999999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.3976999999886175,
+      "baseDurationMs": 382.0606000000007,
+      "timeMs": 6832.3760999999995
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.6803000000018073,
+      "baseDurationMs": 382.303899999999,
+      "timeMs": 6971.3729
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.4534999999996217,
+      "baseDurationMs": 383.0738999999976,
+      "timeMs": 7109.916299999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.14789999999811698,
+      "baseDurationMs": 383.09599999999773,
+      "timeMs": 7165.842499999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.0808000000106404,
+      "baseDurationMs": 382.7551999999978,
+      "timeMs": 7243.465099999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.7181000000000495,
+      "baseDurationMs": 382.3936999999987,
+      "timeMs": 7429.916799999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4292000000077678,
+      "baseDurationMs": 382.1061999999947,
+      "timeMs": 7600.092199999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.3788999999924272,
+      "baseDurationMs": 382.05809999999656,
+      "timeMs": 7697.041799999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5203999999903317,
+      "baseDurationMs": 382.1982999999964,
+      "timeMs": 7842.443299999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.9884999999940192,
+      "baseDurationMs": 382.6544999999969,
+      "timeMs": 7976.8351999999995
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.9032000000042899,
+      "baseDurationMs": 382.5799999999981,
+      "timeMs": 8139.892
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.13739999999415886,
+      "baseDurationMs": 382.5730000000003,
+      "timeMs": 8194.5309
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5070999999952619,
+      "baseDurationMs": 382.17079999999623,
+      "timeMs": 8366.7788
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5053999999818188,
+      "baseDurationMs": 382.1770999999935,
+      "timeMs": 8473.9879
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.770699999997305,
+      "baseDurationMs": 382.43819999999505,
+      "timeMs": 8662.151399999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5090000000018335,
+      "baseDurationMs": 382.1754000000019,
+      "timeMs": 8811.1044
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.0539999999928114,
+      "baseDurationMs": 382.71880000000056,
+      "timeMs": 9010.999399999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.9798000000082538,
+      "baseDurationMs": 382.46540000000095,
+      "timeMs": 9158.0047
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.14879999999357096,
+      "baseDurationMs": 382.47500000000036,
+      "timeMs": 9197.2716
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5183999999972002,
+      "baseDurationMs": 382.18239999999787,
+      "timeMs": 9259.451799999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5591999999978725,
+      "baseDurationMs": 382.201299999997,
+      "timeMs": 9409.8603
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4459000000042579,
+      "baseDurationMs": 382.1123000000025,
+      "timeMs": 9566.561899999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.44090000000323926,
+      "baseDurationMs": 382.13530000000355,
+      "timeMs": 9703.7484
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.044499999992695,
+      "baseDurationMs": 382.72259999999915,
+      "timeMs": 9854.1049
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4785000000047148,
+      "baseDurationMs": 382.1350000000002,
+      "timeMs": 9980.0851
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.39850000000660657,
+      "baseDurationMs": 382.08370000000286,
+      "timeMs": 10133.159099999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.136000000002241,
+      "baseDurationMs": 382.07780000000093,
+      "timeMs": 10222.0296
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4863000000023021,
+      "baseDurationMs": 382.1532999999981,
+      "timeMs": 10246.3373
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4032000000006519,
+      "baseDurationMs": 382.08230000000003,
+      "timeMs": 10392.066499999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.5943000000097527,
+      "baseDurationMs": 382.2694999999985,
+      "timeMs": 10525.1677
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.4128999999993539,
+      "baseDurationMs": 382.0857999999989,
+      "timeMs": 10660.5209
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.3883000000059837,
+      "baseDurationMs": 383.02900000000227,
+      "timeMs": 10895.622299999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.7833999999984371,
+      "baseDurationMs": 382.45230000000265,
+      "timeMs": 11004.0321
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.6290000000062719,
+      "baseDurationMs": 382.2456000000002,
+      "timeMs": 11038.571
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.45389999998405983,
+      "baseDurationMs": 382.1432999999979,
+      "timeMs": 11178.4107
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 15.599800000003597,
+      "baseDurationMs": 364.32310000000507,
+      "timeMs": 11246.562399999999
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.1387999999915337,
+      "baseDurationMs": 364.3399000000045,
+      "timeMs": 11255.582
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 1.5712000000021362,
+      "baseDurationMs": 361.79730000000745,
+      "timeMs": 11318.3136
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 6.291800000009971,
+      "baseDurationMs": 356.94180000000597,
+      "timeMs": 11552.442500000001
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 4.733599999919534,
+      "baseDurationMs": 355.41059999999015,
+      "timeMs": 11974.819199999998
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.24680000000444124,
+      "baseDurationMs": 355.53959999999097,
+      "timeMs": 12270.29
+    },
+    {
+      "phase": "update",
+      "actualDurationMs": 0.13650000000052387,
+      "baseDurationMs": 355.48029999999017,
+      "timeMs": 13292.6165
+    }
+  ],
+  "sessionPostRequests": 0,
+  "bootstrapCoreSettledUpperBoundMs": 11250.8206,
+  "postReadyObservationMs": 1500,
+  "dummyMcpProcessStarts": 4,
+  "limitations": [
+    "One diagnostic sample, not a general startup latency guarantee.",
+    "Nine configured model entries retain schema shape but endpoint/key replaced by rejecting loopback; no inference requested.",
+    "Four configured stdio MCP servers replaced by empty local JSON-RPC responders; real external commands/network are not reproduced.",
+    "Three settings sources enabled; configured effort and project skill-settings copied. Default plugins/external skills/models-fetch/LSP downloads/filewatcher disabled.",
+    "Health probe is an independent Python client and thread; TUI route proxy and screen polling add overhead.",
+    "Private coordinator copy retains historical rows but all executions/jobs/outbox/wakes are terminal; main session database is empty. Actual authentication and extensions omitted.",
+    "The measurement begins after the Bun test imports; it does not include actual CLI entry imports or TuiSessionHost.prepare create/validate. Empty-home args produce no POST /session.",
+    "The private project is an empty Git repository to prevent ancestor workspace discovery; the real D:/ts4 directory was non-Git. Git timings cannot be transferred directly to that directory.",
+    "OTEL export, React Profiler, and instrumented native timing add overhead. This is attribution, not a new latency guarantee.",
+    "Span durations include waiting and may overlap. Background child spans can outlive their parents; durations must not be summed as CPU cost."
+  ],
+  "independentPythonHealthSamples": [
+    {
+      "unixStartMs": 1790065719155.1797,
+      "durationMs": 68.69779998669401,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065719736.4067,
+      "durationMs": 23.47159999771975,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065720274.73,
+      "durationMs": 182.14839999563992,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065720966.8699,
+      "durationMs": 177.46320000151172,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065721656.8845,
+      "durationMs": 119.5579000050202,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065722286.388,
+      "durationMs": 957.7979999885429,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065723751.5496,
+      "durationMs": 88.63369998289272,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065724351.4875,
+      "durationMs": 109.72609999589622,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065724966.6926,
+      "durationMs": 336.35110000614077,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065725810.6243,
+      "durationMs": 135.78319997759536,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065726459.2178,
+      "durationMs": 41.19109999737702,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065727009.2761,
+      "durationMs": 22.134599974378943,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065727534.34,
+      "durationMs": 6.0685999924317,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065728054.4382,
+      "durationMs": 45.67530000349507,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065728605.0107,
+      "durationMs": 13.204999995650724,
+      "status": "timeout-or-error",
+      "overlapsOwnedShutdown": true
+    }
+  ],
+  "modelRequestsObserved": 0,
+  "coordinatorBefore": {
+    "rows": {
+      "coordinator_execution": 20,
+      "coordinator_session_binding": 368,
+      "coordinator_session_execution_history": 414,
+      "coordinator_event": 17162,
+      "coordinator_outbox": 434,
+      "coordinator_job": 290
+    },
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "databaseBytes": 15155200,
+    "sequence": {
+      "coordinator_session_execution_history": 1856612388
+    }
+  },
+  "coordinatorAfter": {
+    "rows": {
+      "coordinator_execution": 20,
+      "coordinator_session_binding": 368,
+      "coordinator_session_execution_history": 414,
+      "coordinator_event": 17162,
+      "coordinator_outbox": 434,
+      "coordinator_job": 290
+    },
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "databaseBytes": 15155200,
+    "sequence": {
+      "coordinator_session_execution_history": 1856612388
+    }
+  },
+  "profileSpans": [
+    {
+      "name": "SQLiteDrizzle.make",
+      "startTimeUnixNano": "1790065716997976500",
+      "endTimeUnixNano": "1790065717001258800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ab5c2d64cc025636",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717006186800",
+      "endTimeUnixNano": "1790065717008007000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f25e956f487a9c8e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717008369700",
+      "endTimeUnixNano": "1790065717008757600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4f9f78ac449f398e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717008947600",
+      "endTimeUnixNano": "1790065717009252300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "299ed822ab186c6b",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717009487700",
+      "endTimeUnixNano": "1790065717010290400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7770ddf5c562002d",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717010594600",
+      "endTimeUnixNano": "1790065717011186500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e82fddce1b1d6e50",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717011375100",
+      "endTimeUnixNano": "1790065717015447300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1903e27a2769c855",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717016142600",
+      "endTimeUnixNano": "1790065717016989300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4f96b76e5f837202",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717017959300",
+      "endTimeUnixNano": "1790065717018490300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dd7691297dfffb65",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065717018841300",
+      "endTimeUnixNano": "1790065717019419400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "04e07004d832e8b3",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "ProjectCopy.register",
+      "startTimeUnixNano": "1790065718472055100",
+      "endTimeUnixNano": "1790065718472573800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d473afcca45630be",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065718839521500",
+      "endTimeUnixNano": "1790065718849678800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b5e6967e5dfded07",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065718977169600",
+      "endTimeUnixNano": "1790065718978680900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "692c99e61994abbc",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719221751800",
+      "endTimeUnixNano": "1790065719224569000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c369a7084f020645",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719757466800",
+      "endTimeUnixNano": "1790065719759876000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "10a41c8e9ec4446b",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065719912527300",
+      "endTimeUnixNano": "1790065720044481600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "eea690ffa923dfb0",
+      "parentSpanId": "5bd3a9fb46d225ff"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065720045358700",
+      "endTimeUnixNano": "1790065720193610200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0a3e1b93618d2ac3",
+      "parentSpanId": "5bd3a9fb46d225ff"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065720046765500",
+      "endTimeUnixNano": "1790065720197502100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8a9af7d7932b8a18",
+      "parentSpanId": "5bd3a9fb46d225ff"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065720047394000",
+      "endTimeUnixNano": "1790065720383250400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f4d4c6fe373909fe",
+      "parentSpanId": "5bd3a9fb46d225ff"
+    },
+    {
+      "name": "Git.repo.discover",
+      "startTimeUnixNano": "1790065719912119800",
+      "endTimeUnixNano": "1790065720384299000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5bd3a9fb46d225ff",
+      "parentSpanId": "dc2518efd188c07b"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065720455315700",
+      "endTimeUnixNano": "1790065720456560900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c9c943f38cfb3b07",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065720438590900",
+      "endTimeUnixNano": "1790065720712061700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c2a6ef77c83d470b",
+      "parentSpanId": "c15107e788a9fed8"
+    },
+    {
+      "name": "Git.remote.get",
+      "startTimeUnixNano": "1790065720437456300",
+      "endTimeUnixNano": "1790065720712186000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c15107e788a9fed8",
+      "parentSpanId": "dc2518efd188c07b"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065720712976800",
+      "endTimeUnixNano": "1790065720872429500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bc3ed2a3485a7cd0",
+      "parentSpanId": "dacee388d3741444"
+    },
+    {
+      "name": "Git.history.rootCommits",
+      "startTimeUnixNano": "1790065720712519700",
+      "endTimeUnixNano": "1790065720872666800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dacee388d3741444",
+      "parentSpanId": "dc2518efd188c07b"
+    },
+    {
+      "name": "Project.resolve",
+      "startTimeUnixNano": "1790065719911724400",
+      "endTimeUnixNano": "1790065720872759600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dc2518efd188c07b",
+      "parentSpanId": "7246f3c12ce2ea44"
+    },
+    {
+      "name": "Project.migrateProjectId",
+      "startTimeUnixNano": "1790065720872958700",
+      "endTimeUnixNano": "1790065720873343200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dbb4e793eb34be02",
+      "parentSpanId": "7246f3c12ce2ea44"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065720876788900",
+      "endTimeUnixNano": "1790065720877881000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c7599f81da9fb5c7",
+      "parentSpanId": "7246f3c12ce2ea44"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065720896409900",
+      "endTimeUnixNano": "1790065720899948900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "554315b65967e062",
+      "parentSpanId": "7246f3c12ce2ea44"
+    },
+    {
+      "name": "Project.saveProjectDirectory",
+      "startTimeUnixNano": "1790065720900489600",
+      "endTimeUnixNano": "1790065720901062700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dd737d8d147a3548",
+      "parentSpanId": "7246f3c12ce2ea44"
+    },
+    {
+      "name": "Project.fromDirectory",
+      "startTimeUnixNano": "1790065719910449000",
+      "endTimeUnixNano": "1790065720901607800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7246f3c12ce2ea44",
+      "parentSpanId": "5102f4f649c201af"
+    },
+    {
+      "name": "FileSystem.readJson",
+      "startTimeUnixNano": "1790065720907690800",
+      "endTimeUnixNano": "1790065720979262900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6276fdc82fc64038",
+      "parentSpanId": "96ea096d31c97ffe"
+    },
+    {
+      "name": "Auth.all",
+      "startTimeUnixNano": "1790065720907198300",
+      "endTimeUnixNano": "1790065720981793400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "96ea096d31c97ffe",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065720994547700",
+      "endTimeUnixNano": "1790065721075708900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "825911878ae3d3d9",
+      "parentSpanId": "6a0b71dc1b779fc9"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065721122898900",
+      "endTimeUnixNano": "1790065721124605400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4b1f1bd5d1e6c617",
+      "parentSpanId": "6a0b71dc1b779fc9"
+    },
+    {
+      "name": "Config.getGlobal",
+      "startTimeUnixNano": "1790065720982453000",
+      "endTimeUnixNano": "1790065721125237200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6a0b71dc1b779fc9",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065721142467100",
+      "endTimeUnixNano": "1790065721144229200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8e043d4cbabce2d9",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065721127457400",
+      "endTimeUnixNano": "1790065721416536600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a0d261eb36c6a33a",
+      "parentSpanId": "797164f39ac85419"
+    },
+    {
+      "name": "ConfigMcpProject.load",
+      "startTimeUnixNano": "1790065721126311800",
+      "endTimeUnixNano": "1790065721416698600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "797164f39ac85419",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065721417957600",
+      "endTimeUnixNano": "1790065721451891700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "46712a997615cf75",
+      "parentSpanId": "962dc3e2491fbf2d"
+    },
+    {
+      "name": "ConfigPaths.projectFiles",
+      "startTimeUnixNano": "1790065721417271100",
+      "endTimeUnixNano": "1790065721451991400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "962dc3e2491fbf2d",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065721453517300",
+      "endTimeUnixNano": "1790065721474753400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a17a0270084a93b7",
+      "parentSpanId": "fe892318ccf4f925"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065721475137700",
+      "endTimeUnixNano": "1790065721499412800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3bff78060a07473e",
+      "parentSpanId": "fe892318ccf4f925"
+    },
+    {
+      "name": "ConfigPaths.directories",
+      "startTimeUnixNano": "1790065721452201100",
+      "endTimeUnixNano": "1790065721499921100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fe892318ccf4f925",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065721501581800",
+      "endTimeUnixNano": "1790065721517116300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cded80a563dd416f",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065721524598700",
+      "endTimeUnixNano": "1790065721569497100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "298085b47c9e6e7e",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.ensureDir",
+      "startTimeUnixNano": "1790065721570463100",
+      "endTimeUnixNano": "1790065721613440800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cb57fddb2333d819",
+      "parentSpanId": "6ef80f12b13c2c16"
+    },
+    {
+      "name": "FileSystem.existsSafe",
+      "startTimeUnixNano": "1790065721614110800",
+      "endTimeUnixNano": "1790065721636828800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0316e6cad8f3f301",
+      "parentSpanId": "6ef80f12b13c2c16"
+    },
+    {
+      "name": "Config.ensureGitignore",
+      "startTimeUnixNano": "1790065721569790700",
+      "endTimeUnixNano": "1790065721636918800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6ef80f12b13c2c16",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.existsSafe",
+      "startTimeUnixNano": "1790065721680636000",
+      "endTimeUnixNano": "1790065721686345100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2671ca82c6e3073f",
+      "parentSpanId": "443343c86f8407e4"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065721697640300",
+      "endTimeUnixNano": "1790065721698144800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f1563245b7d20a18",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065721698619500",
+      "endTimeUnixNano": "1790065721758727000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2763244562e1d176",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "FileSystem.ensureDir",
+      "startTimeUnixNano": "1790065721759892600",
+      "endTimeUnixNano": "1790065721761650500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "264fb4b247d9cca9",
+      "parentSpanId": "4ec6312eaf02e71e"
+    },
+    {
+      "name": "FileSystem.existsSafe",
+      "startTimeUnixNano": "1790065721761948700",
+      "endTimeUnixNano": "1790065721765404300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "78c7b696da93ad46",
+      "parentSpanId": "4ec6312eaf02e71e"
+    },
+    {
+      "name": "Config.ensureGitignore",
+      "startTimeUnixNano": "1790065721759317100",
+      "endTimeUnixNano": "1790065721765478700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4ec6312eaf02e71e",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "EffectFlock.tryAcquire",
+      "startTimeUnixNano": "1790065721689596800",
+      "endTimeUnixNano": "1790065721811019500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a6d701111be21438",
+      "parentSpanId": "28f65714245c4329"
+    },
+    {
+      "name": "EffectFlock.acquire",
+      "startTimeUnixNano": "1790065721687749000",
+      "endTimeUnixNano": "1790065721811418900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "28f65714245c4329",
+      "parentSpanId": "e0c1ea5bb9444654"
+    },
+    {
+      "name": "FileSystem.existsSafe",
+      "startTimeUnixNano": "1790065721809144400",
+      "endTimeUnixNano": "1790065722205084200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a922378958de0068",
+      "parentSpanId": "5e3a0f54c19ab94c"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065722272539700",
+      "endTimeUnixNano": "1790065722273243800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "291901dd6c1980f7",
+      "parentSpanId": "089320d2caeb78a1"
+    },
+    {
+      "name": "AccountRepo.active",
+      "startTimeUnixNano": "1790065722270624000",
+      "endTimeUnixNano": "1790065722273406400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "089320d2caeb78a1",
+      "parentSpanId": "56a6c199a5345980"
+    },
+    {
+      "name": "Config.loadInstanceState",
+      "startTimeUnixNano": "1790065720905568500",
+      "endTimeUnixNano": "1790065722274007700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "56a6c199a5345980",
+      "parentSpanId": "43418634a45c75f5"
+    },
+    {
+      "name": "Config.state",
+      "startTimeUnixNano": "1790065720905145200",
+      "endTimeUnixNano": "1790065722274076200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "43418634a45c75f5",
+      "parentSpanId": "987e35e3db206a7d"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065720903842800",
+      "endTimeUnixNano": "1790065722274230800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "987e35e3db206a7d",
+      "parentSpanId": "fe5d853e457c74f0"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722279758200",
+      "endTimeUnixNano": "1790065722280346200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e8e00bd75a99189b",
+      "parentSpanId": "d30f91429c1b2e1e"
+    },
+    {
+      "name": "Plugin.state",
+      "startTimeUnixNano": "1790065722275405000",
+      "endTimeUnixNano": "1790065722282632400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d30f91429c1b2e1e",
+      "parentSpanId": "34e187884555e996"
+    },
+    {
+      "name": "Plugin.init",
+      "startTimeUnixNano": "1790065722274383400",
+      "endTimeUnixNano": "1790065722282725100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "34e187884555e996",
+      "parentSpanId": "fe5d853e457c74f0"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722285008200",
+      "endTimeUnixNano": "1790065722287416300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9424ed5778f74161",
+      "parentSpanId": "cdbb289339974a37"
+    },
+    {
+      "name": "LSP.state",
+      "startTimeUnixNano": "1790065722283704500",
+      "endTimeUnixNano": "1790065722287848100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cdbb289339974a37",
+      "parentSpanId": "39b8d716303c6b3a"
+    },
+    {
+      "name": "LSP.init",
+      "startTimeUnixNano": "1790065722283186400",
+      "endTimeUnixNano": "1790065722287962400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "39b8d716303c6b3a",
+      "parentSpanId": "bf511cbf9a3dfa9e"
+    },
+    {
+      "name": "ShareNext.state",
+      "startTimeUnixNano": "1790065722290313300",
+      "endTimeUnixNano": "1790065722291050800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a9e6004b4ef1692b",
+      "parentSpanId": "270a6995dcc3f8c7"
+    },
+    {
+      "name": "ShareNext.init",
+      "startTimeUnixNano": "1790065722288385300",
+      "endTimeUnixNano": "1790065722291348400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "270a6995dcc3f8c7",
+      "parentSpanId": "bf511cbf9a3dfa9e"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722294256000",
+      "endTimeUnixNano": "1790065722294796900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3add6d58242e96f7",
+      "parentSpanId": "c0b436370c09e1ee"
+    },
+    {
+      "name": "Format.state",
+      "startTimeUnixNano": "1790065722292775600",
+      "endTimeUnixNano": "1790065722295245000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c0b436370c09e1ee",
+      "parentSpanId": "df0c1b4b3cf17cf0"
+    },
+    {
+      "name": "Format.init",
+      "startTimeUnixNano": "1790065722291585200",
+      "endTimeUnixNano": "1790065722295320400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "df0c1b4b3cf17cf0",
+      "parentSpanId": "bf511cbf9a3dfa9e"
+    },
+    {
+      "name": "Vcs.init",
+      "startTimeUnixNano": "1790065722295468600",
+      "endTimeUnixNano": "1790065722295916800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "34d4131994c53d8e",
+      "parentSpanId": "bf511cbf9a3dfa9e"
+    },
+    {
+      "name": "Snapshot.state",
+      "startTimeUnixNano": "1790065722296912500",
+      "endTimeUnixNano": "1790065722297949800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2654eeec94f1156e",
+      "parentSpanId": "d1ac32af72043a45"
+    },
+    {
+      "name": "Snapshot.init",
+      "startTimeUnixNano": "1790065722296078600",
+      "endTimeUnixNano": "1790065722298053300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d1ac32af72043a45",
+      "parentSpanId": "bf511cbf9a3dfa9e"
+    },
+    {
+      "name": "Project.initState",
+      "startTimeUnixNano": "1790065722298602600",
+      "endTimeUnixNano": "1790065722298801900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bb05729836f42a69",
+      "parentSpanId": "bf78ba16771c4e20"
+    },
+    {
+      "name": "Project.init",
+      "startTimeUnixNano": "1790065722298169900",
+      "endTimeUnixNano": "1790065722299054000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bf78ba16771c4e20",
+      "parentSpanId": "bf511cbf9a3dfa9e"
+    },
+    {
+      "name": "InstanceBootstrap.init",
+      "startTimeUnixNano": "1790065722282811400",
+      "endTimeUnixNano": "1790065722299092600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bf511cbf9a3dfa9e",
+      "parentSpanId": "fe5d853e457c74f0"
+    },
+    {
+      "name": "InstanceBootstrap",
+      "startTimeUnixNano": "1790065720901870300",
+      "endTimeUnixNano": "1790065722299114400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fe5d853e457c74f0",
+      "parentSpanId": "5102f4f649c201af"
+    },
+    {
+      "name": "InstanceStore.boot",
+      "startTimeUnixNano": "1790065719909871400",
+      "endTimeUnixNano": "1790065722299147200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5102f4f649c201af",
+      "parentSpanId": "cb610d483a986c6c"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719904476700",
+      "endTimeUnixNano": "1790065722299256200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cb610d483a986c6c",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722299882500",
+      "endTimeUnixNano": "1790065722300377100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a2b7c45ce1480b90",
+      "parentSpanId": "ad27abb9ad25d822"
+    },
+    {
+      "name": "ConfigHttpApi.get",
+      "startTimeUnixNano": "1790065722299639600",
+      "endTimeUnixNano": "1790065722300465200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ad27abb9ad25d822",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719921352800",
+      "endTimeUnixNano": "1790065722316385000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1dcdc28337a15a4e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065722329779100",
+      "endTimeUnixNano": "1790065722331430700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dede2d18b750fec5",
+      "parentSpanId": "5ca8822b26e5f5fe"
+    },
+    {
+      "name": "Session.list",
+      "startTimeUnixNano": "1790065722318883800",
+      "endTimeUnixNano": "1790065722331628700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5ca8822b26e5f5fe",
+      "parentSpanId": "cf262e124653b45e"
+    },
+    {
+      "name": "SessionHttpApi.list",
+      "startTimeUnixNano": "1790065722317747700",
+      "endTimeUnixNano": "1790065722331670700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cf262e124653b45e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719924970900",
+      "endTimeUnixNano": "1790065722332762200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fe3733ecbf484360",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719935493600",
+      "endTimeUnixNano": "1790065722335128200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a03b05d1825e15e6",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719939609200",
+      "endTimeUnixNano": "1790065722336885600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "eb887034a6c83bad",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719945725900",
+      "endTimeUnixNano": "1790065722338670100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "644d442ac8201d86",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Plugin.init",
+      "startTimeUnixNano": "1790065722346390700",
+      "endTimeUnixNano": "1790065722346725600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5bce0572721001a1",
+      "parentSpanId": "ff4f17f62979947c"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722346826000",
+      "endTimeUnixNano": "1790065722347030900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d47d3b5033326b82",
+      "parentSpanId": "ff4f17f62979947c"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719949913900",
+      "endTimeUnixNano": "1790065722384637200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f543ff141a156040",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722392153500",
+      "endTimeUnixNano": "1790065722392691900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b8fbf2fbc6ca3051",
+      "parentSpanId": "4bdf63d7d6458dd7"
+    },
+    {
+      "name": "Config.directories",
+      "startTimeUnixNano": "1790065722394959900",
+      "endTimeUnixNano": "1790065722395382600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f24ae055f8b1c04d",
+      "parentSpanId": "7e879bb3bb7aa08a"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719962989000",
+      "endTimeUnixNano": "1790065722396819200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c4d7bf0a7409966e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Permission.state",
+      "startTimeUnixNano": "1790065722398019200",
+      "endTimeUnixNano": "1790065722398307300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "820751f831d2b450",
+      "parentSpanId": "7fce112766cc97d1"
+    },
+    {
+      "name": "Permission.list",
+      "startTimeUnixNano": "1790065722397544400",
+      "endTimeUnixNano": "1790065722398404100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7fce112766cc97d1",
+      "parentSpanId": "af1a3382f1884a51"
+    },
+    {
+      "name": "PermissionHttpApi.list",
+      "startTimeUnixNano": "1790065722397208200",
+      "endTimeUnixNano": "1790065722398516100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "af1a3382f1884a51",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719968035900",
+      "endTimeUnixNano": "1790065722399786100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "587c4e793a7411b9",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Question.state",
+      "startTimeUnixNano": "1790065722402551900",
+      "endTimeUnixNano": "1790065722402976700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "be351ca3cf88073b",
+      "parentSpanId": "01cdfe8702c05ae6"
+    },
+    {
+      "name": "Question.list",
+      "startTimeUnixNano": "1790065722401537800",
+      "endTimeUnixNano": "1790065722403161700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "01cdfe8702c05ae6",
+      "parentSpanId": "5d8e32a8527e835a"
+    },
+    {
+      "name": "QuestionHttpApi.list",
+      "startTimeUnixNano": "1790065722401018200",
+      "endTimeUnixNano": "1790065722403252400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5d8e32a8527e835a",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065719971607600",
+      "endTimeUnixNano": "1790065722404497400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7ca88de59303700a",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "SessionStatus.state",
+      "startTimeUnixNano": "1790065722406547900",
+      "endTimeUnixNano": "1790065722406757900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "44994702cb6b860a",
+      "parentSpanId": "c5371daf1f29058a"
+    },
+    {
+      "name": "SessionStatus.list",
+      "startTimeUnixNano": "1790065722405830000",
+      "endTimeUnixNano": "1790065722406828500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c5371daf1f29058a",
+      "parentSpanId": "e0266ed3331a04d7"
+    },
+    {
+      "name": "SessionHttpApi.status",
+      "startTimeUnixNano": "1790065722404899800",
+      "endTimeUnixNano": "1790065722406914500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e0266ed3331a04d7",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065721574021000",
+      "endTimeUnixNano": "1790065722407682700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "454b345a258011f4",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "CoordinatorReactor.processProject",
+      "startTimeUnixNano": "1790065722407843000",
+      "endTimeUnixNano": "1790065722565814600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1a41810b482b5471",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065722334828200",
+      "endTimeUnixNano": "1790065722571783900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "58c357579931011c",
+      "parentSpanId": "4bd5f72c3b49a106"
+    },
+    {
+      "name": "Config.getPermissionSource",
+      "startTimeUnixNano": "1790065722333729100",
+      "endTimeUnixNano": "1790065722576587700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4bd5f72c3b49a106",
+      "parentSpanId": "6eb65b3d191531ec"
+    },
+    {
+      "name": "ConfigHttpApi.permissionSourceGet",
+      "startTimeUnixNano": "1790065722333346900",
+      "endTimeUnixNano": "1790065722576726400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6eb65b3d191531ec",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065722336590400",
+      "endTimeUnixNano": "1790065722578320000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "21bcc505d273e5b6",
+      "parentSpanId": "3f93a77d9f01ae5f"
+    },
+    {
+      "name": "Config.getPermissionSource",
+      "startTimeUnixNano": "1790065722335743000",
+      "endTimeUnixNano": "1790065722578376800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3f93a77d9f01ae5f",
+      "parentSpanId": "a186d9ae97385c12"
+    },
+    {
+      "name": "ConfigHttpApi.permissionSourceGet",
+      "startTimeUnixNano": "1790065722335514600",
+      "endTimeUnixNano": "1790065722578401600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a186d9ae97385c12",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065722338344900",
+      "endTimeUnixNano": "1790065722579416800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5572cca53ac0b625",
+      "parentSpanId": "0d07e7c06c7486a5"
+    },
+    {
+      "name": "Config.getPermissionSource",
+      "startTimeUnixNano": "1790065722337463100",
+      "endTimeUnixNano": "1790065722579478100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0d07e7c06c7486a5",
+      "parentSpanId": "0e11e07e5a64c948"
+    },
+    {
+      "name": "ConfigHttpApi.permissionSourceGet",
+      "startTimeUnixNano": "1790065722337256500",
+      "endTimeUnixNano": "1790065722579507100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0e11e07e5a64c948",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.existsSafe",
+      "startTimeUnixNano": "1790065722347490500",
+      "endTimeUnixNano": "1790065722580683200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3e3a58401e9f98a3",
+      "parentSpanId": "07f88f4915da1e16"
+    },
+    {
+      "name": "ModelsDev.populate",
+      "startTimeUnixNano": "1790065722347096600",
+      "endTimeUnixNano": "1790065722760726200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "07f88f4915da1e16",
+      "parentSpanId": "ff4f17f62979947c"
+    },
+    {
+      "name": "Env.state",
+      "startTimeUnixNano": "1790065722782374900",
+      "endTimeUnixNano": "1790065722782670600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3e7677c2fc1125c0",
+      "parentSpanId": "932790851118a361"
+    },
+    {
+      "name": "Env.all",
+      "startTimeUnixNano": "1790065722781642200",
+      "endTimeUnixNano": "1790065722782736100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "932790851118a361",
+      "parentSpanId": "ff4f17f62979947c"
+    },
+    {
+      "name": "Provider.list",
+      "startTimeUnixNano": "1790065722340409700",
+      "endTimeUnixNano": "1790065722784478700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ff4f17f62979947c",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722790088900",
+      "endTimeUnixNano": "1790065722790749700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dbf0299fbe4fcfd8",
+      "parentSpanId": "7e879bb3bb7aa08a"
+    },
+    {
+      "name": "Skill.discovery",
+      "startTimeUnixNano": "1790065722394352800",
+      "endTimeUnixNano": "1790065722790834800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7e879bb3bb7aa08a",
+      "parentSpanId": "a31973c104236985"
+    },
+    {
+      "name": "Skill.dirs",
+      "startTimeUnixNano": "1790065722393152100",
+      "endTimeUnixNano": "1790065722790883900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a31973c104236985",
+      "parentSpanId": "4bdf63d7d6458dd7"
+    },
+    {
+      "name": "Agent.state",
+      "startTimeUnixNano": "1790065722387308400",
+      "endTimeUnixNano": "1790065722793165600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4bdf63d7d6458dd7",
+      "parentSpanId": "470131d396fc3fc2"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065722794664500",
+      "endTimeUnixNano": "1790065722794974900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "92f4f927c0ede5f2",
+      "parentSpanId": "470131d396fc3fc2"
+    },
+    {
+      "name": "Agent.list",
+      "startTimeUnixNano": "1790065722386128500",
+      "endTimeUnixNano": "1790065722809213300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "470131d396fc3fc2",
+      "parentSpanId": "4bbd132dfb463c6e"
+    },
+    {
+      "name": "InstanceHttpApi.agent",
+      "startTimeUnixNano": "1790065722385261500",
+      "endTimeUnixNano": "1790065722809275100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4bbd132dfb463c6e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "EffectFlock.tryAcquire",
+      "startTimeUnixNano": "1790065722206445300",
+      "endTimeUnixNano": "1790065722823195700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f3e1fbace77bf751",
+      "parentSpanId": "6a7e13aab9a0c29b"
+    },
+    {
+      "name": "EffectFlock.acquire",
+      "startTimeUnixNano": "1790065722205670500",
+      "endTimeUnixNano": "1790065722823437300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6a7e13aab9a0c29b",
+      "parentSpanId": "28523efa1057d945"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065722383930300",
+      "endTimeUnixNano": "1790065722831046600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "27e3f8b54e2d3058",
+      "parentSpanId": "08b26ba9fc5c0014"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065721775301900",
+      "endTimeUnixNano": "1790065721777014700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4cfe58c44a1aa29e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719892402600",
+      "endTimeUnixNano": "1790065722316175300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "492c2ea3e57a8e65",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719915894700",
+      "endTimeUnixNano": "1790065722332638600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3a4d40a8e9c9ea05",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719953084500",
+      "endTimeUnixNano": "1790065722399558000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "875ef08c8f493a85",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719964344400",
+      "endTimeUnixNano": "1790065722404387100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "35ba5438e8e24452",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719968868200",
+      "endTimeUnixNano": "1790065722407601200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1425c92db699345d",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719922267800",
+      "endTimeUnixNano": "1790065722577894900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "563538c5e836148c",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719931315400",
+      "endTimeUnixNano": "1790065722578975700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b9d9c33acc9b969e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719936564400",
+      "endTimeUnixNano": "1790065722580236600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f94041b5ab1c3cd3",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719946719900",
+      "endTimeUnixNano": "1790065722822262300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bec8b409b7086233",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065722991645600",
+      "endTimeUnixNano": "1790065722992132800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "79a1a06eb11ce1f1",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065723001530800",
+      "endTimeUnixNano": "1790065723001846800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5e3453f15a904000",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "SessionStatus.list",
+      "startTimeUnixNano": "1790065723002305700",
+      "endTimeUnixNano": "1790065723002500400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "10cfb197bdd371f8",
+      "parentSpanId": "f0b796c995171b25"
+    },
+    {
+      "name": "SessionHttpApi.status",
+      "startTimeUnixNano": "1790065723002117100",
+      "endTimeUnixNano": "1790065723002557100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f0b796c995171b25",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "GlobalHttpApi.event",
+      "startTimeUnixNano": "1790065723004969600",
+      "endTimeUnixNano": "1790065723006831500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8ad20e6e2b4ef719",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065722998362700",
+      "endTimeUnixNano": "1790065723003234600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "eefdd92ce04e9bd7",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065722831403500",
+      "endTimeUnixNano": "1790065723266253000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9a3f1bb5d19cf781",
+      "parentSpanId": "08b26ba9fc5c0014"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065722831898000",
+      "endTimeUnixNano": "1790065723267027200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5e0126e84eef3597",
+      "parentSpanId": "08b26ba9fc5c0014"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065722832315700",
+      "endTimeUnixNano": "1790065723267898200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5c7dd217c8a06daa",
+      "parentSpanId": "08b26ba9fc5c0014"
+    },
+    {
+      "name": "Git.repo.discover",
+      "startTimeUnixNano": "1790065722383535900",
+      "endTimeUnixNano": "1790065723268403300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "08b26ba9fc5c0014",
+      "parentSpanId": "00a2930d90bcfb18"
+    },
+    {
+      "name": "EffectFlock.tryAcquire",
+      "startTimeUnixNano": "1790065722985703800",
+      "endTimeUnixNano": "1790065723344806700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f4c88e0ff6c64a93",
+      "parentSpanId": "ea232fb7c84b0698"
+    },
+    {
+      "name": "EffectFlock.acquire",
+      "startTimeUnixNano": "1790065722985235600",
+      "endTimeUnixNano": "1790065723346405500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ea232fb7c84b0698",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readJson",
+      "startTimeUnixNano": "1790065723350967200",
+      "endTimeUnixNano": "1790065723354052400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8767a1579a3d4357",
+      "parentSpanId": "8db3ed2b8189af34"
+    },
+    {
+      "name": "ScheduleStore.readDurable",
+      "startTimeUnixNano": "1790065723349628500",
+      "endTimeUnixNano": "1790065723356871200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8db3ed2b8189af34",
+      "parentSpanId": "c2483920dffa86df"
+    },
+    {
+      "name": "ScheduleStore.list",
+      "startTimeUnixNano": "1790065723348951500",
+      "endTimeUnixNano": "1790065723357196000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c2483920dffa86df",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065723242387000",
+      "endTimeUnixNano": "1790065723243839900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d7fbcf112170e67d",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065722983003100",
+      "endTimeUnixNano": "1790065723537251000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "26481c5723619c32",
+      "parentSpanId": "9f4928ba60ef73c7"
+    },
+    {
+      "name": "Git.run",
+      "startTimeUnixNano": "1790065722982693000",
+      "endTimeUnixNano": "1790065723537344800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9f4928ba60ef73c7",
+      "parentSpanId": "906a12ffafd9b39c"
+    },
+    {
+      "name": "Git.branch",
+      "startTimeUnixNano": "1790065722982428000",
+      "endTimeUnixNano": "1790065723537449600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "906a12ffafd9b39c",
+      "parentSpanId": "513c6a13d45d4416"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065722984078100",
+      "endTimeUnixNano": "1790065723538377100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3ed36be31a4e47d2",
+      "parentSpanId": "89c411084d09f1ae"
+    },
+    {
+      "name": "Git.run",
+      "startTimeUnixNano": "1790065722983938500",
+      "endTimeUnixNano": "1790065723538444100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "89c411084d09f1ae",
+      "parentSpanId": "9462b9c101396487"
+    },
+    {
+      "name": "Git.text",
+      "startTimeUnixNano": "1790065722983791700",
+      "endTimeUnixNano": "1790065723538492200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9462b9c101396487",
+      "parentSpanId": "9a051ddf589c3eab"
+    },
+    {
+      "name": "Git.lines",
+      "startTimeUnixNano": "1790065722983569000",
+      "endTimeUnixNano": "1790065723538633100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9a051ddf589c3eab",
+      "parentSpanId": "24ea6b031ad554a8"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065723353406000",
+      "endTimeUnixNano": "1790065723614459800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "aec2c38a05e59adf",
+      "parentSpanId": "93a460898722ff3f"
+    },
+    {
+      "name": "Git.remote.get",
+      "startTimeUnixNano": "1790065723353110000",
+      "endTimeUnixNano": "1790065723614543800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "93a460898722ff3f",
+      "parentSpanId": "00a2930d90bcfb18"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065723539618200",
+      "endTimeUnixNano": "1790065723763020000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1c7a5ee9ea99d3bf",
+      "parentSpanId": "51761cc30caf0baf"
+    },
+    {
+      "name": "Git.run",
+      "startTimeUnixNano": "1790065723539412400",
+      "endTimeUnixNano": "1790065723763151700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "51761cc30caf0baf",
+      "parentSpanId": "fb51afe6bde15306"
+    },
+    {
+      "name": "Git.text",
+      "startTimeUnixNano": "1790065723539187700",
+      "endTimeUnixNano": "1790065723763235400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fb51afe6bde15306",
+      "parentSpanId": "7dda7cdb0709d05c"
+    },
+    {
+      "name": "Git.lines",
+      "startTimeUnixNano": "1790065723538948800",
+      "endTimeUnixNano": "1790065723763328000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7dda7cdb0709d05c",
+      "parentSpanId": "24ea6b031ad554a8"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065723615218900",
+      "endTimeUnixNano": "1790065723842110900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4192bdf6c2bd1392",
+      "parentSpanId": "479c52e2fd8a08fc"
+    },
+    {
+      "name": "Git.history.rootCommits",
+      "startTimeUnixNano": "1790065723614871700",
+      "endTimeUnixNano": "1790065723842200600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "479c52e2fd8a08fc",
+      "parentSpanId": "00a2930d90bcfb18"
+    },
+    {
+      "name": "Project.resolve",
+      "startTimeUnixNano": "1790065722383209200",
+      "endTimeUnixNano": "1790065723842247300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "00a2930d90bcfb18",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065723844491600",
+      "endTimeUnixNano": "1790065723845021600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b577292edc6bb501",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065723838684100",
+      "endTimeUnixNano": "1790065723840310500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c291726d43d93f10",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065723845584600",
+      "endTimeUnixNano": "1790065723949541800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bd97e8a05fb6ec78",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065723763972200",
+      "endTimeUnixNano": "1790065723952133900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "54bde3644618e774",
+      "parentSpanId": "7d12cfbef0a84d3f"
+    },
+    {
+      "name": "Git.run",
+      "startTimeUnixNano": "1790065723763699200",
+      "endTimeUnixNano": "1790065723952188100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7d12cfbef0a84d3f",
+      "parentSpanId": "24ea6b031ad554a8"
+    },
+    {
+      "name": "Git.defaultBranch",
+      "startTimeUnixNano": "1790065722983286200",
+      "endTimeUnixNano": "1790065723952253400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "24ea6b031ad554a8",
+      "parentSpanId": "513c6a13d45d4416"
+    },
+    {
+      "name": "Vcs.state",
+      "startTimeUnixNano": "1790065722981966400",
+      "endTimeUnixNano": "1790065723952487900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "513c6a13d45d4416",
+      "parentSpanId": "34d4131994c53d8e"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065723950500400",
+      "endTimeUnixNano": "1790065723973119600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "12383dd96df46556",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065723988591300",
+      "endTimeUnixNano": "1790065723989811300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ced7ceb3d436247a",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065723990432300",
+      "endTimeUnixNano": "1790065724009541200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "218b28bb8f1adac5",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readFileStringSafe",
+      "startTimeUnixNano": "1790065724009742600",
+      "endTimeUnixNano": "1790065724038368600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ce530bf4a2d61658",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Policy.load",
+      "startTimeUnixNano": "1790065724038870400",
+      "endTimeUnixNano": "1790065724039070100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a2f783171e32089f",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724042343400",
+      "endTimeUnixNano": "1790065724042618000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0635edff99f6a711",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "McpSessionScope.make",
+      "startTimeUnixNano": "1790065724109229100",
+      "endTimeUnixNano": "1790065724109517900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "95fe9f4888bca4ca",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "PluginHost.make",
+      "startTimeUnixNano": "1790065724111556700",
+      "endTimeUnixNano": "1790065724113266600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4e3836d560ba9cf1",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.isFile",
+      "startTimeUnixNano": "1790065724127654700",
+      "endTimeUnixNano": "1790065724156616100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "808a5393a7588a3e",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724216690900",
+      "endTimeUnixNano": "1790065724217500300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1e7809819673250f",
+      "parentSpanId": "7f17a0f6236e9b4b"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724216245000",
+      "endTimeUnixNano": "1790065724217582000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7f17a0f6236e9b4b",
+      "parentSpanId": "fa8a52e414fc9a8a"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724215459900",
+      "endTimeUnixNano": "1790065724220479400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fa8a52e414fc9a8a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724222117600",
+      "endTimeUnixNano": "1790065724222454100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7eb07bfe568fe862",
+      "parentSpanId": "9714411368e79d78"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724221170000",
+      "endTimeUnixNano": "1790065724222510800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9714411368e79d78",
+      "parentSpanId": "36e6a05226e377e7"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724220675600",
+      "endTimeUnixNano": "1790065724223694300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "36e6a05226e377e7",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724224579100",
+      "endTimeUnixNano": "1790065724224750300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7dbf4db0d332de91",
+      "parentSpanId": "7438e1448d679c47"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724224261500",
+      "endTimeUnixNano": "1790065724224793300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7438e1448d679c47",
+      "parentSpanId": "d9ad6519d455a0fb"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724223860000",
+      "endTimeUnixNano": "1790065724227445900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d9ad6519d455a0fb",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724229850900",
+      "endTimeUnixNano": "1790065724230304900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4cfe4f35191463db",
+      "parentSpanId": "855c1232fb27618e"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724228756000",
+      "endTimeUnixNano": "1790065724230357600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "855c1232fb27618e",
+      "parentSpanId": "9f5aafcc0355d4f2"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724228005300",
+      "endTimeUnixNano": "1790065724231017300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9f5aafcc0355d4f2",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724232204900",
+      "endTimeUnixNano": "1790065724232431300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a3615348486a97f9",
+      "parentSpanId": "d6c85198bc9ce6b6"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724232566800",
+      "endTimeUnixNano": "1790065724232734500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "80d2640b550b6bb3",
+      "parentSpanId": "d6c85198bc9ce6b6"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724231576300",
+      "endTimeUnixNano": "1790065724233293400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d6c85198bc9ce6b6",
+      "parentSpanId": "713f43f94bc9b25e"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724231192400",
+      "endTimeUnixNano": "1790065724234151000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "713f43f94bc9b25e",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724235285100",
+      "endTimeUnixNano": "1790065724235706600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a5cbe89475f89785",
+      "parentSpanId": "24eb785bfc656958"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724234712800",
+      "endTimeUnixNano": "1790065724235768900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "24eb785bfc656958",
+      "parentSpanId": "db86ab375f26ef57"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724234318600",
+      "endTimeUnixNano": "1790065724236696200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "db86ab375f26ef57",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724237927700",
+      "endTimeUnixNano": "1790065724238217400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bb259afd7e332450",
+      "parentSpanId": "7b5625469578376a"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724237414700",
+      "endTimeUnixNano": "1790065724238283200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7b5625469578376a",
+      "parentSpanId": "277411cd7bc9d4aa"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724236945600",
+      "endTimeUnixNano": "1790065724240203300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "277411cd7bc9d4aa",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724241382700",
+      "endTimeUnixNano": "1790065724241619200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "51ddf5003e5997dc",
+      "parentSpanId": "0173e6909baf012a"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724240872900",
+      "endTimeUnixNano": "1790065724241664200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0173e6909baf012a",
+      "parentSpanId": "4246377a08c4aece"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724240447100",
+      "endTimeUnixNano": "1790065724242573300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4246377a08c4aece",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724243853900",
+      "endTimeUnixNano": "1790065724244391800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e5cfe78e8d871253",
+      "parentSpanId": "c4e45726402ff04a"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724243313800",
+      "endTimeUnixNano": "1790065724244453300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c4e45726402ff04a",
+      "parentSpanId": "6e2b1fed1cc6d9d4"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724242752800",
+      "endTimeUnixNano": "1790065724250895500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6e2b1fed1cc6d9d4",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724253856400",
+      "endTimeUnixNano": "1790065724255369000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e70fb7ef93a28f36",
+      "parentSpanId": "1ebf4ffd0c0c2eb0"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724255608200",
+      "endTimeUnixNano": "1790065724256073400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a6ca0d2aabff8da1",
+      "parentSpanId": "1ebf4ffd0c0c2eb0"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724256330100",
+      "endTimeUnixNano": "1790065724256782900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "acbaf3cdcd2280cf",
+      "parentSpanId": "1ebf4ffd0c0c2eb0"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724252036900",
+      "endTimeUnixNano": "1790065724256849200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1ebf4ffd0c0c2eb0",
+      "parentSpanId": "e0728931695e0d5b"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724251167300",
+      "endTimeUnixNano": "1790065724258267700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e0728931695e0d5b",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724259877500",
+      "endTimeUnixNano": "1790065724260189800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8cbce054b906bdc5",
+      "parentSpanId": "e9277133123b3bd5"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724260434300",
+      "endTimeUnixNano": "1790065724260849700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "52dc18643563771a",
+      "parentSpanId": "e9277133123b3bd5"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724259182000",
+      "endTimeUnixNano": "1790065724260915900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e9277133123b3bd5",
+      "parentSpanId": "b6631f220f395170"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724258487100",
+      "endTimeUnixNano": "1790065724262894300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b6631f220f395170",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724271477700",
+      "endTimeUnixNano": "1790065724271771600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "25baceee323170ce",
+      "parentSpanId": "8236c533c0edbdd9"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724271873100",
+      "endTimeUnixNano": "1790065724272024900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "98b6a8f1d31f640a",
+      "parentSpanId": "8236c533c0edbdd9"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724264540900",
+      "endTimeUnixNano": "1790065724272070000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8236c533c0edbdd9",
+      "parentSpanId": "35be07a5f415af95"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724263098200",
+      "endTimeUnixNano": "1790065724273925500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "35be07a5f415af95",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724275063900",
+      "endTimeUnixNano": "1790065724275318600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0d0a1161607a4305",
+      "parentSpanId": "082b1edc7cb2e4a2"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724275418200",
+      "endTimeUnixNano": "1790065724275545800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e099b77b021ab78a",
+      "parentSpanId": "082b1edc7cb2e4a2"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724275621900",
+      "endTimeUnixNano": "1790065724275707700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6009c63092605990",
+      "parentSpanId": "082b1edc7cb2e4a2"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724274468100",
+      "endTimeUnixNano": "1790065724275750400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "082b1edc7cb2e4a2",
+      "parentSpanId": "c48109d2f3567d52"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724274077300",
+      "endTimeUnixNano": "1790065724276451500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c48109d2f3567d52",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724277311000",
+      "endTimeUnixNano": "1790065724277491100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "febc32c134fdb076",
+      "parentSpanId": "a32d2d2eb99ec21c"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724277600000",
+      "endTimeUnixNano": "1790065724277711000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "950ff7cb4e0b9b4d",
+      "parentSpanId": "a32d2d2eb99ec21c"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724276902500",
+      "endTimeUnixNano": "1790065724277739100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a32d2d2eb99ec21c",
+      "parentSpanId": "6f693e321136574f"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724276568300",
+      "endTimeUnixNano": "1790065724278645400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6f693e321136574f",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724280276200",
+      "endTimeUnixNano": "1790065724280398300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "12ba8271a8c334aa",
+      "parentSpanId": "4ddfbfdd6f4e77ed"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724279806100",
+      "endTimeUnixNano": "1790065724280437600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4ddfbfdd6f4e77ed",
+      "parentSpanId": "e004940529aa0da4"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724278813500",
+      "endTimeUnixNano": "1790065724281234200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e004940529aa0da4",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724283611200",
+      "endTimeUnixNano": "1790065724284302200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7e36f4c372871c9c",
+      "parentSpanId": "0b95286f4108b9ae"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724284468300",
+      "endTimeUnixNano": "1790065724284744300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "946c4c5074ecc45d",
+      "parentSpanId": "0b95286f4108b9ae"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724284962800",
+      "endTimeUnixNano": "1790065724285139300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bc373e6f980335d8",
+      "parentSpanId": "0b95286f4108b9ae"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724282590800",
+      "endTimeUnixNano": "1790065724285181900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0b95286f4108b9ae",
+      "parentSpanId": "4dfe43f2523e0ecf"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724281405600",
+      "endTimeUnixNano": "1790065724287360900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4dfe43f2523e0ecf",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724288781900",
+      "endTimeUnixNano": "1790065724289172600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4a55f308dc459adb",
+      "parentSpanId": "ecb8a5ea38e4b389"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724288157800",
+      "endTimeUnixNano": "1790065724289218600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ecb8a5ea38e4b389",
+      "parentSpanId": "9382feef07a9fda4"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724287628700",
+      "endTimeUnixNano": "1790065724290687200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9382feef07a9fda4",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724291944400",
+      "endTimeUnixNano": "1790065724292135900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c25d97f9d8c7285a",
+      "parentSpanId": "8fc8f346e7b685f6"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724291456200",
+      "endTimeUnixNano": "1790065724292178200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8fc8f346e7b685f6",
+      "parentSpanId": "f6d52554ae996932"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724290829600",
+      "endTimeUnixNano": "1790065724292910000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f6d52554ae996932",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724293801800",
+      "endTimeUnixNano": "1790065724293916700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9ba27d1880b1b0aa",
+      "parentSpanId": "c717ae20717918d1"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724293388600",
+      "endTimeUnixNano": "1790065724293951300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c717ae20717918d1",
+      "parentSpanId": "18c53c5732fe5541"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724293024300",
+      "endTimeUnixNano": "1790065724294600000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "18c53c5732fe5541",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724295431700",
+      "endTimeUnixNano": "1790065724295618200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "73f1a6e3a5fa8c86",
+      "parentSpanId": "c4706499877fab77"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724295708900",
+      "endTimeUnixNano": "1790065724295791400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "24bdaf104340ef24",
+      "parentSpanId": "c4706499877fab77"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724295847300",
+      "endTimeUnixNano": "1790065724295900400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "944d5124e1844bef",
+      "parentSpanId": "c4706499877fab77"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724295056300",
+      "endTimeUnixNano": "1790065724295937500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c4706499877fab77",
+      "parentSpanId": "58d20b1fcfb2c2e4"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724294706200",
+      "endTimeUnixNano": "1790065724296527700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "58d20b1fcfb2c2e4",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724297255600",
+      "endTimeUnixNano": "1790065724297347400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "81893044c3a220e5",
+      "parentSpanId": "3e684d757f7a1d80"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724297402600",
+      "endTimeUnixNano": "1790065724297476100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e40849c3915f8420",
+      "parentSpanId": "3e684d757f7a1d80"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724296899400",
+      "endTimeUnixNano": "1790065724297512200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3e684d757f7a1d80",
+      "parentSpanId": "be7d533161e823b2"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724296613100",
+      "endTimeUnixNano": "1790065724297997400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "be7d533161e823b2",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724298696000",
+      "endTimeUnixNano": "1790065724298789500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5a5ea9d0e6617a47",
+      "parentSpanId": "7dc73b3187457463"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724298326500",
+      "endTimeUnixNano": "1790065724298829500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7dc73b3187457463",
+      "parentSpanId": "70c9287ab028a082"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724298070100",
+      "endTimeUnixNano": "1790065724299244900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "70c9287ab028a082",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724299899400",
+      "endTimeUnixNano": "1790065724300033400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c2a1a43045913633",
+      "parentSpanId": "cf274aa43d840f7e"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724300108700",
+      "endTimeUnixNano": "1790065724300189700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9b2dd8a5407cb0b2",
+      "parentSpanId": "cf274aa43d840f7e"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724300252500",
+      "endTimeUnixNano": "1790065724300352100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d697ba827d5f4461",
+      "parentSpanId": "cf274aa43d840f7e"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724299559000",
+      "endTimeUnixNano": "1790065724300381700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cf274aa43d840f7e",
+      "parentSpanId": "b3319cb31ece98e2"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724299320700",
+      "endTimeUnixNano": "1790065724336753200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b3319cb31ece98e2",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724340642200",
+      "endTimeUnixNano": "1790065724340984400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "972596744bd44eb0",
+      "parentSpanId": "f72b33293ba49fa3"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724341136500",
+      "endTimeUnixNano": "1790065724341274500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "de634391f642c640",
+      "parentSpanId": "f72b33293ba49fa3"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724341345600",
+      "endTimeUnixNano": "1790065724341447500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5a8ad1e0828df735",
+      "parentSpanId": "f72b33293ba49fa3"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724337389400",
+      "endTimeUnixNano": "1790065724341487600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f72b33293ba49fa3",
+      "parentSpanId": "68f53345fa60017d"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724336927700",
+      "endTimeUnixNano": "1790065724342209200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "68f53345fa60017d",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724343032400",
+      "endTimeUnixNano": "1790065724343119600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "aae871fce8501a76",
+      "parentSpanId": "c3f2ed9ebddca9f9"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724342640600",
+      "endTimeUnixNano": "1790065724343164600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c3f2ed9ebddca9f9",
+      "parentSpanId": "382dddb9c9bec586"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724342322100",
+      "endTimeUnixNano": "1790065724343804400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "382dddb9c9bec586",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724345204400",
+      "endTimeUnixNano": "1790065724345390400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "330d7504cd496424",
+      "parentSpanId": "6f009d42c8bec8c8"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724344246400",
+      "endTimeUnixNano": "1790065724345436400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6f009d42c8bec8c8",
+      "parentSpanId": "3eb4935f9cde7249"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724343901100",
+      "endTimeUnixNano": "1790065724346015300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3eb4935f9cde7249",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724346872900",
+      "endTimeUnixNano": "1790065724347027500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a0a937057e8f9185",
+      "parentSpanId": "9fb0af09b6925b54"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724346455900",
+      "endTimeUnixNano": "1790065724347067600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9fb0af09b6925b54",
+      "parentSpanId": "189c45827ad73854"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724346116000",
+      "endTimeUnixNano": "1790065724347600800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "189c45827ad73854",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724348199800",
+      "endTimeUnixNano": "1790065724348282800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0d9521dec9ea0da7",
+      "parentSpanId": "36f37d5f955bcaaa"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724347909600",
+      "endTimeUnixNano": "1790065724348307100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "36f37d5f955bcaaa",
+      "parentSpanId": "6009fe109e4683e3"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724347676300",
+      "endTimeUnixNano": "1790065724348974200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6009fe109e4683e3",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724349616800",
+      "endTimeUnixNano": "1790065724349750600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c2802aeee9a49593",
+      "parentSpanId": "348c3b61662f52e3"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724349300500",
+      "endTimeUnixNano": "1790065724349807600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "348c3b61662f52e3",
+      "parentSpanId": "ad8c5cd66f6002bf"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724349066100",
+      "endTimeUnixNano": "1790065724350317200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ad8c5cd66f6002bf",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724351162900",
+      "endTimeUnixNano": "1790065724351260600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "74539091c2c45407",
+      "parentSpanId": "72f8a74381b0f19c"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724350778300",
+      "endTimeUnixNano": "1790065724351314200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "72f8a74381b0f19c",
+      "parentSpanId": "9fcc00b96f3c52fc"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724350432500",
+      "endTimeUnixNano": "1790065724352203600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9fcc00b96f3c52fc",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724361262600",
+      "endTimeUnixNano": "1790065724361558600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "73735db52a1b1e14",
+      "parentSpanId": "f0097e8e98d1d89a"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724357277600",
+      "endTimeUnixNano": "1790065724361626100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f0097e8e98d1d89a",
+      "parentSpanId": "048e15a1450a2c60"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724353038700",
+      "endTimeUnixNano": "1790065724363619900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "048e15a1450a2c60",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724366486700",
+      "endTimeUnixNano": "1790065724366770700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3639896e87da1c1e",
+      "parentSpanId": "3bb262c212aac832"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724366927100",
+      "endTimeUnixNano": "1790065724367080700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "aab8bd2b100120ae",
+      "parentSpanId": "3bb262c212aac832"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724367170100",
+      "endTimeUnixNano": "1790065724367276800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0d261d3de5519e5f",
+      "parentSpanId": "3bb262c212aac832"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724367376700",
+      "endTimeUnixNano": "1790065724367704400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "771598bdc00163b3",
+      "parentSpanId": "3bb262c212aac832"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724365950400",
+      "endTimeUnixNano": "1790065724367903600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3bb262c212aac832",
+      "parentSpanId": "18f7b1600474b17f"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724363829900",
+      "endTimeUnixNano": "1790065724376030600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "18f7b1600474b17f",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724380105000",
+      "endTimeUnixNano": "1790065724380602300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bbced72600a088eb",
+      "parentSpanId": "0aeb2aad6155bcd0"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724380755600",
+      "endTimeUnixNano": "1790065724380899600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b884d37ecf8731fb",
+      "parentSpanId": "0aeb2aad6155bcd0"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724378631700",
+      "endTimeUnixNano": "1790065724380950300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0aeb2aad6155bcd0",
+      "parentSpanId": "e8b90d0c7c1efc1b"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724376206900",
+      "endTimeUnixNano": "1790065724382328700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e8b90d0c7c1efc1b",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724387560500",
+      "endTimeUnixNano": "1790065724387940100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b86cb68a402b78d2",
+      "parentSpanId": "90448000485ea3a0"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724383868100",
+      "endTimeUnixNano": "1790065724388132800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "90448000485ea3a0",
+      "parentSpanId": "564e493a81a2454f"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724382882200",
+      "endTimeUnixNano": "1790065724389722600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "564e493a81a2454f",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724390737600",
+      "endTimeUnixNano": "1790065724390860600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7f5fe35dedfe3210",
+      "parentSpanId": "529ce4dbc000e79a"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724390956800",
+      "endTimeUnixNano": "1790065724391049700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e1fd8bcbeba38ff4",
+      "parentSpanId": "529ce4dbc000e79a"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724390251300",
+      "endTimeUnixNano": "1790065724391077400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "529ce4dbc000e79a",
+      "parentSpanId": "c40bbcf69c0833e9"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724389875300",
+      "endTimeUnixNano": "1790065724423631600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c40bbcf69c0833e9",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724425054700",
+      "endTimeUnixNano": "1790065724425218500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7b8460a393e465b2",
+      "parentSpanId": "0fcee757c6dd403c"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724424356500",
+      "endTimeUnixNano": "1790065724425271900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0fcee757c6dd403c",
+      "parentSpanId": "eedd9c2aecfb76bc"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724423831300",
+      "endTimeUnixNano": "1790065724426073000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "eedd9c2aecfb76bc",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724426778300",
+      "endTimeUnixNano": "1790065724426922200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f25778a46064f9d3",
+      "parentSpanId": "860e7b80b8654673"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724426994700",
+      "endTimeUnixNano": "1790065724427086200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "de74054b95bf4475",
+      "parentSpanId": "860e7b80b8654673"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724426469500",
+      "endTimeUnixNano": "1790065724427117000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "860e7b80b8654673",
+      "parentSpanId": "493880878cfa8567"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724426196400",
+      "endTimeUnixNano": "1790065724427655400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "493880878cfa8567",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724428339700",
+      "endTimeUnixNano": "1790065724428442900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "251d9a3512f78fe0",
+      "parentSpanId": "3c3d0136f4be63bf"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724428058000",
+      "endTimeUnixNano": "1790065724428482400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3c3d0136f4be63bf",
+      "parentSpanId": "e1de39fb123db21a"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724427790600",
+      "endTimeUnixNano": "1790065724428981900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e1de39fb123db21a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724429571900",
+      "endTimeUnixNano": "1790065724429678600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fff88dde3201cfd3",
+      "parentSpanId": "24742f53520cbcf9"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724429747200",
+      "endTimeUnixNano": "1790065724429823600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "de5a8412053b8fb5",
+      "parentSpanId": "24742f53520cbcf9"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724429264200",
+      "endTimeUnixNano": "1790065724429862700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "24742f53520cbcf9",
+      "parentSpanId": "b58b9d82b23825b9"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724429058600",
+      "endTimeUnixNano": "1790065724430399500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b58b9d82b23825b9",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724438447800",
+      "endTimeUnixNano": "1790065724438849900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "28e8685ed2a40808",
+      "parentSpanId": "67ef9e4677481e40"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724437650500",
+      "endTimeUnixNano": "1790065724438920400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "67ef9e4677481e40",
+      "parentSpanId": "1b4e9c5c4d2268bf"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724430755600",
+      "endTimeUnixNano": "1790065724439843400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1b4e9c5c4d2268bf",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "AISDK.hook",
+      "startTimeUnixNano": "1790065724441214100",
+      "endTimeUnixNano": "1790065724441382800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "776705d386bdc4e1",
+      "parentSpanId": "54ef7d5d1b7d99b5"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724440347300",
+      "endTimeUnixNano": "1790065724441432000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "54ef7d5d1b7d99b5",
+      "parentSpanId": "f9143eab203cd7c5"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724439978400",
+      "endTimeUnixNano": "1790065724442063700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f9143eab203cd7c5",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724443063400",
+      "endTimeUnixNano": "1790065724443157200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6e48352fae2d319c",
+      "parentSpanId": "c194437ef08c415c"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724442474000",
+      "endTimeUnixNano": "1790065724445893000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c194437ef08c415c",
+      "parentSpanId": "29a8a269f46100b9"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724442187600",
+      "endTimeUnixNano": "1790065724447590000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "29a8a269f46100b9",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724449182700",
+      "endTimeUnixNano": "1790065724449454700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7b47b34c832ab1be",
+      "parentSpanId": "8719c7d60d8233aa"
+    },
+    {
+      "name": "State.transform",
+      "startTimeUnixNano": "1790065724449638400",
+      "endTimeUnixNano": "1790065724450000600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5d0d35423ca80fce",
+      "parentSpanId": "8719c7d60d8233aa"
+    },
+    {
+      "name": "Plugin.load",
+      "startTimeUnixNano": "1790065724448509000",
+      "endTimeUnixNano": "1790065724450083200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8719c7d60d8233aa",
+      "parentSpanId": "1fa366388c59b218"
+    },
+    {
+      "name": "Plugin.add",
+      "startTimeUnixNano": "1790065724447796400",
+      "endTimeUnixNano": "1790065724451046300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1fa366388c59b218",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724452053300",
+      "endTimeUnixNano": "1790065724452189800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a174b864343b5ada",
+      "parentSpanId": "412eea8d9b0adaa5"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724451460300",
+      "endTimeUnixNano": "1790065724452289100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "412eea8d9b0adaa5",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.commit",
+      "startTimeUnixNano": "1790065724452384100",
+      "endTimeUnixNano": "1790065724453638500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "62894699dd0b94a0",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724453944300",
+      "endTimeUnixNano": "1790065724455780800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "269913ee7b65ae7d",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724456518100",
+      "endTimeUnixNano": "1790065724456657700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "af0e1b829347fbe3",
+      "parentSpanId": "8ea3f02cd4381651"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724443276300",
+      "endTimeUnixNano": "1790065724469889400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e4f63dbd258f6158",
+      "parentSpanId": "c194437ef08c415c"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724457181800",
+      "endTimeUnixNano": "1790065724471683100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "225dd43d9cdc0431",
+      "parentSpanId": "8ea3f02cd4381651"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724470123900",
+      "endTimeUnixNano": "1790065724475395200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "52fdcebb5ac43c1f",
+      "parentSpanId": "c194437ef08c415c"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724471937700",
+      "endTimeUnixNano": "1790065724475611500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "425e1389d5e550ec",
+      "parentSpanId": "8ea3f02cd4381651"
+    },
+    {
+      "name": "EffectFlock.tryAcquire",
+      "startTimeUnixNano": "1790065724463278200",
+      "endTimeUnixNano": "1790065724516636100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "aee36b80409358b0",
+      "parentSpanId": "a0c6ec211e48b364"
+    },
+    {
+      "name": "EffectFlock.acquire",
+      "startTimeUnixNano": "1790065724461933500",
+      "endTimeUnixNano": "1790065724516928100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a0c6ec211e48b364",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readJson",
+      "startTimeUnixNano": "1790065724517456700",
+      "endTimeUnixNano": "1790065724520416100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "97add542967919cf",
+      "parentSpanId": "ddd224e6e9e39a4b"
+    },
+    {
+      "name": "ScheduleStore.readDurable",
+      "startTimeUnixNano": "1790065724517264200",
+      "endTimeUnixNano": "1790065724521691800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ddd224e6e9e39a4b",
+      "parentSpanId": "46cf3e4cb9dc6f85"
+    },
+    {
+      "name": "ScheduleStore.list",
+      "startTimeUnixNano": "1790065724517086300",
+      "endTimeUnixNano": "1790065724521756600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "46cf3e4cb9dc6f85",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724514136000",
+      "endTimeUnixNano": "1790065724522621700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dcc69ea493d605f0",
+      "parentSpanId": "8ea3f02cd4381651"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065724459641000",
+      "endTimeUnixNano": "1790065724461233500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9f087c3328bb653c",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724522955800",
+      "endTimeUnixNano": "1790065724557436600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6cdb3817bd52d38e",
+      "parentSpanId": "8ea3f02cd4381651"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724455891300",
+      "endTimeUnixNano": "1790065724558049400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8ea3f02cd4381651",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.commit",
+      "startTimeUnixNano": "1790065724558307600",
+      "endTimeUnixNano": "1790065724558657200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5d637aabe8cdadaa",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724558938400",
+      "endTimeUnixNano": "1790065724559263200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4582e81b1a3303cf",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724559879700",
+      "endTimeUnixNano": "1790065724559992000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2f8f3ca8462a0d1f",
+      "parentSpanId": "dfe3b7199e0dd582"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724560558800",
+      "endTimeUnixNano": "1790065724566001700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ebd34387f623fae8",
+      "parentSpanId": "dfe3b7199e0dd582"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065724566335900",
+      "endTimeUnixNano": "1790065724614344500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "47bcb049dc71ed0f",
+      "parentSpanId": "dfe3b7199e0dd582"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724559426200",
+      "endTimeUnixNano": "1790065724614593400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dfe3b7199e0dd582",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.commit",
+      "startTimeUnixNano": "1790065724614702200",
+      "endTimeUnixNano": "1790065724614869500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b6e954a058437de6",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724615034600",
+      "endTimeUnixNano": "1790065724615886200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "51b1d174e5568d1f",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724616359500",
+      "endTimeUnixNano": "1790065724616436000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3aff8356120fccdf",
+      "parentSpanId": "9d7bc1db26feba1a"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724615960300",
+      "endTimeUnixNano": "1790065724617030800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9d7bc1db26feba1a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.commit",
+      "startTimeUnixNano": "1790065724617251400",
+      "endTimeUnixNano": "1790065724617661500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2d82b2488b54c353",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724618988700",
+      "endTimeUnixNano": "1790065724638506600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "41e93e768e6f3ba1",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724638637600",
+      "endTimeUnixNano": "1790065724639098100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0e1cd533cde57a1a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065724639704400",
+      "endTimeUnixNano": "1790065724639817800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "69ea383bf4a03ea9",
+      "parentSpanId": "47de6b4a8e7e0bb1"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724639176300",
+      "endTimeUnixNano": "1790065724641028400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "47de6b4a8e7e0bb1",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.commit",
+      "startTimeUnixNano": "1790065724641170900",
+      "endTimeUnixNano": "1790065724642289200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "686a4692bf22e154",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724642604800",
+      "endTimeUnixNano": "1790065724656895000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8dd3dcb0679a2f84",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724656995500",
+      "endTimeUnixNano": "1790065724657696500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7096be404239b19a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724657758300",
+      "endTimeUnixNano": "1790065724658360400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "27b17fdcb64672b7",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724658437200",
+      "endTimeUnixNano": "1790065724658912400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9b94425443b1d586",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724658960800",
+      "endTimeUnixNano": "1790065724659299400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "703d1729687d31d2",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724659347300",
+      "endTimeUnixNano": "1790065724659677200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5008fa01db9f235a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724659715100",
+      "endTimeUnixNano": "1790065724659991500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8f5f157de21570f6",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724660037600",
+      "endTimeUnixNano": "1790065724741678800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "956083fe2c8cd427",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724742188700",
+      "endTimeUnixNano": "1790065724742919300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "96980ff976f92990",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724743068900",
+      "endTimeUnixNano": "1790065724743912600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d41e6b8c22af238c",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724744057600",
+      "endTimeUnixNano": "1790065724744700400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "14e7e5bcba67d413",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065724746964100",
+      "endTimeUnixNano": "1790065724748065300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4db95f305b4dbce7",
+      "parentSpanId": "dc072fc5250e7044"
+    },
+    {
+      "name": "Credential.list",
+      "startTimeUnixNano": "1790065724745714700",
+      "endTimeUnixNano": "1790065724748578500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dc072fc5250e7044",
+      "parentSpanId": "3821f5109d1c89a8"
+    },
+    {
+      "name": "Integration.get",
+      "startTimeUnixNano": "1790065724745433600",
+      "endTimeUnixNano": "1790065724749512500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3821f5109d1c89a8",
+      "parentSpanId": "43f3de0e83e35c51"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724744846800",
+      "endTimeUnixNano": "1790065724749676600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "43f3de0e83e35c51",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724749752000",
+      "endTimeUnixNano": "1790065724750535900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b73bf220095fe841",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724750628200",
+      "endTimeUnixNano": "1790065724841448500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "40bb527f1963c31f",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065724841544600",
+      "endTimeUnixNano": "1790065725026562700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "18721c166f07d613",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065725026700700",
+      "endTimeUnixNano": "1790065725027296300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4b783e8bd1236cd4",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065725027387500",
+      "endTimeUnixNano": "1790065725028196700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ca6f99608e79492b",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065725029752100",
+      "endTimeUnixNano": "1790065725029898200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "857e8a10f6153c9a",
+      "parentSpanId": "30e1f318cbb85d9a"
+    },
+    {
+      "name": "State.reload.update",
+      "startTimeUnixNano": "1790065725028381800",
+      "endTimeUnixNano": "1790065725057547100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "30e1f318cbb85d9a",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "CatalogV2.finalize",
+      "startTimeUnixNano": "1790065725058400400",
+      "endTimeUnixNano": "1790065725059414900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "eac7e1af62d45793",
+      "parentSpanId": "87cbedcf45a4e786"
+    },
+    {
+      "name": "State.commit",
+      "startTimeUnixNano": "1790065725057764000",
+      "endTimeUnixNano": "1790065725059465400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "87cbedcf45a4e786",
+      "parentSpanId": "ddfd0fe6da14d418"
+    },
+    {
+      "name": "PluginInternal.boot",
+      "startTimeUnixNano": "1790065724214905400",
+      "endTimeUnixNano": "1790065725059537700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ddfd0fe6da14d418",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ProjectCopy.register",
+      "startTimeUnixNano": "1790065725060076700",
+      "endTimeUnixNano": "1790065725060264900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5da54e99adabebda",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065725065154700",
+      "endTimeUnixNano": "1790065725065306300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a29280ecbf9d3701",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "SystemContextRegistry.register",
+      "startTimeUnixNano": "1790065725070575000",
+      "endTimeUnixNano": "1790065725071034000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "23471c6ee2a243e8",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "SystemContextRegistry.register",
+      "startTimeUnixNano": "1790065725072264000",
+      "endTimeUnixNano": "1790065725072608200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "743b5b058273881c",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "McpSessionScope.make",
+      "startTimeUnixNano": "1790065725073523700",
+      "endTimeUnixNano": "1790065725073816500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "523bb970fe20290f",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "McpSessionScope.make",
+      "startTimeUnixNano": "1790065725074729000",
+      "endTimeUnixNano": "1790065725074949800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f1164bd5692fb715",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065725094232800",
+      "endTimeUnixNano": "1790065725095199200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "219b0d4bd5c021fb",
+      "parentSpanId": "3349392fcf3e2b0a"
+    },
+    {
+      "name": "ProjectDirectories.list",
+      "startTimeUnixNano": "1790065725093271100",
+      "endTimeUnixNano": "1790065725095467600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3349392fcf3e2b0a",
+      "parentSpanId": "621d45c2734b229d"
+    },
+    {
+      "name": "ProjectCopy.refresh",
+      "startTimeUnixNano": "1790065725092886800",
+      "endTimeUnixNano": "1790065725097588500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "621d45c2734b229d",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725105103000",
+      "endTimeUnixNano": "1790065725105601300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4e34223c59c5b964",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725109993100",
+      "endTimeUnixNano": "1790065725110341000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "37941895adbab24b",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725114879900",
+      "endTimeUnixNano": "1790065725115203600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "bc740cc473e38c16",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725119032500",
+      "endTimeUnixNano": "1790065725119334400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "57ac8c3aecd812e3",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725121916600",
+      "endTimeUnixNano": "1790065725122164700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "820f1eda22bb78c2",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725127202200",
+      "endTimeUnixNano": "1790065725127610800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f05302a66c46b5af",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725131673600",
+      "endTimeUnixNano": "1790065725131968800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "08cf2d6f82bd0ab0",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725135321800",
+      "endTimeUnixNano": "1790065725135613500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ae77caaa90c6fb58",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725138360200",
+      "endTimeUnixNano": "1790065725138672600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "88735de44a213c86",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725141124600",
+      "endTimeUnixNano": "1790065725141386100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d1db6f17c3d43b48",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725143574600",
+      "endTimeUnixNano": "1790065725143924900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7e2ebadd198c3491",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725147310800",
+      "endTimeUnixNano": "1790065725148036800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0ac31f01ba6955e6",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725150228600",
+      "endTimeUnixNano": "1790065725150564300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "317faf4282e1cfb3",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725152922600",
+      "endTimeUnixNano": "1790065725153184100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a6a21c8d06f13e5a",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725155613900",
+      "endTimeUnixNano": "1790065725155888300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "262530eaf06faa53",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725159492000",
+      "endTimeUnixNano": "1790065725159763300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4fa13aafd084f5c0",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725162664600",
+      "endTimeUnixNano": "1790065725162948200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "19658f10270430a1",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725165183000",
+      "endTimeUnixNano": "1790065725165481500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "920cc886bbb04257",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725167721300",
+      "endTimeUnixNano": "1790065725167952900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6cfc719adcda6c4c",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725171058800",
+      "endTimeUnixNano": "1790065725171303900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3bcfc7e8828f76f0",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725173185800",
+      "endTimeUnixNano": "1790065725173490800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5d184aa57164dc37",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725176443600",
+      "endTimeUnixNano": "1790065725176697400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "64ba1eae11310af6",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725178810300",
+      "endTimeUnixNano": "1790065725179014500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "94a1411cffbb190b",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725181486200",
+      "endTimeUnixNano": "1790065725181684900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dd2e8acf53dfcbb4",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725183333600",
+      "endTimeUnixNano": "1790065725183612300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dfdf209176e7d595",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725185517000",
+      "endTimeUnixNano": "1790065725185730600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ebfe838b62cebc08",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725188708200",
+      "endTimeUnixNano": "1790065725188970600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7225d905a938aa86",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725191309200",
+      "endTimeUnixNano": "1790065725191561500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b945140f5011664c",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725193355300",
+      "endTimeUnixNano": "1790065725193681400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ae27e3ef992c86d7",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725195681300",
+      "endTimeUnixNano": "1790065725195923300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e3130c3a9d133959",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725197584300",
+      "endTimeUnixNano": "1790065725197866700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e5ab72538d44f12f",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725200498500",
+      "endTimeUnixNano": "1790065725200805700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5a44df8272a04efb",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725205343500",
+      "endTimeUnixNano": "1790065725205566800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "56aa191b58954ae6",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065725302130200",
+      "endTimeUnixNano": "1790065725303368800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f80bba6f8e53367d",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.up",
+      "startTimeUnixNano": "1790065725207184600",
+      "endTimeUnixNano": "1790065725413377900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "193136df823883a1",
+      "parentSpanId": "846f803cbe021850"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065725413856500",
+      "endTimeUnixNano": "1790065725690029100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "df3c5515154c5e24",
+      "parentSpanId": "846f803cbe021850"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065725414299600",
+      "endTimeUnixNano": "1790065725691353200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7d112a41571ba8c3",
+      "parentSpanId": "846f803cbe021850"
+    },
+    {
+      "name": "AppProcess.run",
+      "startTimeUnixNano": "1790065725414615900",
+      "endTimeUnixNano": "1790065725692855000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fa8256c042b4d239",
+      "parentSpanId": "846f803cbe021850"
+    },
+    {
+      "name": "Git.repo.discover",
+      "startTimeUnixNano": "1790065725206980100",
+      "endTimeUnixNano": "1790065725693210100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "846f803cbe021850",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "EffectFlock.tryAcquire",
+      "startTimeUnixNano": "1790065725640794200",
+      "endTimeUnixNano": "1790065725716022600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "32285c2488fb1888",
+      "parentSpanId": "668a586644ff184c"
+    },
+    {
+      "name": "EffectFlock.acquire",
+      "startTimeUnixNano": "1790065725639413300",
+      "endTimeUnixNano": "1790065725716340100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "668a586644ff184c",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readJson",
+      "startTimeUnixNano": "1790065725717040100",
+      "endTimeUnixNano": "1790065725740889100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f05e01680b658bde",
+      "parentSpanId": "5b7d043866c830fa"
+    },
+    {
+      "name": "ScheduleStore.readDurable",
+      "startTimeUnixNano": "1790065725716705200",
+      "endTimeUnixNano": "1790065725743136900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5b7d043866c830fa",
+      "parentSpanId": "69a73a2faf1fd670"
+    },
+    {
+      "name": "ScheduleStore.list",
+      "startTimeUnixNano": "1790065725716478200",
+      "endTimeUnixNano": "1790065725743204800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "69a73a2faf1fd670",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065725789353200",
+      "endTimeUnixNano": "1790065725789521400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "4e2a614533f1d895",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ConfigOutputStyle.load",
+      "startTimeUnixNano": "1790065725789728400",
+      "endTimeUnixNano": "1790065725789888300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "c8b2288dd64700a8",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "OrdinaryTask.make",
+      "startTimeUnixNano": "1790065725791307500",
+      "endTimeUnixNano": "1790065725792235700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "38456e42fc8f11b0",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "TeamTask.make",
+      "startTimeUnixNano": "1790065725792420400",
+      "endTimeUnixNano": "1790065725793178300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a4b51b20d2923b96",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725796808900",
+      "endTimeUnixNano": "1790065725797299300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "be7b0a77a99e09e3",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725801119300",
+      "endTimeUnixNano": "1790065725801384300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "219f73588aa5e877",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725803758200",
+      "endTimeUnixNano": "1790065725804010300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9e7863a6d2217f5d",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725823122900",
+      "endTimeUnixNano": "1790065725823802100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "004850057f7bfa09",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ToolRegistry.register",
+      "startTimeUnixNano": "1790065725826533100",
+      "endTimeUnixNano": "1790065725826843900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7c9308caffa0a296",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065725830015400",
+      "endTimeUnixNano": "1790065725830554700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ff530b227689143b",
+      "parentSpanId": "280efafa609db851"
+    },
+    {
+      "name": "Credential.all",
+      "startTimeUnixNano": "1790065725829196600",
+      "endTimeUnixNano": "1790065725830619900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "280efafa609db851",
+      "parentSpanId": "21d5a42d6110cd2d"
+    },
+    {
+      "name": "Integration.list",
+      "startTimeUnixNano": "1790065725829000300",
+      "endTimeUnixNano": "1790065725844613900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "21d5a42d6110cd2d",
+      "parentSpanId": "1dfc36d9d4d7b45b"
+    },
+    {
+      "name": "CatalogV2.provider.all",
+      "startTimeUnixNano": "1790065725845725500",
+      "endTimeUnixNano": "1790065725846157000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e8b41bf4863688fa",
+      "parentSpanId": "1dfc36d9d4d7b45b"
+    },
+    {
+      "name": "CatalogV2.provider.available",
+      "startTimeUnixNano": "1790065725828310500",
+      "endTimeUnixNano": "1790065725846272500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1dfc36d9d4d7b45b",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065725848625000",
+      "endTimeUnixNano": "1790065725849053700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "adf81b3f87a66310",
+      "parentSpanId": "93272f6e0a5117b8"
+    },
+    {
+      "name": "Credential.all",
+      "startTimeUnixNano": "1790065725847303600",
+      "endTimeUnixNano": "1790065725849139000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "93272f6e0a5117b8",
+      "parentSpanId": "6bc1a447ddb581a3"
+    },
+    {
+      "name": "Integration.list",
+      "startTimeUnixNano": "1790065725847001200",
+      "endTimeUnixNano": "1790065725858311300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6bc1a447ddb581a3",
+      "parentSpanId": "6f0ca7c6bb924c5c"
+    },
+    {
+      "name": "CatalogV2.provider.all",
+      "startTimeUnixNano": "1790065725858624500",
+      "endTimeUnixNano": "1790065725858878600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3aa76b58189318fb",
+      "parentSpanId": "6f0ca7c6bb924c5c"
+    },
+    {
+      "name": "CatalogV2.provider.available",
+      "startTimeUnixNano": "1790065725846736100",
+      "endTimeUnixNano": "1790065725858974900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6f0ca7c6bb924c5c",
+      "parentSpanId": "9446b90b8bfdd650"
+    },
+    {
+      "name": "CatalogV2.model.available",
+      "startTimeUnixNano": "1790065725846399000",
+      "endTimeUnixNano": "1790065725873526900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9446b90b8bfdd650",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ConfigHttpApi.providers",
+      "startTimeUnixNano": "1790065722339073200",
+      "endTimeUnixNano": "1790065725878168100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8a6b08ad33018745",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065725885780500",
+      "endTimeUnixNano": "1790065725885891000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "45285a329ef2cc3b",
+      "parentSpanId": "b19fb0351a2eb727"
+    },
+    {
+      "name": "StatusLine.execute",
+      "startTimeUnixNano": "1790065725885248000",
+      "endTimeUnixNano": "1790065725885954900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b19fb0351a2eb727",
+      "parentSpanId": "209db273395d95f4"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065725886436400",
+      "endTimeUnixNano": "1790065725886708900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "92219402d8b14480",
+      "parentSpanId": "209db273395d95f4"
+    },
+    {
+      "name": "ConfigHttpApi.statusLine",
+      "startTimeUnixNano": "1790065722996705500",
+      "endTimeUnixNano": "1790065725886755300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "209db273395d95f4",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065719940642700",
+      "endTimeUnixNano": "1790065725885036600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f2e1e8131fc6f4e6",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server POST",
+      "startTimeUnixNano": "1790065722987826900",
+      "endTimeUnixNano": "1790065725887337100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0a882f93cbe6f418",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065725898612600",
+      "endTimeUnixNano": "1790065725947094400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "46e5f4ecb07bb91e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065725970234300",
+      "endTimeUnixNano": "1790065725970522400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f42d2bb0d97ae61a",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "sql.execute",
+      "startTimeUnixNano": "1790065725977546400",
+      "endTimeUnixNano": "1790065725979823600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e42f170954312909",
+      "parentSpanId": "3e5481835851176d"
+    },
+    {
+      "name": "Session.recentActivity",
+      "startTimeUnixNano": "1790065725970866800",
+      "endTimeUnixNano": "1790065725979927400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "3e5481835851176d",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065725983618100",
+      "endTimeUnixNano": "1790065725983872700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f6542578d9ef3014",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065725985126100",
+      "endTimeUnixNano": "1790065725985357300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0b374c341153d8e3",
+      "parentSpanId": "f74e6a3f63684eaf"
+    },
+    {
+      "name": "Config.getGlobal",
+      "startTimeUnixNano": "1790065725985422600",
+      "endTimeUnixNano": "1790065725985515300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "29616b3b61e54e3d",
+      "parentSpanId": "f74e6a3f63684eaf"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065725986521100",
+      "endTimeUnixNano": "1790065725986745800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e3fc01fefcf8d687",
+      "parentSpanId": "766800e0e9c633c7"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065725987442400",
+      "endTimeUnixNano": "1790065725987576100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "549076a6f77baa8a",
+      "parentSpanId": "1772bb2f5585adf6"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726006454300",
+      "endTimeUnixNano": "1790065726006756300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cd6fd8d58af50b25",
+      "parentSpanId": "d401c2aff97d3b4d"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726019284600",
+      "endTimeUnixNano": "1790065726019664600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "18001dd37f6426b7",
+      "parentSpanId": "ce45ad07790e51be"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726028478800",
+      "endTimeUnixNano": "1790065726028825900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ec9e733fe04f4ebf",
+      "parentSpanId": "0ce89721879ad4f8"
+    },
+    {
+      "name": "SkillV2.load",
+      "startTimeUnixNano": "1790065726045807200",
+      "endTimeUnixNano": "1790065726046083600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "73943eee781be9bb",
+      "parentSpanId": "f75043f86d3a20df"
+    },
+    {
+      "name": "PermissionV2.list",
+      "startTimeUnixNano": "1790065726050516900",
+      "endTimeUnixNano": "1790065726050833400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "27d731f1f692f1d6",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "QuestionV2.list",
+      "startTimeUnixNano": "1790065726056197300",
+      "endTimeUnixNano": "1790065726056414600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "64ceb21e56a4766e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.getGlobal",
+      "startTimeUnixNano": "1790065726058881700",
+      "endTimeUnixNano": "1790065726058980700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9c794e52562b420a",
+      "parentSpanId": "b1a91df748961605"
+    },
+    {
+      "name": "GlobalHttpApi.configGet",
+      "startTimeUnixNano": "1790065726058640000",
+      "endTimeUnixNano": "1790065726059074000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b1a91df748961605",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065726064945100",
+      "endTimeUnixNano": "1790065726065322100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f5c1d31f95cf16dd",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065726073242000",
+      "endTimeUnixNano": "1790065726073569700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "fc1521c8477bc37f",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726074204400",
+      "endTimeUnixNano": "1790065726074528000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "189670d6b55fd8c4",
+      "parentSpanId": "e932ef3fe009530a"
+    },
+    {
+      "name": "MCP.project",
+      "startTimeUnixNano": "1790065726073943900",
+      "endTimeUnixNano": "1790065726074629800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e932ef3fe009530a",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065726046442400",
+      "endTimeUnixNano": "1790065726164483800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dcf20019e3fc1c31",
+      "parentSpanId": "7d6f12e22641a395"
+    },
+    {
+      "name": "SkillV2.load",
+      "startTimeUnixNano": "1790065726046237700",
+      "endTimeUnixNano": "1790065726164946100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7d6f12e22641a395",
+      "parentSpanId": "f75043f86d3a20df"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065726166319500",
+      "endTimeUnixNano": "1790065726171436600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "01e2c862ca6f703c",
+      "parentSpanId": "235f565bcf208ece"
+    },
+    {
+      "name": "SkillV2.load",
+      "startTimeUnixNano": "1790065726165126200",
+      "endTimeUnixNano": "1790065726171624500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "235f565bcf208ece",
+      "parentSpanId": "f75043f86d3a20df"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065726172702500",
+      "endTimeUnixNano": "1790065726175935200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "77a9468b02284eb8",
+      "parentSpanId": "0675173d1ebd7150"
+    },
+    {
+      "name": "SkillV2.load",
+      "startTimeUnixNano": "1790065726171771700",
+      "endTimeUnixNano": "1790065726176005700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0675173d1ebd7150",
+      "parentSpanId": "f75043f86d3a20df"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065725967117100",
+      "endTimeUnixNano": "1790065725980606000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f0fa4e9990077ace",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726048043400",
+      "endTimeUnixNano": "1790065726052204400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f31ae03726450637",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726052914900",
+      "endTimeUnixNano": "1790065726057467500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "06ee78d31e4d7c21",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726057959200",
+      "endTimeUnixNano": "1790065726061449400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "e3cb00fe1653f3a5",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726069524500",
+      "endTimeUnixNano": "1790065726076621100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2dba95db0836056c",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726061917100",
+      "endTimeUnixNano": "1790065726175451700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ac4e454b6d53fc1f",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "FileSystem.glob",
+      "startTimeUnixNano": "1790065726176309600",
+      "endTimeUnixNano": "1790065726240290700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d3768fc3e11b10b8",
+      "parentSpanId": "51bcd3dd33876c7f"
+    },
+    {
+      "name": "SkillV2.load",
+      "startTimeUnixNano": "1790065726176117000",
+      "endTimeUnixNano": "1790065726240379500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "51bcd3dd33876c7f",
+      "parentSpanId": "f75043f86d3a20df"
+    },
+    {
+      "name": "SkillSettings.read",
+      "startTimeUnixNano": "1790065726241016900",
+      "endTimeUnixNano": "1790065726242434100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "dfcaa3860ff3f0be",
+      "parentSpanId": "06852e29d2c1b7f7"
+    },
+    {
+      "name": "SkillSettings.apply",
+      "startTimeUnixNano": "1790065726240577800",
+      "endTimeUnixNano": "1790065726242749100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "06852e29d2c1b7f7",
+      "parentSpanId": "f75043f86d3a20df"
+    },
+    {
+      "name": "SkillV2.listSources",
+      "startTimeUnixNano": "1790065726045519400",
+      "endTimeUnixNano": "1790065726242818600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f75043f86d3a20df",
+      "parentSpanId": "81866e7a33319a71"
+    },
+    {
+      "name": "SkillV2.list",
+      "startTimeUnixNano": "1790065726045228300",
+      "endTimeUnixNano": "1790065726242905600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "81866e7a33319a71",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726042386400",
+      "endTimeUnixNano": "1790065726248019700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b03aa2e0a1215d64",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065726298930200",
+      "endTimeUnixNano": "1790065726299271100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5820b8e20b5005f7",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726300035000",
+      "endTimeUnixNano": "1790065726300330100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "73b3b7b0eba7f3ae",
+      "parentSpanId": "40d2d81c44881983"
+    },
+    {
+      "name": "ConfigHttpApi.get",
+      "startTimeUnixNano": "1790065726299779200",
+      "endTimeUnixNano": "1790065726300384100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "40d2d81c44881983",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726293575000",
+      "endTimeUnixNano": "1790065726302732500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6bd79befba7183df",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "InstanceStore.load",
+      "startTimeUnixNano": "1790065726342812900",
+      "endTimeUnixNano": "1790065726343105700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b27a7d7327a5b87d",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.entries",
+      "startTimeUnixNano": "1790065726393347600",
+      "endTimeUnixNano": "1790065726393427600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1dba5d9b74b474bf",
+      "parentSpanId": "8cab0b9c7a7789d6"
+    },
+    {
+      "name": "StatusLine.execute",
+      "startTimeUnixNano": "1790065726393140500",
+      "endTimeUnixNano": "1790065726393506100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8cab0b9c7a7789d6",
+      "parentSpanId": "48f03517613e219e"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726393750300",
+      "endTimeUnixNano": "1790065726394033700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ac0752ba94eb7100",
+      "parentSpanId": "48f03517613e219e"
+    },
+    {
+      "name": "ConfigHttpApi.statusLine",
+      "startTimeUnixNano": "1790065726392196400",
+      "endTimeUnixNano": "1790065726394097100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "48f03517613e219e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "MCP.connectTransport",
+      "startTimeUnixNano": "1790065725988452100",
+      "endTimeUnixNano": "1790065726396254700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b61c8f000a8f265b",
+      "parentSpanId": "50a4955f9425bfb3"
+    },
+    {
+      "name": "MCP.connectLocal",
+      "startTimeUnixNano": "1790065725987677800",
+      "endTimeUnixNano": "1790065726396332700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "50a4955f9425bfb3",
+      "parentSpanId": "1772bb2f5585adf6"
+    },
+    {
+      "name": "http.server POST",
+      "startTimeUnixNano": "1790065726339391000",
+      "endTimeUnixNano": "1790065726395588800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "507f83a032bf794c",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "MCP.create",
+      "startTimeUnixNano": "1790065725987250000",
+      "endTimeUnixNano": "1790065726419891700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1772bb2f5585adf6",
+      "parentSpanId": "766800e0e9c633c7"
+    },
+    {
+      "name": "MCP.connectTransport",
+      "startTimeUnixNano": "1790065726020194400",
+      "endTimeUnixNano": "1790065726442603200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5964508eaa263dcd",
+      "parentSpanId": "7dfb1be0a81badef"
+    },
+    {
+      "name": "MCP.connectLocal",
+      "startTimeUnixNano": "1790065726019784100",
+      "endTimeUnixNano": "1790065726442680700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "7dfb1be0a81badef",
+      "parentSpanId": "ce45ad07790e51be"
+    },
+    {
+      "name": "MCP.connectTransport",
+      "startTimeUnixNano": "1790065726008071500",
+      "endTimeUnixNano": "1790065726443352300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "1d60df92313a93bb",
+      "parentSpanId": "494314502d82d67c"
+    },
+    {
+      "name": "MCP.connectLocal",
+      "startTimeUnixNano": "1790065726007010800",
+      "endTimeUnixNano": "1790065726443394500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "494314502d82d67c",
+      "parentSpanId": "d401c2aff97d3b4d"
+    },
+    {
+      "name": "MCP.connectTransport",
+      "startTimeUnixNano": "1790065726029351700",
+      "endTimeUnixNano": "1790065726443818800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "43e89f565f8f459c",
+      "parentSpanId": "958b83c6950e6d5d"
+    },
+    {
+      "name": "MCP.connectLocal",
+      "startTimeUnixNano": "1790065726028948600",
+      "endTimeUnixNano": "1790065726443873100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "958b83c6950e6d5d",
+      "parentSpanId": "0ce89721879ad4f8"
+    },
+    {
+      "name": "MCP.create",
+      "startTimeUnixNano": "1790065726019009300",
+      "endTimeUnixNano": "1790065726463567300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ce45ad07790e51be",
+      "parentSpanId": "766800e0e9c633c7"
+    },
+    {
+      "name": "MCP.create",
+      "startTimeUnixNano": "1790065726006142400",
+      "endTimeUnixNano": "1790065726464557900",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "d401c2aff97d3b4d",
+      "parentSpanId": "766800e0e9c633c7"
+    },
+    {
+      "name": "MCP.create",
+      "startTimeUnixNano": "1790065726028208000",
+      "endTimeUnixNano": "1790065726465091400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "0ce89721879ad4f8",
+      "parentSpanId": "766800e0e9c633c7"
+    },
+    {
+      "name": "MCP.state",
+      "startTimeUnixNano": "1790065725986238700",
+      "endTimeUnixNano": "1790065726465239400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "766800e0e9c633c7",
+      "parentSpanId": "5bac568b9977a1e7"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726465481200",
+      "endTimeUnixNano": "1790065726465799100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "8670f2088005fd3a",
+      "parentSpanId": "ee3c56e972de0987"
+    },
+    {
+      "name": "MCP.status",
+      "startTimeUnixNano": "1790065726178327100",
+      "endTimeUnixNano": "1790065726465893300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "ee3c56e972de0987",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Config.get",
+      "startTimeUnixNano": "1790065726466206600",
+      "endTimeUnixNano": "1790065726466456200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f3ab581acd3830fd",
+      "parentSpanId": "5bac568b9977a1e7"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065726498864500",
+      "endTimeUnixNano": "1790065726501096000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "edcc0917a3fb7d9e",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "MCP.prompts",
+      "startTimeUnixNano": "1790065725985941500",
+      "endTimeUnixNano": "1790065726527093500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "5bac568b9977a1e7",
+      "parentSpanId": "f74e6a3f63684eaf"
+    },
+    {
+      "name": "Skill.state",
+      "startTimeUnixNano": "1790065726527901200",
+      "endTimeUnixNano": "1790065726529303300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "a64c9bcbde9536e3",
+      "parentSpanId": "20b0a31a2bad471a"
+    },
+    {
+      "name": "SkillSettings.read",
+      "startTimeUnixNano": "1790065726529536000",
+      "endTimeUnixNano": "1790065726550690100",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "11d59b93c053b3f8",
+      "parentSpanId": "20b0a31a2bad471a"
+    },
+    {
+      "name": "Skill.all",
+      "startTimeUnixNano": "1790065726527242200",
+      "endTimeUnixNano": "1790065726550875200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "20b0a31a2bad471a",
+      "parentSpanId": "f74e6a3f63684eaf"
+    },
+    {
+      "name": "Command.state",
+      "startTimeUnixNano": "1790065725984691700",
+      "endTimeUnixNano": "1790065726613801000",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f74e6a3f63684eaf",
+      "parentSpanId": "498bd03824dc7622"
+    },
+    {
+      "name": "SkillSettings.read",
+      "startTimeUnixNano": "1790065726614428100",
+      "endTimeUnixNano": "1790065726637472700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2ea909f55f29fd32",
+      "parentSpanId": "b5f89003e9d35bd4"
+    },
+    {
+      "name": "Skill.all",
+      "startTimeUnixNano": "1790065726614015100",
+      "endTimeUnixNano": "1790065726637572800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "b5f89003e9d35bd4",
+      "parentSpanId": "498bd03824dc7622"
+    },
+    {
+      "name": "Command.list",
+      "startTimeUnixNano": "1790065725984277700",
+      "endTimeUnixNano": "1790065726637746200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "498bd03824dc7622",
+      "parentSpanId": "6fd0ee6388ddaab7"
+    },
+    {
+      "name": "InstanceHttpApi.command",
+      "startTimeUnixNano": "1790065725984064000",
+      "endTimeUnixNano": "1790065726637801800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "6fd0ee6388ddaab7",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065725981029500",
+      "endTimeUnixNano": "1790065726643110300",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f5cb916e24ffae10",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "EffectFlock.tryAcquire",
+      "startTimeUnixNano": "1790065726825444500",
+      "endTimeUnixNano": "1790065726924131800",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "79fbdb7a0d799030",
+      "parentSpanId": "f7ee18ef0b71e6bd"
+    },
+    {
+      "name": "EffectFlock.acquire",
+      "startTimeUnixNano": "1790065726824872100",
+      "endTimeUnixNano": "1790065726924506500",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "f7ee18ef0b71e6bd",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "FileSystem.readJson",
+      "startTimeUnixNano": "1790065726925347200",
+      "endTimeUnixNano": "1790065726946093400",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "2ac284f58cdedd6b",
+      "parentSpanId": "afadeddced86c69b"
+    },
+    {
+      "name": "ScheduleStore.readDurable",
+      "startTimeUnixNano": "1790065726924992400",
+      "endTimeUnixNano": "1790065726947029700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "afadeddced86c69b",
+      "parentSpanId": "cca899fac57cb238"
+    },
+    {
+      "name": "ScheduleStore.list",
+      "startTimeUnixNano": "1790065726924685000",
+      "endTimeUnixNano": "1790065726947081200",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "cca899fac57cb238",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065727030344100",
+      "endTimeUnixNano": "1790065727032394700",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "07e3c47de526cab4",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "http.server GET",
+      "startTimeUnixNano": "1790065727539654700",
+      "endTimeUnixNano": "1790065727540852600",
+      "traceId": "0a26cad35a320ef6b4197f11f74316a0",
+      "spanId": "9649c51e0b00b82a",
+      "parentSpanId": "fe6314b35734f996"
+    }
+  ],
+  "profileOnly": "Instrumented native with OTEL collection; attribution sample, not a performance improvement result. Span attributes/events/log bodies are discarded.",
+  "coordinatorCountsUnchanged": true,
+  "launchSelection": "Explicit native executable via test-only launcher; manifest validation excluded for both before and after.",
+  "nativeStartupStages": [
+    {
+      "stage": "entry-body",
+      "ms": 265.0446,
+      "unixMs": 1790065715497,
+      "relativeToMeasurementStartMs": 815
+    },
+    {
+      "stage": "host-run",
+      "ms": 596.0933,
+      "unixMs": 1790065715828,
+      "relativeToMeasurementStartMs": 1146
+    },
+    {
+      "stage": "server-import-start",
+      "ms": 630.5463,
+      "unixMs": 1790065715863,
+      "relativeToMeasurementStartMs": 1181
+    },
+    {
+      "stage": "server-import-end",
+      "ms": 1438.169,
+      "unixMs": 1790065716670,
+      "relativeToMeasurementStartMs": 1988
+    },
+    {
+      "stage": "server-listen-start",
+      "ms": 1438.2769,
+      "unixMs": 1790065716670,
+      "relativeToMeasurementStartMs": 1988
+    },
+    {
+      "stage": "listener-build-start",
+      "ms": 1441.4135,
+      "unixMs": 1790065716673,
+      "relativeToMeasurementStartMs": 1991
+    },
+    {
+      "stage": "listener-build-start",
+      "ms": 1537.2634,
+      "unixMs": 1790065716769,
+      "relativeToMeasurementStartMs": 2087
+    },
+    {
+      "stage": "listener-build-end",
+      "ms": 3397.278,
+      "unixMs": 1790065718629,
+      "relativeToMeasurementStartMs": 3947
+    },
+    {
+      "stage": "server-listen-end",
+      "ms": 3398.2985,
+      "unixMs": 1790065718630,
+      "relativeToMeasurementStartMs": 3948
+    },
+    {
+      "stage": "registration-written",
+      "ms": 3571.8473,
+      "unixMs": 1790065718804,
+      "relativeToMeasurementStartMs": 4122
+    }
+  ],
+  "sanitizedHostLogStages": [
+    {
+      "message": "creating instance",
+      "startMs": 5226.0
+    },
+    {
+      "message": "fromDirectory",
+      "startMs": 5229.0
+    },
+    {
+      "message": "bootstrapping",
+      "startMs": 6220.0
+    },
+    {
+      "message": "loading",
+      "startMs": 6301.0
+    },
+    {
+      "message": "loading",
+      "startMs": 6439.0
+    },
+    {
+      "message": "loading",
+      "startMs": 6818.0
+    },
+    {
+      "message": "loading",
+      "startMs": 6842.0
+    },
+    {
+      "message": "loading",
+      "startMs": 7015.0
+    },
+    {
+      "message": "loading",
+      "startMs": 7016.0
+    },
+    {
+      "message": "init",
+      "startMs": 7613.0
+    },
+    {
+      "message": "loading",
+      "startMs": 7652.0
+    },
+    {
+      "message": "loading",
+      "startMs": 7654.0
+    },
+    {
+      "message": "loading",
+      "startMs": 7656.0
+    },
+    {
+      "message": "project copy refresh started",
+      "startMs": 10410.0
+    },
+    {
+      "message": "project copy refresh done",
+      "startMs": 10415.0
+    },
+    {
+      "message": "booting location services",
+      "startMs": 11145.0
+    },
+    {
+      "message": "init",
+      "startMs": 11846.0
+    }
+  ],
+  "loadCondition": "No concurrent owned repository build/typecheck/test work during this attribution run."
+}

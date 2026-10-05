@@ -591,6 +591,8 @@ function updateBlock(container: HTMLDivElement, index: number, block: RenderedBl
       return true
     },
   })
+  // Nodes adopted by morphdom have left this tree; dispose only the unused Solid roots.
+  disposeCopyButtons(next)
 }
 
 function updateCodeBlock(

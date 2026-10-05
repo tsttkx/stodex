@@ -135,6 +135,63 @@ it.instance(
 )
 
 it.instance(
+  "revert preserves files when the snapshot tree is unavailable",
+  withTrackedSnapshot(({ tmp, snapshot }) =>
+    Effect.gen(function* () {
+      yield* snapshot.revert([{ hash: "0".repeat(40), files: [path.join(tmp.path, "a.txt")] }])
+      expect(yield* readText(path.join(tmp.path, "a.txt"))).toBe(tmp.extra.aContent)
+    }),
+  ),
+  { git: true },
+)
+
+it.instance(
+  "revert preserves files outside its worktree",
+  withTrackedSnapshot(({ snapshot, before }) =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped().pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
+      const file = path.join(directory, "outside.txt")
+      yield* write(file, "unrelated content")
+      yield* snapshot.revert([{ hash: before, files: [file] }])
+      expect(yield* readText(file)).toBe("unrelated content")
+    }),
+  ),
+  { git: true },
+)
+
+for (const files of [["[ab].txt"], ["[ab].txt", "中文.txt"]]) {
+  it.instance(
+    `revert preserves exact special filenames for ${files.length} file(s)`,
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* bootstrap()
+        const snapshot = yield* Snapshot.Service
+        for (const file of files) yield* write(path.join(tmp.path, file), "original")
+        const before = yield* snapshot.track()
+        expect(before).toBeTruthy()
+        yield* write(path.join(tmp.path, "a.txt"), "keep unrelated change")
+        for (const file of files) yield* write(path.join(tmp.path, file), "changed")
+
+        yield* snapshot.revert([{ hash: before!, files: files.map((file) => path.join(tmp.path, file)) }])
+        for (const file of files) expect(yield* readText(path.join(tmp.path, file))).toBe("original")
+        expect(yield* readText(path.join(tmp.path, "a.txt"))).toBe("keep unrelated change")
+      }),
+    { git: true },
+  )
+}
+
+it.instance(
+  "patch preserves leading spaces in filenames",
+  withTrackedSnapshot(({ tmp, snapshot, before }) =>
+    Effect.gen(function* () {
+      yield* write(path.join(tmp.path, " leading.txt"), "new")
+      expect((yield* snapshot.patch(before)).files).toContain(fwd(tmp.path, " leading.txt"))
+    }),
+  ),
+  { git: true },
+)
+
+it.instance(
   "revert should remove new files",
   withTrackedSnapshot(({ tmp, snapshot, before }) =>
     Effect.gen(function* () {

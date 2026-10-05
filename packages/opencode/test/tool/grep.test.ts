@@ -155,6 +155,7 @@ describe("tool.grep", () => {
       const test = yield* TestInstance
       const file = path.join(test.directory, "test.txt")
       yield* Effect.promise(() => Bun.write(file, "line1\nline2\nline3"))
+      yield* Effect.promise(() => Bun.write(path.join(test.directory, "sibling.txt"), "line2 sibling must not match"))
       const info = yield* GrepTool
       const grep = yield* info.init()
       const result = yield* grep.execute(
@@ -167,6 +168,41 @@ describe("tool.grep", () => {
       expect(result.metadata.matches).toBe(1)
       expect(result.output).toContain(file)
       expect(result.output).toContain("Line 2: line2")
+      expect(result.output).not.toContain("sibling")
+    }),
+  )
+
+  for (const relative of [true, false]) {
+    it.instance(`restricts ${relative ? "relative" : "absolute"} file paths before the result limit`, () =>
+      Effect.gen(function* () {
+        const directory = (yield* TestInstance).directory
+        const filename = "literal [name].txt"
+        yield* Effect.promise(() => Bun.write(path.join(directory, filename), "needle target"))
+        yield* Effect.promise(() => Bun.write(path.join(directory, "other.txt"), "needle sibling\n".repeat(150)))
+        const info = yield* GrepTool
+        const grep = yield* info.init()
+        const result = yield* grep.execute(
+          { pattern: "needle", path: relative ? filename : path.join(directory, filename) },
+          ctx,
+        )
+        expect(result.metadata.matches).toBe(1)
+        expect(result.metadata.truncated).toBe(false)
+        expect(result.output).toContain("needle target")
+        expect(result.output).not.toContain("sibling")
+      }),
+    )
+  }
+
+  it.instance("a missing file does not search sibling files", () =>
+    Effect.gen(function* () {
+      const directory = (yield* TestInstance).directory
+      yield* Effect.promise(() => Bun.write(path.join(directory, "other.txt"), "needle sibling"))
+      const info = yield* GrepTool
+      const grep = yield* info.init()
+      const result = yield* grep
+        .execute({ pattern: "needle", path: path.join(directory, "missing.txt") }, ctx)
+        .pipe(Effect.exit)
+      expect(result._tag).toBe("Failure")
     }),
   )
 

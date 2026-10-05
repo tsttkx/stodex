@@ -1,7 +1,7 @@
 export * as PermissionV2 from "./permission"
 
 import { makeLocationNode } from "./effect/app-node"
-import { Cause, Context, Deferred, Effect as EffectRuntime, Layer, Option, Schema } from "effect"
+import { Cause, Context, Deferred, Effect as EffectRuntime, Layer, Option, Schema, Semaphore } from "effect"
 import { eq } from "drizzle-orm"
 import { Permission } from "@opencode-ai/schema/permission"
 import { Database } from "./database/database"
@@ -145,6 +145,8 @@ export class TaskAuthority extends Context.Service<
 >()("PermissionV2.TaskAuthority") {}
 
 export interface Interface {
+  /** Refresh persisted rule sources while retaining Session and CLI grants. */
+  readonly reload?: () => EffectRuntime.Effect<void>
   readonly taskAuthorization?: (input: {
     sessionID: SessionV2.ID
     parentAgent: AgentV2.ID
@@ -185,6 +187,7 @@ interface Pending {
   readonly request: Request
   readonly agent?: AgentV2.ID
   readonly denyAliases?: readonly string[]
+  readonly forcePrompt?: boolean
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError | BlockedError>
 }
 
@@ -214,6 +217,7 @@ const layer = Layer.effect(
       Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>
     >()
     const sessionPermissionRules = new Map<SessionV2.ID, Permission.Ruleset>()
+    const permissionUpdates = yield* Semaphore.make(1)
     const workflowGrants = new Map<string, Permission.Rule[]>()
     const promptToolGrants = new Set<string>()
     const classifierGrants = new Map<string, Permission.Ruleset>()
@@ -283,12 +287,26 @@ const layer = Layer.effect(
       if (!agent) return missingAgentPermissions
       const sessionRules = sessionPermissionRules.get(sessionID) ?? (yield* sessions.permissions(sessionID))
       const teamPlan = TeamPlan.active(sessionID, session.metadata)
-      const planRules = agent.id === AgentV2.ID.make("plan") || teamPlan ? yield* planPermissions(sessionID) : []
+      const ordinaryPlan = session.metadata?.staticWorkflow === undefined &&
+        session.metadata?.dynamicWorkflow === undefined &&
+        (session.agent === "plan" || session.metadata?.permissionMode === "plan")
+      const planRules = agent.id === AgentV2.ID.make("plan") || ordinaryPlan || teamPlan ? yield* planPermissions(sessionID) : []
       if (teamPlan)
         return merge(
           agent.permissions,
           planRules,
           sessionRules.filter((rule) => rule.origin !== "mode"),
+        )
+      if (ordinaryPlan)
+        return merge(
+          agent.permissions,
+          planRules,
+          sessionRules,
+          planRules.map((rule) => ({
+            ...rule,
+            effect: sessionRules.findLast((explicit) => explicit.origin !== "mode" &&
+              Wildcard.match(rule.action, explicit.action) && Wildcard.match(rule.resource, explicit.resource))?.effect ?? rule.effect,
+          })),
         )
       return merge(agent.permissions, planRules, sessionRules)
     })
@@ -327,9 +345,13 @@ const layer = Layer.effect(
         return {
           session: scope,
           agent: agentID,
-          mode: virtual
-            ? (virtual.mode ?? "")
-            : typeof session.metadata?.permissionMode === "string" ? session.metadata.permissionMode : "",
+          mode: (session.metadata?.staticWorkflow !== undefined || session.metadata?.dynamicWorkflow !== undefined) &&
+            session.metadata?.permissionMode === "plan" ? ""
+            : session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined &&
+            (agentID === "plan" || (sessionID !== undefined && session.agent === "plan"))
+            ? "plan"
+            : virtual ? (virtual.mode ?? "")
+              : typeof session.metadata?.permissionMode === "string" ? session.metadata.permissionMode : "",
           agentRules: agent.permissions,
           sessionRules: rules,
           effectiveSessionRules: sessionID ? sessionPermissionRules.get(sessionID) ?? rules : rules,
@@ -381,17 +403,18 @@ const layer = Layer.effect(
       } satisfies TaskAuthorization
     })
 
-    const permissionSources = EffectRuntime.fnUntraced(function* (sessionID: SessionV2.ID) {
-      const existing = sessionPermissionSources.get(sessionID)
-      if (existing) return existing
-      const persistent = ["userSettings", "projectSettings", "localSettings"] as const
-      const loaded = yield* EffectRuntime.forEach(persistent, (source) =>
+    const loadPermissionSources = () =>
+      EffectRuntime.forEach(["userSettings", "projectSettings", "localSettings"] as const, (source) =>
         (config.getPermissionSource
           ? config.getPermissionSource(source)
           : EffectRuntime.succeed<ClaudePermissionUpdate.Settings>({ permission: {} })
         ).pipe(EffectRuntime.map((settings) => [source, settings] as const)),
       )
-      const sources = new Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>(loaded)
+
+    const permissionSources = EffectRuntime.fnUntraced(function* (sessionID: SessionV2.ID) {
+      const existing = sessionPermissionSources.get(sessionID)
+      if (existing) return existing
+      const sources = new Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>(yield* loadPermissionSources())
       sources.set(
         "session",
         ClaudePermissionUpdate.rulesSettings(
@@ -406,6 +429,43 @@ const layer = Layer.effect(
       sessionPermissionSources.set(sessionID, sources)
       return sources
     })
+
+    const cachePermissionRules = EffectRuntime.fnUntraced(function* (
+      sessionID: SessionV2.ID,
+      sources: Map<ClaudePermissionUpdate.Destination, ClaudePermissionUpdate.Settings>,
+    ) {
+      const order: ClaudePermissionUpdate.Destination[] = [
+        "userSettings",
+        "projectSettings",
+        "localSettings",
+        "cliArg",
+        "session",
+      ]
+      const mode = order.map((source) => sources.get(source)?.permissionMode).findLast((value) => value !== undefined)
+      const modeRules = (yield* sessions.permissions(sessionID)).filter((rule) => rule.origin === "mode")
+      const permissions = merge(modeRules, [
+        ...ClaudePermissionUpdate.modeRules(mode),
+        ...order.flatMap((source) =>
+          ClaudePermissionUpdate.settingsRules({ permission: sources.get(source)?.permission ?? {} }, []),
+        ),
+      ].map((rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action })))
+      sessionPermissionRules.set(sessionID, permissions)
+      return modeRules
+    })
+
+    const reload = EffectRuntime.fn("PermissionV2.reload")(function* () {
+      if (!sessionPermissionSources.size) return
+      const loaded = yield* loadPermissionSources()
+      yield* EffectRuntime.forEach(sessionPermissionSources, ([sessionID, sources]) =>
+        EffectRuntime.gen(function* () {
+          const next = new Map(sources)
+          loaded.forEach(([source, settings]) => next.set(source, settings))
+          yield* cachePermissionRules(sessionID, next)
+          sessionPermissionSources.set(sessionID, next)
+        }),
+        { discard: true },
+      )
+    }, permissionUpdates.withPermit)
 
     const applyPermissionUpdates = EffectRuntime.fn("PermissionV2.applyPermissionUpdates")(function* (
       sessionID: SessionV2.ID,
@@ -433,29 +493,14 @@ const layer = Layer.effect(
         }),
         { discard: true },
       )
-      const order: ClaudePermissionUpdate.Destination[] = [
-        "userSettings",
-        "projectSettings",
-        "localSettings",
-        "cliArg",
-        "session",
-      ]
-      const mode = order.map((source) => sources.get(source)?.permissionMode).findLast((value) => value !== undefined)
-      const modeRules = (yield* sessions.permissions(sessionID)).filter((rule) => rule.origin === "mode")
-      const permissions = merge(modeRules, [
-        ...ClaudePermissionUpdate.modeRules(mode),
-        ...order.flatMap((source) =>
-          ClaudePermissionUpdate.settingsRules({ permission: sources.get(source)?.permission ?? {} }, availableTools),
-        ),
-      ].map((rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action })))
-      sessionPermissionRules.set(sessionID, permissions)
+      const modeRules = yield* cachePermissionRules(sessionID, sources)
       if (!updates.some((update) => update.destination === "session" && update.type !== "setMode")) return
       const sessionPermissions = merge(modeRules, ClaudePermissionUpdate.settingsRules(
         { permission: sources.get("session")?.permission ?? {} },
         availableTools,
       ).map((rule): Permission.Rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action })))
       yield* sessions.setPermissions?.(sessionID, sessionPermissions) ?? EffectRuntime.void
-    })
+    }, permissionUpdates.withPermit)
 
     function denied(input: AssertInput, rules: Permission.Ruleset) {
       return (
@@ -518,7 +563,7 @@ const layer = Layer.effect(
         EffectRuntime.fnUntraced(function* (principal) {
           return {
             principal,
-            plan: principal.agent === "plan"
+            plan: principal.agent === "plan" || principal.mode === "plan"
               ? yield* planPermissions(SessionV2.ID.make(principal.session === "child" ? task.childID : principal.session))
               : [],
           }
@@ -551,6 +596,20 @@ const layer = Layer.effect(
 
     const evaluateInput = EffectRuntime.fnUntraced(function* (input: AssertInput) {
       const session = yield* sessions.get(input.sessionID)
+      const ordinaryPlan = session?.metadata?.staticWorkflow === undefined &&
+        session?.metadata?.dynamicWorkflow === undefined &&
+        (session?.agent === "plan" || session?.metadata?.permissionMode === "plan")
+      // A tool already in flight can carry the previous agent after EnterPlanMode.
+      // Enforce the live Session state before hook grants or saved approvals.
+      if (ordinaryPlan && ["edit", "bash"].includes(input.action)) {
+        const allowed = yield* planPermissions(input.sessionID)
+        if (input.resources.some((resource) => !allowed.some((rule) =>
+          rule.action === input.action && Wildcard.match(resource, rule.resource),
+        ))) return {
+          effect: "deny" as const,
+          rules: [{ action: input.action, resource: "*", effect: "deny" as const, origin: "mode" as const }],
+        }
+      }
       const task = yield* SessionAgentTask.latest(database.db, input.sessionID)
       if (task) return yield* evaluateTask(input, task)
       if (TeamPlan.active(input.sessionID, session?.metadata) && ["edit", "bash"].includes(input.action)) {
@@ -593,14 +652,16 @@ const layer = Layer.effect(
       const rules = yield* configured(input.sessionID, input.agent)
       const policy = rules.filter((rule) => rule.origin !== "mode")
       const automatic = session?.metadata?.permissionMode === "auto" && session.metadata.staticWorkflow === undefined
-      const explicit = automatic ? input.resources.flatMap((resource) => {
+      // Interactive mode defaults never erase an ordinary session's explicit denial.
+      // Static Workflow retains its existing programmatic permission ordering.
+      const explicit = session?.metadata?.staticWorkflow === undefined ? input.resources.flatMap((resource) => {
         const rule = policy.findLast((rule) => Wildcard.match(input.action, rule.action) && Wildcard.match(resource, rule.resource))
         return rule ? [{ resource, effect: rule.effect }] : []
       }) : []
       if (denied(input, rules) || explicit.some((rule) => rule.effect === "deny")) return { effect: "deny" as const, rules }
       if (input.source?.type === "tool" && promptToolGrants.has(toolCallKey(input.sessionID, input.source.callID)))
         return { effect: "allow" as const, rules: [] }
-      const asks = explicit.filter((rule) => rule.effect === "ask")
+      const asks = automatic ? explicit.filter((rule) => rule.effect === "ask") : []
       const remembered = asks.length ? workflowScope ? grants : yield* savedRules() : undefined
       // A remembered human approval can satisfy an explicit ask for its scope.
       // Classifier grants cannot; security checks must still be evaluated.
@@ -671,16 +732,18 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: AgentV2.ID, denyAliases?: readonly string[]) =>
+    const create = (request: Request, agent?: AgentV2.ID, denyAliases?: readonly string[], forcePrompt?: boolean) =>
       EffectRuntime.uninterruptible(
         EffectRuntime.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError | BlockedError>()
-          const item = { request, agent, denyAliases, deferred }
+          const item = { request, agent, denyAliases, forcePrompt, deferred }
           if (pending.has(request.id)) return yield* EffectRuntime.die(`Duplicate pending permission ID: ${request.id}`)
           pending.set(request.id, item)
           yield* events
             .publish(Event.Asked, request, { location })
-            .pipe(EffectRuntime.onError(() => EffectRuntime.sync(() => pending.delete(request.id))))
+            .pipe(EffectRuntime.onError(() => EffectRuntime.sync(() => {
+              if (pending.get(request.id) === item) pending.delete(request.id)
+            })))
           return item
         }),
       )
@@ -689,6 +752,10 @@ const layer = Layer.effect(
       const input = yield* workflowRequest(original)
       const result = yield* evaluateInput(input)
       const value = request(input)
+      if (input.forcePrompt && result.effect !== "deny") {
+        yield* create(value, input.agent, input.denyAliases, true)
+        return { id: value.id, effect: "ask" as const }
+      }
       const hook =
         result.effect === "ask" && input.source?.type === "tool"
           ? toolPermissionRequestHooks.get(toolCallKey(input.sessionID, input.source.callID))
@@ -747,10 +814,11 @@ const layer = Layer.effect(
             if (decision.interrupt) return yield* EffectRuntime.interrupt
             return yield* decision.message ? new CorrectedError({ feedback: decision.message, ...(decision.source ? { source: decision.source } : {}) }) : new DeclinedError()
           }
-          const item = yield* create(value, input.agent, input.denyAliases)
+          const item = yield* create(value, input.agent, input.denyAliases, input.forcePrompt)
           return yield* restore(Deferred.await(item.deferred)).pipe(
             EffectRuntime.onInterrupt(() => EffectRuntime.gen(function* () {
-              if (!pending.delete(item.request.id)) return
+              if (pending.get(item.request.id) !== item) return
+              pending.delete(item.request.id)
               // Withdrawal only closes this prompt; reply() would reject sibling requests too.
               yield* events.publish(
                 Event.Replied,
@@ -760,7 +828,7 @@ const layer = Layer.effect(
             })),
             EffectRuntime.ensuring(
               EffectRuntime.sync(() => {
-                pending.delete(item.request.id)
+                if (pending.get(item.request.id) === item) pending.delete(item.request.id)
               }),
             ),
           )
@@ -782,13 +850,15 @@ const layer = Layer.effect(
             },
             { location },
           )
+          // The request can be withdrawn or replaced while listeners are running.
+          if (pending.get(input.requestID) !== existing) return yield* new NotFoundError({ requestID: input.requestID })
 
           if (input.reply === "reject") {
             yield* Deferred.fail(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
             )
-            pending.delete(input.requestID)
+            if (pending.get(input.requestID) === existing) pending.delete(input.requestID)
             for (const [id, item] of pending) {
               if (item.request.sessionID !== existing.request.sessionID) continue
               yield* events.publish(
@@ -800,8 +870,9 @@ const layer = Layer.effect(
                 },
                 { location },
               )
+              if (pending.get(id) !== item) continue
               yield* Deferred.fail(item.deferred, new DeclinedError())
-              pending.delete(id)
+              if (pending.get(id) === item) pending.delete(id)
             }
             return
           }
@@ -811,9 +882,10 @@ const layer = Layer.effect(
             agent: existing.agent,
             denyAliases: existing.denyAliases,
           }).pipe(EffectRuntime.catchTag("Session.NotFoundError", () => EffectRuntime.succeed(missingAgentPermissions)))
+          if (pending.get(input.requestID) !== existing) return yield* new NotFoundError({ requestID: input.requestID })
           if (currentRules) {
             yield* Deferred.fail(existing.deferred, new BlockedError({ rules: currentRules }))
-            pending.delete(input.requestID)
+            if (pending.get(input.requestID) === existing) pending.delete(input.requestID)
             return
           }
           if (input.reply === "always" && existing.request.save?.length) {
@@ -831,6 +903,7 @@ const layer = Layer.effect(
               })
             }
           }
+          if (pending.get(input.requestID) !== existing) return yield* new NotFoundError({ requestID: input.requestID })
           if (input.updatedInput && existing.request.source?.type === "tool") {
             const key = toolCallKey(existing.request.sessionID, existing.request.source.callID)
             promptToolGrants.add(key)
@@ -844,19 +917,20 @@ const layer = Layer.effect(
                 }),
               ),
             )
-            pending.delete(input.requestID)
+            if (pending.get(input.requestID) === existing) pending.delete(input.requestID)
             return
           }
           yield* Deferred.succeed(existing.deferred, undefined)
-          pending.delete(input.requestID)
+          if (pending.get(input.requestID) === existing) pending.delete(input.requestID)
           if (input.reply !== "always" || !existing.request.save?.length) return
 
           for (const [id, item] of pending) {
+            if (item.forcePrompt) continue
             const input = { ...item.request, agent: item.agent, denyAliases: item.denyAliases }
             const result = yield* evaluateInput(input).pipe(
               EffectRuntime.catchTag("Session.NotFoundError", () => EffectRuntime.succeed(undefined)),
             )
-            if (result?.effect !== "allow") continue
+            if (result?.effect !== "allow" || pending.get(id) !== item) continue
             yield* events.publish(
               Event.Replied,
               {
@@ -866,8 +940,9 @@ const layer = Layer.effect(
               },
               { location },
             )
+            if (pending.get(id) !== item) continue
             yield* Deferred.succeed(item.deferred, undefined)
-            pending.delete(id)
+            if (pending.get(id) === item) pending.delete(id)
           }
         }),
       ),
@@ -933,6 +1008,7 @@ const layer = Layer.effect(
     })
 
     return Service.of({
+      reload,
       taskAuthorization,
       ask,
       assert,

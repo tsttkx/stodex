@@ -15,6 +15,27 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test.each(["constructor", "__proto__", "toString"])("requires an own approval for the session name %s", (id) => {
+    const sessions = [session({ id }), session({ id: "child", parentID: id })]
+    expect(autoRespondsPermission({}, sessions, permission(id))).toBe(false)
+    expect(autoRespondsPermission({}, sessions, permission("child"), "/tmp/project")).toBe(false)
+    expect(autoRespondsPermission({ [id]: true }, sessions, permission("child"), "/tmp/project")).toBe(true)
+  })
+
+  test("does not inherit approval from the settings object's prototype", () => {
+    const directory = "/tmp/project"
+    const autoAccept = Object.create({ root: true, [`${base64Encode(directory)}/*`]: true })
+    expect(autoRespondsPermission(autoAccept, [session({ id: "root" })], permission("root"), directory)).toBe(false)
+    expect(isDirectoryAutoAccepting(autoAccept, directory)).toBe(false)
+  })
+
+  test("requires a boolean approval in persisted settings", () => {
+    for (const value of ["true", "false", 1, {}, []]) {
+      const autoAccept = { root: value } as unknown as Record<string, boolean>
+      expect(autoRespondsPermission(autoAccept, [session({ id: "root" })], permission("root"))).toBe(false)
+    }
+  })
+
   test("uses a parent session's directory-scoped auto-accept", () => {
     const directory = "/tmp/project"
     const sessions = [session({ id: "root" }), session({ id: "child", parentID: "root" })]

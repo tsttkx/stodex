@@ -609,9 +609,10 @@ function hit(url: string, headers: Record<string, string>, body: unknown) {
   } satisfies Hit
 }
 
-function isTitleRequest(body: unknown): boolean {
+export function isTitleRequest(body: unknown): boolean {
   if (!body || typeof body !== "object") return false
-  return JSON.stringify(body).includes("Generate a title for this conversation")
+  const text = JSON.stringify(body)
+  return text.includes("Generate a title for this conversation") || text.includes("Generate a concise, sentence-case title (3-7 words)")
 }
 
 namespace TestLLMServer {
@@ -681,7 +682,10 @@ export class TestLLMServer extends Context.Service<TestLLMServer, TestLLMServer.
         if (isTitleRequest(body)) {
           hits = [...hits, current]
           yield* notify()
-          const auto: Sse = { type: "sse", head: [role()], tail: [textLine("E2E Title"), finishLine("stop")] }
+          const title = JSON.stringify(body).includes("Generate a concise, sentence-case title (3-7 words)")
+            ? JSON.stringify({ title: "E2E title" })
+            : "E2E Title"
+          const auto: Sse = { type: "sse", head: [role()], tail: [textLine(title), finishLine("stop")] }
           if (mode === "responses") return send(responses(auto, modelFrom(body)))
           return send(auto)
         }

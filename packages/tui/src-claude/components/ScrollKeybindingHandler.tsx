@@ -19,6 +19,7 @@ import { useKeybindings } from '../keybindings/useKeybinding.js'
 import { logForDebugging } from '../utils/debug.js'
 
 type Props = {
+  onCopied?: (text: string) => void
   scrollRef: RefObject<ScrollBoxHandle | null>
   isActive: boolean
   /** Called after every scroll action with the resulting sticky state and
@@ -385,6 +386,7 @@ const AUTOSCROLL_MAX_TICKS = 200 // 10s @ 50ms
  * the bottom also re-enables sticky so new content follows naturally.
  */
 export function ScrollKeybindingHandler({
+  onCopied,
   scrollRef,
   isActive,
   onScroll,
@@ -399,6 +401,7 @@ export function ScrollKeybindingHandler({
   const wheelAccel = useRef<WheelAccelState | null>(null)
 
   function showCopiedToast(text: string): void {
+    if (onCopied) return onCopied(text)
     // getClipboardPath reads env synchronously — predicts what setClipboard
     // did (native pbcopy / tmux load-buffer / raw OSC 52) so we can tell
     // the user whether paste will Just Work or needs prefix+].

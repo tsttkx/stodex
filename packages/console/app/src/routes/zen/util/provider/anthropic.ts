@@ -1,6 +1,7 @@
 import { EventStreamCodec } from "@smithy/eventstream-codec"
-import { ProviderHelper, CommonRequest, CommonResponse, CommonChunk } from "./provider"
+import { ProviderHelper, CommonRequest, CommonResponse } from "./provider"
 import { fromUtf8, toUtf8 } from "@smithy/util-utf8"
+import { readEvent } from "./sse"
 
 type Usage = {
   cache_creation?: {
@@ -35,7 +36,19 @@ export const anthropicHelper: ProviderHelper = ({ reqModel, providerModel }) => 
         headers.set("x-api-key", apiKey)
         headers.set("anthropic-version", headers.get("anthropic-version") ?? "2023-06-01")
         if (supports1m) {
-          headers.set("anthropic-beta", "context-1m-2025-08-07")
+          headers.set(
+            "anthropic-beta",
+            [
+              ...new Set([
+                ...(headers
+                  .get("anthropic-beta")
+                  ?.split(",")
+                  .map((value) => value.trim())
+                  .filter(Boolean) ?? []),
+                "context-1m-2025-08-07",
+              ]),
+            ].join(","),
+          )
         }
       }
     },
@@ -144,19 +157,17 @@ export const anthropicHelper: ProviderHelper = ({ reqModel, providerModel }) => 
 
       return {
         parse: (chunk: string) => {
-          const data = chunk.split("\n")[1]
-          // Claude models start with "data: {"
-          // Alibaba models start with "data:{"
-          if (!data.startsWith("data:")) return
+          const data = readEvent(chunk).data
+          if (!data) return
 
           let json
           try {
-            json = JSON.parse(data.replace(/^data:\s*/, ""))
+            json = JSON.parse(data)
           } catch {
             return
           }
 
-          const usageUpdate = json.usage ?? json.message?.usage
+          const usageUpdate = json?.usage ?? json?.message?.usage
           if (!usageUpdate) return
           usage = {
             ...usage,
@@ -191,6 +202,7 @@ export function fromAnthropicRequest(body: any): CommonRequest {
   if (!body || typeof body !== "object") return body
 
   const msgs: any[] = []
+  if (typeof body.system === "string" && body.system.length > 0) msgs.push({ role: "system", content: body.system })
 
   const sys = Array.isArray(body.system) ? body.system : undefined
   if (sys && sys.length > 0) {
@@ -222,6 +234,10 @@ export function fromAnthropicRequest(body: any): CommonRequest {
   const inMsgs = Array.isArray(body.messages) ? body.messages : []
   for (const m of inMsgs) {
     if (!m || !(m as any).role) continue
+    if ((m.role === "user" || m.role === "assistant") && typeof m.content === "string") {
+      msgs.push({ role: m.role, content: m.content })
+      continue
+    }
 
     if ((m as any).role === "user") {
       const partsIn = Array.isArray((m as any).content) ? (m as any).content : []
@@ -294,6 +310,7 @@ export function fromAnthropicRequest(body: any): CommonRequest {
   const tc = (() => {
     if (!tcin) return undefined
     if ((tcin as any).type === "auto") return "auto"
+    if ((tcin as any).type === "none") return "none"
     if ((tcin as any).type === "any") return "required"
     if ((tcin as any).type === "tool" && typeof (tcin as any).name === "string")
       return { type: "function" as const, function: { name: (tcin as any).name } }
@@ -438,6 +455,7 @@ export function toAnthropicRequest(body: CommonRequest) {
   const tool_choice = (() => {
     if (!tcIn) return undefined
     if (tcIn === "auto") return { type: "auto" }
+    if (tcIn === "none") return { type: "none" }
     if (tcIn === "required") return { type: "any" }
     if ((tcIn as any).type === "function" && (tcIn as any).function?.name)
       return { type: "tool", name: (tcIn as any).function.name }
@@ -504,22 +522,27 @@ export function fromAnthropicResponse(resp: any): CommonResponse {
     })
 
   const finish = (r: string | null) => {
-    if (r === "end_turn") return "stop"
+    if (r === "end_turn" || r === "stop_sequence") return "stop"
     if (r === "tool_use") return "tool_calls"
     if (r === "max_tokens") return "length"
-    if (r === "content_filter") return "content_filter"
+    if (r === "content_filter" || r === "refusal") return "content_filter"
     return null
   }
 
   const u = (resp as any).usage
   const usage = (() => {
     if (!u) return undefined as any
-    const pt = typeof (u as any).input_tokens === "number" ? (u as any).input_tokens : undefined
+    const pt =
+      typeof u.input_tokens === "number"
+        ? u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+        : undefined
     const ct = typeof (u as any).output_tokens === "number" ? (u as any).output_tokens : undefined
     const total = pt != null && ct != null ? pt + ct : undefined
     const cached =
       typeof (u as any).cache_read_input_tokens === "number" ? (u as any).cache_read_input_tokens : undefined
-    const details = cached != null ? { cached_tokens: cached } : undefined
+    const written = typeof u.cache_creation_input_tokens === "number" ? u.cache_creation_input_tokens : undefined
+    const details =
+      cached != null || written != null ? { cached_tokens: cached, cache_creation_input_tokens: written } : undefined
     return {
       prompt_tokens: pt,
       completion_tokens: ct,
@@ -588,7 +611,7 @@ export function toAnthropicResponse(resp: CommonResponse) {
     if (r === "stop") return "end_turn"
     if (r === "tool_calls") return "tool_use"
     if (r === "length") return "max_tokens"
-    if (r === "content_filter") return "content_filter"
+    if (r === "content_filter") return "refusal"
     return null
   })()
 
@@ -596,9 +619,15 @@ export function toAnthropicResponse(resp: CommonResponse) {
     const u = (resp as any).usage
     if (!u) return undefined
     return {
-      input_tokens: u.prompt_tokens,
+      input_tokens:
+        u.prompt_tokens === undefined
+          ? undefined
+          : u.prompt_tokens -
+            (u.prompt_tokens_details?.cached_tokens ?? 0) -
+            (u.prompt_tokens_details?.cache_creation_input_tokens ?? 0),
       output_tokens: u.completion_tokens,
       cache_read_input_tokens: u.prompt_tokens_details?.cached_tokens,
+      cache_creation_input_tokens: u.prompt_tokens_details?.cache_creation_input_tokens,
     }
   })()
 
@@ -609,151 +638,7 @@ export function toAnthropicResponse(resp: CommonResponse) {
     content: content.length > 0 ? content : [{ type: "text", text: "" }],
     model: (resp as any).model,
     stop_reason,
+    stop_sequence: null,
     usage,
   }
-}
-
-export function fromAnthropicChunk(chunk: string): CommonChunk | string {
-  // Anthropic sends two lines per part: "event: <type>\n" + "data: <json>"
-  const lines = chunk.split("\n")
-  const dataLine = lines.find((l) => l.startsWith("data: "))
-  if (!dataLine) return chunk
-
-  let json
-  try {
-    json = JSON.parse(dataLine.slice(6))
-  } catch {
-    return chunk
-  }
-
-  const out: CommonChunk = {
-    id: json.id ?? json.message?.id ?? "",
-    object: "chat.completion.chunk",
-    created: Math.floor(Date.now() / 1000),
-    model: json.model ?? json.message?.model ?? "",
-    choices: [],
-  }
-
-  if (json.type === "content_block_start") {
-    const cb = json.content_block
-    if (cb?.type === "text") {
-      out.choices.push({
-        index: json.index ?? 0,
-        delta: { role: "assistant", content: "" },
-        finish_reason: null,
-      })
-    } else if (cb?.type === "tool_use") {
-      out.choices.push({
-        index: json.index ?? 0,
-        delta: {
-          tool_calls: [
-            {
-              index: json.index ?? 0,
-              id: cb.id,
-              type: "function",
-              function: { name: cb.name, arguments: "" },
-            },
-          ],
-        },
-        finish_reason: null,
-      })
-    }
-  }
-
-  if (json.type === "content_block_delta") {
-    const d = json.delta
-    if (d?.type === "text_delta") {
-      out.choices.push({ index: json.index ?? 0, delta: { content: d.text }, finish_reason: null })
-    } else if (d?.type === "input_json_delta") {
-      out.choices.push({
-        index: json.index ?? 0,
-        delta: {
-          tool_calls: [{ index: json.index ?? 0, function: { arguments: d.partial_json } }],
-        },
-        finish_reason: null,
-      })
-    }
-  }
-
-  if (json.type === "message_delta") {
-    const d = json.delta
-    const finish_reason = (() => {
-      const r = d?.stop_reason
-      if (r === "end_turn") return "stop"
-      if (r === "tool_use") return "tool_calls"
-      if (r === "max_tokens") return "length"
-      if (r === "content_filter") return "content_filter"
-      return null
-    })()
-
-    out.choices.push({ index: 0, delta: {}, finish_reason })
-  }
-
-  if (json.usage) {
-    const u = json.usage
-    out.usage = {
-      prompt_tokens: u.input_tokens,
-      completion_tokens: u.output_tokens,
-      total_tokens: (u.input_tokens || 0) + (u.output_tokens || 0),
-      ...(u.cache_read_input_tokens ? { prompt_tokens_details: { cached_tokens: u.cache_read_input_tokens } } : {}),
-    }
-  }
-
-  return out
-}
-
-export function toAnthropicChunk(chunk: CommonChunk): string {
-  if (!chunk.choices || !Array.isArray(chunk.choices) || chunk.choices.length === 0) {
-    return JSON.stringify({})
-  }
-
-  const choice = chunk.choices[0]
-  const delta = choice.delta
-  if (!delta) return JSON.stringify({})
-
-  const result: any = {}
-
-  if (delta.content) {
-    result.type = "content_block_delta"
-    result.index = 0
-    result.delta = { type: "text_delta", text: delta.content }
-  }
-
-  if (delta.tool_calls) {
-    for (const tc of delta.tool_calls) {
-      if (tc.function?.name) {
-        result.type = "content_block_start"
-        result.index = tc.index ?? 0
-        result.content_block = { type: "tool_use", id: tc.id, name: tc.function.name, input: {} }
-      } else if (tc.function?.arguments) {
-        result.type = "content_block_delta"
-        result.index = tc.index ?? 0
-        result.delta = { type: "input_json_delta", partial_json: tc.function.arguments }
-      }
-    }
-  }
-
-  if (choice.finish_reason) {
-    const stop_reason = (() => {
-      const r = choice.finish_reason
-      if (r === "stop") return "end_turn"
-      if (r === "tool_calls") return "tool_use"
-      if (r === "length") return "max_tokens"
-      if (r === "content_filter") return "content_filter"
-      return null
-    })()
-    result.type = "message_delta"
-    result.delta = { stop_reason, stop_sequence: null }
-  }
-
-  if (chunk.usage) {
-    const u = chunk.usage
-    result.usage = {
-      input_tokens: u.prompt_tokens,
-      output_tokens: u.completion_tokens,
-      cache_read_input_tokens: u.prompt_tokens_details?.cached_tokens,
-    }
-  }
-
-  return JSON.stringify(result)
 }

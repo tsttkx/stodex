@@ -58,6 +58,7 @@ export interface Interface {
   readonly initialize: (input: {
     readonly sessionID: SessionSchema.ID
     readonly cwd: string
+    readonly watchPaths?: ReadonlyArray<string>
   }) => Effect.Effect<void>
   readonly cwdChanged: (input: {
     readonly sessionID: SessionSchema.ID
@@ -215,7 +216,8 @@ const layer = Layer.effect(
               event: update.type === "create" ? "add" : update.type === "delete" ? "unlink" : "change",
             })
             if (result.executions.length > 0) yield* sessionEnvironment.invalidate(sessionID)
-            if (result.watchPaths.length > 0) yield* updateDynamicHookPaths(sessionID, result.watchPaths)
+            if (result.watchPaths.length > 0 || result.executions.some((execution) => execution.watchPaths !== undefined))
+              yield* updateDynamicHookPaths(sessionID, result.watchPaths)
             for (const message of result.systemMessages) yield* Effect.logInfo("FileChanged hook message", { message })
             for (const execution of result.executions) {
               if (execution.outcome === "success") continue
@@ -235,14 +237,18 @@ const layer = Layer.effect(
     const initialize = Effect.fn("Watcher.initialize")(function* (input: {
       readonly sessionID: SessionSchema.ID
       readonly cwd: string
+      readonly watchPaths?: ReadonlyArray<string>
     }) {
-      if (hookContexts.has(input.sessionID)) return
+      if (hookContexts.has(input.sessionID)) {
+        if (input.watchPaths !== undefined) yield* updateDynamicHookPaths(input.sessionID, input.watchPaths)
+        return
+      }
       const currentEntries = yield* configService.entries()
-      if (!hasEnvironmentHooks(currentEntries)) return
+      if (!hasEnvironmentHooks(currentEntries) && !input.watchPaths?.length) return
       hookContexts.set(input.sessionID, {
         cwd: input.cwd,
         staticPatterns: new Set(configuredHookPatterns(currentEntries)),
-        dynamicPatterns: new Set(),
+        dynamicPatterns: new Set(input.watchPaths),
       })
       yield* refreshHookSubscriptions()
     })
@@ -271,7 +277,7 @@ const layer = Layer.effect(
             ),
           ),
         )
-      if (result.executions.length > 0) yield* sessionEnvironment.invalidate(input.sessionID)
+      yield* sessionEnvironment.invalidate(input.sessionID)
       yield* updateDynamicHookPaths(input.sessionID, result.watchPaths)
       for (const message of result.systemMessages) yield* Effect.logInfo("CwdChanged hook message", { message })
       for (const execution of result.executions) {
@@ -282,9 +288,9 @@ const layer = Layer.effect(
       }
     })
 
-    const subscribe = (directory: string, ignore: string[]) => {
+    const subscribe = (directory: string, ignore: string[], onChange = callback) => {
       if (!w || !backend) return Effect.void
-      const pending = w.subscribe(directory, callback, { ignore, backend })
+      const pending = w.subscribe(directory, onChange, { ignore, backend })
       return Effect.promise(() => pending).pipe(
         Effect.tap((subscription) => Effect.sync(() => subscriptions.push(subscription))),
         Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
@@ -305,14 +311,53 @@ const layer = Layer.effect(
     }
 
     if (w && backend && location.vcs?.type === "git") {
-      const resolved = (yield* git.repo.discover(location.directory))?.gitDirectory
-      const vcs = resolved ? yield* fs.realPath(resolved).pipe(Effect.catch(() => Effect.succeed(resolved))) : undefined
-      if (vcs && !config.includes(".git") && !config.includes(vcs) && (!resolved || !config.includes(resolved))) {
-        const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([])))).flatMap(
-          (entry) => (entry.name === "HEAD" ? [] : [entry.name]),
+      // Git metadata discovery belongs to the existing background subscription,
+      // so it must not delay otherwise-ready Location services.
+      yield* Effect.gen(function* () {
+        const repository = yield* git.repo.discover(location.directory)
+        if (!repository || config.includes(".git")) return
+        const subscribed = new Set<string>()
+        yield* Effect.forEach([...new Set([repository.gitDirectory, repository.commonDirectory])], (resolved) =>
+          Effect.gen(function* () {
+            const vcs = yield* fs.realPath(resolved).pipe(Effect.catch(() => Effect.succeed(resolved)))
+            if (subscribed.has(vcs) || config.includes(vcs) || config.includes(resolved)) return
+            subscribed.add(vcs)
+            const keep = new Set(["HEAD", "config", "config.worktree", "packed-refs", "refs"])
+            const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([])))).flatMap(
+              (entry) => (keep.has(entry.name) ? [] : [entry.name]),
+            )
+            // Linked worktrees keep config and shared refs in the common Git
+            // directory. Publish only metadata affecting branch selection.
+            yield* subscribe(vcs, [...ignore, "refs/tags", "refs/replace"], (error, updates) =>
+              callback(
+                error,
+                updates.filter((update) => {
+                  const file = path.relative(vcs, update.path).split(path.sep).join("/")
+                  if (file.endsWith(".lock")) return false
+                  return (
+                    file === "HEAD" ||
+                    file === "config" ||
+                    file === "config.worktree" ||
+                    file === "packed-refs" ||
+                    file === "refs" ||
+                    file === "refs/heads" ||
+                    file === "refs/remotes" ||
+                    file.startsWith("refs/heads/") ||
+                    file.startsWith("refs/remotes/")
+                  )
+                }),
+              ),
+            )
+          }),
         )
-        yield* Effect.forkScoped(subscribe(vcs, ignore))
-      }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logError("failed to init git watcher", { cause: Cause.pretty(cause) }),
+        ),
+        Effect.forkScoped,
+      )
     }
 
     return Service.of({ initialize, cwdChanged })

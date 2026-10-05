@@ -90,7 +90,7 @@ export const dict = {
   "temp.getStarted": "Rozpocznij",
   "temp.feature.native.title": "Natywny TUI",
   "temp.feature.native.body": "Responsywny, natywny, tematyczny interfejs terminala",
-  "temp.feature.zen.beforeLink": "A",
+  "temp.feature.zen.beforeLink": "",
   "temp.feature.zen.link": "wyselekcjonowana lista modeli",
   "temp.feature.zen.afterLink": "dostarczana przez opencode",
   "temp.feature.models.beforeLink": "Obsługuje 75+ dostawców LLM przez",

@@ -25,6 +25,7 @@ import { createFileViewCache } from "./file/view-cache"
 import { useServerSDK } from "./server-sdk"
 import { SessionRouteKey, SessionStateKey } from "@/utils/server-scope"
 import { createFileTreeStore } from "./file/tree-store"
+import { storeEntry } from "@/utils/store-entry"
 import { invalidateFromWatcher } from "./file/watcher"
 import {
   selectionFromLines,
@@ -232,7 +233,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     const get = (input: string) => {
       const file = path.normalize(input)
-      const state = store.file[file]
+      const state = storeEntry(store.file, file)
       const content = state?.content
       if (!content) return state
       if (hasFileContent(file)) {

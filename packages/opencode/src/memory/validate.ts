@@ -20,4 +20,11 @@ export function isValidKey(key: string) {
   }
 }
 
+export function sessionName(sessionID: string) {
+  if (!sessionID || sessionID === "." || sessionID === ".." || /[/\\:\0]/.test(sessionID)) {
+    throw new Error(`Invalid session ID for memory path: ${JSON.stringify(sessionID)}`)
+  }
+  return sessionID
+}
+
 export * as MemoryValidate from "./validate"

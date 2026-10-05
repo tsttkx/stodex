@@ -7,11 +7,11 @@ import { useCommand, type CommandOption } from "@/context/command"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
+import { useSDK } from "@/context/sdk"
 import { useServerSDK, type ServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
 import { createSessionTabs } from "@/pages/session/helpers"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { decode64 } from "@/utils/base64"
 
 export type CommandPaletteEntry = {
   id: string
@@ -82,7 +82,8 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
   const navigate = useNavigate()
   const serverSDK = useServerSDK()()
   const serverSync = useServerSync()
-  const { params, tabs } = useSessionLayout()
+  const sdk = useSDK()
+  const { tabs } = useSessionLayout()
   const openFile = createCommandPaletteFileOpener(props.onOpenFile)
   const state = { cleanup: undefined as (() => void) | void, committed: false }
   const filesOnly = () => props.filesOnly?.() ?? false
@@ -140,7 +141,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
       .map((path) => createCommandPaletteFileEntry(path, category))
   })
 
-  const projectDirectory = createMemo(() => decode64(params.dir) ?? "")
+  const projectDirectory = () => sdk().directory
   const project = createMemo(() => {
     const directory = projectDirectory()
     if (!directory) return undefined

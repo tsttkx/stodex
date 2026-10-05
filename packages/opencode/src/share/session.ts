@@ -27,13 +27,13 @@ const layer = Layer.effect(
       const conf = yield* cfg.get()
       if (conf.share === "disabled") throw new Error("Sharing is disabled in configuration")
       const result = yield* shareNext.create(sessionID)
-      yield* session.setShare({ sessionID, share: { url: result.url } })
+      yield* session.setShare({ sessionID, share: { url: result.url }, expectedShare: result })
       return result
     })
 
     const unshare = Effect.fn("SessionShare.unshare")(function* (sessionID: SessionID) {
       yield* shareNext.remove(sessionID)
-      yield* session.setShare({ sessionID, share: undefined })
+      yield* session.setShare({ sessionID, share: undefined, expectedShare: null })
     })
 
     const create = Effect.fn("SessionShare.create")(function* (input?: Session.CreateInput) {

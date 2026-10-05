@@ -1,7 +1,36 @@
 export * as MemoryWrites from "./memory-writes"
 
-import { isAbsolute, relative, resolve, sep } from "node:path"
+import { lstat, realpath } from "node:fs/promises"
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { PathContainment } from "../../util/path-containment"
 import type { SessionMessage } from "../message"
+
+export async function canWrite(directory: string, file: string | undefined, cwd: string) {
+  if (!file) return false
+  const root = resolve(directory)
+  const target = resolve(cwd, file)
+  if (!PathContainment.contains(root, target)) return false
+  return Promise.all([canonical(root), canonical(target)]).then(
+    ([root, target]) => root !== undefined && target !== undefined && PathContainment.contains(root, target),
+    () => false,
+  )
+}
+
+async function canonical(input: string) {
+  let candidate = input
+  while (true) {
+    const info = await lstat(candidate).catch((cause: unknown) => {
+      if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return undefined
+      throw cause
+    })
+    // Resolve links even when their target is missing: a dangling link is not
+    // a new directory under its lexical parent and must fail closed.
+    if (info) return resolve(await realpath(candidate), relative(candidate, input))
+    const parent = dirname(candidate)
+    if (parent === candidate) return
+    candidate = parent
+  }
+}
 
 export function paths(messages: ReadonlyArray<SessionMessage.Message>, directory: string, cwd: string) {
   return [

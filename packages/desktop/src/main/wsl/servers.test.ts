@@ -214,6 +214,83 @@ test("does not check OpenCode in addable distros that cannot execute commands", 
   expect(Object.keys(controller.getState().opencodeChecks)).toEqual(["Debian"])
 })
 
+test.each(["distro", "version"])("superseded %s probes cannot overwrite newer WSL results", async (stage) => {
+  const gate = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  let probes = 0
+  let versions = 0
+  const controller = createWslServersController("1.16.2", async () => new Promise<never>(() => undefined), {
+    readServers: () => [],
+    writeServers: () => undefined,
+    probeDistro: async (name) => {
+      const first = probes++ === 0
+      if (stage === "distro" && first) {
+        started.resolve()
+        await gate.promise
+        return { name, canExecute: false, hasBash: false, hasCurl: false, error: "Old canceled probe" }
+      }
+      return { name, canExecute: true, hasBash: true, hasCurl: true, error: null }
+    },
+    resolveOpencode: async () => "/home/me/.opencode/bin/opencode",
+    readCommandVersion: async () => {
+      const first = versions++ === 0
+      if (stage === "version" && first) {
+        started.resolve()
+        await gate.promise
+        return "1.0.0"
+      }
+      return "1.16.2"
+    },
+  })
+  const old = controller.probeAddable(["Debian"])
+  try {
+    await started.promise
+    await controller.probeAddable(["Debian"])
+    const latest = structuredClone(controller.getState())
+    expect(latest.distroProbes.Debian.canExecute).toBe(true)
+    expect(latest.opencodeChecks.Debian.version).toBe("1.16.2")
+    gate.resolve()
+    await old
+    expect(controller.getState()).toEqual(latest)
+  } finally {
+    gate.resolve()
+    await old
+  }
+})
+
+test("stopping WSL servers cancels a pending probe and prevents follow-up work", async () => {
+  const gate = Promise.withResolvers<void>()
+  let signal: AbortSignal | undefined
+  let commands = 0
+  const controller = createWslServersController("1.16.2", async () => new Promise<never>(() => undefined), {
+    readServers: () => [],
+    writeServers: () => undefined,
+    probeDistro: async (name, options) => {
+      signal = options?.signal
+      await gate.promise
+      return { name, canExecute: true, hasBash: true, hasCurl: true, error: null }
+    },
+    resolveOpencode: async () => {
+      commands++
+      return null
+    },
+  })
+  const task = controller.probeAddable(["Debian"])
+  try {
+    controller.stopAll()
+    expect(signal?.aborted).toBe(true)
+    expect(controller.getState().job).toBeNull()
+    gate.resolve()
+    await task
+    expect(commands).toBe(0)
+    expect(controller.getState().distroProbes).toEqual({})
+    expect(controller.getState().opencodeChecks).toEqual({})
+  } finally {
+    gate.resolve()
+    await task
+  }
+})
+
 async function waitFor(check: () => boolean) {
   for (let attempt = 0; attempt < 20; attempt++) {
     if (check()) return

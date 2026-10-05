@@ -44,9 +44,11 @@ export function hasProjectPermissions<T>(
 export const childSessionOnPath = (sessions: Session[] | undefined, rootID: string, activeID?: string) => {
   if (!activeID || activeID === rootID) return
   const map = new Map((sessions ?? []).map((session) => [session.id, session]))
+  const visited = new Set<string>()
   let id = activeID
 
-  while (id) {
+  while (id && !visited.has(id)) {
+    visited.add(id)
     const session = map.get(id)
     if (!session?.parentID) return
     if (session.parentID === rootID) return session

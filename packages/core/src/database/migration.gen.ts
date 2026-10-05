@@ -42,5 +42,8 @@ export const migrations = (
     import("./migration/20260622202450_simplify_session_input"),
     import("./migration/20260914143540_session-agent-task"),
     import("./migration/20260916071623_cross-session-inbox"),
+    import("./migration/20260922123215_session_task_isolation_directory"),
+    import("./migration/20261004152722_share-origin"),
+    import("./migration/20261004164944_share-delete"),
   ])
 ).map((module) => module.default) satisfies DatabaseMigration.Migration[]

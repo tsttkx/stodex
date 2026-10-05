@@ -93,12 +93,20 @@ export function KeybindingSetup({
 
   // Active context tracking for keybinding priority resolution
   const activeContextsRef = useRef<Set<KeybindingContextName>>(new Set());
+  const activeContextCounts = useRef(new Map<KeybindingContextName, number>());
 
   const registerActiveContext = useCallback((context: KeybindingContextName) => {
+    activeContextCounts.current.set(context, (activeContextCounts.current.get(context) ?? 0) + 1);
     activeContextsRef.current.add(context);
   }, []);
 
   const unregisterActiveContext = useCallback((context: KeybindingContextName) => {
+    const remaining = (activeContextCounts.current.get(context) ?? 0) - 1;
+    if (remaining > 0) {
+      activeContextCounts.current.set(context, remaining);
+      return;
+    }
+    activeContextCounts.current.delete(context);
     activeContextsRef.current.delete(context);
   }, []);
 

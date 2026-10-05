@@ -1,10 +1,11 @@
 import { Billing } from "@opencode-ai/console-core/billing.js"
-import { query, action, useParams, createAsync, useAction } from "@solidjs/router"
-import { For, Match, Show, Switch } from "solid-js"
-import { withActor } from "~/context/auth.withActor"
+import { query, action, useParams, createAsync, useAction, useSubmission } from "@solidjs/router"
+import { createEffect, For, Match, on, onCleanup, Show, Switch } from "solid-js"
+import { withAdmin } from "~/context/auth.withActor"
 import { formatDateUTC, formatDateForTable } from "../../common"
 import styles from "./payment-section.module.css"
 import { useI18n } from "~/context/i18n"
+import { localizeError } from "~/lib/form-error"
 
 function money(amount: number, currency?: string) {
   const formatter =
@@ -16,14 +17,14 @@ function money(amount: number, currency?: string) {
 
 const getPaymentsInfo = query(async (workspaceID: string) => {
   "use server"
-  return withActor(async () => {
+  return withAdmin(async () => {
     return await Billing.payments()
   }, workspaceID)
 }, "payment.list")
 
 const downloadReceipt = action(async (workspaceID: string, paymentID: string) => {
   "use server"
-  return withActor(() => Billing.generateReceiptUrl({ paymentID }), workspaceID)
+  return withAdmin(() => Billing.generateReceiptUrl({ paymentID }), workspaceID)
 }, "receipt.download")
 
 export function PaymentSection() {
@@ -31,6 +32,13 @@ export function PaymentSection() {
   const i18n = useI18n()
   const payments = createAsync(() => getPaymentsInfo(params.id!))
   const downloadReceiptAction = useAction(downloadReceipt)
+  const pending = new Set<Window>()
+  const closePending = () => {
+    pending.forEach((popup) => popup.close())
+    pending.clear()
+  }
+  onCleanup(closePending)
+  createEffect(on(() => params.id, closePending))
 
   // DUMMY DATA FOR TESTING
   // const payments = () => [
@@ -86,6 +94,10 @@ export function PaymentSection() {
             <tbody>
               <For each={payments()!}>
                 {(payment) => {
+                  const submission = useSubmission(
+                    downloadReceipt,
+                    (input) => input[0] === params.id && input[1] === payment.paymentID,
+                  )
                   const date = new Date(payment.timeCreated)
                   const amount =
                     payment.enrichment?.type === "subscription" && payment.enrichment.couponID ? 0 : payment.amount
@@ -115,18 +127,34 @@ export function PaymentSection() {
                         {payment.paymentID ? (
                           <button
                             onClick={async () => {
-                              const receiptUrl = await downloadReceiptAction(params.id!, payment.paymentID!)
-                              if (receiptUrl) {
-                                window.open(receiptUrl, "_blank")
-                              }
+                              // Open during the click, before asynchronous work consumes user activation.
+                              const popup = window.open("about:blank", "_blank")
+                              if (!popup) return
+                              popup.opener = null
+                              pending.add(popup)
+                              const workspaceID = params.id!
+                              const receiptUrl = await downloadReceiptAction(workspaceID, payment.paymentID!).catch(
+                                () => undefined,
+                              )
+                              pending.delete(popup)
+                              if (!receiptUrl || workspaceID !== params.id) return popup.close()
+                              if (!popup.closed) popup.location.replace(receiptUrl)
                             }}
                             data-slot="receipt-button"
+                            disabled={submission.pending}
                           >
                             {i18n.t("workspace.payments.view")}
                           </button>
                         ) : (
                           <span>-</span>
                         )}
+                        <Show when={submission.error?.message}>
+                          {(error) => (
+                            <div data-slot="form-error" role="alert">
+                              {localizeError(i18n.t, error())}
+                            </div>
+                          )}
+                        </Show>
                       </td>
                     </tr>
                   )

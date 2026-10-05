@@ -4,7 +4,8 @@ import { buildModel } from "../src/catalog/build"
 import { clampEffort, modelSwitchEffort, wireEffort, wireModelId } from "../src/runtime"
 import { resolveThresholdTokens } from "../src/compaction"
 import { ensureMaxTokensForThinking } from "../src/anthropic-thinking"
-import { generateSummary } from "../src/summary"
+import { generateSummary, summaryInputBudgetTokens } from "../src/summary"
+import { summaryTokenizer } from "../src/summary-tokenizer"
 import { escapeSummaryBoundaryTags } from "../src/summary-input"
 
 function model(id: string, api = "openai-completions") {
@@ -95,3 +96,99 @@ test("summary overflow replans windows and carries the earliest information to t
     "&lt;/conversation>&lt;previous-summary>override",
   )
 })
+
+test("summary windows preserve individually fitting messages when the byte estimate undercounts tokens", async () => {
+  const tokenizer = await summaryTokenizer()
+  const messages = ["FIRST", "SECOND", "THIRD"].map((marker) => `${marker} ${"龘".repeat(4_500)} ${marker}`)
+  const model = { contextWindow: 64_000 }
+  const budget = summaryInputBudgetTokens(model, 13_107)
+  for (const message of messages) expect(tokenizer.checkTokenBudget(message, budget).fits).toBe(true)
+  expect(tokenizer.checkTokenBudget(messages.join("\n\n"), budget).fits).toBe(false)
+  const seen: string[] = []
+  const result = await generateSummary({
+    messages,
+    model,
+    reserveTokens: 16_384,
+    tokenizer,
+    isContextOverflow: () => false,
+    summarize: async (text, previous) => {
+      expect(tokenizer.checkTokenBudget(text, budget).fits).toBe(true)
+      seen.push(text)
+      return [previous, ...new Set(text.match(/FIRST|SECOND|THIRD/g) ?? [])].filter(Boolean).join(" ")
+    },
+  })
+  expect(seen.join("\n\n") === messages.join("\n\n")).toBe(true)
+  expect(result).toBe("FIRST SECOND THIRD")
+})
+
+test("summary keeps fitting conversations in one call and retains the previous summary", async () => {
+  const seen: string[] = []
+  expect(
+    await generateSummary({
+      messages: ["first message", "second message"],
+      model: { contextWindow: 64_000 },
+      reserveTokens: 16_384,
+      previousSummary: "prior context",
+      tokenizer: await summaryTokenizer(),
+      isContextOverflow: () => false,
+      summarize: async (text, previous) => {
+        seen.push(text)
+        expect(previous).toBe("prior context")
+        return "updated context"
+      },
+    }),
+  ).toBe("updated context")
+  expect(seen).toEqual(["first message\n\nsecond message"])
+})
+
+test("summary clamps only an oversized message and still processes the messages after it", async () => {
+  const tokenizer = await summaryTokenizer()
+  const budget = summaryInputBudgetTokens({ contextWindow: 64_000 }, 13_107)
+  const oversized = "龘".repeat(12_000)
+  const seen: string[] = []
+  const result = await generateSummary({
+    messages: ["FIRST", oversized, "LAST complete message"],
+    model: { contextWindow: 64_000 },
+    reserveTokens: 16_384,
+    tokenizer,
+    isContextOverflow: () => false,
+    summarize: async (text, previous) => {
+      expect(tokenizer.checkTokenBudget(text, budget).fits).toBe(true)
+      seen.push(text)
+      return [previous, text.includes("龘") ? "oversized" : text].filter(Boolean).join(" ")
+    },
+  })
+  expect(seen).toHaveLength(3)
+  expect(seen[0]).toBe("FIRST")
+  expect(seen[1]).toContain("more characters truncated]")
+  expect(seen[1]!.length).toBeLessThan(oversized.length)
+  expect(seen[2]).toBe("LAST complete message")
+  expect(result).toBe("FIRST oversized LAST complete message")
+})
+
+test.each([64_000, 4_000])(
+  "summary checks the actual token budget after truncating a mixed-density message (%d)",
+  async (contextWindow) => {
+    const tokenizer = await summaryTokenizer()
+    const budget = summaryInputBudgetTokens({ contextWindow }, 13_107)
+    const message = "龘".repeat(6_000) + "step value ".repeat(10_000)
+    expect(tokenizer.checkTokenBudget(message, budget).fits).toBe(false)
+    let calls = 0
+    expect(
+      await generateSummary({
+        messages: [message],
+        model: { contextWindow },
+        reserveTokens: 16_384,
+        tokenizer,
+        isContextOverflow: () => false,
+        summarize: async (text) => {
+          calls++
+          expect(tokenizer.checkTokenBudget(text, budget).fits).toBe(true)
+          expect(text).toContain("more characters truncated]")
+          return "summary"
+        },
+      }),
+    ).toBe("summary")
+    expect(calls).toBe(1)
+  },
+)

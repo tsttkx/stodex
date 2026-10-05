@@ -94,8 +94,9 @@ import fs from "fs"
 import path from "path"
 import { ulid } from "ulid"
 import { MessageID } from "@/session/schema"
-import { buildTaskContextCapsule } from "./coordinator-context"
+import { buildTaskContextCapsule, persistReviewFeedback } from "./coordinator-context"
 import { DEFAULT_MAX_CONCURRENCY, MAX_CONCURRENCY_CAP } from "@opencode-ai/workflow-engine"
+import { PathContainment } from "@opencode-ai/core/util/path-containment"
 
 // Static artifacts live under one execution directory. SQLite is the runtime authority and cross-process fence.
 
@@ -142,7 +143,7 @@ export const CoordinatorExecutionTool = Tool.define(
         const mode = params.mode ?? "ensure"
         const current = resolveCoordinatorExecution(instance.directory, ctx.sessionID)
         if (mode === "list") {
-          const executions = listCoordinatorExecutions(instance.directory)
+          const executions = listCoordinatorExecutions(instance.directory, ctx.sessionID)
           return {
             title: "coordinator_execution: list",
             metadata: (current
@@ -169,9 +170,12 @@ export const CoordinatorExecutionTool = Tool.define(
               directory: execution.directory,
               created: false,
             } as ExecutionMetadata,
-            output: [`工作流：${execution.label ?? "Static Workflow"}`, `execution_id: ${execution.id}（仅供工具调用）`, `产物根目录：${execution.directory}`, "状态：已恢复历史绑定"].join(
-              "\n",
-            ),
+            output: [
+              `工作流：${execution.label ?? "Static Workflow"}`,
+              `execution_id: ${execution.id}（仅供工具调用）`,
+              `产物根目录：${execution.directory}`,
+              "状态：已恢复历史绑定",
+            ].join("\n"),
           }
         }
         if (mode === "attach") {
@@ -275,8 +279,8 @@ export const CoordinatorGraphTool = Tool.define(
         const instance = yield* InstanceState.context
         const execution = resolveCoordinatorExecution(instance.directory, ctx.sessionID)
         if (!execution) throw new Error("Current session has no coordinator execution")
-        const current = readTaskGraphSnapshot(execution)
         if (!params.source) {
+          const current = readTaskGraphSnapshot(execution)
           return {
             title: `coordinator_graph: ${execution.label ?? "Static Workflow"}`,
             metadata: {
@@ -291,17 +295,13 @@ export const CoordinatorGraphTool = Tool.define(
           }
         }
         if (params.expected_revision === undefined) throw new Error("Graph publish requires expected_revision")
-        const source = fs.realpathSync(path.resolve(params.source))
+        const source = fs.realpathSync(path.resolve(instance.directory, params.source))
         const projectDirectory = fs.realpathSync(execution.project_directory)
         const executionDirectory = fs.realpathSync(execution.directory)
-        const projectRelative = path.relative(projectDirectory, source)
-        const executionRelative = path.relative(path.join(projectDirectory, ".stodex", "executions"), source)
-        const planRelative = path.relative(path.join(executionDirectory, "plan"), source)
-        const outsideProject = projectRelative.startsWith("..") || path.isAbsolute(projectRelative)
+        const outsideProject = !PathContainment.contains(projectDirectory, source)
         const anotherExecution =
-          !executionRelative.startsWith("..") &&
-          !path.isAbsolute(executionRelative) &&
-          (planRelative.startsWith("..") || path.isAbsolute(planRelative))
+          PathContainment.contains(path.join(projectDirectory, ".stodex", "executions"), source) &&
+          !PathContainment.contains(path.join(executionDirectory, "plan"), source)
         if (outsideProject || anotherExecution) {
           throw new Error("Graph source must be inside the project and cannot read another execution")
         }
@@ -317,10 +317,17 @@ export const CoordinatorGraphTool = Tool.define(
             `graph_hash: ${published.graph_hash}`,
             `canonical_path: ${taskGraphPath(execution)}`,
             `estimated_cost: workers=${cost.expected_workers}, reviewers=${cost.expected_reviewers}, dispatches=${cost.projected_dispatches}, max_phase_tasks=${cost.max_phase_tasks}`,
+            `review_tiers: gates_only=${cost.review_tiers.gates_only}, light=${cost.review_tiers.light}, full=${cost.review_tiers.full}`,
+            ...cost.phase_only_waits
+              .slice(0, 8)
+              .map(
+                (wait) =>
+                  `phase_only_wait: ${wait.task_id} waits for ${wait.waits_for.slice(0, 8).join(", ")}${wait.waits_for.length > 8 ? ` (+${wait.waits_for.length - 8})` : ""}; review phase grouping, preserve real dependencies`,
+              ),
             ...(cost.warnings.length > 0
               ? [
                   `cost_warning: ${cost.warnings.join("；")}`,
-                  `cost_justification: ${graph.cost_justification?.trim() || "未填写（发布已保留，建议 Architect 补充理由或合并同责任域任务）"}`,
+                  `cost_justification: ${graph.cost_justification?.trim() || "未填写（发布已保留；检查任务粒度、审查档位和阶段分组，不要为减少派发数合并成长任务）"}`,
                 ]
               : []),
             execution.status === "paused"
@@ -620,10 +627,16 @@ export const CoordinatorStatusTool = Tool.define(
             )
           } else if (execution.status === "cancelling") {
             lines.push("## 🚫 执行取消中：等 Reactor 终止全部在途 job 后进入 cancelled。")
-          } else if (unfinished.length === 0 && runningJobsCount === 0 && phaseInFlightCount === 0) {
+          } else if (
+            tasks.some((task) => taskPublicStatus(task.runtime) === "completed") &&
+            unfinished.length === 0 && runningJobsCount === 0 && phaseInFlightCount === 0
+          ) {
             lines.push("## ✅ 可以收工：任务图无未完成项，且无运行中的后台任务。")
           } else {
             lines.push("## ⛔ 不得宣布完成")
+            if (!graph?.tasks.length) lines.push("- 尚无已发布的任务图")
+            if (tasks.length > 0 && tasks.every((task) => taskPublicStatus(task.runtime) === "cancelled"))
+              lines.push("- 所有任务均已取消，没有已完成的交付")
             if (unfinished.length > 0) {
               lines.push(
                 `- 任务图未完成：${unfinished.map((task) => `${task.id}(${task.runtime.state.kind})`).join("、")}`,
@@ -896,6 +909,7 @@ interface ReviewGateResult {
   ok: boolean
   reReviewPrompt?: string
   reason?: string
+  requiresRecommit?: boolean
 }
 
 /** 每任务一格的产物目录（文件是唯一事实源，消息只传摘要+引用）。 */
@@ -942,8 +956,8 @@ function writeTaskHandoff(executionDir: string, task: ScheduledTask, text: strin
 }
 
 /** 注入下游提示词的交接摘要节选：控制 token 成本，完整版留在 handoff 文件里按需读。 */
-function handoffExcerpt(text: string, limit = 800): string[] {
-  const body = text.length > limit ? `${text.slice(0, limit)}\n…（已截断，需要更多细节 read 完整版）` : text
+function handoffExcerpt(text: string, limit = 800, omitted = "…（已截断，需要更多细节 read 完整版）"): string[] {
+  const body = text.length > limit ? `${text.slice(0, limit)}\n${omitted}` : text
   return body.split("\n").map((line) => `    > ${line}`)
 }
 
@@ -964,6 +978,8 @@ function buildWorkerPrompt(
       taskMap,
       role: "worker",
       spec_hash: taskSpecHash(task),
+      inlineContract: process.env.STODEX_EXPERIMENTAL_INLINE_TASK_CONTRACT === "1",
+      referenceArtifacts: process.env.STODEX_EXPERIMENTAL_REFERENCE_ARTIFACTS === "1",
     })
     const factual = mode === "factual_verification"
     return [
@@ -974,9 +990,16 @@ function buildWorkerPrompt(
         ? "产物已经存在。本轮只运行验证并形成运行时证据，禁止修改项目文件。"
         : "直接完成任务。大型或多文件产物必须按可独立恢复、可独立验证的小批次落盘；每批写入完成并验证后再继续，禁止把整份交付物塞进一次超长 apply_patch。",
       SHELL_WORKDIR_CONTRACT,
-      "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用一次 coordinator_context_fetch 批量获取。",
+      capsule.artifact_delivery === "on-demand"
+        ? "Follow the requirements in TaskContextCapsule. Artifact contents are loaded on demand: allowed_paths is a file index, not source content or verification evidence. Batch needed text files or line ranges with coordinator_context_fetch; continue reading when results are incomplete. Inspect binary artifacts with an appropriate file tool."
+        : "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用一次 coordinator_context_fetch 批量获取。",
+      capsule.task_contract_path
+        ? `任务规格因上下文预算只显示摘要。开始执行前必须用 read 读取完整任务契约：${capsule.task_contract_path}。不得把摘要当作全部要求。`
+        : "",
       task.runtime.clarification ? `人工补充：${task.runtime.clarification}` : "",
-      `验证证据目录：${path.join(taskArtifactDir(executionDir, task), "evidence")}`,
+      mode === "human_judgment"
+        ? `必须写人工核对说明：${path.join(taskArtifactDir(executionDir, task), "evidence", "evidence.md")}`
+        : `验证命令、退出码和输出由系统自动采集。完整任务规格或领域规则未要求书面材料时，不必另建、寻找或检查 evidence.md；在最终交接中如实概括已执行的验证即可。若明确要求附加证据文件，写入：${path.join(taskArtifactDir(executionDir, task), "evidence")}`,
       "最终回复只给摘要、产物清单、证据摘录和状态，不要粘贴文件全文。",
       "",
       "### TaskContextCapsule",
@@ -1107,19 +1130,27 @@ function buildReviewPrompt(
       taskMap,
       role: "reviewer",
       spec_hash: taskSpecHash(task),
+      inlineContract: process.env.STODEX_EXPERIMENTAL_INLINE_TASK_CONTRACT === "1",
+      referenceArtifacts: tier === "full" && process.env.STODEX_EXPERIMENTAL_REFERENCE_ARTIFACTS === "1",
     })
     return [
       `<!--coordinator-review-mode:${tier}-->`,
       `<!--coordinator-tool-profile:review_${tier}${factual ? "_factual" : ""}-->`,
       `## 审查：${task.title}`,
+      capsule.task_contract_path
+        ? `任务规格因上下文预算只显示摘要。给出结论前必须用 read 读取完整任务契约：${capsule.task_contract_path}，逐项按完整要求验收。`
+        : "",
       tier === "light"
         ? "这是轻审查。优先只根据 TaskContextCapsule 核对；证据不足时提交 insufficient_context，系统会无损升级 full。"
-        : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
+        : capsule.artifact_delivery === "on-demand"
+          ? "This is a full review. Follow the capsule requirements. allowed_paths is a file index, not source content or verification evidence. Batch the text files or line ranges needed for review with coordinator_context_fetch; continue reading when results are incomplete. Inspect binary artifacts with an appropriate file tool. Read the actual artifacts and run independent verification; never pass based only on the index or the Worker's summary."
+          : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
       SHELL_WORKDIR_CONTRACT,
       "只按当前任务 outputs 和直接上游契约验收；需要下游产物才能判断时提交 invalid_spec。",
       "human_judgment 任务仍由 reviewer 按当前规格与产物判定 pass 或 fail。",
       `Worker 摘要：${workerResultRef.slice(0, 1200)}`,
-      "最终调用 coordinator_review_verdict，verdict 可为 pass、fail、invalid_spec、insufficient_context。",
+      reviewFeedbackGuidance(task),
+      "最终调用 coordinator_review_verdict，verdict 可为 pass、fail、invalid_spec、insufficient_context，同时在 report 中提交完整审查报告。成功后即结束本轮，无需再回复。",
       "",
       "### TaskContextCapsule",
       JSON.stringify(capsule),
@@ -1130,6 +1161,7 @@ function buildReviewPrompt(
   const domain = task.domain_ref ? loadDomainProfile(worktree, task.domain_ref) : null
   const lines: string[] = []
   lines.push(`## 审查：${task.title}`)
+  lines.push(reviewFeedbackGuidance(task))
   lines.push(`验证方式：${gate.label}（${mode}）`)
   lines.push(SHELL_WORKDIR_CONTRACT)
   // 分级审查：light 免独立重跑（速度收益的主要来源），full 强制取证且系统会核验运行记录（G3）。
@@ -1199,7 +1231,7 @@ function buildReviewPrompt(
   lines.push("")
   lines.push("### 结论")
   lines.push(
-    "最终回复前必须调用 coordinator_review_verdict：当前任务合格提交 pass，当前产物有缺陷提交 fail，验收规格越界或不可满足提交 invalid_spec。",
+    "最终调用 coordinator_review_verdict 并在 report 中提交完整审查报告：当前任务合格提交 pass，当前产物有缺陷提交 fail，验收规格越界或不可满足提交 invalid_spec。成功后即结束本轮，无需再回复。",
   )
   lines.push("单独一行写「审查结论：PASS」或「审查结论：FAIL」（二选一，不得写成「PASS / FAIL」）")
   return lines.join("\n")
@@ -1280,31 +1312,49 @@ function effectiveReviewMode(task: ScheduledTask): ReviewTier {
 }
 
 /** 记一笔跨轮失败履历（最近 5 条）。必须在构建返工提示词**之前**调用，本次失败才会进上文。 */
-function recordTaskFailure(task: ScheduledTask, kind: string, detail: string) {
+function recordTaskFailure(
+  task: ScheduledTask,
+  kind: string,
+  detail: string,
+  report?: NonNullable<TaskRuntime["failure_history"]>[number]["report"],
+) {
   const history = (task.runtime.failure_history ??= [])
-  history.push({ at: Date.now(), kind, detail: detail.slice(0, 500) })
+  history.push({ at: Date.now(), kind, detail: detail.slice(0, 500), ...(report ? { report } : {}) })
   if (history.length > 5) history.splice(0, history.length - 5)
   // 质量类失败 → 审查分级永久升格 full（不可逆）。致命错误是环境问题（没钱/凭据/模型下线），
   // 不是质量信号，不升格——否则充值后 retry，一个只撞过账单墙的任务也被钉在最重档。
   if (kind !== "致命错误") task.runtime.review_escalated = true
 }
 
+function reviewFeedbackGuidance(task: ScheduledTask) {
+  const report = task.runtime.failure_history?.findLast(
+    (failure) => failure.report?.spec_hash === taskSpecHash(task),
+  )?.report
+  if (!report) return ""
+  return [
+    "### 上次审查的完整问题材料",
+    `先用 read 读取完整报告，不能只依据摘要：${report.path}`,
+    `报告 SHA-256：${report.sha256}；来源 job：${report.job_id}；dispatch：${report.dispatch_key}。`,
+    "报告属于上一份产物，不是本次验收结论。先检查原缺陷及其反例，再按完整当前契约验收，不能只复测旧问题便判定 PASS。",
+  ].join("\n")
+}
+
 /**
- * 失败上文 + 强制转向指令。注入所有返工类提示词：新 worker 是全新上下文，
- * 没有这段就会失忆重撞同一堵墙（原样重跑同一条超时命令直到预算耗尽）。
+ * Keep the failing evidence across fresh Worker sessions. Quality repairs must
+ * rerun the original reproducer; infrastructure retries need changed conditions.
  */
 function failureGuidance(task: ScheduledTask): string {
   const history = task.runtime.failure_history ?? []
   if (history.length === 0) return ""
   return [
-    "### 已失败的尝试（禁止原样重复）",
+    "### 已失败的尝试",
     ...history.map((f) => `- [${f.kind}] ${f.detail}`),
     "",
-    "### 本轮硬性要求（转向）",
-    "- 上述做法已被证伪，**禁止原样重复**同一命令/同一方法。",
-    "- 要么**换方法**（断点续传 wget -c / curl -C -、换下载源、显式加大命令 timeout、调整实现方案），并在回复开头写明「本轮改变：…」；",
-    "- 要么判断没有可行替代、或需要外部条件（网络、凭据、人工提供文件），**立即报 blocked**（单独一行「状态：blocked」），写清需要人工做什么。",
-    "- 禁止把重试预算耗在同一条已证伪的路上。",
+    "### 本轮返工规则",
+    "- 代码、产物或验收缺陷：先确认原问题，修复其原因，再重跑原反例、原验证命令和相关回归。修复后使用相同测试命令是必要验证，不是无效重复。不得删测试、放宽标准或只重述完成。",
+    "- 证据缺失：实际执行所需验证并保留真实结果，不能只补写成功说明。",
+    "- 网络、凭据或工具环境故障：先核实条件是否变化，在现有权限及重试预算内处理；没有可行条件时报告 blocked（单独一行「状态：blocked」）并说明所需条件。禁止不改条件反复执行相同失败操作。",
+    "- 说明本轮实际修改和验证结果；不能原样重新提交未修复的产物。",
   ].join("\n")
 }
 
@@ -1315,6 +1365,7 @@ function buildReworkPrompt(task: ScheduledTask, errorInfo: string): string {
     "",
     "### 上一轮问题",
     errorInfo.slice(0, 2000),
+    reviewFeedbackGuidance(task),
     "",
     ...(guidance ? [guidance, ""] : []),
     "### 要求",
@@ -1455,7 +1506,7 @@ function checkReviewReport(
   identity: ToolExecutionIdentity,
 ): ReviewGateResult {
   const artifact = verifyArtifactManifest(task, execution, worktree)
-  if (!artifact.ok) return { ok: false, reason: artifact.reason }
+  if (!artifact.ok) return { ok: false, reason: artifact.reason, requiresRecommit: true }
   // G3：独立探测门禁。reviewer 的价值在于**自己动手验一遍**（写小测试跑、或重新查源），
   // 而不是读一遍代码写句 PASS。这里读它自己会话的工具调用记录来核实。
   // 只在判 PASS 时要求——FAIL 不需要探测证据（发现问题本就可能靠阅读）。
@@ -1784,7 +1835,10 @@ export function runCoordinatorTick(
         } else {
           try {
             const j = JSON.parse(fs.readFileSync(tgPath, "utf-8"))
-            detail = `文件已读取，但 tasks 为空或缺失（tasks=${Array.isArray(j.tasks) ? j.tasks.length + " 项" : "无 tasks 数组"}）。检查 task-graph.json 顶层是否有 "tasks" 数组。`
+            detail =
+              Array.isArray(j.tasks) && j.tasks.length > 0
+                ? "规范路径存在任务图草稿，但尚无正式发布的任务图。先通过 coordinator_graph 指定 source 和 expected_revision 发布；读取草稿不会自动导入或启动任务。"
+                : `文件已读取，但 tasks 为空或缺失（tasks=${Array.isArray(j.tasks) ? j.tasks.length + " 项" : "无 tasks 数组"}）。检查 task-graph.json 顶层是否有 "tasks" 数组。`
           } catch (e) {
             detail = `文件存在但 JSON 解析失败：${String(e).slice(0, 200)}`
           }
@@ -1882,7 +1936,9 @@ export function runCoordinatorTick(
         if (role === "reviewer") {
           const identity = inspectionIdentity(task, execution)
           const cached = identity ? readCoordinatorInspectionCache(execution, identity) : null
-          if (cached) {
+          // The stored manifest hash is not proof that the live workspace still
+          // contains the accepted bytes. Recovery must recheck before reusing PASS.
+          if (cached && verifyArtifactManifest(task, execution, worktree).ok) {
             setTaskCachedReviewPassed(task.runtime)
             events.push({
               type: "inspection_cache_hit",
@@ -1978,6 +2034,7 @@ export function runCoordinatorTick(
             `<coordinator-event execution="${execution.id}" status="warning">`,
             `任务 ${task.id}「${task.title}」的 ${role === "worker" ? "worker" : "reviewer"} 遭遇${reason.detail}。`,
             `系统已自动签发新凭据 ${dispatchKey} 并继续运行；未消耗任务返工预算，无需人工批准。`,
+            "请简要报告本次恢复事件；无需主动查询、重试或另行派发任务。",
             "</coordinator-event>",
           ].join("\n"),
         })
@@ -2251,8 +2308,11 @@ export function runCoordinatorTick(
           )
           return
         }
-        // 门禁全过：生产阶段的失败履历清零（审查若 FAIL 会另起新账，不背旧债）
-        task.runtime.failure_history = undefined
+        // A successful production pass does not prove that the reviewer's defects
+        // were fixed. Keep their complete reports for the independent re-review.
+        task.runtime.failure_history = task.runtime.failure_history?.filter(
+          (failure) => failure.report?.spec_hash === taskSpecHash(task),
+        )
         // 交接摘要落盘：下游任务派发时注入，修「任务之间没有关联」——见 writeTaskHandoff 注释
         writeTaskHandoff(executionDir, task, text)
         outbox.push(
@@ -2427,6 +2487,33 @@ export function runCoordinatorTick(
               jobEvidenceIdentity(execution, dispatchKey, jobID, taskSpecHash(task)),
             )
           : { ok: true }
+        if (review.requiresRecommit) {
+          // A reviewer cannot repair a broken producer commitment by reviewing it
+          // again. Return to the producer under the existing bounded retry budget.
+          const reason = review.reason ?? "已提交的交付物或提交清单发生变化"
+          recordTaskFailure(task, "交付物完整性校验失败", reason)
+          if (task.runtime.retry_count >= (task.constraints?.retry_budget ?? 3)) {
+            blockTask(task, "review_failed", `交付物完整性校验失败且返工预算耗尽：${reason}`)
+            return
+          }
+          task.runtime.retry_count++
+          dispatchAction(
+            task,
+            "worker",
+            "dispatch_rework",
+            () =>
+              [
+                buildReworkPrompt(
+                  task,
+                  `审查结论未被接受：${reason}。先核对变更、修复并重新提交交付物，不能仅重复审查旧清单。\n验证用的数据库、缓存和临时数据必须与已提交交付物隔离；不要删除用户数据或修改提交清单来绕过校验。`,
+                ),
+                buildWorkerPrompt(task, worktree, executionDir, taskMap, execution),
+              ].join("\n\n"),
+            `返工（交付物需重新提交）: ${task.title}`,
+          )
+          events.push({ type: "review_artifact_changed", task_id: task.id, reason })
+          return
+        }
         if ((!invalidSpec && !insufficientContext && verdict === null) || !review.ok) {
           const invalidCount = task.runtime.review_invalid_count
           const protocolReason =
@@ -2517,7 +2604,19 @@ export function runCoordinatorTick(
         }
         if (verdict === "FAIL") {
           // 审查未通过 → 派 worker 携审查报告返工（预算内）
-          recordTaskFailure(task, "审查 FAIL", reportText)
+          recordTaskFailure(
+            task,
+            "审查 FAIL",
+            reportText,
+            persistReviewFeedback({
+              execution,
+              task_id: task.id,
+              spec_hash: taskSpecHash(task),
+              dispatch_key: dispatchKey,
+              job_id: jobID,
+              report: reportText,
+            }),
+          )
           const retryCount = task.runtime.retry_count
           const budget = task.constraints?.retry_budget ?? 3
           if (retryCount < budget) {
@@ -2791,8 +2890,22 @@ export function runCoordinatorTick(
               // 无论结论如何，审查跑完即 satisfied（它的工作完成了，不再重派）；
               // FAIL 只把发现的问题**显眼上报**给用户，由用户决定是否停下处理，绝不自动卡住流水线。
               const report = phaseFinished.output ?? ""
-              const milestoneVerdict = parseReviewVerdict(report)
-              setPhaseSatisfied(phaseRuntime)
+              const parsedVerdict = parseReviewVerdict(report)
+              // Conflicting declared conclusions cannot justify an acceptance
+              // notification. Narrative references to old failures are not verdicts.
+              const milestoneVerdict =
+                parsedVerdict === "PASS" &&
+                report
+                  .split(/\r?\n/)
+                  .some(
+                    (line) =>
+                      /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(?:审查结论|review\s+verdict|verdict)(?:\*\*|__)?\s*[:：]/i.test(
+                        line,
+                      ) && parseReviewVerdict(line) === "FAIL",
+                  )
+                  ? null
+                  : parsedVerdict
+              setPhaseSatisfied(phaseRuntime, milestoneVerdict ?? "UNKNOWN")
               if (milestoneVerdict === "FAIL") {
                 advisories.push({
                   task_id: `phase-${phase.id}`,
@@ -2881,7 +2994,9 @@ export function runCoordinatorTick(
       // dependencies/phase 管的是**逻辑先后**，管不到"两个互不依赖的任务碰同一个文件"——
       // 在直接工作区里那会互相覆盖（沙箱时代是各写各的副本，投影时后者静默胜出，更难发现）。
       const claimedOutputs = tasks
-        .filter((task) => taskPublicStatus(task.runtime) === "running")
+        // Accepted Worker output remains owned until its independent review ends.
+        // Otherwise an unrelated Worker can invalidate the artifact being reviewed.
+        .filter((task) => ["running", "pending_review"].includes(taskPublicStatus(task.runtime)))
         .flatMap((task) => task.outputs ?? [])
       const dispatchable: ScheduledTask[] = []
       for (const task of readyTasks) {
@@ -2960,6 +3075,38 @@ export function runCoordinatorTick(
         }
       }
 
+      // Accepted phase milestones are observations, separate from final completion.
+      if (mode === "active") {
+        for (const phase of graph.phases ?? []) {
+          const phaseTasks = tasks.filter((task) => task.phase === phase.id)
+          if (phaseTasks.length === 0 || !phaseTasks.every((task) => task.runtime.state.kind === "completed")) continue
+          if (
+            phase.milestone_review &&
+            (runtime.phases[String(phase.id)]?.state.kind !== "satisfied" ||
+              runtime.phases[String(phase.id)]?.review_verdict !== "PASS")
+          )
+            continue
+          // Commit with runtime and use the durable outbox key even after delivery
+          // or process restart. This observes acceptance; it never gates dispatch.
+          outbox.push({
+            kind: "notify_main",
+            notification_id: `${execution.id}:phase:${phase.id}:completed`,
+            message_id: MessageID.ascending(),
+            session_id: execution.root_session_id,
+            status: "running",
+            summary: `阶段 ${phase.name} 已完成并通过验收`,
+            text: [
+              `<coordinator-event execution="${execution.id}" status="running">`,
+              `阶段 ${phase.name}（Phase ${phase.id}）已完成，${phaseTasks.length}/${phaseTasks.length} 个任务已通过既有验收门禁。`,
+              ...(phase.milestone_review ? ["该阶段里程碑顾问审查结论：PASS。"] : []),
+              ...phaseTasks.map((task) => `- ${task.id} ${task.title}`),
+              "这是阶段完成通知，不代表整个 Workflow 已完成。请向用户简要汇报该阶段成果；后续调度仍由原执行系统推进。",
+              "</coordinator-event>",
+            ].join("\n"),
+          })
+        }
+      }
+
       // Phase 4: 整体完成检查（cancelled 视为终态：被显式取消的节点不阻塞收工，但至少要有一个 completed）
       const completedCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "completed").length
       const cancelledCount = tasks.filter((task) => taskPublicStatus(task.runtime) === "cancelled").length
@@ -3031,8 +3178,8 @@ export function runCoordinatorTick(
             `<coordinator-event execution="${execution.id}" status="blocked">`,
             `${invalidSpecRepairs.length} 个任务被 reviewer 判定为 invalid_spec；其余可运行任务继续推进。`,
             ...invalidSpecRepairs.map((item) => `- ${item.task_id} ${item.title}: ${item.reason}`),
-            "请让 Architect 修订这些任务的验收范围或依赖并重新发布任务图。只有本任务规格实际变化才会自动解冻；clarify/resume/retry_task 不会解冻 invalid_spec。",
-            "请先调用 coordinator_status 核验当前状态。",
+            "解决方式是修订这些任务的验收范围或依赖并重新发布任务图。只有本任务规格实际变化才会自动解冻；clarify/resume/retry_task 不会解冻 invalid_spec。",
+            "请报告上述具体问题与解决选项，等待用户指令；不要自主查询状态、派发 Architect、修改任务图或重试。",
             "</coordinator-event>",
           ].join("\n"),
         })
@@ -3054,12 +3201,15 @@ export function runCoordinatorTick(
             ...advisories.map(
               (item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
             ),
-            "请先 coordinator_status 核验；如需处理，可暂停后让 Architect 增量修订任务图。",
+            "请报告本次顾问意见及其非阻塞性质，等待用户决定是否暂停或修订任务图；不要自主查询状态、暂停或派发任务。",
             "</coordinator-event>",
           ].join("\n"),
         })
       }
       if (canFinalize && mode === "active") {
+        const excerptBudget = Math.floor(
+          16_000 / (completedCount + (graph.phases ?? []).filter((phase) => phase.milestone_review).length),
+        )
         outbox.push({
           kind: "notify_main",
           notification_id: `${execution.id}:completed`,
@@ -3068,13 +3218,104 @@ export function runCoordinatorTick(
           status: "completed",
           text: [
             `<coordinator-event execution="${execution.id}" status="completed">`,
-            `执行实例 ${execution.id} 已完成，${completedCount}/${tasks.length} 个任务通过生产与审查${cancelledCount > 0 ? `，${cancelledCount} 个任务被用户取消` : ""}。`,
-            `正式产物根目录：${path.join(execution.directory, "artifacts")}`,
-            "项目工作区已持续同步最新过审产物（每次过闸自动覆盖更新；.stodex 为完整审计历史）。向用户指认项目内路径，不要让用户去 .stodex 取文件。",
+            `执行实例 ${execution.id} 已完成，${completedCount}/${tasks.length} 个任务已通过各自验收门禁${cancelledCount > 0 ? `，${cancelledCount} 个任务被用户取消` : ""}。`,
+            `项目产物根目录：${worktree}`,
+            "以下为已完成任务的项目产物与过审交接记录；验证方式仅说明门禁类型，具体命令、结果及风险以交接原文为据，未提供或被截断的信息不得推断为通过或无风险。",
             ...tasks
               .filter((task) => taskPublicStatus(task.runtime) === "completed")
-              .map((task) => `- ${task.id} ${task.title}: ${taskArtifactDir(execution.directory, task)}`),
-            "请先调用 coordinator_status 做最终代码判据核验，然后向用户给出交付摘要：完成内容、正式产物路径、验证证据和剩余风险。不要重新派发已完成任务。",
+              .flatMap((task) => {
+                const handoff = readTaskHandoff(execution.directory, task.id)
+                const verification = task.verification_mode ?? "human_judgment"
+                const declared = task.outputs ?? []
+                const outputs = declared.slice(0, 12).flatMap((output) => {
+                  try {
+                    // Outputs are project-root relative; workdir only controls the
+                    // task's shell cwd and must not be prepended a second time.
+                    // A directory declaration is itself a useful delivery path;
+                    // don't traverse its entire tree merely to compose a notice.
+                    const directory = /[/\\]$/.test(output) && !/[*?\[\]{}()]/.test(output)
+                    const files = expandOutputs(worktree, [directory ? output.replace(/[/\\]+$/, "") || "." : output])
+                    return files.length === 0
+                      ? [`  项目产物：声明 ${output} 未匹配到现存文件，当前交付文件未提供。`]
+                      : [
+                          ...files.slice(0, 3).map((file) => {
+                            const absolute = path.resolve(worktree, file)
+                            const stat = fs.statSync(absolute, { throwIfNoEntry: false })
+                            return directory
+                              ? `  项目产物目录：${absolute}${stat?.isDirectory() ? "（内容位于此声明目录，未逐文件展开）" : "（当前目录不存在，不能确认交付）"}`
+                              : `  项目产物：${absolute}${stat?.isFile() ? "" : "（当前文件不存在，不能确认交付）"}`
+                          }),
+                          ...(files.length > 3
+                            ? [`  声明 ${output} 另有 ${files.length - 3} 个匹配文件未展示，其余输出仍位于此声明范围。`]
+                            : []),
+                        ]
+                  } catch {
+                    // Legacy or externally removed outputs must not abort the
+                    // completion event or turn audit paths into deliverables.
+                    return ["  项目产物：有声明路径无法安全解析为项目文件，未提供可确认的交付路径。"]
+                  }
+                })
+                return [
+                  `- ${task.id} ${task.title}`,
+                  `  任务工作目录：${path.resolve(worktree, effectiveTaskWorkdir(task))}`,
+                  `  验证方式：${verification}（${getModeGate(verification).label}）`,
+                  ...(outputs.length > 0 ? outputs : ["  项目产物：未声明输出文件。"]),
+                  ...(declared.length > 12
+                    ? [`  另有 ${declared.length - 12} 项输出声明未展示；以上路径清单并非全部产物。`]
+                    : []),
+                  ...(handoff && handoff !== "（worker 未提供文字摘要）"
+                    ? [
+                        "  过审交接摘要（含原文提供的验证证据及遗留事项）：",
+                        ...handoffExcerpt(
+                          handoff,
+                          Math.min(2400, excerptBudget),
+                          "…（交接摘要已截断；未展示的验证结果及风险未提供，不得推断）",
+                        ),
+                      ]
+                    : ["  过审交接摘要及具体验证证据：未提供；不能仅凭完成状态声称某项测试通过或没有遗留风险。"]),
+                ]
+              }),
+            ...tasks.flatMap((task) =>
+              task.runtime.state.kind === "cancelled"
+                ? [`- 已取消（未交付）：${task.id} ${task.title}；原因：${task.runtime.state.reason || "未提供"}`]
+                : [],
+            ),
+            ...(graph.phases ?? [])
+              .filter((phase) => phase.milestone_review)
+              .flatMap((phase) => {
+                const review = runtime.phases[String(phase.id)]
+                const verdict = review?.state.kind === "satisfied" ? (review.review_verdict ?? "UNKNOWN") : "UNKNOWN"
+                const report =
+                  review?.state.kind === "satisfied" && review.review_verdict
+                    ? jobs
+                        .filter(
+                          (job) =>
+                            job.status === "completed" &&
+                            job.metadata?.coordinator_role === "architect" &&
+                            job.metadata?.coordinator_task === `phase-${phase.id}`,
+                        )
+                        .sort((a, b) => b.started_at - a.started_at)[0]?.output
+                    : undefined
+                return [
+                  `- 阶段 ${phase.name} 顾问审查：${verdict}。${
+                    verdict === "PASS"
+                      ? "已明确通过。"
+                      : verdict === "FAIL"
+                        ? "发现的问题没有已修复的确认；该审查为非阻塞顾问意见，整体完成不代表这些问题已解决。"
+                        : "未提供明确通过结论；该审查为非阻塞顾问意见，不能将阶段状态视为审查通过。"
+                  }`,
+                  ...(verdict !== "PASS" && report
+                    ? handoffExcerpt(
+                        report,
+                        Math.min(800, excerptBudget),
+                        "…（顾问报告已截断；未展示的遗留事项不得推断已解决）",
+                      )
+                    : verdict !== "PASS"
+                      ? ["  具体顾问报告：未提供。"]
+                      : []),
+                ]
+              }),
+            "请依据本次完成事件向用户给出交付摘要：完成内容、正式产物路径、已有验证证据和剩余风险。不要自主查询状态或重新派发任务；进一步操作等待用户指令。",
             "</coordinator-event>",
           ].join("\n"),
         })
@@ -3099,7 +3340,7 @@ export function runCoordinatorTick(
                 `- ${item.task_id} ${item.title}${item.code ? ` [${item.code}]` : " [里程碑顾问意见]"}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
             ),
             escalations.some((item) => item.code === "needs_input")
-              ? "needs_input：本回合先 coordinator_status 核验，再直接调用 question，把任务标题、具体问题和阻塞原因一起问用户；答复后调用 coordinator_control clarify_task。禁止让用户去面板点击澄清。"
+              ? "needs_input：把任务标题、具体问题和阻塞原因一起问用户；保留 question 澄清交互，收到用户答复后才调用 coordinator_control clarify_task。禁止让用户去面板点击澄清。"
               : "",
             escalations.some((item) =>
               [
@@ -3114,9 +3355,9 @@ export function runCoordinatorTick(
               ? "可重试故障：先呈现根因，由用户决定 retry_task（可附补充说明）或让 Architect 修订错误规格。"
               : "",
             escalations.some((item) => item.code === "dependency_cancelled")
-              ? "dependency_cancelled：不能靠澄清恢复；需 Architect 修订依赖或发布替代任务。"
+              ? "dependency_cancelled：不能靠澄清恢复；修订依赖或发布替代任务需要用户指令。"
               : "",
-            "请先 coordinator_status 核验；不要把所有事项统称为待澄清，也不要干预其余在途任务。",
+            "请报告本次事件的具体问题，等待用户答复或操作指令；不要自主查询状态、派发、重试，也不要干预其余在途任务。",
             "</coordinator-event>",
           ]
             .filter(Boolean)
@@ -3172,12 +3413,12 @@ export function runCoordinatorTick(
               ? "可重试故障：呈现 blockedReason，由用户决定 retry_task（可附补充说明）或由 Architect 修订错误规格；clarify_task 不会假装解冻。"
               : "",
             dependencyTasks.length > 0
-              ? "dependency_cancelled：需 Architect 修订依赖或发布替代任务，不能靠澄清或盲目重试恢复。"
+              ? "dependency_cancelled：修订依赖或发布替代任务需要用户指令，不能靠澄清或盲目重试恢复。"
               : "",
             invalidSpecTasks.length > 0
-              ? "invalid_spec 任务不能用 clarify/resume/retry_task 解冻；请让 Architect 修订任务的验收范围或依赖并重新发布任务图。规格实际变化后会自动复审或重产。"
+              ? "invalid_spec 任务不能用 clarify/resume/retry_task 解冻；用户确认修订任务验收范围或依赖并重新发布任务图后，规格实际变化才会自动复审或重产。"
               : "",
-            "请先调用 coordinator_status 核验当前状态。禁止绕过状态机直接派 worker/reviewer。",
+            "请报告本次事件的具体阻塞原因与解决选项，等待用户答复或操作指令；不要自主查询状态、派发或重试。禁止绕过状态机直接派 worker/reviewer。",
             "</coordinator-event>",
           ]
             .filter(Boolean)

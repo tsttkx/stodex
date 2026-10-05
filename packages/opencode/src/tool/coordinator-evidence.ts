@@ -11,6 +11,7 @@
 
 import fs from "fs"
 import path from "path"
+import { PathContainment } from "@opencode-ai/core/util/path-containment"
 import { ShellID } from "./shell/id"
 
 /**
@@ -85,9 +86,13 @@ export function harvestToolExecutions(
     const metadata = state.metadata ?? {}
     const exitRaw = metadata["exit"]
     const exitCode = typeof exitRaw === "number" ? exitRaw : undefined
-    // 成功判定：完成 + 有退出码时必须为 0。退出码由 shell 工具记录，不是代理说了算。
-    const ok = state.status === "completed" && (exitCode === undefined || exitCode === 0)
-    const command = str(input["command"])
+    // Explicit null is a terminated shell process, not an absent exit field.
+    // Keep legacy non-process tools without an exit field compatible.
+    const ok = state.status === "completed" && exitRaw !== null && (exitCode === undefined || exitCode === 0)
+    // Shell input may contain structured source. Prefer the command the runtime
+    // actually executed; caller-provided input is not an execution receipt.
+    const command =
+      part.tool === ShellID.ToolID ? (str(metadata["executedCommand"]) ?? str(input["command"])) : str(input["command"])
     const cwd = str(metadata["cwd"]) ?? options.defaultWorkdir
     const writes = options.projectDirectory
       ? projectWrites(part.tool, input, metadata, command, cwd, options.projectDirectory)
@@ -142,7 +147,7 @@ function projectWrites(
         if (/[$`*?]/.test(candidate.path)) return []
         const absolute = path.resolve(candidate.base, unquote(candidate.path))
         const relative = path.relative(path.resolve(projectDirectory), absolute)
-        if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return []
+        if (!relative || !PathContainment.contains(projectDirectory, absolute)) return []
         const normalized = normalize(relative)
         if (normalized.toLowerCase() === ".stodex" || normalized.toLowerCase().startsWith(".stodex/")) return []
         return [normalized]
@@ -189,8 +194,7 @@ function unquote(value: string) {
   const trimmed = value.trim()
   if (
     trimmed.length >= 2 &&
-    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
   ) {
     return trimmed.slice(1, -1)
   }
@@ -239,7 +243,13 @@ function commandTokens(command: string) {
 
 function executableName(value: string | undefined) {
   if (!value) return ""
-  return normalize(unquote(value)).split("/").at(-1)?.replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase() ?? ""
+  return (
+    normalize(unquote(value))
+      .split("/")
+      .at(-1)
+      ?.replace(/\.(?:exe|cmd|bat)$/i, "")
+      .toLowerCase() ?? ""
+  )
 }
 
 function meaningfulCommandTokens(command: string) {
@@ -396,8 +406,7 @@ export function unexpectedProjectWrites(
         .filter((written) => fs.existsSync(path.join(options.projectDirectory, written)))
         .filter((written) => {
           const absolute = path.resolve(options.projectDirectory, written)
-          const relative = path.relative(workdir, absolute)
-          if (!relative || (!relative.startsWith("..") && !path.isAbsolute(relative))) return false
+          if (PathContainment.contains(workdir, absolute)) return false
           let directory = false
           try {
             directory = fs.statSync(absolute).isDirectory()
@@ -405,8 +414,7 @@ export function unexpectedProjectWrites(
             return false
           }
           if (!directory) return true
-          const descendant = path.relative(absolute, workdir)
-          return descendant.startsWith("..") || path.isAbsolute(descendant)
+          return !PathContainment.contains(absolute, workdir)
         }),
     ),
   ]

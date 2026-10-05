@@ -102,14 +102,18 @@ const layer = Layer.effectDiscard(
                   .readFile(target.canonical)
                   .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
                 if (!current) {
-                  const result = yield* files.writeTextPreservingBom({ target, content: input.content })
-                  const createdInfo = yield* fs.stat(target.canonical).pipe(Effect.catch(() => Effect.succeed(undefined)))
+                  const result = yield* files.create({ target, content: input.content.replace(/^\uFEFF+/, "\uFEFF") })
+                  const createdInfo = yield* fs
+                    .stat(target.canonical)
+                    .pipe(Effect.catch(() => Effect.succeed(undefined)))
                   yield* readState.set({
                     sessionID: context.sessionID,
                     agent: context.agent,
                     path: target.canonical,
-                    content: input.content,
-                    timestamp: createdInfo ? Option.getOrElse(createdInfo.mtime, () => new Date(0)).getTime() : Date.now(),
+                    content: input.content.replace(/^\uFEFF+/, ""),
+                    timestamp: createdInfo
+                      ? Option.getOrElse(createdInfo.mtime, () => new Date(0)).getTime()
+                      : Date.now(),
                     isPartialView: false,
                   })
                   return {
@@ -130,11 +134,9 @@ const layer = Layer.effectDiscard(
                   return yield* new ToolFailure({
                     message: "File has not been read yet. Read it first before writing to it.",
                   })
-                const info = yield* fs.stat(target.canonical)
-                const timestamp = Option.getOrElse(info.mtime, () => new Date(0)).getTime()
                 const currentText = new TextDecoder().decode(current)
                 const fullRead = read.offset === undefined && read.limit === undefined
-                if (timestamp > read.timestamp && (!fullRead || currentText !== read.content))
+                if (!fullRead || currentText !== read.content)
                   return yield* new ToolFailure({
                     message: "File has been modified since read. Read it again before writing to it.",
                   })
@@ -148,13 +150,15 @@ const layer = Layer.effectDiscard(
                   sessionID: context.sessionID,
                   agent: context.agent,
                   path: target.canonical,
-                  content: input.content,
-                  timestamp: updatedInfo ? Option.getOrElse(updatedInfo.mtime, () => new Date(0)).getTime() : Date.now(),
+                  content: input.content.replace(/^\uFEFF+/, ""),
+                  timestamp: updatedInfo
+                    ? Option.getOrElse(updatedInfo.mtime, () => new Date(0)).getTime()
+                    : Date.now(),
                   isPartialView: false,
                 })
                 return {
                   ...result,
-                  type: currentText ? "update" as const : "create" as const,
+                  type: currentText ? ("update" as const) : ("create" as const),
                   filePath: input.path,
                   content: input.content,
                   structuredPatch: currentText
@@ -165,7 +169,9 @@ const layer = Layer.effectDiscard(
               }).pipe(
                 Effect.mapError((error) =>
                   error instanceof FileMutation.StaleContentError
-                    ? new ToolFailure({ message: "File changed after permission approval. Read it again before writing." })
+                    ? new ToolFailure({
+                        message: "File changed after permission approval. Read it again before writing.",
+                      })
                     : Tool.executionFailure(error, `Unable to write ${input.path}`),
                 ),
               ),

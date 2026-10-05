@@ -453,7 +453,6 @@ export default function Spotlight(props: SpotlightProps) {
   let uniformBufferRef: GPUBuffer | null = null
   let bindGroupRef: GPUBindGroup | null = null
   let animationIdRef: number | null = null
-  let cleanupFunctionRef: (() => void) | null = null
   let uniformDataRef: UniformData | null = null
   let uniformArrayRef: Float32Array | null = null
   let configRef: SpotlightConfig = props.config()
@@ -485,24 +484,42 @@ export default function Spotlight(props: SpotlightProps) {
 
   createEffect(() => {
     const visible = isVisible()
-    const config = props.config()
     if (!visible || !containerRef) {
       return
     }
 
-    if (cleanupFunctionRef) {
-      cleanupFunctionRef()
-      cleanupFunctionRef = null
+    let disposed = false
+    let resize: (() => void) | undefined
+    const cleanup = () => {
+      if (animationIdRef !== null) cancelAnimationFrame(animationIdRef)
+      animationIdRef = null
+      if (resize) window.removeEventListener("resize", resize)
+      uniformBufferRef?.destroy()
+      contextRef?.unconfigure()
+      deviceRef?.destroy()
+      canvasRef?.remove()
+      uniformBufferRef = null
+      deviceRef = null
+      canvasRef = null
+      contextRef = null
+      pipelineRef = null
+      bindGroupRef = null
+      uniformDataRef = null
+      uniformArrayRef = null
     }
+    onCleanup(() => {
+      disposed = true
+      cleanup()
+    })
 
     const initializeWebGPU = async () => {
-      if (!containerRef) {
+      if (disposed || !containerRef) {
         return
       }
 
       await new Promise((resolve) => setTimeout(resolve, 10))
 
-      if (!containerRef) {
+      if (disposed || !containerRef) {
         return
       }
 
@@ -514,12 +531,17 @@ export default function Spotlight(props: SpotlightProps) {
       const adapter = await navigator.gpu.requestAdapter({
         powerPreference: "high-performance",
       })
+      if (disposed) return
       if (!adapter) {
         console.warn("Failed to get WebGPU adapter")
         return
       }
 
       const device = await adapter.requestDevice()
+      if (disposed) {
+        device.destroy()
+        return
+      }
       deviceRef = device
 
       const canvas = document.createElement("canvas")
@@ -535,6 +557,7 @@ export default function Spotlight(props: SpotlightProps) {
       const context = canvas.getContext("webgpu")
       if (!context) {
         console.warn("Failed to get WebGPU context")
+        cleanup()
         return
       }
       contextRef = context
@@ -618,6 +641,7 @@ export default function Spotlight(props: SpotlightProps) {
       const dpr = Math.min(window.devicePixelRatio, 2)
       const w = wCSS * dpr
       const h = hCSS * dpr
+      const config = configRef
       const { anchor, dir } = getAnchorAndDir(config.placement, w, h)
 
       uniformDataRef = {
@@ -667,6 +691,7 @@ export default function Spotlight(props: SpotlightProps) {
       }
 
       const loop = (t: number) => {
+        if (disposed) return
         if (!deviceRef || !contextRef || !pipelineRef || !uniformBufferRef || !bindGroupRef || !uniformDataRef) {
           return
         }
@@ -695,6 +720,7 @@ export default function Spotlight(props: SpotlightProps) {
             pulseValue: Math.max(pulseValue, 0.9),
           })
         }
+        if (disposed) return
 
         try {
           if (!uniformArrayRef) {
@@ -728,60 +754,29 @@ export default function Spotlight(props: SpotlightProps) {
           animationIdRef = requestAnimationFrame(loop)
         } catch (error) {
           console.warn("WebGPU rendering error:", error)
+          cleanup()
           return
         }
       }
 
+      resize = updatePlacement
       window.addEventListener("resize", updatePlacement)
       updatePlacement()
       animationIdRef = requestAnimationFrame(loop)
-
-      cleanupFunctionRef = () => {
-        if (animationIdRef) {
-          cancelAnimationFrame(animationIdRef)
-          animationIdRef = null
-        }
-
-        window.removeEventListener("resize", updatePlacement)
-
-        if (uniformBufferRef) {
-          uniformBufferRef.destroy()
-          uniformBufferRef = null
-        }
-
-        if (deviceRef) {
-          deviceRef.destroy()
-          deviceRef = null
-        }
-
-        if (canvasRef && canvasRef.parentNode) {
-          canvasRef.parentNode.removeChild(canvasRef)
-        }
-
-        canvasRef = null
-        contextRef = null
-        pipelineRef = null
-        bindGroupRef = null
-        uniformDataRef = null
-      }
     }
 
-    void initializeWebGPU()
-
-    onCleanup(() => {
-      if (cleanupFunctionRef) {
-        cleanupFunctionRef()
-        cleanupFunctionRef = null
-      }
+    void initializeWebGPU().catch((error) => {
+      if (disposed) return
+      cleanup()
+      console.warn("WebGPU initialization error:", error)
     })
   })
 
   createEffect(() => {
+    const config = props.config()
     if (!uniformDataRef || !containerRef) {
       return
     }
-
-    const config = props.config()
 
     uniformDataRef.color = hexToRgb(config.color)
     uniformDataRef.speed = config.speed

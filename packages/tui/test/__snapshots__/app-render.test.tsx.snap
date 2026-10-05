@@ -1,0 +1,71 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`Agent View renders persisted reply previews and screenshot reply layout at %s columns: agent-view-reply-70 1`] = `
+"
+   ▄██████▄        Stodex v1.17.15
+  ██▀     ▀        DeepSeek V4 Flash (New) · D:/project
+  ▀██▄▄▄▄          1 awaiting input · 0 working · 1 completed
+    ▀▀▀▀██▄
+  ▄     ▄██  ▄▄▄
+  ▀██████▀   ███
+
+ Needs input
+  ✻ WAITING_SESSION    REAL_QUESTION_FROM_SESSION                 20s
+
+ Completed
+  ∙ FINISHED_SESSION   REAL_FINAL_REPLY_FROM_OTHER_HOST           20s
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭──────────────────────────────────────────────────────────────────╮
+ │ REAL_FINAL_REPLY_FROM_OTHER_HOST                                 │
+ │                                                                  │
+ │ ❯ reply                                                          │
+ ╰──────────────────────────────────────────────────────────────────╯
+   enter to open · space to close · ctrl+x to delete"
+`;
+
+exports[`Agent View renders persisted reply previews and screenshot reply layout at %s columns: agent-view-reply-123 1`] = `
+"
+   ▄██████▄        Stodex v1.17.15
+  ██▀     ▀        DeepSeek V4 Flash (New) · D:/project
+  ▀██▄▄▄▄          1 awaiting input · 0 working · 1 completed
+    ▀▀▀▀██▄
+  ▄     ▄██  ▄▄▄
+  ▀██████▀   ███
+
+ Needs input
+  ✻ WAITING_SESSION                    REAL_QUESTION_FROM_SESSION                                                      20s
+
+ Completed
+  ∙ FINISHED_SESSION                   REAL_FINAL_REPLY_FROM_OTHER_HOST                                                20s
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ╭───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ REAL_FINAL_REPLY_FROM_OTHER_HOST                                                                                      │
+ │                                                                                                                       │
+ │ ❯ reply                                                                                                               │
+ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+   enter to open · space to close · ctrl+x to delete"
+`;

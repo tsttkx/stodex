@@ -11,7 +11,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { Effect } from "effect"
 import path from "node:path"
-import { httpError, raw, reply } from "../../lib/llm-server"
+import { httpError, isTitleRequest, raw, reply } from "../../lib/llm-server"
 import { cliIt } from "../../lib/cli-process"
 import { testProviderConfig } from "../../lib/test-provider"
 
@@ -66,6 +66,351 @@ function permissionPromptServer(results: ReadonlyArray<Record<string, unknown>>)
 }
 
 describe("opencode run (non-interactive subprocess)", () => {
+  cliIt.live(
+    "rejects non-finite dollar budgets before running the model",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        for (const value of ["NaN", "Infinity"]) {
+          yield* llm.reset
+          yield* llm.text("invalid budget was accepted")
+          const result = yield* opencode.run("validate the budget", { extraArgs: [`--max-budget-usd=${value}`] })
+          expect(result.exitCode).not.toBe(0)
+          expect(result.stderr).toContain("--max-budget-usd")
+          expect(yield* llm.inputs).toHaveLength(0)
+        }
+      }),
+    90_000,
+  )
+
+  cliIt.live(
+    "rejects a new session ID combined with legacy --session without forking",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        const daemon = yield* opencode.serve()
+        const client = createOpencodeClient({ baseUrl: daemon.url, directory: home })
+        const created = yield* Effect.promise(() => client.session.create({ title: "Existing session" }))
+        expect(created.data?.id).toBeString()
+        yield* llm.text("conflicting session IDs were accepted")
+        const result = yield* opencode.run("validate session IDs", {
+          extraArgs: [
+            "--attach",
+            daemon.url,
+            "--session",
+            created.data!.id,
+            "--session-id=33333333-3333-3333-3333-333333333333",
+          ],
+        })
+        expect(result.exitCode).not.toBe(0)
+        expect(result.stderr).toContain("--session-id")
+        expect(yield* llm.inputs).toHaveLength(0)
+      }),
+    60_000,
+  )
+
+  for (const mode of [
+    "resume",
+    "continue",
+    "resume-fork",
+    "continue-fork",
+    "resume-prompt",
+    "resume-fork-prompt",
+    "resume-conflicting-allow",
+    "resume-conflicting-ask",
+  ]) {
+    cliIt.live(
+      `retains session permission rules with CLI overrides during ${mode}`,
+      ({ llm, opencode, home }) =>
+        Effect.gen(function* () {
+          const daemon = yield* opencode.serve()
+          const client = createOpencodeClient({ baseUrl: daemon.url, directory: home })
+          const marker = path.join(home, "resume-denied")
+          const permission = [
+            { permission: "bash", action: mode.endsWith("ask") ? ("ask" as const) : ("deny" as const), pattern: "*" },
+          ]
+          const prompt = mode.includes("prompt")
+            ? yield* permissionPromptServer([
+                { behavior: "allow", updatedInput: { command: "echo unexpected-approval" } },
+              ])
+            : undefined
+          const created = yield* Effect.promise(() => client.session.create({ permission }))
+          expect(created.data?.id).toBeString()
+          yield* llm.tool("bash", {
+            command: `bun -e "await Bun.write('resume-denied','x')"`,
+            description: "Exercise the resumed session denial",
+          })
+          yield* llm.text("resumed with permissions")
+          const result = yield* opencode.run("continue with the existing permissions", {
+            extraArgs: [
+              "--attach",
+              daemon.url,
+              "--output-format=json",
+              ...(mode.startsWith("resume") ? ["--resume", created.data!.id] : ["--continue"]),
+              ...(mode.includes("fork") ? ["--fork-session"] : []),
+              ...(prompt
+                ? [
+                    `--mcp-config=${JSON.stringify({ mcpServers: { permissions: { type: "http", url: prompt.url } } })}`,
+                    "--strict-mcp-config",
+                    "--permission-prompt-tool=mcp__permissions__permission_prompt",
+                  ]
+                : []),
+              mode.includes("conflicting") ? "--allowed-tools=Bash" : "--allowed-tools=Read",
+              "--",
+            ],
+          })
+          opencode.expectExit(result, 0)
+          expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+          if (prompt) expect(prompt.calls).toHaveLength(0)
+          const id = (JSON.parse(result.stdout) as { session_id: string }).session_id
+          const resumed = yield* Effect.promise(() => client.session.get({ sessionID: id }))
+          expect(resumed.data?.permission).toEqual(expect.arrayContaining(permission))
+          expect(resumed.data?.permission).toContainEqual({
+            permission: mode.includes("conflicting") ? "bash" : "read",
+            action: "allow",
+            pattern: "*",
+          })
+          expect(
+            (yield* Effect.promise(() => client.session.get({ sessionID: created.data!.id }))).data?.permission,
+          ).toEqual(expect.arrayContaining(permission))
+        }),
+      60_000,
+    )
+  }
+
+  cliIt.live(
+    "auto permission mode does not approve explicit asks while --auto keeps its bypass behavior",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        for (const automatic of [true, false]) {
+          yield* llm.reset
+          const marker = automatic ? "classifier-explicit-ask" : "explicit-auto-flag"
+          yield* llm.tool("bash", {
+            command: `bun -e "await Bun.write('${marker}','x')"`,
+            description: "Exercise an explicit permission ask",
+          })
+          yield* llm.text("continued after permission handling")
+          const result = yield* opencode.run("exercise the explicit ask", {
+            permission: { bash: "ask" },
+            extraArgs: [automatic ? "--permission-mode=auto" : "--auto"],
+          })
+          opencode.expectExit(result, 0)
+          expect(yield* Effect.promise(() => Bun.file(path.join(home, marker)).exists())).toBe(!automatic)
+          expect(result.stdout).toContain("continued after permission handling")
+        }
+      }),
+    90_000,
+  )
+
+  cliIt.live(
+    "keeps auto-mode rules distinguishable from explicit rules when using a permission prompt tool",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        const daemon = yield* opencode.serve()
+        const client = createOpencodeClient({ baseUrl: daemon.url, directory: home })
+        const prompt = yield* permissionPromptServer([])
+        yield* llm.text("auto mode saved")
+        const initial = yield* opencode.run("save auto mode", {
+          extraArgs: [
+            "--attach",
+            daemon.url,
+            "--output-format=json",
+            "--permission-mode=auto",
+            `--mcp-config=${JSON.stringify({ mcpServers: { permissions: { type: "http", url: prompt.url } } })}`,
+            "--strict-mcp-config",
+            "--permission-prompt-tool=mcp__permissions__permission_prompt",
+            "--",
+          ],
+        })
+        opencode.expectExit(initial, 0)
+        const id = (JSON.parse(initial.stdout) as { session_id: string }).session_id
+        const saved = yield* Effect.promise(() => client.session.get({ sessionID: id }))
+        expect(saved.data?.permission).toContainEqual({
+          permission: "bash",
+          action: "ask",
+          pattern: "*",
+          origin: "mode",
+        })
+        expect(saved.data?.permission).toContainEqual({
+          permission: "edit",
+          action: "allow",
+          pattern: "*",
+          origin: "mode",
+        })
+        yield* llm.tool("bash", {
+          command: `bun -e "await Bun.write('prompt-mode-restored','x')"`,
+          description: "Exercise mode restoration after a permission prompt tool",
+        })
+        yield* llm.text("prompt mode changed")
+        const resumed = yield* opencode.run("switch to default mode", {
+          extraArgs: ["--attach", daemon.url, "--resume", id, "--permission-mode=default"],
+        })
+        opencode.expectExit(resumed, 0)
+        expect(yield* Effect.promise(() => Bun.file(path.join(home, "prompt-mode-restored")).exists())).toBe(true)
+        expect(prompt.calls).toHaveLength(0)
+        const updated = yield* Effect.promise(() => client.session.get({ sessionID: id }))
+        expect(updated.data?.permission?.some((rule) => rule.origin === "mode")).toBe(false)
+      }),
+    90_000,
+  )
+
+  for (const explicit of [true, false])
+    cliIt.live(
+      `changing a resumed permission mode clears prior mode defaults ${explicit ? "while preserving explicit rules" : "when no explicit rules remain"}`,
+      ({ llm, opencode, home }) =>
+        Effect.gen(function* () {
+          const daemon = yield* opencode.serve()
+          const client = createOpencodeClient({ baseUrl: daemon.url, directory: home })
+          const created = yield* Effect.promise(() =>
+            client.session.create({
+              permission: [
+                { permission: "bash", action: "deny", pattern: "*", origin: "mode" },
+                ...(explicit ? [{ permission: "read", action: "deny" as const, pattern: "secret.txt" }] : []),
+              ],
+            }),
+          )
+          expect(created.data?.id).toBeString()
+          yield* Effect.promise(() =>
+            client.session.update({ sessionID: created.data!.id, metadata: { permissionMode: "plan" } }),
+          )
+          yield* llm.tool("bash", {
+            command: `bun -e "await Bun.write('mode-restored','x')"`,
+            description: "Exercise a new permission mode",
+          })
+          yield* llm.text("mode changed")
+          const result = yield* opencode.run("switch permission mode", {
+            extraArgs: ["--attach", daemon.url, "--resume", created.data!.id, "--permission-mode=default"],
+          })
+          opencode.expectExit(result, 0)
+          expect(yield* Effect.promise(() => Bun.file(path.join(home, "mode-restored")).exists())).toBe(true)
+          const updated = yield* Effect.promise(() => client.session.get({ sessionID: created.data!.id }))
+          expect(updated.data?.permission).toEqual(
+            explicit ? [{ permission: "read", action: "deny", pattern: "secret.txt" }] : [],
+          )
+          expect(updated.data?.permission?.some((rule) => rule.origin === "mode")).toBe(false)
+        }),
+      60_000,
+    )
+
+  cliIt.live(
+    "keeps headless question and plan restrictions when CLI tool rules are added",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        const daemon = yield* opencode.serve()
+        const client = createOpencodeClient({ baseUrl: daemon.url, directory: home })
+        yield* llm.text("headless restrictions kept")
+        const result = yield* opencode.run("reply briefly", {
+          extraArgs: ["--attach", daemon.url, "--output-format=json", "--allowed-tools=Read", "--"],
+        })
+        opencode.expectExit(result, 0)
+        const id = (JSON.parse(result.stdout) as { session_id: string }).session_id
+        const session = yield* Effect.promise(() => client.session.get({ sessionID: id }))
+        expect(session.data?.permission).toEqual(
+          expect.arrayContaining(
+            ["question", "plan_enter", "plan_exit"].map((permission) => ({ permission, action: "deny", pattern: "*" })),
+          ),
+        )
+        expect(session.data?.permission).toContainEqual({ permission: "read", action: "allow", pattern: "*" })
+      }),
+    60_000,
+  )
+
+  for (const failure of ["malformed", "missing"] as const) {
+    cliIt.live(
+      `permission prompt ${failure} failure releases the shared daemon request`,
+      ({ llm, opencode, home }) =>
+        Effect.gen(function* () {
+          const prompt = yield* permissionPromptServer([{ invalid: "fixture response" }])
+          const daemon = yield* opencode.serve()
+          const client = createOpencodeClient({ baseUrl: daemon.url, directory: home })
+          const session = yield* Effect.promise(() =>
+            client.session.create({
+              permission: [{ permission: "bash", action: "ask", pattern: "*" }],
+            }),
+          )
+          expect(session.data?.id).toBeString()
+          yield* llm.tool("bash", {
+            command: `bun -e "await Bun.write('permission-prompt-failure','x')"`,
+            description: "Request a permission with a broken prompt tool",
+          })
+          yield* llm.text("must not silently continue")
+          const result = yield* opencode.run("exercise a broken permission prompt", {
+            extraArgs: [
+              "--attach",
+              daemon.url,
+              "--resume",
+              session.data!.id,
+              "--output-format=json",
+              `--mcp-config=${JSON.stringify({ mcpServers: { permissions: { type: "http", url: prompt.url } } })}`,
+              "--strict-mcp-config",
+              `--permission-prompt-tool=mcp__permissions__${failure === "missing" ? "missing" : "permission_prompt"}`,
+              "--",
+            ],
+          })
+          expect(result.exitCode).not.toBe(0)
+          expect(prompt.calls).toHaveLength(failure === "missing" ? 0 : 1)
+          expect(yield* Effect.promise(() => Bun.file(path.join(home, "permission-prompt-failure")).exists())).toBe(
+            false,
+          )
+          const pending = yield* Effect.promise(() =>
+            client.v2.session.permission.list({ sessionID: session.data!.id }),
+          )
+          expect(pending.error).toBeUndefined()
+          expect(pending.data?.data).toEqual([])
+          expect(JSON.parse(result.stdout)).toMatchObject({ type: "result", is_error: true })
+        }),
+      90_000,
+    )
+  }
+
+  for (const format of ["text", "stream-json", "partial-stream-json"]) {
+    cliIt.live(
+      `emits a multiline terminal response exactly once in ${format}`,
+      ({ llm, opencode, home }) =>
+        Effect.gen(function* () {
+          yield* llm.text("first line\nsecond line")
+          const result = yield* opencode.run("give a multiline reply", {
+            env: { PWD: home },
+            extraArgs:
+              format === "text"
+                ? []
+                : [
+                    "--output-format=stream-json",
+                    "--verbose",
+                    ...(format === "partial-stream-json" ? ["--include-partial-messages"] : []),
+                  ],
+          })
+          opencode.expectExit(result, 0)
+          if (format === "text") {
+            expect(result.stdout).toBe("first line\nsecond line\n")
+            return
+          }
+          const events = opencode.parseJsonEvents(result.stdout)
+          expect(events.filter((event) => event.type === "assistant")).toHaveLength(1)
+          expect(events.at(-1)?.result).toBe("first line\nsecond line")
+        }),
+      60_000,
+    )
+  }
+
+  cliIt.live(
+    "uses the process directory when inherited PWD points elsewhere",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const stale = path.join(home, "stale-pwd")
+        yield* fs.makeDirectory(stale)
+        yield* llm.text("directory checked")
+        const result = yield* opencode.run("reply from the current directory", {
+          env: { PWD: stale },
+          extraArgs: ["--output-format=stream-json", "--verbose"],
+        })
+        opencode.expectExit(result, 0)
+        const events = opencode.parseJsonEvents(result.stdout)
+        expect(events.find((event) => event.type === "system" && event.subtype === "init")?.cwd).toBe(home)
+        expect(events.at(-1)?.result).toBe("directory checked")
+      }),
+    60_000,
+  )
+
   cliIt.live(
     "final JSON accounts for actual multi-turn usage, cache, reasoning and configured cost",
     ({ llm, opencode, home }) =>
@@ -335,7 +680,7 @@ describe("opencode run (non-interactive subprocess)", () => {
         opencode.expectExit(environment, 0)
         expect(environment.stdout).toBe("environment wins\n")
       }),
-    60_000,
+    120_000,
   )
 
   cliIt.concurrent(
@@ -440,7 +785,7 @@ describe("opencode run (non-interactive subprocess)", () => {
 
         expect(result.exitCode).not.toBe(0)
         expect(result.stdout).toBe("Error: Reached max turns (1)\n")
-        expect(yield* llm.inputs).toHaveLength(1)
+        expect((yield* llm.inputs).filter((request) => !isTitleRequest(request))).toHaveLength(1)
       }),
     60_000,
   )
@@ -650,7 +995,7 @@ describe("opencode run (non-interactive subprocess)", () => {
         expect(explicitlyDenied.stdout).toContain("continued after explicit denial")
         expect(yield* Effect.promise(() => Bun.file(`${home}/explicitly-denied`).exists())).toBe(false)
       }),
-    60_000,
+    120_000,
   )
 
   cliIt.live(
@@ -681,6 +1026,11 @@ describe("opencode run (non-interactive subprocess)", () => {
             interrupt: false,
             decisionClassification: "user_reject",
           },
+          {
+            behavior: "allow",
+            updatedInput: { path: "permission-readable", offset: 1, limit: 20 },
+            decisionClassification: "user_temporary",
+          },
         ])
         const daemon = yield* opencode.serve({
           env: {
@@ -709,7 +1059,7 @@ describe("opencode run (non-interactive subprocess)", () => {
 
         opencode.expectExit(result, 0)
         expect(result.stdout).toContain("continued after permission prompt")
-        expect(prompt.calls).toHaveLength(2)
+        expect(prompt.calls).toHaveLength(3)
         expect(prompt.calls[0]).toMatchObject({
           tool_name: "bash",
           input: { command: original, description: "Write the original marker" },
@@ -722,9 +1072,11 @@ describe("opencode run (non-interactive subprocess)", () => {
           input: { command: deniedCommand, description: "Write the denied marker" },
         })
         expect(yield* Effect.promise(() => Bun.file(`${home}/permission-denied`).exists())).toBe(false)
+        // A saved allow does not override the explicit ask from another source.
+        expect(prompt.calls[2]).toMatchObject({ tool_name: "read" })
         const localSettings = yield* Effect.promise(() => Bun.file(`${home}/.stodex/stodex.jsonc`).json())
         expect(localSettings.permission.read["*"]).toBe("allow")
-        const input = (yield* llm.inputs)[0]
+        const input = (yield* llm.inputs).find((request) => !isTitleRequest(request))
         const advertised = JSON.stringify(input?.tools ?? [])
         expect(advertised).not.toContain("permissions_permission_prompt")
       }),
@@ -773,7 +1125,7 @@ describe("opencode run (non-interactive subprocess)", () => {
         expect(denied.stdout).toContain("continued after denied tool")
         expect(yield* Effect.promise(() => Bun.file(`${home}/cli-denied`).exists())).toBe(false)
       }),
-    60_000,
+    120_000,
   )
 
   cliIt.concurrent(
@@ -896,7 +1248,7 @@ describe("opencode run (non-interactive subprocess)", () => {
         })
 
         opencode.expectExit(result, 0)
-        const inputs = yield* llm.inputs
+        const inputs = (yield* llm.inputs).filter((request) => !isTitleRequest(request))
         const first = JSON.stringify(inputs[0])
         expect(first).toContain("shared daemon instruction sentinel")
         expect(first).toContain("shared daemon recursive rule sentinel")

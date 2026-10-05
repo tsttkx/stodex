@@ -2,7 +2,7 @@ export * as Snapshot from "./snapshot"
 
 import { makeLocationNode } from "./effect/app-node"
 import path from "path"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema, SynchronizedRef } from "effect"
 import { Config } from "./config"
 import { File } from "./file"
 import { FSUtil } from "./fs-util"
@@ -92,13 +92,28 @@ const layer = Layer.effect(
     const git = yield* Git.Service
     const global = yield* Global.Service
     const location = yield* Location.Service
-    const source = yield* git.repo.discover(location.project.directory)
-    const worktree = source
-      ? AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
-      : location.project.directory
-    const gitDirectory = AbsolutePath.make(path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)))
+    // Loading a session also constructs Snapshot, but must not spawn Git until a snapshot is used.
+    const discover = Effect.gen(function* () {
+      const source = yield* git.repo.discover(location.project.directory)
+      const worktree = source
+        ? AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
+        : location.project.directory
+      return {
+        source,
+        worktree,
+        gitDirectory: AbsolutePath.make(path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree))),
+      }
+    })
+    // Cache successful discovery only: interrupting the first capture must not poison later operations.
+    const discovered = yield* SynchronizedRef.make(Option.none<Effect.Success<typeof discover>>())
+    const state = SynchronizedRef.modifyEffect(discovered, (current) =>
+      Option.isSome(current)
+        ? Effect.succeed([current.value, current] as const)
+        : discover.pipe(Effect.map((value) => [value, Option.some(value)] as const)),
+    )
 
     const scope = Effect.fnUntraced(function* () {
+      const worktree = (yield* state).worktree
       const relative = path.relative(worktree, location.directory)
       if (!FSUtil.contains(worktree, location.directory))
         return yield* new Error({ operation: "capture", message: "Location is outside the project" })
@@ -106,18 +121,20 @@ const layer = Layer.effect(
     })
 
     const repository = Effect.fnUntraced(function* () {
-      if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
-      if (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
+      const resolved = yield* state
+      if (!resolved.source)
+        return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
+      if (yield* fs.existsSafe(path.join(resolved.gitDirectory, "HEAD")))
         return new Git.Repository({
-          worktree,
-          gitDirectory,
-          commonDirectory: gitDirectory,
+          worktree: resolved.worktree,
+          gitDirectory: resolved.gitDirectory,
+          commonDirectory: resolved.gitDirectory,
         })
       return yield* git.repo
         .create({
-          worktree,
-          gitDirectory,
-          seed: source,
+          worktree: resolved.worktree,
+          gitDirectory: resolved.gitDirectory,
+          seed: resolved.source,
         })
         .pipe(Effect.mapError((cause) => failure("capture", cause)))
     })
@@ -135,7 +152,7 @@ const layer = Layer.effect(
           yield* git.tree.capture({
             repository: repo,
             scopes: [yield* scope()],
-            ignores: source,
+            ignores: (yield* state).source,
             maximumUntrackedFileBytes: 2 * 1024 * 1024,
             exclude: SnapshotFiles.exclude,
           }),
@@ -153,6 +170,7 @@ const layer = Layer.effect(
     const files = Effect.fn("Snapshot.files")(function* (input: CompareInput) {
       const comparison = yield* compare("files", input)
       const files = yield* git.tree.files(comparison).pipe(Effect.mapError((cause) => failure("files", cause)))
+      const source = (yield* state).source
       if (!source) return files.filter((file) => !SnapshotFiles.isRuntimeFile(file))
       const ignored = yield* git.index
         .ignored({ repository: source, paths: files })
@@ -166,6 +184,7 @@ const layer = Layer.effect(
       const files = yield* git.tree
         .files({ ...comparison, paths: input.paths })
         .pipe(Effect.mapError((cause) => failure("diff", cause)))
+      const source = (yield* state).source
       const ignored = source
         ? yield* git.index
             .ignored({ repository: source, paths: files })
@@ -182,6 +201,7 @@ const layer = Layer.effect(
     })
 
     const plan = Effect.fnUntraced(function* (operation: "preview" | "restore", input: RestoreInput) {
+      const worktree = (yield* state).worktree
       const files = new Map<RelativePath, Git.TreeID>()
       for (const [file, snapshot] of input.files) {
         const absolute = path.resolve(worktree, file)
@@ -230,7 +250,7 @@ const layer = Layer.effect(
         .capture({
           repository: repo,
           scopes: Array.from(files.keys()),
-          ignores: source,
+          ignores: (yield* state).source,
           maximumUntrackedFileBytes: 2 * 1024 * 1024,
           exclude: SnapshotFiles.exclude,
         })

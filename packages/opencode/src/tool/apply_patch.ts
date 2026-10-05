@@ -146,7 +146,8 @@ export const ApplyPatchTool = Tool.define(
               if (change.removed) deletions += change.count || 0
             }
 
-            const movePath = hunk.move_path ? path.resolve(instance.directory, hunk.move_path) : undefined
+            const destination = hunk.move_path ? path.resolve(instance.directory, hunk.move_path) : undefined
+            const movePath = destination && path.relative(filePath, destination) !== "" ? destination : undefined
             if (movePath)
               assertCoordinatorPathAccess({
                 project_directory: instance.directory,
@@ -160,7 +161,7 @@ export const ApplyPatchTool = Tool.define(
               filePath,
               oldContent,
               newContent,
-              type: hunk.move_path ? "move" : "update",
+              type: movePath ? "move" : "update",
               movePath,
               diff,
               additions,
@@ -216,7 +217,15 @@ export const ApplyPatchTool = Tool.define(
       }))
 
       // Check permissions if needed
-      const relativePaths = fileChanges.map((c) => path.relative(instance.worktree, c.filePath).replaceAll("\\", "/"))
+      const relativePaths = [
+        ...new Set(
+          fileChanges.flatMap((change) =>
+            [change.filePath, ...(change.movePath ? [change.movePath] : [])].map((target) =>
+              path.relative(instance.worktree, target).replaceAll("\\", "/"),
+            ),
+          ),
+        ),
+      ]
       yield* ctx.ask({
         permission: "edit",
         patterns: relativePaths,

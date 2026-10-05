@@ -1,5 +1,6 @@
 ARG REGISTRY=ghcr.io/anomalyco
-FROM ${REGISTRY}/build/base:24.04
+ARG TAG=24.04
+FROM ${REGISTRY}/build/base:${TAG}
 
 SHELL ["/bin/bash", "-lc"]
 

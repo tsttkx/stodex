@@ -110,8 +110,13 @@ app
     validator("param", z.object({ shareID: z.string() })),
     async (c) => {
       const { shareID } = c.req.valid("param")
-      c.header("Cache-Control", "public, max-age=30, s-maxage=300, stale-while-revalidate=86400")
-      return c.json(await Share.data(shareID))
+      c.header("Cache-Control", "no-store")
+      const data = await Share.data(shareID).catch((error: unknown) => {
+        if (error instanceof Share.Errors.NotFound) return undefined
+        throw error
+      })
+      if (!data) return c.json({ error: "Share not found" }, 404)
+      return c.json(data)
     },
   )
   .delete(

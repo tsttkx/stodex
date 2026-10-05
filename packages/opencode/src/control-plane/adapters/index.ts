@@ -12,7 +12,7 @@ export function getAdapter(projectID: ProjectV2.ID, type: string): WorkspaceAdap
   const custom = state.get(projectID)?.get(type)
   if (custom) return custom
 
-  const builtin = BUILTIN[type]
+  const builtin = Object.hasOwn(BUILTIN, type) ? BUILTIN[type] : undefined
   if (builtin) return builtin
 
   throw new Error(`Unknown workspace adapter: ${type}`)
@@ -32,8 +32,7 @@ export function registeredAdapters(projectID: ProjectV2.ID): [string, WorkspaceA
   return [...adapters.entries()]
 }
 
-// Plugins can be loaded per-project so we need to scope them. If you
-// want to install a global one pass `ProjectV2.ID.global`
+// Plugins are scoped to their project, including the global project used outside Git repositories.
 export function registerAdapter(projectID: ProjectV2.ID, type: string, adapter: WorkspaceAdapter) {
   const adapters = state.get(projectID) ?? new Map<string, WorkspaceAdapter>()
   adapters.set(type, adapter)

@@ -1,3 +1,4 @@
+import { transformSnowflakeResponse } from "../plugin/snowflake-cortex-response"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import os from "os"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
@@ -40,7 +41,7 @@ const OPENAI_HEADER_TIMEOUT_DEFAULT = 3_600_000
 function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   if (typeof ms !== "number" || ms <= 0) return res
   if (!res.body) return res
-  if (!res.headers.get("content-type")?.includes("text/event-stream")) return res
+  if (res.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "text/event-stream") return res
 
   const reader = res.body.getReader()
   const body = new ReadableStream<Uint8Array>({
@@ -49,7 +50,8 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController) {
         const id = setTimeout(() => {
           const err = new ProviderError.ResponseStreamError("SSE read timed out")
           ctl.abort(err)
-          void reader.cancel(err)
+          // Keep the timeout as the failure even if source cancellation rejects.
+          void reader.cancel(err).catch(() => {})
           reject(err)
         }, ms)
 
@@ -883,45 +885,7 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
             } catch {}
           }
 
-          const response = await fetch(url, init)
-
-          if (!response.ok && response.status === 400) {
-            try {
-              const errorData = await response.clone().json()
-              const errorMessage = String(errorData.message || errorData.error || "")
-              if (errorMessage.toLowerCase().includes("conversation complete")) {
-                return new Response(
-                  JSON.stringify({
-                    choices: [{ finish_reason: "stop", message: { content: "", role: "assistant" } }],
-                  }),
-                  { status: 200, headers: new Headers({ "content-type": "application/json" }) },
-                )
-              }
-            } catch {}
-          }
-
-          if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
-            const reader = response.body.getReader()
-            const encoder = new TextEncoder()
-            const decoder = new TextDecoder()
-            const stream = new ReadableStream({
-              async pull(ctrl) {
-                const { done, value } = await reader.read()
-                if (done) {
-                  ctrl.close()
-                  return
-                }
-                const text = decoder.decode(value, { stream: true })
-                ctrl.enqueue(encoder.encode(text.replace(/"role"\s*:\s*""/g, '"role":"assistant"')))
-              },
-              cancel() {
-                reader.cancel()
-              },
-            })
-            return new Response(stream, { headers: response.headers, status: response.status })
-          }
-
-          return response
+          return transformSnowflakeResponse(await fetch(url, init))
         }
       }
 
@@ -1131,7 +1095,7 @@ interface State {
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderV2.ID, Info>
   catalog: Record<ProviderV2.ID, Info>
-  sdk: Map<string, BundledSDK>
+  sdk: Map<unknown, Map<string, BundledSDK>>
   modelLoaders: Record<string, CustomModelLoader>
   varsLoaders: Record<string, CustomVarsLoader>
 }
@@ -1241,10 +1205,11 @@ export function fromModelsDevProvider(provider: ModelsDev.Provider): Info {
 }
 
 function fromModelsDevModels(provider: ModelsDev.Provider) {
-  const models: Record<string, Model> = {}
+  const models: Record<string, Model> = Object.create(null)
   for (const [key, model] of Object.entries(provider.models)) {
     models[key] = fromModelsDevModel(provider, model)
     for (const [mode, opts] of Object.entries(model.experimental?.modes ?? {})) {
+      if (!mode) continue
       const id = `${model.id}-${mode}`
       const base = fromModelsDevModel(provider, model)
       models[id] = {
@@ -1306,7 +1271,7 @@ function configuredVariants(
     ),
   )
   if (!effort) return enabled
-  return Object.fromEntries(effort.flatMap((id) => (enabled[id] ? [[id, enabled[id]] as const] : [])))
+  return Object.fromEntries(effort.flatMap((id) => (Object.hasOwn(enabled, id) ? [[id, enabled[id]] as const] : [])))
 }
 
 const layer = Layer.effect(
@@ -1325,20 +1290,29 @@ const layer = Layer.effect(
         yield* plugin.init()
         const cfg = yield* config.get()
         const modelsDev = yield* modelsDevSvc.get()
-        const catalog = mapValues(modelsDev, fromModelsDevProvider)
+        const catalog: Record<string, Info> = Object.assign(
+          Object.create(null),
+          mapValues(modelsDev, fromModelsDevProvider),
+        )
         // OMP materializes models only when their provider is needed. Keep the
         // full lazy catalog for lookup errors, but clone only configured entries.
-        const database = mapValues(pickBy(catalog, (_, id) => cfg.provider?.[id] !== undefined), toPublicInfo)
+        const database: Record<string, Info> = Object.assign(
+          Object.create(null),
+          mapValues(
+            pickBy(catalog, (_, id) => cfg.provider !== undefined && Object.hasOwn(cfg.provider, id)),
+            toPublicInfo,
+          ),
+        )
 
-        const providers: Record<ProviderV2.ID, Info> = {} as Record<ProviderV2.ID, Info>
+        const providers: Record<ProviderV2.ID, Info> = Object.create(null)
         const languages = new Map<string, LanguageModelV3>()
         const modelLoaders: {
           [providerID: string]: CustomModelLoader
-        } = {}
+        } = Object.create(null)
         const varsLoaders: {
           [providerID: string]: CustomVarsLoader
-        } = {}
-        const sdk = new Map<string, BundledSDK>()
+        } = Object.create(null)
+        const sdk = new Map<unknown, Map<string, BundledSDK>>()
         const dep = {
           auth: (_id: string) => Effect.succeed<Auth.Info | undefined>(undefined),
           config: () => config.get(),
@@ -1378,11 +1352,13 @@ const layer = Layer.effect(
             env: provider.env ?? existing?.env ?? [],
             options: mergeDeep(existing?.options ?? {}, provider.options ?? {}),
             source: "config",
-            models: existing?.models ?? {},
+            models: Object.assign(Object.create(null), existing?.models),
           }
 
           for (const [modelID, model] of Object.entries(provider.models ?? {})) {
-            const existingModel = parsed.models[model.id ?? modelID]
+            const existingModel = Object.hasOwn(parsed.models, model.id ?? modelID)
+              ? parsed.models[model.id ?? modelID]
+              : undefined
             const apiID = model.id ?? existingModel?.api.id ?? modelID
             const apiNpm =
               model.provider?.npm ??
@@ -1464,13 +1440,14 @@ const layer = Layer.effect(
         }
 
         const modelAPIs = ConfigModelAPI.deduplicate(cfg.models ?? [])
-        const modelAPIProviders: Record<ProviderV2.ID, Info> = {} as Record<ProviderV2.ID, Info>
+        const modelAPIProviders: Record<ProviderV2.ID, Info> = Object.create(null)
         const modelAPIProviderIDs = new Set<ProviderV2.ID>()
         for (const item of modelAPIs) {
           const catalogProvider = item.catalogProvider.trim()
           const modelID = item.model.trim()
-          const sourceProvider = modelsDev[catalogProvider]
-          const sourceModel = sourceProvider?.models[modelID]
+          const sourceProvider = Object.hasOwn(modelsDev, catalogProvider) ? modelsDev[catalogProvider] : undefined
+          const sourceModel =
+            sourceProvider && Object.hasOwn(sourceProvider.models, modelID) ? sourceProvider.models[modelID] : undefined
           if (!sourceProvider || !sourceModel) {
             yield* Effect.logWarning("Skipping model API because its exact catalog model was not found", {
               catalogProvider,
@@ -1497,7 +1474,7 @@ const layer = Layer.effect(
             source: "config",
             env: [],
             options: {},
-            models: {},
+            models: Object.create(null),
           }
           provider.name = ConfigModelAPI.name(item)
           const model = fromModelsDevModel(sourceProvider, sourceModel)
@@ -1594,7 +1571,7 @@ const layer = Layer.effect(
             )
               delete provider.models[modelID]
 
-            if (!model.variants || Object.keys(model.variants).length === 0) {
+            if (!model.variants) {
               model.variants = mapValues(ProviderTransform.variants(model), (v) => v)
             }
 
@@ -1694,7 +1671,10 @@ const layer = Layer.effect(
             options,
           }),
         )
-        const existing = s.sdk.get(key)
+        // JSON omits callbacks; keep SDKs with different transports in separate caches.
+        const cache = s.sdk.get(options["fetch"]) ?? new Map<string, BundledSDK>()
+        s.sdk.set(options["fetch"], cache)
+        const existing = cache.get(key)
         if (existing) return existing
 
         const customFetch = options["fetch"]
@@ -1703,7 +1683,7 @@ const layer = Layer.effect(
         delete options["chunkTimeout"]
         delete options["headerTimeout"]
 
-        options["fetch"] = async (input: any, init?: BunFetchRequestInit) => {
+        options["fetch"] = async (input: RequestInfo | URL, init?: BunFetchRequestInit) => {
           const fetchFn = customFetch ?? fetch
           const opts = init ?? {}
           const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
@@ -1711,17 +1691,17 @@ const layer = Layer.effect(
           const headerTimeoutCtl = typeof headerTimeoutMs === "number" ? timeoutController(headerTimeoutMs) : undefined
           const signals: AbortSignal[] = []
 
-          if (opts.signal) signals.push(opts.signal)
+          const signal = opts.signal === undefined && input instanceof Request ? input.signal : opts.signal
+          if (signal) signals.push(signal)
           if (chunkAbortCtl) signals.push(chunkAbortCtl.signal)
           if (headerTimeoutCtl) signals.push(headerTimeoutCtl.signal)
           if (options["timeout"] !== undefined && options["timeout"] !== null && options["timeout"] !== false)
             signals.push(AbortSignal.timeout(options["timeout"]))
 
           const combined = signals.length === 0 ? null : signals.length === 1 ? signals[0] : AbortSignal.any(signals)
-          if (combined) opts.signal = combined
-
           const res = await fetchFn(input, {
             ...opts,
+            ...(combined ? { signal: combined } : {}),
             // @ts-ignore see here: https://github.com/oven-sh/bun/issues/16682
             timeout: false,
           }).finally(() => headerTimeoutCtl?.clear())
@@ -1730,14 +1710,19 @@ const layer = Layer.effect(
           return wrapSSE(res, chunkTimeout, chunkAbortCtl)
         }
 
-        const bundledLoader = BUNDLED_PROVIDERS[model.api.npm]
+        const bundledLoader = Object.hasOwn(BUNDLED_PROVIDERS, model.api.npm)
+          ? BUNDLED_PROVIDERS[model.api.npm]
+          : undefined
         if (bundledLoader) {
           const factory = await bundledLoader()
+          // Another model may have initialized this SDK while its module loaded.
+          const existing = cache.get(key)
+          if (existing) return existing
           const loaded = factory({
             name: model.providerID,
             ...options,
           })
-          s.sdk.set(key, loaded)
+          cache.set(key, loaded)
           return loaded as SDK
         }
 
@@ -1754,13 +1739,15 @@ const layer = Layer.effect(
         // only path inputs so Node on Windows accepts the dynamic import.
         const importSpec = installedPath.startsWith("file://") ? installedPath : pathToFileURL(installedPath).href
         const mod = await import(importSpec)
+        const initialized = cache.get(key)
+        if (initialized) return initialized
 
         const fn = mod[Object.keys(mod).find((key) => key.startsWith("create"))!]
         const loaded = fn({
           name: model.providerID,
           ...options,
         })
-        s.sdk.set(key, loaded)
+        cache.set(key, loaded)
         return loaded as SDK
       } catch (e) {
         throw new InitError({ providerID: model.providerID, cause: e })
@@ -1784,7 +1771,7 @@ const layer = Layer.effect(
         return yield* new ModelNotFoundError({ providerID, modelID, suggestions })
       }
 
-      const info = provider.models[modelID]
+      const info = Object.hasOwn(provider.models, modelID) ? provider.models[modelID] : undefined
       if (!info) {
         const current = modelSuggestions(provider, modelID, runtimeFlags.enableExperimentalModels)
         const suggestions = current.length
@@ -1798,7 +1785,7 @@ const layer = Layer.effect(
     const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
       const s = yield* InstanceState.get(state)
       const envs = yield* env.all()
-      const key = `${model.providerID}/${model.id}`
+      const key = JSON.stringify([model.providerID, model.id])
       if (s.models.has(key)) return s.models.get(key)!
 
       const provider = s.providers[model.providerID]
@@ -1925,7 +1912,7 @@ const layer = Layer.effect(
       for (const entry of recent) {
         const provider = s.providers[entry.providerID]
         if (!provider) continue
-        if (!provider.models[entry.modelID]) continue
+        if (!Object.hasOwn(provider.models, entry.modelID)) continue
         return { providerID: entry.providerID, modelID: entry.modelID }
       }
 

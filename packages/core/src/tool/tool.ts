@@ -138,6 +138,7 @@ export type SpawnResult =
     }
   | {
       readonly status: "async_launched"
+      readonly metadata?: { readonly sessionTurnBoundary: boolean }
       readonly ordinary?: true
       readonly teammate?: true
       readonly inputID?: string

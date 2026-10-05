@@ -237,7 +237,7 @@ export function WorkflowsPanel({
     Math.max(
       stringWidth(sidebarTitle) + 3,
       ...(view === "detail"
-        ? agents.map((item) => stringWidth(item.label ?? String(item.id)) + 7)
+        ? agents.map((item) => stringWidth(agentLabel(item)) + 7)
         : phases.map((item, index) =>
             stringWidth(`${index + 1} ${run?.phaseNames?.[item.title] ?? item.title} ${item.done}/${item.total}`) + 5,
           )),
@@ -246,7 +246,7 @@ export function WorkflowsPanel({
   const rightWidth = frameWidth - sidebarWidth - 2
   const agentLabelWidth = Math.min(
     rightWidth - 5,
-    Math.max(0, ...agents.map((item) => stringWidth(item.label ?? `Agent ${item.id}`))),
+    Math.max(0, ...agents.map((item) => stringWidth(agentLabel(item)))),
   )
   const sidebarWindow = useSelectionWindow(
     view === "detail" ? selectedAgent : selectedPhase,
@@ -332,7 +332,9 @@ export function WorkflowsPanel({
   ])
   const timing = agentTiming(agent?.timing, Date.now())
   const contentLines = agent ? [
-    `${color(agentColor(agent), theme)(agentGlyph(agent))} ${agent.status === "running" ? "Running" : agent.status === "paused" ? "Paused" : agent.resultKind === "ok" ? "Completed" : agent.resultKind === "stopped" ? "Stopped" : "Failed"}${agent.role ? ` · ${agent.role}` : ""}${agent.model ? ` · ${agent.model}` : ""}`,
+    `${color(agentColor(agent), theme)(agentGlyph(agent))} ${agent.status === "running" ? "Running" : agent.status === "paused" ? "Paused" : agent.resultKind === "ok" ? "Completed" : agent.resultKind === "stopped" ? "Stopped" : "Failed"}${agent.role ? ` · ${agent.role}${agent.attempt ? ` #${agent.attempt}` : ""}` : ""}${agent.model ? ` · ${agent.model}` : ""}`,
+    ...(agent.scope ? [`Scope · ${agent.scope}`] : []),
+    ...(agent.taskStatus ? [`Task · ${agent.taskStatus.replaceAll("_", " ")}`] : []),
     `${tokens(agent.tokenCount)} tok · ${agent.toolCount ?? 0} tool calls${agent.updatedAt ? ` · idle ${duration((agent.finishedAt ?? Date.now()) - agent.updatedAt)}` : ""}`,
     ...(agent.currentActivity ? [`Current · ${agent.currentActivity.label}${agent.currentActivity.retryAt !== undefined ? ` · retry in ${duration(Math.max(0, agent.currentActivity.retryAt - Date.now()))}` : ""}`] : []),
     ...(timing && (timing.startup !== undefined || timing.run !== undefined) ? [
@@ -546,7 +548,7 @@ export function WorkflowsPanel({
   })
   const leftHeading = wrapText(sidebarTitle, sidebarWidth - 3, "truncate-end")
   const rightHeading = wrapText(
-    view === "detail" ? (agent?.label ?? "Agent") : `${phaseName} · ${agents.length} agents`,
+    view === "detail" ? (agent ? agentLabel(agent) : "Agent") : `${phaseName} · ${agents.length} agents`,
     rightWidth - 2,
     "truncate-end",
   )
@@ -676,7 +678,7 @@ export function WorkflowsPanel({
                     wrap="truncate-end"
                   >
                     {sidebarWindow.start + index === selectedAgent ? "❯ " : "  "}
-                    <Text color={agentColor(item)}>{agentGlyph(item)}</Text> {item.label ?? `Agent ${item.id}`}
+                    <Text color={agentColor(item)}>{agentGlyph(item)}</Text> {agentLabel(item)}
                   </Text>
                 ))
               : phases.slice(sidebarWindow.start, sidebarWindow.end).map((item, index) => (
@@ -723,8 +725,8 @@ export function WorkflowsPanel({
                     >
                       {view === "agents" && agentsWindow.start + index === selectedAgent ? "❯" : " "}
                       <Text color={agentColor(item)}>{agentGlyph(item)}</Text>{" "}
-                      {wrapText(item.label ?? `Agent ${item.id}`, agentLabelWidth, "truncate-end")}
-                      {" ".repeat(Math.max(0, agentLabelWidth - stringWidth(item.label ?? `Agent ${item.id}`)))}
+                      {wrapText(agentLabel(item), agentLabelWidth, "truncate-end")}
+                      {" ".repeat(Math.max(0, agentLabelWidth - stringWidth(agentLabel(item))))}
                       {item.model ? ` ${item.model}` : ""} · {tokens(item.tokenCount)} tok
                     </Text>
                   </Box>
@@ -776,6 +778,10 @@ function duration(ms: number) {
 }
 function tokens(value = 0) {
   return value >= 1000 ? `${(value / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(value)
+}
+function agentLabel(agent: AgentProgress) {
+  const label = agent.label ?? `Agent ${agent.id}`
+  return agent.role && agent.attempt ? `${agent.role} #${agent.attempt} · ${label}` : label
 }
 function agentGlyph(agent: AgentProgress) {
   return agent.status === "running"

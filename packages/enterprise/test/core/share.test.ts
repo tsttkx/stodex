@@ -212,6 +212,7 @@ describe.concurrent("core.share", () => {
       },
     ]
 
+    await Storage.write(["share", share.id], share)
     await Storage.remove(["share_snapshot", share.id])
     await Storage.write(["share_event", share.id, Identifier.descending()], data)
 

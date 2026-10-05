@@ -1,4 +1,5 @@
 import { ProviderHelper } from "./provider"
+import { readEvent } from "./sse"
 
 /*
 {
@@ -42,16 +43,17 @@ export const googleHelper: ProviderHelper = ({ providerModel }) => ({
 
     return {
       parse: (chunk: string) => {
-        if (!chunk.startsWith("data: ")) return
+        const data = readEvent(chunk).data
+        if (!data) return
 
         let json
         try {
-          json = JSON.parse(chunk.slice(6)) as { usageMetadata?: Usage }
+          json = JSON.parse(data) as { usageMetadata?: Usage } | null
         } catch {
           return
         }
 
-        if (!json.usageMetadata) return
+        if (!json?.usageMetadata) return
         usage = json.usageMetadata
       },
       retrieve: () => usage,

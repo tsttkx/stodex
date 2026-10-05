@@ -1,4 +1,4 @@
-import type { GlobalEvent } from "@opencode-ai/sdk/v2"
+import type { GlobalEvent, Session } from "@opencode-ai/sdk/v2"
 import type { TuiConfig } from "./config"
 import type { ThemeSetting } from "@anthropic/ink"
 
@@ -42,5 +42,5 @@ export type TuiInput = {
     release: (sessionID: string) => Promise<void>
     close?: (sessionID: string) => Promise<void>
   }
-  navigateSession?: (sessionID: string, directory: string, fromAgentView?: boolean, prompt?: string, signal?: AbortSignal, agentViewReturn?: TuiArgs["agentViewReturn"]) => Promise<void>
+  navigateSession?: (sessionID: string, directory: string, fromAgentView?: boolean, prompt?: string, signal?: AbortSignal, agentViewReturn?: TuiArgs["agentViewReturn"], session?: Session) => Promise<void>
 }

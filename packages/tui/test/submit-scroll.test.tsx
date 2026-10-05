@@ -102,7 +102,7 @@ test("submitting after browsing history follows the new message instead of the w
     scrollRef.current?.scrollToBottom()
     await waitFor("HISTORY_ROW_99")
     scrollRef.current?.scrollTo(0)
-    await waitFor("Claude Code")
+    await waitFor("Stodex")
     scrollRef.current?.scrollToBottom()
     instance.rerender(view([...history, createUserMessage({ content: "NEW_SUBMITTED_MESSAGE" })]))
     await waitFor("NEW_SUBMITTED_MESSAGE")

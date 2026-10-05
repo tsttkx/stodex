@@ -89,6 +89,10 @@ test("runtime HTTP endpoints open and close the existing Session without resumin
           preconnect: fetch.preconnect,
         }),
       })
+      expect((await client.v2.session.backgroundTasks({ sessionID: lead.id }, { throwOnError: true })).data)
+        .toEqual({ data: [] })
+      const missingTasks = await server.handler(new Request("http://localhost/api/session/ses_runtime_missing/background-tasks", { method: "POST" }))
+      expect(missingTasks.status).toBe(404)
       const inputs = await Promise.all([true, true, false, true].map((interactive, index) => client.v2.session.prompt({
         sessionID: lead.id, prompt: { text: `Interrupt boundary ${index}`, execution: { interactive } },
         delivery: "queue", resume: false,

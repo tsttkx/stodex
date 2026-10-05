@@ -645,13 +645,9 @@ function writeCellWithStyleStr(
   const vw = screen.viewportWidth
 
   // Don't write wide chars that would cross the viewport edge.
-  // Single-codepoint chars (CJK) at vw-2 are safe; multi-codepoint
-  // graphemes (flags, ZWJ emoji) need stricter threshold.
-  if (cellWidth === 2 && px < vw) {
-    const threshold = cell.char.length > 2 ? vw : vw + 1
-    if (px + 2 >= threshold) {
-      return false
-    }
+  // Grapheme width, not UTF-16 length, determines whether the cell fits.
+  if (cellWidth === 2 && px < vw && px + cellWidth > vw) {
+    return false
   }
 
   const diff = screen.diff
@@ -675,8 +671,8 @@ function writeCellWithStyleStr(
 
   diff.push({ type: 'stdout', content: cell.char })
 
-  // Force terminal cursor to correct column after the emoji.
-  if (needsCompensation) {
+  // CHA clamps to the last column, so preserve pending wrap at the right edge.
+  if (needsCompensation && px + cellWidth < vw) {
     diff.push({ type: 'cursorTo', col: px + cellWidth + 1 })
   }
 

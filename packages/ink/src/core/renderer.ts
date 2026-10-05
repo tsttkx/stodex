@@ -6,6 +6,7 @@ import Output from './output.js'
 import renderNodeToOutput, {
   getScrollDrainNode,
   getScrollHint,
+  hasAbsoluteOverlayChanged,
   resetLayoutShifted,
   resetScrollDrainNode,
   resetScrollHint,
@@ -129,7 +130,7 @@ export default function createRenderer(
     const absoluteRemoved = consumeAbsoluteRemovedFlag()
     renderNodeToOutput(node, output, {
       prevScreen:
-        absoluteRemoved || options.prevFrameContaminated
+        absoluteRemoved || options.prevFrameContaminated || hasAbsoluteOverlayChanged(node)
           ? undefined
           : prevScreen,
     })

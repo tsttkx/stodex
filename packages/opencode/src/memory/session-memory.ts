@@ -120,12 +120,17 @@ export async function acquire(sessionID: string) {
 export async function setup(input: { instance: InstanceContext; sessionID: string }) {
   const directory = MemoryPaths.session(input)
   const file = MemoryPaths.sessionSummary(input)
+  const currentMemory = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return
+    throw error
+  })
+  if (currentMemory !== undefined) return { memoryPath: file, currentMemory }
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  await writeFile(file, "", { encoding: "utf8", mode: 0o600, flag: "wx" })
-    .then(async () => writeFile(file, await SessionMemoryPrompt.template(), { encoding: "utf8", mode: 0o600 }))
-    .catch((error: NodeJS.ErrnoException) => {
+  await writeFile(file, await SessionMemoryPrompt.template(), { encoding: "utf8", mode: 0o600, flag: "wx" }).catch(
+    (error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error
-    })
+    },
+  )
   return { memoryPath: file, currentMemory: await readFile(file, "utf8") }
 }
 
@@ -148,10 +153,7 @@ export function canUseTool(memoryPath: string): CanUseToolFn {
         : typeof input.file_path === "string"
           ? input.file_path
           : undefined
-    if (
-      tool.name === "edit" &&
-      value === memoryPath
-    ) {
+    if (tool.name === "edit" && value === memoryPath) {
       return { behavior: "allow", updatedInput: input }
     }
     return { behavior: "deny", message: `only edit on ${memoryPath} is allowed` }
@@ -222,10 +224,9 @@ export function tokenCount(messages: SessionV1.WithParts[]) {
 
 function countToolCalls(messages: SessionV1.WithParts[], sinceID: string | undefined) {
   const start = sinceID ? messages.findIndex((message) => message.info.id === sinceID) + 1 : 0
-  return messages.slice(Math.max(0, start)).reduce(
-    (total, message) => total + message.parts.filter((part) => part.type === "tool").length,
-    0,
-  )
+  return messages
+    .slice(Math.max(0, start))
+    .reduce((total, message) => total + message.parts.filter((part) => part.type === "tool").length, 0)
 }
 
 function lastAssistantHasToolCalls(messages: SessionV1.WithParts[]) {

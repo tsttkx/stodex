@@ -252,6 +252,7 @@ describe("ShareNext", () => {
               id: "shr_abc",
               url: "https://legacy-share.example.com/share/abc",
               secret: "sec_123",
+              destination: { base_url: "https://legacy-share.example.com", api: "legacy" },
             })
             .run()
             .pipe(Effect.orDie)

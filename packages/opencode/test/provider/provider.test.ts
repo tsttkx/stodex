@@ -119,8 +119,144 @@ const languageAuthorization = (language: unknown) =>
     }
   ).config.headers()
 
-const it = testEffect(LayerNode.compile(LayerNode.group([Provider.node, Env.node, Plugin.node])))
+const it = testEffect(LayerNode.compile(LayerNode.group([Provider.node, Env.node, Plugin.node, Config.node])))
 const experimentalModels = testEffect(providerLayer({ enableExperimentalModels: true }))
+
+for (const name of ["constructor", "__proto__"]) {
+  it.instance(`rejects an unregistered literal provider name: ${name}`, () =>
+    Effect.gen(function* () {
+      const provider = yield* Provider.Service
+      expect(yield* provider.getProvider(ProviderV2.ID.make(name))).toBeUndefined()
+      const error = yield* provider.getModel(ProviderV2.ID.make(name), ModelV2.ID.make("test")).pipe(Effect.flip)
+      expect(error._tag).toBe("ProviderModelNotFoundError")
+    }),
+  )
+
+  it.instance(
+    `loads a configured literal provider and model name: ${name}`,
+    () =>
+      Effect.gen(function* () {
+        const config = yield* Config.Service
+        const configured = yield* config.get()
+        expect(Object.hasOwn(configured.provider ?? {}, name)).toBe(true)
+        expect(Object.hasOwn(configured.provider?.[name]?.models ?? {}, name)).toBe(true)
+        const provider = yield* Provider.Service
+        const model = yield* provider.getModel(ProviderV2.ID.make(name), ModelV2.ID.make(name))
+        expect(model.id).toBe(ModelV2.ID.make(name))
+        expect(model.providerID).toBe(ProviderV2.ID.make(name))
+        const language = yield* provider.getLanguage(model)
+        expect(language.modelId).toBe(name)
+      }),
+    {
+      config: {
+        provider: {
+          [name]: {
+            name: "Literal provider",
+            npm: "@ai-sdk/openai-compatible",
+            env: [],
+            models: { [name]: { name: "Literal model" } },
+            options: { apiKey: "fixture-key", baseURL: "http://127.0.0.1:1/v1" },
+          },
+        },
+      },
+    },
+  )
+}
+
+test("catalog preserves literal prototype model names", () => {
+  const provider = Provider.fromModelsDevProvider({
+    id: "literal-catalog",
+    name: "Literal catalog",
+    env: [],
+    models: Object.fromEntries(
+      ["constructor", "__proto__"].map((id) => [
+        id,
+        {
+          id,
+          name: id,
+          release_date: "2026-01-01",
+          attachment: false,
+          reasoning: false,
+          tool_call: true,
+          limit: { context: 1000, output: 100 },
+        },
+      ]),
+    ),
+  })
+  expect(Object.keys(provider.models)).toEqual(["constructor", "__proto__"])
+  expect(Provider.toPublicInfo(provider).models["__proto__"].id).toBe(ModelV2.ID.make("__proto__"))
+})
+
+it.instance(
+  "configured empty effort list stays empty",
+  Effect.gen(function* () {
+    const providers = yield* list
+    expect(providers[ProviderV2.ID.make("relay")].models["gpt-5.5"].variants).toEqual({})
+  }),
+  {
+    config: {
+      models: [
+        {
+          providerName: "Relay",
+          catalogProvider: "openai",
+          model: "gpt-5.5",
+          apiFormat: "openai_responses",
+          baseUrl: "http://127.0.0.1:1/v1",
+          apiKey: "fixture-key",
+          effort: [],
+        },
+      ],
+    },
+  },
+)
+
+it.instance(
+  "Snowflake API token transforms SSE roles across network chunks",
+  Effect.gen(function* () {
+    const providers = yield* list
+    const options = providers[ProviderV2.ID.make("snowflake-cortex")].options
+    const release = Promise.withResolvers<void>()
+    const requests: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        requests.push(await request.text())
+        return new Response(new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"ro'))
+            await release.promise
+            controller.enqueue(new TextEncoder().encode('le":"","content":"你好"}}]}\r\n\r\ndata: [DONE]'))
+            controller.close()
+          },
+        }), { headers: { "content-type": "text/event-stream" } })
+      },
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      release.resolve()
+      server.stop(true)
+    }))
+    const response = yield* Effect.promise(() => (options.fetch as typeof fetch)(server.url, {
+      method: "POST", body: JSON.stringify({ max_tokens: 32 }),
+    }))
+    release.resolve()
+    expect(yield* Effect.promise(() => response.text())).toBe(
+      'data: {"choices":[{"delta":{"role":"assistant","content":"你好"}}]}\r\n\r\ndata: [DONE]',
+    )
+    expect(requests.map((body) => JSON.parse(body))).toEqual([{ max_completion_tokens: 32 }])
+  }),
+  {
+    config: {
+      provider: {
+        "snowflake-cortex": {
+          name: "Snowflake", npm: "@ai-sdk/openai-compatible", env: [],
+          models: { test: { name: "Test" } },
+          options: { account: "local-test", token: "fixture-token" },
+        },
+      },
+    },
+  },
+  60_000,
+)
 
 const alphaProviderConfig = {
   provider: {
@@ -2330,3 +2466,26 @@ it.instance(
     },
   },
 )
+
+test("an empty catalog mode does not make the provider catalog unreadable", () => {
+  const provider = Provider.fromModelsDevProvider({
+    id: "catalog-fixture",
+    name: "Catalog fixture",
+    env: [],
+    models: {
+      probe: {
+        id: "probe",
+        name: "Probe",
+        release_date: "2026-09-01",
+        attachment: false,
+        reasoning: false,
+        tool_call: true,
+        cost: { input: 1, output: 2 },
+        limit: { context: 100_000, output: 10_000 },
+        experimental: { modes: { "": {}, fast: { cost: { input: 3, output: 4 } } } },
+      },
+    },
+  })
+  expect(Object.keys(provider.models)).toEqual(["probe", "probe-fast"])
+  expect(provider.models["probe-fast"].cost.input).toBe(3)
+})

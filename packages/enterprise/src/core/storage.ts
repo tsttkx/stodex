@@ -13,16 +13,21 @@ export namespace Storage {
 
   function createAdapter(client: AwsClient, endpoint: string, bucket: string): Adapter {
     const base = `${endpoint}/${bucket}`
+    function objectURL(path: string) {
+      const segments = path.split("/")
+      if (segments.some((segment) => segment === "." || segment === "..")) throw new Error("Invalid storage path")
+      return `${base}/${segments.map(encodeURIComponent).join("/")}`
+    }
     return {
       async read(path: string): Promise<string | undefined> {
-        const response = await client.fetch(`${base}/${path}`)
+        const response = await client.fetch(objectURL(path))
         if (response.status === 404) return undefined
         if (!response.ok) throw new Error(`Failed to read ${path}: ${response.status}`)
         return response.text()
       },
 
       async write(path: string, value: string): Promise<void> {
-        const response = await client.fetch(`${base}/${path}`, {
+        const response = await client.fetch(objectURL(path), {
           method: "PUT",
           body: value,
           headers: {
@@ -33,7 +38,7 @@ export namespace Storage {
       },
 
       async readVersioned(path) {
-        const response = await client.fetch(`${base}/${path}`)
+        const response = await client.fetch(objectURL(path))
         if (response.status === 404) return undefined
         if (!response.ok) throw new Error(`Failed to read ${path}: ${response.status}`)
         const etag = response.headers.get("etag")
@@ -42,7 +47,7 @@ export namespace Storage {
       },
 
       async compareAndSwap(path, value, etag) {
-        const response = await client.fetch(`${base}/${path}`, {
+        const response = await client.fetch(objectURL(path), {
           method: "PUT",
           body: value,
           headers: {
@@ -56,7 +61,7 @@ export namespace Storage {
       },
 
       async remove(path: string): Promise<void> {
-        const response = await client.fetch(`${base}/${path}`, {
+        const response = await client.fetch(objectURL(path), {
           method: "DELETE",
         })
         if (!response.ok) throw new Error(`Failed to remove ${path}: ${response.status}`)

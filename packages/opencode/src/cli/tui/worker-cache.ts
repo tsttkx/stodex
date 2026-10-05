@@ -27,7 +27,8 @@ export async function cachedWorker(manifest = new URL("../../../dist/worker/cach
   if (value.bun !== Bun.version || value.platform !== process.platform || value.arch !== process.arch) return
   const directory = path.dirname(fileURLToPath(manifest))
   const entry = path.resolve(directory, value.entry)
-  if (!value.files.some((file) => path.resolve(directory, file.path) === entry)) return
+  if (!value.files.some((file) => file.path === value.entry) &&
+    !value.files.some((file) => path.resolve(directory, file.path) === entry)) return
   const valid = await Promise.all(
     value.files.map(async (file) => {
       const current = await stat(path.resolve(directory, file.path)).catch(() => undefined)

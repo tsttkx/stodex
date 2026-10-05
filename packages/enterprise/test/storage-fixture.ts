@@ -4,12 +4,28 @@ import { createHash } from "node:crypto"
 // Only the signed cloud HTTP boundary is replaced. Storage, Share, and their CAS retry logic are real.
 export const cloud = {
   objects: new Map<string, string>(),
+  reads: [] as string[],
   writes: [] as { path: string; headers: Headers; status: number }[],
   conflict: 0,
   fail: 0,
+  failDelete: undefined as string | undefined,
   omitETag: false,
   barrier: undefined as { remaining: number; waiting: (() => void)[] } | undefined,
   listPageSize: undefined as number | undefined,
+  readBarrier: undefined as { path: string; reached: () => void; released: Promise<void> } | undefined,
+  deleteBarrier: undefined as { path: string; reached: () => void; released: Promise<void> } | undefined,
+  holdNextRead(path: string) {
+    const reached = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    this.readBarrier = { path, reached: reached.resolve, released: released.promise }
+    return { reached: reached.promise, release: released.resolve }
+  },
+  holdNextDelete(path: string) {
+    const reached = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    this.deleteBarrier = { path, reached: reached.resolve, released: released.promise }
+    return { reached: reached.promise, release: released.resolve }
+  },
   holdReads(count: number) {
     this.barrier = { remaining: count, waiting: [] }
   },
@@ -22,9 +38,7 @@ export const cloud = {
       const after = url.searchParams.get("start-after")
       const continuation = url.searchParams.get("continuation-token")
       const limit = Math.min(Number(url.searchParams.get("max-keys") ?? 1000), this.listPageSize ?? 1000)
-      const all = [...this.objects.keys()]
-        .filter((key) => key.startsWith(prefix) && (!after || key > after))
-        .sort()
+      const all = [...this.objects.keys()].filter((key) => key.startsWith(prefix) && (!after || key > after)).sort()
       const offset = continuation ? Number(continuation) : 0
       const keys = all.slice(offset, offset + limit)
       const next = offset + keys.length < all.length ? String(offset + keys.length) : undefined
@@ -37,6 +51,13 @@ export const cloud = {
     const value = this.objects.get(path)
     const etag = value === undefined ? undefined : `"${createHash("sha256").update(value).digest("hex")}"`
     if (request.method === "GET") {
+      this.reads.push(path)
+      if (this.readBarrier?.path === path) {
+        const barrier = this.readBarrier
+        this.readBarrier = undefined
+        barrier.reached()
+        await barrier.released
+      }
       // Hold snapshots of both reads so concurrent workers definitely start from the same version.
       const barrier = this.barrier
       if (path.startsWith("share_snapshot/") && barrier && barrier.remaining > 0) {
@@ -71,6 +92,13 @@ export const cloud = {
       return new Response(null, { status })
     }
     if (request.method === "DELETE") {
+      if (this.deleteBarrier?.path === path) {
+        const barrier = this.deleteBarrier
+        this.deleteBarrier = undefined
+        barrier.reached()
+        await barrier.released
+      }
+      if (this.failDelete === path) return new Response(null, { status: 503 })
       this.objects.delete(path)
       return new Response(null, { status: 204 })
     }

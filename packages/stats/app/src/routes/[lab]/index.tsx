@@ -27,6 +27,7 @@ import {
 } from "../model-catalog"
 import { SectionHeading } from "../section-heading"
 import { runStatsEffect } from "../../stats-runtime"
+import { formatUsageTooltipDate } from "../../usage-date"
 import { setStatsPageCacheHeaders } from "../stats-cache"
 import { ComparisonCardsSection, modelRefFromCatalog, uniqueComparisonPairs } from "../compare-cards"
 import {
@@ -278,11 +279,11 @@ function LabOverview(props: { lab: ModelCatalogLab; data: StatsLabData | null })
         </p>
       </div>
       <LabOverviewMetric
-        label="Tokens processed"
+        label={i18n.t("lab.tokensProcessed")}
         value={props.data ? formatTokens(props.data.totals.tokens) : i18n.t("lab.pending")}
       />
       <LabOverviewMetric
-        label="Recent usage"
+        label={i18n.t("lab.recentUsage")}
         value={props.data ? formatWholePercent(props.data.tokenShare) : i18n.t("lab.pending")}
       />
     </section>
@@ -465,7 +466,7 @@ function LabUsageSection(props: { lab: ModelCatalogLab; data: StatsLabData | nul
                       } as JSX.CSSProperties
                     }
                   >
-                    <strong>{formatUsageTooltipDate(active.point.date)}</strong>
+                    <strong>{formatUsageTooltipDate(active.point.start).replace(",", "")}</strong>
                     <span>
                       {formatTokens(active.point.tokens)} {i18n.t("lab.tokens")}
                     </span>
@@ -856,30 +857,6 @@ function formatUsers(value: number) {
   if (value >= 1_000_000) return `${trimNumber(value / 1_000_000, value >= 10_000_000 ? 0 : 1)}M`
   if (value >= 1_000) return `${trimNumber(value / 1_000, value >= 10_000 ? 0 : 1)}K`
   return new Intl.NumberFormat("en").format(Math.round(value))
-}
-
-function formatUsageTooltipDate(value: string) {
-  const match = /^([A-Z]{3})\s+(\d{1,2})$/.exec(value)
-  if (!match) return value
-  return `${monthName(match[1])} ${Number(match[2])} ${new Date().getFullYear()}`
-}
-
-function monthName(value: string) {
-  const names: Record<string, string> = {
-    JAN: "Jan",
-    FEB: "Feb",
-    MAR: "Mar",
-    APR: "Apr",
-    MAY: "May",
-    JUN: "Jun",
-    JUL: "Jul",
-    AUG: "Aug",
-    SEP: "Sep",
-    OCT: "Oct",
-    NOV: "Nov",
-    DEC: "Dec",
-  }
-  return names[value] ?? value
 }
 
 function trimNumber(value: number, digits: number) {

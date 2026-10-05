@@ -116,6 +116,7 @@ function handle(raw) {
     initializeParams = data.params
     sendResponse(data.id, {
       capabilities: {
+        ...(data.params?.initializationOptions?.responses ? { diagnosticProvider: {} } : {}),
         textDocumentSync: {
           change: 2,
         },
@@ -136,6 +137,18 @@ function handle(raw) {
   }
 
   if (data.method === "initialized" || data.method === "workspace/didChangeConfiguration") {
+    return
+  }
+
+  if (Object.hasOwn(initializeParams?.initializationOptions?.responses ?? {}, data.method)) {
+    if (
+      data.method.startsWith("callHierarchy/") &&
+      JSON.stringify(data.params?.item) !== JSON.stringify(initializeParams.initializationOptions.expectedCallItem)
+    ) {
+      send({ jsonrpc: "2.0", id: data.id, error: { code: -32602, message: "Unexpected call hierarchy item" } })
+      return
+    }
+    sendResponse(data.id, initializeParams.initializationOptions.responses[data.method])
     return
   }
 

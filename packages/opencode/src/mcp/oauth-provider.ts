@@ -28,6 +28,9 @@ export interface McpOAuthCallbacks {
 
 export class McpOAuthProvider implements OAuthClientProvider {
   private configuredDiscovery?: Promise<OAuthDiscoveryState>
+  // PKCE and state belong to this authorization attempt, even when server names match.
+  private verifier?: string
+  private oauthState?: string
 
   constructor(
     protected mcpName: string,
@@ -61,18 +64,23 @@ export class McpOAuthProvider implements OAuthClientProvider {
     if (!this.config.authServerMetadataUrl) return undefined
     this.configuredDiscovery ??= fetch(this.config.authServerMetadataUrl, {
       headers: { Accept: "application/json" },
-    }).then(async (response) => {
-      if (!response.ok) {
-        throw new Error(
-          `HTTP ${response.status} fetching configured auth server metadata from ${this.config.authServerMetadataUrl}`,
-        )
-      }
-      const metadata = OAuthMetadataSchema.parse(await response.json())
-      return {
-        authorizationServerUrl: metadata.issuer,
-        authorizationServerMetadata: metadata,
-      }
     })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(
+            `HTTP ${response.status} fetching configured auth server metadata from ${this.config.authServerMetadataUrl}`,
+          )
+        }
+        const metadata = OAuthMetadataSchema.parse(await response.json())
+        return {
+          authorizationServerUrl: metadata.issuer,
+          authorizationServerMetadata: metadata,
+        }
+      })
+      .catch((error) => {
+        this.configuredDiscovery = undefined
+        throw error
+      })
     return this.configuredDiscovery
   }
 
@@ -126,9 +134,10 @@ export class McpOAuthProvider implements OAuthClientProvider {
       access_token: entry.tokens.accessToken,
       token_type: "Bearer",
       refresh_token: entry.tokens.refreshToken,
-      expires_in: entry.tokens.expiresAt
-        ? Math.max(0, Math.floor(entry.tokens.expiresAt - Date.now() / 1000))
-        : undefined,
+      expires_in:
+        entry.tokens.expiresAt !== undefined
+          ? Math.max(0, Math.floor(entry.tokens.expiresAt - Date.now() / 1000))
+          : undefined,
       scope: entry.tokens.scope,
     }
   }
@@ -140,7 +149,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
         {
           accessToken: tokens.access_token,
           refreshToken: tokens.refresh_token,
-          expiresAt: tokens.expires_in ? Date.now() / 1000 + tokens.expires_in : undefined,
+          expiresAt: tokens.expires_in !== undefined ? Date.now() / 1000 + tokens.expires_in : undefined,
           scope: tokens.scope,
         },
         this.serverUrl,
@@ -153,36 +162,25 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async saveCodeVerifier(codeVerifier: string): Promise<void> {
-    await Effect.runPromise(this.auth.updateCodeVerifier(this.mcpName, codeVerifier))
+    this.verifier = codeVerifier
   }
 
   async codeVerifier(): Promise<string> {
-    const entry = await Effect.runPromise(this.auth.get(this.mcpName))
-    if (!entry?.codeVerifier) {
+    if (!this.verifier) {
       throw new Error(`No code verifier saved for MCP server: ${this.mcpName}`)
     }
-    return entry.codeVerifier
+    return this.verifier
   }
 
   async saveState(state: string): Promise<void> {
-    await Effect.runPromise(this.auth.updateOAuthState(this.mcpName, state))
+    this.oauthState = state
   }
 
   async state(): Promise<string> {
-    const entry = await Effect.runPromise(this.auth.get(this.mcpName))
-    if (entry?.oauthState) {
-      return entry.oauthState
-    }
-
-    // Generate a new state if none exists — the SDK calls state() as a
-    // generator, not just a reader, so we need to produce a value even when
-    // startAuth() hasn't pre-saved one (e.g. during automatic auth on first
-    // connect).
-    const newState = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+    this.oauthState ??= Array.from(crypto.getRandomValues(new Uint8Array(32)))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("")
-    await Effect.runPromise(this.auth.updateOAuthState(this.mcpName, newState))
-    return newState
+    return this.oauthState
   }
 
   async invalidateCredentials(type: "all" | "client" | "tokens"): Promise<void> {
@@ -207,6 +205,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 export class McpOAuthPendingProvider extends McpOAuthProvider {
   private pendingClientInfo?: OAuthClientInformationFull
   private pendingTokens?: OAuthTokens
+  private pendingExpiresAt?: number
 
   override async clientInformation(): Promise<OAuthClientInformation | undefined> {
     if (!this.config.clientId) return this.pendingClientInfo
@@ -221,16 +220,27 @@ export class McpOAuthPendingProvider extends McpOAuthProvider {
   }
 
   override async tokens(): Promise<OAuthTokens | undefined> {
-    return this.pendingTokens
+    if (!this.pendingTokens) return
+    return {
+      ...this.pendingTokens,
+      expires_in:
+        this.pendingExpiresAt !== undefined
+          ? Math.max(0, Math.floor(this.pendingExpiresAt - Date.now() / 1000))
+          : undefined,
+    }
   }
 
   override async saveTokens(tokens: OAuthTokens): Promise<void> {
     this.pendingTokens = tokens
+    this.pendingExpiresAt = tokens.expires_in !== undefined ? Date.now() / 1000 + tokens.expires_in : undefined
   }
 
   override async invalidateCredentials(type: "all" | "client" | "tokens"): Promise<void> {
     if (type === "all" || type === "client") this.pendingClientInfo = undefined
-    if (type === "all" || type === "tokens") this.pendingTokens = undefined
+    if (type === "all" || type === "tokens") {
+      this.pendingTokens = undefined
+      this.pendingExpiresAt = undefined
+    }
   }
 
   async commit(): Promise<void> {
@@ -242,7 +252,7 @@ export class McpOAuthPendingProvider extends McpOAuthProvider {
           tokens: {
             accessToken: this.pendingTokens.access_token,
             refreshToken: this.pendingTokens.refresh_token,
-            expiresAt: this.pendingTokens.expires_in ? Date.now() / 1000 + this.pendingTokens.expires_in : undefined,
+            expiresAt: this.pendingExpiresAt,
             scope: this.pendingTokens.scope,
           },
           clientInfo:

@@ -86,7 +86,8 @@ function TabsV2Trigger(props: ParentProps<TabsV2TriggerProps>) {
 }
 
 function TabsV2CloseButton(props: TabsV2CloseButtonProps) {
-  const [split, rest] = splitProps(props, ["class", "classList", "onClick"])
+  const [split, rest] = splitProps(props, ["class", "classList", "onClick", "onKeyDown", "onKeyUp"])
+  let spacePressed = false
   return (
     <div
       role="button"
@@ -104,6 +105,30 @@ function TabsV2CloseButton(props: TabsV2CloseButtonProps) {
         if (typeof split.onClick === "function") {
           split.onClick(e)
         }
+        if (Array.isArray(split.onClick)) split.onClick[0](split.onClick[1], e)
+      }}
+      onKeyDown={(e) => {
+        const handler = split.onKeyDown
+        if (typeof handler === "function") handler(e)
+        if (Array.isArray(handler)) handler[0](handler[1], e)
+        if (e.key === " ") spacePressed = !e.defaultPrevented && e.target === e.currentTarget
+        if (e.defaultPrevented || e.target !== e.currentTarget) return
+        if (e.key !== "Enter" && e.key !== " ") return
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === "Enter") e.currentTarget.click()
+      }}
+      onKeyUp={(e) => {
+        const handler = split.onKeyUp
+        if (typeof handler === "function") handler(e)
+        if (Array.isArray(handler)) handler[0](handler[1], e)
+        if (e.key !== " ") return
+        const pressed = spacePressed
+        spacePressed = false
+        if (!pressed || e.defaultPrevented || e.target !== e.currentTarget) return
+        e.preventDefault()
+        e.stopPropagation()
+        e.currentTarget.click()
       }}
       onMouseDown={(e) => {
         e.preventDefault()

@@ -81,7 +81,7 @@ export async function POST(input: APIEvent) {
     return Response.json({ message: "invalid token" }, { status: 401 })
   }
 
-  const body = await input.request.json()
+  const body: unknown = await input.request.json().catch(() => undefined)
   console.log(body, JSON.stringify(body, null, 2))
 
   const parsed = honeycombWebhookPayload.safeParse(body)

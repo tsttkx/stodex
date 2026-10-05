@@ -1,4 +1,4 @@
-import { Show, createMemo } from "solid-js"
+import { Show, createMemo, createEffect, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createAsync, useParams, useAction, useSubmission } from "@solidjs/router"
 import { NewUserSection } from "./new-user-section"
@@ -8,6 +8,7 @@ import { IconZen } from "~/component/icon"
 import { querySessionInfo, queryBillingInfo, createCheckoutUrl, formatBalance } from "../common"
 import { useI18n } from "~/context/i18n"
 import { useLanguage } from "~/context/language"
+import { localizeError } from "~/lib/form-error"
 
 export default function () {
   const params = useParams()
@@ -16,15 +17,30 @@ export default function () {
   const userInfo = createAsync(() => querySessionInfo(params.id!))
   const billingInfo = createAsync(() => queryBillingInfo(params.id!))
   const checkoutAction = useAction(createCheckoutUrl)
-  const checkoutSubmission = useSubmission(createCheckoutUrl)
+  const checkoutSubmission = useSubmission(createCheckoutUrl, (input) => input[0] === params.id)
+  const checkoutError = createMemo(() => checkoutSubmission.result?.error || checkoutSubmission.error?.message)
   const [store, setStore] = createStore({
     checkoutRedirecting: false,
   })
   const balance = createMemo(() => formatBalance(billingInfo()?.balance ?? 0))
+  let active = true
+  onCleanup(() => {
+    active = false
+  })
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("checkoutRedirecting", false),
+    ),
+  )
 
   async function onClickCheckout() {
+    const info = billingInfo()
+    if (!info) return
+    const workspaceID = params.id!
     const baseUrl = window.location.href
-    const checkout = await checkoutAction(params.id!, billingInfo()!.reloadAmount, baseUrl, baseUrl)
+    const checkout = await checkoutAction(workspaceID, info.reloadAmount, baseUrl, baseUrl).catch(() => undefined)
+    if (!active || workspaceID !== params.id) return
     if (checkout && checkout.data) {
       setStore("checkoutRedirecting", true)
       window.location.href = checkout.data
@@ -51,7 +67,7 @@ export default function () {
                   <button
                     data-color="primary"
                     data-size="sm"
-                    disabled={checkoutSubmission.pending || store.checkoutRedirecting}
+                    disabled={!billingInfo() || checkoutSubmission.pending || store.checkoutRedirecting}
                     onClick={onClickCheckout}
                   >
                     {checkoutSubmission.pending || store.checkoutRedirecting
@@ -63,6 +79,13 @@ export default function () {
                 <span data-slot="balance">
                   {i18n.t("workspace.home.billing.currentBalance")} <b>${balance()}</b>
                 </span>
+              </Show>
+              <Show when={checkoutError()}>
+                {(error) => (
+                  <span data-slot="form-error" role="alert">
+                    {localizeError(i18n.t, error())}
+                  </span>
+                )}
               </Show>
             </span>
           </Show>

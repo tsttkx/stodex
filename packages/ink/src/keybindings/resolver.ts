@@ -203,7 +203,11 @@ export function resolveKeyWithChordState(
       binding.chord.length > testChord.length &&
       chordPrefixMatches(testChord, binding)
     ) {
-      chordWinners.set(chordToString(binding.chord), binding.action)
+      chordWinners.set(chordToString(binding.chord.map(key => ({
+        ...key,
+        alt: key.alt || key.meta,
+        meta: false,
+      }))), binding.action)
     }
   }
   let hasLongerChords = false

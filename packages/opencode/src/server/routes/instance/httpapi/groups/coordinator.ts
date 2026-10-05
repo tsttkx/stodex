@@ -70,6 +70,7 @@ export const CoordinatorExecutionSnapshot = Schema.Struct({
   label: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   createdAt: Schema.Number,
+  finishedAt: Schema.optional(Schema.Finite),
   graphRevision: Schema.Number,
 }).annotate({ identifier: "CoordinatorExecutionSnapshot" })
 

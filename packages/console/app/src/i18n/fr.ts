@@ -569,11 +569,11 @@ export const dict = {
   "workspace.monthlyLimit.subtitle": "Définissez une limite d'utilisation mensuelle pour votre compte.",
   "workspace.monthlyLimit.placeholder": "50",
   "workspace.monthlyLimit.setting": "Définition...",
-  "workspace.monthlyLimit.set": "Défini",
+  "workspace.monthlyLimit.set": "Définir",
   "workspace.monthlyLimit.edit": "Modifier la limite",
   "workspace.monthlyLimit.noLimit": "Aucune limite d'utilisation définie.",
   "workspace.monthlyLimit.currentUsage.beforeMonth": "L'utilisation actuelle pour",
-  "workspace.monthlyLimit.currentUsage.beforeAmount": "est de",
+  "workspace.monthlyLimit.currentUsage.beforeAmount": "est de $",
 
   "workspace.redeem.title": "Utiliser un coupon",
   "workspace.redeem.subtitle": "Utilisez un code promo pour obtenir du crédit ou des avantages.",

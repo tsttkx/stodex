@@ -279,6 +279,7 @@ export function TabNavItem(props: {
             onDblClick={openRename}
             onKeyDown={(event) => {
               event.stopPropagation()
+              if (event.isComposing) return
               if (event.key === "Enter") {
                 event.preventDefault()
                 void closeRename(true)

@@ -127,10 +127,10 @@ export function ContentDiff(props: Props) {
         (currentRows[i].type === "modified" || currentRows[i].type === "removed" || currentRows[i].type === "added")
       ) {
         const row = currentRows[i]
-        if (row.left && (row.type === "removed" || row.type === "modified")) {
+        if (row.type === "removed" || row.type === "modified") {
           removedLines.push(row.left)
         }
-        if (row.right && (row.type === "added" || row.type === "modified")) {
+        if (row.type === "added" || row.type === "modified") {
           addedLines.push(row.right)
         }
         i++

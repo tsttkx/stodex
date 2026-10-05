@@ -199,6 +199,16 @@ test("delete removes actual published info, messages and parts across all R2 pag
   expect(cloud.pages.filter((page) => page.cursor).length).toBeGreaterThanOrEqual(2)
 })
 
+test("share sync reports rejected keys instead of acknowledging an unwritten update", async () => {
+  const cloud = fixture()
+  const sessionID = "ses_invalid_key_12345678"
+  const owner = await (await cloud.request("/share_create", { sessionID })).json() as { secret: string }
+  const response = await cloud.request("/share_sync", { sessionID, secret: owner.secret, key: "session/info/another-session", content: { id: "another-session" } })
+  expect(response.status).toBe(400)
+  expect(cloud.objects.size).toBe(0)
+  expect(cloud.records.size).toBe(2)
+})
+
 test("GitHub PAT token is restricted to the repository whose write permission was checked", async () => {
   const cloud = fixture()
   expect(

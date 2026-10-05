@@ -65,10 +65,11 @@ export const GrepTool = Tool.define(
           })
 
           const search = FSUtil.resolve(requested)
-          const info = yield* fs.stat(search).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          const info = yield* fs.stat(search)
           const cwd = info?.type === "Directory" ? search : path.dirname(search)
           const result = yield* ripgrep.grep({
             cwd,
+            file: info?.type === "Directory" ? undefined : path.basename(search),
             pattern: params.pattern,
             include: params.include,
             limit: 100,

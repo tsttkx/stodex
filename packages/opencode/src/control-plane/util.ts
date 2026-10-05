@@ -2,9 +2,11 @@ import { GlobalBus, type GlobalEvent } from "@/bus/global"
 import { Effect } from "effect"
 
 export function waitEvent(input: { timeout: number; signal?: AbortSignal; fn: (event: GlobalEvent) => boolean }) {
-  if (input.signal?.aborted) return Effect.fail(input.signal.reason ?? new Error("Request aborted"))
-
   return Effect.callback<void, unknown>((resume) => {
+    if (input.signal?.aborted) {
+      resume(Effect.fail(input.signal.reason ?? new Error("Request aborted")))
+      return
+    }
     const abort = () => {
       cleanup()
       resume(Effect.fail(input.signal?.reason ?? new Error("Request aborted")))

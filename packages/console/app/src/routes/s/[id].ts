@@ -16,6 +16,7 @@ async function handler(evt: APIEvent) {
     method: req.method,
     headers,
     body: req.body,
+    signal: req.signal,
   })
   const next = new Response(response.body, response)
   next.headers.append("set-cookie", cookie(locale))

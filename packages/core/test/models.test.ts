@@ -1,5 +1,5 @@
 import { describe, expect, beforeAll, beforeEach, afterAll } from "bun:test"
-import { Effect, Layer, Ref } from "effect"
+import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
@@ -73,6 +73,7 @@ interface MockState {
   body: string
   status: number
   calls: Array<{ url: string; userAgent: string | null }>
+  beforeResponse?: Effect.Effect<void>
 }
 
 const makeMockClient = (state: Ref.Ref<MockState>) =>
@@ -83,6 +84,7 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         calls: [...s.calls, { url: request.url, userAgent: request.headers["user-agent"] ?? null }],
       }))
       const s = yield* Ref.get(state)
+      if (s.beforeResponse) yield* s.beforeResponse
       return HttpClientResponse.fromWeb(request, new Response(s.body, { status: s.status }))
     }),
   )
@@ -313,6 +315,88 @@ describe("ModelsDev Service", () => {
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  for (const source of ["cache", "snapshot"] as const) {
+    it.live(`unchanged refresh renews the cache lifetime after loading ${source}`, () =>
+      Effect.gen(function* () {
+        if (source === "cache") yield* writeCache(fixture, Date.now() - 10 * 60 * 1000)
+        const state = yield* Ref.make(initialState)
+        const result = yield* provided(
+          state,
+          withFetchEnabled(
+            Effect.gen(function* () {
+              const svc = yield* ModelsDev.Service
+              const catalog = yield* svc.get()
+              yield* Ref.update(state, (value) => ({ ...value, body: JSON.stringify(catalog) }))
+              const first = yield* svc.refresh(false)
+              const second = yield* svc.refresh(false)
+              return { catalog, first, second, after: yield* svc.get() }
+            }),
+          ),
+        )
+        expect(result.first.status).toBe("not_modified")
+        expect(result.second.status).toBe("not_modified")
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+        expect(result.after).toEqual(result.catalog)
+        expect(JSON.parse(yield* Effect.promise(() => readFile(cacheFile, "utf8")))).toEqual(result.catalog)
+      }),
+    )
+  }
+
+  it.live("successful unchanged refresh clears the previous refresh error", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const state = yield* Ref.make({ ...initialState, body: "{" })
+      yield* provided(
+        state,
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            expect((yield* svc.refresh(true)).status).toBe("validation_failed")
+            expect((yield* svc.status()).error).toBeDefined()
+            yield* Ref.update(state, (value) => ({ ...value, body: JSON.stringify(fixture) }))
+            expect((yield* svc.refresh(true)).status).toBe("not_modified")
+            expect((yield* svc.status()).error).toBeUndefined()
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("queued forced refresh compares against the catalog active after acquiring the lock", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const state = yield* Ref.make<MockState>({
+        ...initialState,
+        body: JSON.stringify(fixture2),
+        beforeResponse: Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      })
+      yield* provided(
+        state,
+        withFetchEnabled(
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            yield* svc.get()
+            const first = yield* svc.refresh(true).pipe(Effect.forkChild({ startImmediately: true }))
+            yield* Deferred.await(started)
+            yield* Ref.update(state, (value) => ({
+              ...value,
+              body: JSON.stringify(fixture),
+              beforeResponse: undefined,
+            }))
+            const second = yield* svc.refresh(true).pipe(Effect.forkChild({ startImmediately: true }))
+            yield* Deferred.succeed(release, undefined)
+            expect((yield* Fiber.join(first)).status).toBe("updated")
+            expect((yield* Fiber.join(second)).status).toBe("updated")
+            expect(yield* svc.get()).toEqual(fixture)
+          }),
+        ),
+      )
+      expect((yield* Ref.get(state)).calls).toHaveLength(2)
     }),
   )
 

@@ -42,7 +42,8 @@ const build = (messages: Message[] = [], providers: Provider[] = []): Context | 
   if (!message) return undefined
 
   const provider = providers.find((item) => item.id === message.providerID)
-  const model = provider?.models[message.modelID]
+  const model =
+    provider && Object.hasOwn(provider.models, message.modelID) ? provider.models[message.modelID] : undefined
   const limit = model?.limit.context
   const total = tokenTotal(message)
 

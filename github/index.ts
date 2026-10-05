@@ -9,6 +9,8 @@ import type { IssueCommentEvent, PullRequestReviewCommentEvent } from "@octokit/
 import { createOpencodeClient } from "@opencode-ai/sdk"
 import { spawn } from "node:child_process"
 import { setTimeout as sleep } from "node:timers/promises"
+import { commentTarget } from "./event"
+import { installGitCredentials } from "../packages/opencode/src/cli/cmd/github-git"
 
 type GitHubAuthor = {
   login: string
@@ -118,7 +120,7 @@ let accessToken: string
 let octoRest: Octokit
 let octoGraph: typeof graphql
 let commentId: number
-let gitConfig: string
+let restoreCredentials: (() => Promise<void>) | undefined
 let session: { id: string; title: string; version: string }
 let shareId: string | undefined
 let exitCode = 0
@@ -223,8 +225,7 @@ try {
   //core.setOutput("prepare_error", e.message);
 } finally {
   server.close()
-  await restoreGitConfig()
-  await revokeAppToken()
+  await restoreGitConfig().finally(revokeAppToken)
 }
 process.exit(exitCode)
 
@@ -349,8 +350,7 @@ function isMock() {
 
 function isPullRequest() {
   const context = useContext()
-  const payload = context.payload as IssueCommentEvent
-  return Boolean(payload.issue.pull_request)
+  return commentTarget(context.payload as IssueCommentEvent | PullRequestReviewCommentEvent).pullRequest
 }
 
 function useContext() {
@@ -358,8 +358,7 @@ function useContext() {
 }
 
 function useIssueId() {
-  const payload = useContext().payload as IssueCommentEvent
-  return payload.issue.number
+  return commentTarget(useContext().payload as IssueCommentEvent | PullRequestReviewCommentEvent).number
 }
 
 function useShareUrl() {
@@ -506,69 +505,34 @@ async function subscribeSessionEvents() {
     websearch: ["Search", "\x1b[2m\x1b[1m"],
   }
 
-  const response = await fetch(`${server.url}/event`)
-  if (!response.body) throw new Error("No response body")
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-
-  let text = ""
+  const events = await client.event.subscribe()
   void (async () => {
-    while (true) {
-      try {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const chunk = decoder.decode(value, { stream: true })
-        const lines = chunk.split("\n")
-
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue
-
-          const jsonStr = line.slice(6).trim()
-          if (!jsonStr) continue
-
-          try {
-            const evt = JSON.parse(jsonStr)
-
-            if (evt.type === "message.part.updated") {
-              if (evt.properties.part.sessionID !== session.id) continue
-              const part = evt.properties.part
-
-              if (part.type === "tool" && part.state.status === "completed") {
-                const [tool, color] = TOOL[part.tool] ?? [part.tool, "\x1b[34m\x1b[1m"]
-                const title =
-                  part.state.title || Object.keys(part.state.input).length > 0
-                    ? JSON.stringify(part.state.input)
-                    : "Unknown"
-                console.log()
-                console.log(`${color}|`, `\x1b[0m\x1b[2m ${tool.padEnd(7, " ")}`, "", `\x1b[0m${title}`)
-              }
-
-              if (part.type === "text") {
-                text = part.text
-
-                if (part.time?.end) {
-                  console.log()
-                  console.log(text)
-                  console.log()
-                  text = ""
-                }
-              }
-            }
-
-            if (evt.type === "session.updated") {
-              if (evt.properties.info.id !== session.id) continue
-              session = evt.properties.info
-            }
-          } catch {
-            // Ignore parse errors
+    try {
+      for await (const evt of events.stream) {
+        if (evt.type === "message.part.updated") {
+          if (evt.properties.part.sessionID !== session.id) continue
+          const part = evt.properties.part
+          if (part.type === "tool" && part.state.status === "completed") {
+            const [tool, color] = TOOL[part.tool] ?? [part.tool, "\x1b[34m\x1b[1m"]
+            const title = part.state.title || (Object.keys(part.state.input).length > 0
+              ? JSON.stringify(part.state.input)
+              : "Unknown")
+            console.log()
+            console.log(`${color}|`, `\x1b[0m\x1b[2m ${tool.padEnd(7, " ")}`, "", `\x1b[0m${title}`)
+          }
+          if (part.type === "text" && part.time?.end) {
+            console.log()
+            console.log(part.text)
+            console.log()
           }
         }
-      } catch (e) {
-        console.log("Subscribing to session events done", e)
-        break
+        if (evt.type === "session.updated") {
+          if (evt.properties.info.id !== session.id) continue
+          session = evt.properties.info
+        }
       }
+    } catch (error) {
+      console.log("Subscribing to session events done", error)
     }
   })()
 }
@@ -577,11 +541,7 @@ async function summarize(response: string) {
   try {
     return await chat(`Summarize the following in less than 40 characters:\n\n${response}`)
   } catch {
-    if (isScheduleEvent()) {
-      return "Scheduled task changes"
-    }
-    const payload = useContext().payload as IssueCommentEvent
-    return `Fix issue: ${payload.issue.title}`
+    return `Fix issue: ${commentTarget(useContext().payload as IssueCommentEvent | PullRequestReviewCommentEvent).title}`
   }
 }
 
@@ -590,7 +550,7 @@ async function resolveAgent(): Promise<string | undefined> {
   if (!envAgent) return undefined
 
   // Validate the agent exists and is a primary agent
-  const agents = await client.agent.list<true>()
+  const agents = await client.app.agents<true>()
   const agent = agents.data?.find((a) => a.name === envAgent)
 
   if (!agent) {
@@ -611,11 +571,10 @@ async function chat(text: string, files: PromptFiles = []) {
   const { providerID, modelID } = useEnvModel()
   const agent = await resolveAgent()
 
-  const chat = await client.session.chat<true>({
+  const chat = await client.session.prompt<true>({
     path: session,
     body: {
-      providerID,
-      modelID,
+      model: { providerID, modelID },
       agent,
       parts: [
         {
@@ -643,7 +602,6 @@ async function chat(text: string, files: PromptFiles = []) {
     },
   })
 
-  // @ts-ignore
   const match = chat.data.parts.findLast((p) => p.type === "text")
   if (!match) throw new Error("Failed to parse the text response")
 
@@ -655,14 +613,7 @@ async function configureGit(appToken: string) {
   if (isMock()) return
 
   console.log("Configuring git...")
-  const config = "http.https://github.com/.extraheader"
-  const ret = await $`git config --local --get ${config}`
-  gitConfig = ret.stdout.toString().trim()
-
-  const newCredentials = Buffer.from(`x-access-token:${appToken}`, "utf8").toString("base64")
-
-  await $`git config --local --unset-all ${config}`
-  await $`git config --local ${config} "AUTHORIZATION: basic ${newCredentials}"`
+  restoreCredentials = await installGitCredentials((args) => $`git ${args}`.quiet().nothrow(), appToken)
 }
 
 async function assertGitIdentityConfigured() {
@@ -675,10 +626,9 @@ async function assertGitIdentityConfigured() {
 }
 
 async function restoreGitConfig() {
-  if (gitConfig === undefined) return
+  if (!restoreCredentials) return
   console.log("Restoring git config...")
-  const config = "http.https://github.com/.extraheader"
-  await $`git config --local ${config} "${gitConfig}"`
+  await restoreCredentials()
 }
 
 async function checkoutNewBranch() {
@@ -1058,7 +1008,7 @@ function buildPromptDataForPR(pr: GitHubPullRequest) {
 }
 
 async function revokeAppToken() {
-  if (!accessToken) return
+  if (!accessToken || useEnvGithubToken()) return
   console.log("Revoking app token...")
 
   await fetch("https://api.github.com/installation/token", {

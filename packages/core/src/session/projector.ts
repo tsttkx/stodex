@@ -56,7 +56,7 @@ function sessionRow(info: SessionV1.SessionInfo): typeof SessionTable.$inferInse
     agent: info.agent,
     model: info.model,
     version: info.version,
-    share_url: info.share?.url,
+    share_url: info.share?.url ?? null,
     summary_additions: info.summary?.additions,
     summary_deletions: info.summary?.deletions,
     summary_files: info.summary?.files,
@@ -276,12 +276,31 @@ const layer = Layer.effectDiscard(
         const id = event.data.info.id
         const sessionID = event.data.info.sessionID
         const data = messageData(event.data.info)
-        yield* db
+        if (event.data.sessionID !== sessionID)
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: "Message session does not match its event aggregate",
+            }),
+          )
+        const stored = yield* db
           .insert(MessageTable)
           .values({ id, session_id: sessionID, time_created, data })
-          .onConflictDoUpdate({ target: MessageTable.id, set: { data } })
-          .run()
+          .onConflictDoUpdate({
+            target: MessageTable.id,
+            set: { data },
+            setWhere: eq(MessageTable.session_id, sessionID),
+          })
+          .returning({ id: MessageTable.id })
+          .get()
           .pipe(Effect.orDie)
+        if (!stored)
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: "Message ID already belongs to another session",
+            }),
+          )
       }),
     )
     yield* events.project(SessionV1.Event.MessageRemoved, (event) =>
@@ -308,14 +327,26 @@ const layer = Layer.effectDiscard(
         const row = yield* db
           .select()
           .from(PartTable)
-          .where(and(eq(PartTable.id, event.data.partID), eq(PartTable.session_id, event.data.sessionID)))
+          .where(
+            and(
+              eq(PartTable.id, event.data.partID),
+              eq(PartTable.session_id, event.data.sessionID),
+              eq(PartTable.message_id, event.data.messageID),
+            ),
+          )
           .get()
           .pipe(Effect.orDie)
         const previous = row && usage(row.data)
         if (previous) yield* applyUsage(db, event.data.sessionID, previous, -1)
         yield* db
           .delete(PartTable)
-          .where(and(eq(PartTable.id, event.data.partID), eq(PartTable.session_id, event.data.sessionID)))
+          .where(
+            and(
+              eq(PartTable.id, event.data.partID),
+              eq(PartTable.session_id, event.data.sessionID),
+              eq(PartTable.message_id, event.data.messageID),
+            ),
+          )
           .run()
           .pipe(Effect.orDie)
       }),
@@ -326,16 +357,36 @@ const layer = Layer.effectDiscard(
         const messageID = event.data.part.messageID
         const sessionID = event.data.part.sessionID
         const data = partData(event.data.part)
-        const row = yield* db.select().from(PartTable).where(eq(PartTable.id, id)).get().pipe(Effect.orDie)
+        // Look up the part by ID alone so collisions with another message remain
+        // visible before either transcript data or usage counters are changed.
+        const row = yield* db
+          .select({ sessionID: MessageTable.session_id, part: PartTable })
+          .from(MessageTable)
+          .leftJoin(PartTable, eq(PartTable.id, id))
+          .where(eq(MessageTable.id, messageID))
+          .get()
+          .pipe(Effect.orDie)
+        if (
+          event.data.sessionID !== sessionID ||
+          !row ||
+          row.sessionID !== sessionID ||
+          (row.part && (row.part.session_id !== sessionID || row.part.message_id !== messageID))
+        )
+          return yield* Effect.die(
+            new EventV2.InvalidDurableEventError({
+              type: event.type,
+              message: "Part session or message does not match its owner",
+            }),
+          )
         yield* db
           .insert(PartTable)
           .values({ id, message_id: messageID, session_id: sessionID, time_created: event.data.time, data })
           .onConflictDoUpdate({ target: PartTable.id, set: { data } })
           .run()
           .pipe(Effect.orDie)
-        const previous = row && usage(row.data)
+        const previous = row.part && usage(row.part.data)
         const next = usage(event.data.part)
-        if (previous) yield* applyUsage(db, row.session_id, previous, -1)
+        if (row.part && previous) yield* applyUsage(db, row.part.session_id, previous, -1)
         if (next) yield* applyUsage(db, sessionID, next)
       }),
     )

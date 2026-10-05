@@ -12,14 +12,21 @@ export const Event = PermissionV1.Event
 
 export interface Interface {
   readonly check: (input: PermissionV1.AskInput) => Effect.Effect<PermissionV1.Action>
-  readonly ask: (input: PermissionV1.AskInput) => Effect.Effect<void, PermissionV1.Error>
-  readonly reply: (input: PermissionV1.ReplyInput) => Effect.Effect<void, PermissionV1.NotFoundError>
+  readonly ask: (
+    input: PermissionV1.AskInput,
+    options?: { readonly remember?: boolean },
+  ) => Effect.Effect<void, PermissionV1.Error>
+  readonly reply: (
+    input: PermissionV1.ReplyInput,
+    options?: { readonly sessionID: PermissionV1.Request["sessionID"] },
+  ) => Effect.Effect<void, PermissionV1.NotFoundError>
   readonly list: () => Effect.Effect<ReadonlyArray<PermissionV1.Request>>
 }
 
 interface PendingEntry {
   info: PermissionV1.Request
   deferred: Deferred.Deferred<void, PermissionV1.RejectedError | PermissionV1.CorrectedError>
+  remember: boolean
 }
 
 interface State {
@@ -68,9 +75,13 @@ const layer = Layer.effect(
       }),
     )
 
-    const ask = Effect.fn("Permission.ask")(function* (input: PermissionV1.AskInput) {
+    const ask = Effect.fn("Permission.ask")(function* (
+      input: PermissionV1.AskInput,
+      options?: { readonly remember?: boolean },
+    ) {
       const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
-      const checked = checkRequest(input, approved, sessionApproved)
+      const remember = options?.remember !== false
+      const checked = checkRequest(input, remember ? approved : [], remember ? sessionApproved : new Map())
       for (const item of checked.items) {
         yield* Effect.logInfo("evaluated", { permission: input.permission, pattern: item.pattern, action: item.rule })
         if (item.rule.action === "deny") {
@@ -90,89 +101,117 @@ const layer = Layer.effect(
         permission: request.permission,
         patterns: request.patterns,
         metadata: request.metadata,
-        always: request.always,
+        always: remember ? request.always : [],
         tool: request.tool,
       }
       yield* Effect.logInfo("asking", { id, permission: info.permission, patterns: info.patterns })
 
       const deferred = yield* Deferred.make<void, PermissionV1.RejectedError | PermissionV1.CorrectedError>()
-      pending.set(id, { info, deferred })
+      if (pending.has(id)) return yield* Effect.die(`Duplicate pending permission ID: ${id}`)
+      pending.set(id, { info, deferred, remember })
       return yield* events.publish(Event.Asked, info).pipe(
         Effect.andThen(Deferred.await(deferred)),
-        Effect.onInterrupt(() => Effect.gen(function* () {
-          if (!pending.delete(id)) return
-          // Withdraw this prompt without applying reply()'s session-wide rejection.
-          yield* events.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
-        })),
-        Effect.ensuring(Effect.sync(() => { pending.delete(id) })),
+        Effect.onInterrupt(() =>
+          Effect.gen(function* () {
+            if (pending.get(id)?.deferred !== deferred) return
+            pending.delete(id)
+            // Withdraw this prompt without applying reply()'s session-wide rejection.
+            yield* events.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (pending.get(id)?.deferred === deferred) pending.delete(id)
+          }),
+        ),
       )
     })
 
-    const reply = Effect.fn("Permission.reply")(function* (input: PermissionV1.ReplyInput) {
-      const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
-      const existing = pending.get(input.requestID)
-      if (!existing) return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
+    const reply = Effect.fn("Permission.reply")(
+      (input: PermissionV1.ReplyInput, options?: { readonly sessionID: PermissionV1.Request["sessionID"] }) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
+            const existing = pending.get(input.requestID)
+            if (!existing || (options && existing.info.sessionID !== options.sessionID))
+              return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
 
-      pending.delete(input.requestID)
-      yield* events.publish(Event.Replied, {
-        sessionID: existing.info.sessionID,
-        requestID: existing.info.id,
-        reply: input.reply,
-      })
+            // A failed or interrupted notification must leave the request retryable.
+            yield* restore(
+              events.publish(Event.Replied, {
+                sessionID: existing.info.sessionID,
+                requestID: existing.info.id,
+                reply: input.reply,
+              }),
+            )
+            if (pending.get(input.requestID) !== existing)
+              return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
+            pending.delete(input.requestID)
 
-      if (input.reply === "reject") {
-        yield* Deferred.fail(
-          existing.deferred,
-          input.message
-            ? new PermissionV1.CorrectedError({ feedback: input.message })
-            : new PermissionV1.RejectedError(),
-        )
+            if (input.reply === "reject") {
+              yield* Deferred.fail(
+                existing.deferred,
+                input.message
+                  ? new PermissionV1.CorrectedError({ feedback: input.message })
+                  : new PermissionV1.RejectedError(),
+              )
 
-        for (const [id, item] of pending.entries()) {
-          if (item.info.sessionID !== existing.info.sessionID) continue
-          pending.delete(id)
-          yield* events.publish(Event.Replied, {
-            sessionID: item.info.sessionID,
-            requestID: item.info.id,
-            reply: "reject",
-          })
-          yield* Deferred.fail(item.deferred, new PermissionV1.RejectedError())
-        }
-        return
-      }
+              for (const [id, item] of pending.entries()) {
+                if (item.info.sessionID !== existing.info.sessionID) continue
+                yield* restore(
+                  events.publish(Event.Replied, {
+                    sessionID: item.info.sessionID,
+                    requestID: item.info.id,
+                    reply: "reject",
+                  }),
+                )
+                if (pending.get(id) !== item) continue
+                pending.delete(id)
+                yield* Deferred.fail(item.deferred, new PermissionV1.RejectedError())
+              }
+              return
+            }
 
-      yield* Deferred.succeed(existing.deferred, undefined)
-      if (input.reply === "once") return
+            if (input.reply === "once" || !existing.remember) {
+              yield* Deferred.succeed(existing.deferred, undefined)
+              return
+            }
 
-      const approvalScope = dynamicWorkflowApprovalScope(existing.info.metadata)
-      const approvals = approvalScope
-        ? sessionApproved.get(approvalScope) ?? []
-        : approved
-      if (approvalScope && !sessionApproved.has(approvalScope)) sessionApproved.set(approvalScope, approvals)
-      for (const pattern of existing.info.always) {
-        approvals.push({
-          permission: existing.info.permission,
-          pattern,
-          action: "allow",
-        })
-      }
+            const approvalScope = dynamicWorkflowApprovalScope(existing.info.metadata)
+            const approvals = approvalScope ? (sessionApproved.get(approvalScope) ?? []) : approved
+            if (approvalScope && !sessionApproved.has(approvalScope)) sessionApproved.set(approvalScope, approvals)
+            for (const pattern of existing.info.always) {
+              approvals.push({
+                permission: existing.info.permission,
+                pattern,
+                action: "allow",
+              })
+            }
+            yield* Deferred.succeed(existing.deferred, undefined)
 
-      for (const [id, item] of pending.entries()) {
-        const itemScope = dynamicWorkflowApprovalScope(item.info.metadata)
-        if (approvalScope ? itemScope !== approvalScope : item.info.sessionID !== existing.info.sessionID) continue
-        const ok = item.info.patterns.every(
-          (pattern) => evaluate(item.info.permission, pattern, approvals).action === "allow",
-        )
-        if (!ok) continue
-        pending.delete(id)
-        yield* events.publish(Event.Replied, {
-          sessionID: item.info.sessionID,
-          requestID: item.info.id,
-          reply: "always",
-        })
-        yield* Deferred.succeed(item.deferred, undefined)
-      }
-    })
+            for (const [id, item] of pending.entries()) {
+              if (!item.remember) continue
+              const itemScope = dynamicWorkflowApprovalScope(item.info.metadata)
+              if (approvalScope ? itemScope !== approvalScope : item.info.sessionID !== existing.info.sessionID)
+                continue
+              const ok = item.info.patterns.every(
+                (pattern) => evaluate(item.info.permission, pattern, approvals).action === "allow",
+              )
+              if (!ok) continue
+              yield* restore(
+                events.publish(Event.Replied, {
+                  sessionID: item.info.sessionID,
+                  requestID: item.info.id,
+                  reply: "always",
+                }),
+              )
+              if (pending.get(id) !== item) continue
+              pending.delete(id)
+              yield* Deferred.succeed(item.deferred, undefined)
+            }
+          }),
+        ),
+    )
 
     const list = Effect.fn("Permission.list")(function* () {
       const pending = (yield* InstanceState.get(state)).pending
@@ -194,24 +233,25 @@ function checkRequest(
   sessionApproved: Map<string, PermissionV1.Rule[]>,
 ) {
   const approvalScope = dynamicWorkflowApprovalScope(input.metadata)
-  const approvals = approvalScope ? sessionApproved.get(approvalScope) ?? [] : approved
+  const approvals = approvalScope ? (sessionApproved.get(approvalScope) ?? []) : approved
   const items = input.patterns.map((pattern) => {
     const configured = evaluate(input.permission, pattern, input.ruleset)
     const remembered = evaluate(input.permission, pattern, approvals)
-    const rule = approvalScope && configured.action === "deny"
-      ? configured
-      : approvalScope && remembered.action === "allow"
-        ? remembered
-        : approvalScope
-          ? configured
-          : evaluate(input.permission, pattern, input.ruleset, approved)
+    const rule =
+      approvalScope && configured.action === "deny"
+        ? configured
+        : approvalScope && remembered.action === "allow"
+          ? remembered
+          : approvalScope
+            ? configured
+            : evaluate(input.permission, pattern, input.ruleset, approved)
     return { pattern, rule }
   })
   const action = items.some((item) => item.rule.action === "deny")
-    ? "deny" as const
+    ? ("deny" as const)
     : items.some((item) => item.rule.action === "ask")
-      ? "ask" as const
-      : "allow" as const
+      ? ("ask" as const)
+      : ("allow" as const)
   return { action, items }
 }
 
@@ -246,7 +286,13 @@ export function disabled(tools: string[], ruleset: PermissionV1.Ruleset): Set<st
   const reads = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]
   return new Set(
     tools.filter((tool) => {
-      const permission = edits.includes(tool) ? "edit" : reads.includes(tool) ? "read" : tool
+      const permission = edits.includes(tool)
+        ? "edit"
+        : reads.includes(tool)
+          ? "read"
+          : tool === "AskUserQuestion"
+            ? "question"
+            : tool
       const rule = ruleset.findLast((rule) => Wildcard.match(permission, rule.permission))
       return rule?.pattern === "*" && rule.action === "deny"
     }),

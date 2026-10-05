@@ -13,7 +13,7 @@ export function adapterState() {
     reasoning: 0,
     currentTextID: undefined as string | undefined,
     currentReasoningID: undefined as string | undefined,
-    toolNames: {} as Record<string, string>,
+    toolNames: new Map<string, string>(),
     copilotTotalNanoAiu: undefined as number | undefined,
   }
 }
@@ -189,7 +189,7 @@ export function toLLMEvents(
 
     case "tool-input-start":
       return Effect.sync(() => {
-        state.toolNames[event.id] = event.toolName
+        state.toolNames.set(event.id, event.toolName)
         return [
           LLMEvent.toolInputStart({
             id: event.id,
@@ -203,7 +203,7 @@ export function toLLMEvents(
       return Effect.succeed([
         LLMEvent.toolInputDelta({
           id: event.id,
-          name: state.toolNames[event.id] ?? "unknown",
+          name: state.toolNames.get(event.id) ?? "unknown",
           text: event.delta ?? "",
         }),
       ])
@@ -212,14 +212,14 @@ export function toLLMEvents(
       return Effect.succeed([
         LLMEvent.toolInputEnd({
           id: event.id,
-          name: state.toolNames[event.id] ?? "unknown",
+          name: state.toolNames.get(event.id) ?? "unknown",
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
 
     case "tool-call":
       return Effect.sync(() => {
-        state.toolNames[event.toolCallId] = event.toolName
+        state.toolNames.set(event.toolCallId, event.toolName)
         return [
           LLMEvent.toolCall({
             id: event.toolCallId,
@@ -233,8 +233,8 @@ export function toLLMEvents(
 
     case "tool-result":
       return Effect.sync(() => {
-        const name = state.toolNames[event.toolCallId] ?? "unknown"
-        delete state.toolNames[event.toolCallId]
+        const name = state.toolNames.get(event.toolCallId) ?? "unknown"
+        state.toolNames.delete(event.toolCallId)
         return [
           LLMEvent.toolResult({
             id: event.toolCallId,
@@ -248,8 +248,8 @@ export function toLLMEvents(
 
     case "tool-error":
       return Effect.sync(() => {
-        const name = state.toolNames[event.toolCallId] ?? ("toolName" in event ? event.toolName : "unknown")
-        delete state.toolNames[event.toolCallId]
+        const name = state.toolNames.get(event.toolCallId) ?? ("toolName" in event ? event.toolName : "unknown")
+        state.toolNames.delete(event.toolCallId)
         return [
           LLMEvent.toolError({
             id: event.toolCallId,

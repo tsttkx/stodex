@@ -26,6 +26,7 @@ const assertions: PermissionV2.AssertInput[] = []
 const writes: string[] = []
 let reads = 0
 let denyAction: string | undefined
+let denyError: PermissionV2.Error | undefined
 let afterRead = (_target: string, _content: Uint8Array): Effect.Effect<void> => Effect.void
 
 const permission = Layer.succeed(
@@ -34,7 +35,7 @@ const permission = Layer.succeed(
     assert: (input) =>
       Effect.sync(() => assertions.push(input)).pipe(
         Effect.andThen(
-          input.action === denyAction ? Effect.fail(new PermissionV2.BlockedError({ rules: [] })) : Effect.void,
+          input.action === denyAction ? Effect.fail(denyError ?? new PermissionV2.BlockedError({ rules: [] })) : Effect.void,
         ),
       ),
     ask: () => Effect.die("unused"),
@@ -50,6 +51,7 @@ const reset = () => {
   writes.length = 0
   reads = 0
   denyAction = undefined
+  denyError = undefined
   afterRead = () => Effect.void
 }
 
@@ -130,6 +132,30 @@ const primeRead = (pathName: string, content: string) =>
 const it = testEffect(Layer.empty)
 
 describe("EditTool", () => {
+  it.live("preserves policy denial, user rejection and feedback without reading or writing the target", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.gen(function* () {
+        const target = path.join(tmp.path, "denied.txt")
+        yield* Effect.promise(() => fs.writeFile(target, "unchanged"))
+        for (const error of [new PermissionV2.BlockedError({ rules: [] }), new PermissionV2.DeclinedError({}), new PermissionV2.CorrectedError({ feedback: "Keep the old implementation" })]) {
+          reset()
+          denyAction = "edit"
+          denyError = error
+          yield* withTool(tmp.path, (registry) => Effect.gen(function* () {
+            const result = yield* settleTool(registry, call({ path: target, oldString: "unchanged", newString: "changed" }))
+            expect(result.output?.structured).toMatchObject({ kind: "permission_denied", source: error instanceof PermissionV2.BlockedError ? "policy" : "user" })
+            if (error instanceof PermissionV2.CorrectedError) expect(result.result).toMatchObject({ value: expect.stringContaining("Keep the old implementation") })
+            expect(reads).toBe(0)
+            expect(writes).toEqual([])
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("unchanged")
+          }))
+        }
+      }),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
   it.live("matches Claude empty-oldString creation and empty-file replacement semantics", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),
@@ -352,7 +378,7 @@ describe("EditTool", () => {
             ),
           ).toEqual({
             type: "error",
-            value: `Unable to edit ${external}`,
+            value: expect.stringContaining("Permission to use edit has been denied"),
           })
           expect(assertions.map((input) => input.action)).toEqual(["external_directory"])
           expect(reads).toBe(0)
@@ -366,7 +392,7 @@ describe("EditTool", () => {
             ),
           ).toEqual({
             type: "error",
-            value: `Unable to edit ${external}`,
+            value: expect.stringContaining("Permission to use edit has been denied"),
           })
           expect(assertions.map((input) => input.action)).toEqual(["external_directory", "edit"])
           expect(reads).toBe(0)
@@ -400,7 +426,7 @@ describe("EditTool", () => {
                   call({ path: "secret.txt", oldString: "not present", newString: "replacement" }),
                 )
 
-                expect(matching).toEqual({ type: "error", value: "Unable to edit secret.txt" })
+                expect(matching).toEqual({ type: "error", value: expect.stringContaining("Permission to use edit has been denied") })
                 expect(missing).toEqual(matching)
                 expect(assertions.map((input) => input.action)).toEqual(["edit", "edit"])
                 expect(reads).toBe(0)

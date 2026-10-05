@@ -4,14 +4,13 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { Keybind } from "@opencode-ai/ui/keybind"
 import { List } from "@opencode-ai/ui/list"
 import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
-import { createMemo, createSignal, lazy, Match, Show, Switch } from "solid-js"
+import { createSignal, lazy, Match, Show, Switch } from "solid-js"
 import { formatKeybind } from "@/context/command"
 import { useServerSDK } from "@/context/server-sdk"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
-import { useSessionLayout } from "@/pages/session/session-layout"
-import { decode64 } from "@/utils/base64"
+import { useSDK } from "@/context/sdk"
 import { getRelativeTime } from "@/utils/time"
 import {
   createCommandPaletteFileEntry,
@@ -46,15 +45,14 @@ export function DialogSelectFile(props: { mode?: DialogSelectFileMode; onOpenFil
 function DialogSelectFileDesktopV2(props: { onOpenFile?: (path: string) => void }) {
   const language = useLanguage()
   const serverSDK = useServerSDK()
-  const { params } = useSessionLayout()
-  const projectDirectory = createMemo(() => decode64(params.dir) ?? "")
+  const sdk = useSDK()
   const openFile = createCommandPaletteFileOpener(props.onOpenFile)
 
   return (
     <DialogSelectFileV2
       server={serverSDK().server}
       mode="file"
-      start={projectDirectory()}
+      start={sdk().directory}
       title={language.t("session.header.searchFiles")}
       onSelect={(result) => {
         if (typeof result !== "string") return

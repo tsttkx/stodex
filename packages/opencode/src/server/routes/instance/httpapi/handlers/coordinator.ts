@@ -8,6 +8,8 @@ import {
   cancelCoordinatorTask,
   clarifyCoordinatorTask,
   COORDINATOR_UNFINISHED_STATUSES,
+  coordinatorExecutionFinishedAt,
+  coordinatorSessionCanControl,
   getCoordinatorExecution,
   listCoordinatorExecutions,
   listCoordinatorDispatchActions,
@@ -27,12 +29,13 @@ import { outputsOverlap } from "@/tool/coordinator-workspace"
 import { InstanceHttpApi } from "../api"
 import type { CoordinatorState } from "../groups/coordinator"
 import { Command } from "@/command"
+import { BackgroundJob } from "@/background/job"
+import { stopCoordinatorExecution } from "@/tool/coordinator-cancel"
 
 type Snapshot = Schema.Schema.Type<typeof CoordinatorState>
 type RunSnapshot = Snapshot["executions"][number]
 
 const EMPTY: Snapshot = { tasks: [], jobs: [], executions: [] }
-const ACTIVE_PANEL_STATUSES: readonly CoordinatorExecution["status"][] = ["active", "pausing", "paused"]
 
 /**
  * 按终端显示宽度截断（CJK 计 2 列）。码点迭代——按 UTF-16 码元 slice 会劈开代理对，
@@ -97,6 +100,7 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
     ...(execution.label ? { label: execution.label } : {}),
     ...(execution.description ? { description: execution.description } : {}),
     createdAt: execution.created_at,
+    finishedAt: coordinatorExecutionFinishedAt(execution),
     graphRevision: execution.graph_revision,
   }
   // 图/运行时读取失败（revision 失配等瞬时状态）→ 退化为"只有执行头、无任务明细"，
@@ -204,10 +208,10 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
 function activeExecutions(directory: string, sessionID?: string, executionID?: string): CoordinatorExecution[] {
   if (executionID) {
     const execution = getCoordinatorExecution(directory, executionID)
-    return execution && ACTIVE_PANEL_STATUSES.includes(execution.status) ? [execution] : []
+    return execution && COORDINATOR_UNFINISHED_STATUSES.includes(execution.status) ? [execution] : []
   }
   return listCoordinatorExecutions(directory, sessionID).filter((execution) =>
-    ACTIVE_PANEL_STATUSES.includes(execution.status),
+    COORDINATOR_UNFINISHED_STATUSES.includes(execution.status),
   )
 }
 
@@ -285,6 +289,7 @@ function runControl(
 export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordinator", (handlers) =>
   Effect.gen(function* () {
     const commands = yield* Command.Service
+    const background = yield* BackgroundJob.Service
     return handlers
       .handle("save", (ctx) =>
         Effect.gen(function* () {
@@ -322,9 +327,11 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
       .handle("control", (ctx) =>
         Effect.gen(function* () {
           const directory = (yield* InstanceState.context).directory
-          return yield* Effect.try({
-            try: (): ControlOutcome => {
-              const execution = resolveTarget(directory, ctx.payload.sessionID, ctx.payload.executionID)
+          return yield* Effect.gen(function* () {
+              const execution = yield* Effect.try({
+                try: () => resolveTarget(directory, ctx.payload.sessionID, ctx.payload.executionID),
+                catch: (cause) => cause instanceof Error ? cause : new Error(String(cause)),
+              })
               if (!execution) {
                 // 拒绝理由要区分三种 null 来源，否则「会话未绑定」被报成「执行不存在」误导排查（审查实锤）
                 if (ctx.payload.executionID) return { ok: false, reason: `执行实例 ${ctx.payload.executionID} 不存在` }
@@ -332,9 +339,14 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
                   return { ok: false, reason: "该会话未绑定协调器执行——请在启动流水线的会话里操作，或改传 executionID" }
                 return { ok: false, reason: "当前项目没有协调器执行实例" }
               }
-              return runControl(execution, ctx.payload)
-            },
-            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+              if (ctx.payload.sessionID && !coordinatorSessionCanControl(execution, ctx.payload.sessionID))
+                return { ok: false, reason: "Workflow was not found in this session" }
+              if (ctx.payload.action === "cancel_execution")
+                return yield* stopCoordinatorExecution(execution, background, ctx.payload.reason)
+              return yield* Effect.try({
+                try: () => runControl(execution, ctx.payload),
+                catch: (cause) => cause instanceof Error ? cause : new Error(String(cause)),
+              })
           }).pipe(
             Effect.catch((error) => Effect.succeed({ ok: false, reason: error.message } satisfies ControlOutcome)),
           )

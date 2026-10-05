@@ -1,6 +1,9 @@
 import type { Model } from "@opencode-ai/sdk/v2"
 import { Option, Schema } from "effect"
 
+const tokenCount = Schema.Int.check(Schema.isGreaterThan(0))
+const tokenPrice = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
 const item = Schema.Struct({
   model_picker_enabled: Schema.Boolean,
   id: Schema.String,
@@ -17,11 +20,11 @@ const item = Schema.Struct({
     Schema.Struct({
       token_prices: Schema.optional(
         Schema.Struct({
-          batch_size: Schema.Number,
+          batch_size: tokenCount,
           default: Schema.Struct({
-            cache_price: Schema.Number,
-            input_price: Schema.Number,
-            output_price: Schema.Number,
+            cache_price: tokenPrice,
+            input_price: tokenPrice,
+            output_price: tokenPrice,
           }),
         }),
       ),
@@ -31,9 +34,9 @@ const item = Schema.Struct({
     family: Schema.String,
     limits: Schema.optional(
       Schema.Struct({
-        max_context_window_tokens: Schema.optional(Schema.Number),
-        max_output_tokens: Schema.optional(Schema.Number),
-        max_prompt_tokens: Schema.optional(Schema.Number),
+        max_context_window_tokens: Schema.optional(tokenCount),
+        max_output_tokens: Schema.optional(tokenCount),
+        max_prompt_tokens: Schema.optional(tokenCount),
         vision: Schema.optional(
           Schema.Struct({
             max_prompt_image_size: Schema.Number,
@@ -202,11 +205,16 @@ function build(key: string, remote: SelectableItem, url: string, prev?: Model): 
 }
 
 function usable(item: Item): item is SelectableItem {
+  const prices = item.billing?.token_prices
   return (
     item.policy?.state !== "disabled" &&
     item.capabilities.limits?.max_output_tokens !== undefined &&
     item.capabilities.limits.max_prompt_tokens !== undefined &&
-    item.capabilities.supports.tool_calls !== undefined
+    item.capabilities.supports.tool_calls !== undefined &&
+    (!prices ||
+      [prices.default.input_price, prices.default.output_price, prices.default.cache_price].every((price) =>
+        Number.isFinite(price * (10_000 / prices.batch_size)),
+      ))
   )
 }
 

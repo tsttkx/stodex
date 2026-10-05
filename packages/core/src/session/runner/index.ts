@@ -158,6 +158,8 @@ export type RunTurn = (
 ) => Effect.Effect<
   {
     readonly needsContinuation: boolean
+    /** Ownership moved to background work; only newly admitted inputs continue. */
+    readonly sessionTurnBoundary?: boolean
     readonly finish: string | undefined
     readonly inputIDs: ReadonlyArray<SessionMessage.ID>
     readonly assistantMessageID?: SessionMessage.ID

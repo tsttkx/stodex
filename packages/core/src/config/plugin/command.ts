@@ -26,7 +26,7 @@ export const Plugin = define({
               { commands: Object.fromEntries(commands.map((command) => [command.name, command.info])) },
             ]),
           )
-        }).pipe(Effect.map((documents) => documents.flat()))
+        }, { concurrency: 4 }).pipe(Effect.map((documents) => documents.flat()))
         for (const document of documents) {
           for (const [name, command] of Object.entries(document.commands ?? {})) {
             draft.update(name, (item) => {
@@ -59,6 +59,7 @@ function loadDirectory(fs: FSUtil.Interface, directory: string) {
         Effect.map((content) => (content === undefined ? undefined : decode(directory, filepath, content))),
         Effect.catch(() => Effect.succeed(undefined)),
       ),
+      { concurrency: 4 },
     ).pipe(
       Effect.map((commands) =>
         commands.filter((command): command is { name: string; info: ConfigCommand.Info } => command !== undefined),

@@ -764,6 +764,47 @@ describe("ProviderTransform.providerOptions", () => {
       ...overrides,
     }) as any
 
+  for (const slug of ["constructor", "__proto__"]) {
+    test(`preserves an own gateway option for the literal slug ${slug}`, () => {
+      const result = ProviderTransform.providerOptions(
+        createModel({
+          api: { id: `${slug}/model`, npm: "@ai-sdk/gateway", url: "https://example.test" },
+        }),
+        { temperature: 0.5 },
+      )
+      expect(Object.keys(result)).toEqual([slug])
+      expect(Object.getOwnPropertyDescriptor(result, slug)?.value).toEqual({ temperature: 0.5 })
+    })
+  }
+
+  test("preserves literal schema property names matching inherited fields", () => {
+    const result = ProviderTransform.schema(
+      createModel({
+        providerID: "google",
+        api: { id: "gemini-test", npm: "@ai-sdk/google", url: "https://example.test" },
+      }),
+      {
+        type: "object",
+        properties: { ["__proto__"]: { type: "string" }, ["constructor"]: { type: "number" as const } },
+        required: ["__proto__", "constructor", "toString"],
+      },
+    )
+    expect(Object.keys(result.properties ?? {})).toEqual(["__proto__", "constructor"])
+    expect(result.required).toEqual(["__proto__", "constructor"])
+    expect(Object.getOwnPropertyDescriptor(result.properties, "__proto__")?.value).toEqual({ type: "string" })
+  })
+
+  test("normalizes numeric Gemini enums independently of property order", () => {
+    const result = ProviderTransform.schema(
+      createModel({
+        providerID: "google",
+        api: { id: "gemini-test", npm: "@ai-sdk/google", url: "https://example.test" },
+      }),
+      { enum: [1, 2], type: "integer" },
+    )
+    expect(result).toEqual({ type: "string", enum: ["1", "2"] })
+  })
+
   test("uses sdk key for non-gateway models", () => {
     const model = createModel({
       providerID: "my-bedrock",

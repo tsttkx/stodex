@@ -13,6 +13,17 @@ export const list = Effect.fn("BackgroundShell.list")(function* (sessionID: Sess
   return (yield* jobs.list()).filter((job) => owns(job, sessionID)).map((job) => project(job, sessionID))
 })
 
+export const backgroundTasks = Effect.fn("BackgroundShell.backgroundTasks")(function* (sessionID: SessionV2.ID) {
+  const jobs = yield* BackgroundShellRegistry.Service
+  const foreground = (yield* jobs.list()).filter((job) =>
+    job.status === "running" && job.metadata?.background !== true && job.metadata?.foregroundOnly !== true &&
+    ((job.type === "task" && job.metadata?.parentSessionId === sessionID) ||
+      (job.type === "bash" && job.metadata?.sessionID === sessionID)),
+  )
+  const promoted = yield* Effect.forEach(foreground, (job) => jobs.promote(job.id))
+  return promoted.filter((job) => job !== undefined).map((job) => job.id)
+})
+
 export const stop = Effect.fn("BackgroundShell.stop")(function* (sessionID: SessionV2.ID, taskID: string) {
   const jobs = yield* BackgroundShellRegistry.Service
   const job = yield* requireShell(sessionID, taskID)

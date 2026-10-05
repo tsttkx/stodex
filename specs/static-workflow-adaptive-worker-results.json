@@ -1,0 +1,392 @@
+{
+  "status": "cli-screen-passed-not-adopted",
+  "scope": "Four complete real Luna deliveries with full independent review and external behavioral acceptance. Fixed task graph excludes planning. B/A/A/B order. No production adoption.",
+  "plan": "specs/static-workflow-adaptive-worker-plan.json",
+  "rows": [
+    {
+      "root": "D:/stodex-tests/general-adaptive-b1-1790667345351",
+      "policy": "adaptive-worker",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effortPolicy": {
+        "worker": "medium on first dispatch; high on every subsequent Worker dispatch for that task",
+        "reviewer": "high",
+        "main": "high"
+      },
+      "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "dad26e577b6f7d4b184445a21cfd03522a50e95b20280d9282edaf841256d43b"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c6f6602f60f6e76c66506a8910d649a8e9667bf7264386ffb855bce3a0e6ab62"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "acceptedMs": 280579,
+      "tokens": 251559,
+      "requests": 21,
+      "usageComplete": true,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 10,
+          "recordedTokens": 123807,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12277,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 7,
+          "recordedTokens": 114606,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f13e88b5cffe4W0EfyA7wGjlXZ",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 140216,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13e66285ffeBMavha4aqeLUK3",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 110806,
+          "withinNineMinutes": true
+        }
+      ],
+      "auxiliaryTokens": 869,
+      "effortCounts": {
+        "worker": 10,
+        "reviewer": 7,
+        "other": 4
+      }
+    },
+    {
+      "root": "D:/stodex-tests/general-baseline-a1-1790667678275",
+      "policy": "baseline",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effortPolicy": {
+        "worker": "high",
+        "reviewer": "high",
+        "main": "high"
+      },
+      "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "dad26e577b6f7d4b184445a21cfd03522a50e95b20280d9282edaf841256d43b"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c6f6602f60f6e76c66506a8910d649a8e9667bf7264386ffb855bce3a0e6ab62"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "acceptedMs": 294550,
+      "tokens": 255861,
+      "requests": 20,
+      "usageComplete": true,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 8,
+          "recordedTokens": 114873,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12259,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 8,
+          "recordedTokens": 127907,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f13e37636ffeQRMaM1pGwSGwNI",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 160194,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13e1007effeiJKg1jGwMXHK21",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 102916,
+          "withinNineMinutes": true
+        }
+      ],
+      "auxiliaryTokens": 822,
+      "effortCounts": {
+        "worker": 8,
+        "reviewer": 8,
+        "other": 4
+      }
+    },
+    {
+      "root": "D:/stodex-tests/general-baseline-a2-1790668028261",
+      "policy": "baseline",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effortPolicy": {
+        "worker": "high",
+        "reviewer": "high",
+        "main": "high"
+      },
+      "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "dad26e577b6f7d4b184445a21cfd03522a50e95b20280d9282edaf841256d43b"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c6f6602f60f6e76c66506a8910d649a8e9667bf7264386ffb855bce3a0e6ab62"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "acceptedMs": 324682,
+      "tokens": 224916,
+      "requests": 19,
+      "usageComplete": true,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 9,
+          "recordedTokens": 111581,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12345,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 6,
+          "recordedTokens": 100166,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f13de21e4ffeWH4Cn6QyspE3mu",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 162179,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13dba49bffeXKBoqsGiiQBYSm",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 113348,
+          "withinNineMinutes": true
+        }
+      ],
+      "auxiliaryTokens": 824,
+      "effortCounts": {
+        "worker": 9,
+        "reviewer": 6,
+        "other": 4
+      }
+    },
+    {
+      "root": "D:/stodex-tests/general-adaptive-b2-1790668408098",
+      "policy": "adaptive-worker",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effortPolicy": {
+        "worker": "medium on first dispatch; high on every subsequent Worker dispatch for that task",
+        "reviewer": "high",
+        "main": "high"
+      },
+      "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "dad26e577b6f7d4b184445a21cfd03522a50e95b20280d9282edaf841256d43b"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c6f6602f60f6e76c66506a8910d649a8e9667bf7264386ffb855bce3a0e6ab62"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "acceptedMs": 257211,
+      "tokens": 166979,
+      "requests": 16,
+      "usageComplete": true,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 7,
+          "recordedTokens": 78431,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12240,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 5,
+          "recordedTokens": 75483,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f13d856f2ffeeJYGs5hEUYWCNO",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 103189,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13d6be8bffeiEIJO2xiTTePqV",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 123312,
+          "withinNineMinutes": true
+        }
+      ],
+      "auxiliaryTokens": 825,
+      "effortCounts": {
+        "worker": 7,
+        "reviewer": 5,
+        "other": 4
+      }
+    }
+  ],
+  "means": [
+    {
+      "policy": "baseline",
+      "acceptedMs": 309616,
+      "tokens": 240388.5,
+      "worstMs": 324682,
+      "worstTokens": 255861
+    },
+    {
+      "policy": "adaptive-worker",
+      "acceptedMs": 268895,
+      "tokens": 209269,
+      "worstMs": 280579,
+      "worstTokens": 251559
+    }
+  ],
+  "timeChangePercent": -13.152098082786424,
+  "tokenChangePercent": -12.945502800674745,
+  "totalTokens": 899315,
+  "historicalSensitivity": {
+    "earlierBaselineMean": {
+      "policy": "baseline",
+      "acceptedMs": 262513.5,
+      "tokens": 182934.5
+    },
+    "candidateTimeVsEarlierBaselinePercent": 2.430922600171037,
+    "candidateTokensVsEarlierBaselinePercent": 14.395589678272835,
+    "interpretation": "Earlier different-host trials are not a randomized matched control, but were faster/cheaper on average. This batch alone cannot establish stable superiority or general optimization."
+  },
+  "pending": [
+    "Cross-domain API and frontend tasks",
+    "Real model Reviewer FAIL / high-effort repair / independent re-review",
+    "Complete planning cost",
+    "External benchmark validation",
+    "Replicated performance stability"
+  ],
+  "checks": {
+    "dispatchRegression": {
+      "pass": 9,
+      "fail": 0,
+      "assertions": 87
+    },
+    "packageTypecheckExit": 0,
+    "preflightProviderRequests": 0
+  }
+}

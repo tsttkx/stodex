@@ -5,6 +5,44 @@ const reduce = (events: ReadonlyArray<LLMEvent>) => events.reduce(LLMResponse.re
 const finishEvents = (events: ReadonlyArray<LLMEvent>) => events.filter(LLMEvent.is.finish)
 
 describe("LLMResponse reducer", () => {
+  test.each(["__proto__", "constructor", "toString"])("preserves content for block ID %s", (id) => {
+    const response = LLMResponse.fromEvents([
+      LLMEvent.textStart({ id }),
+      LLMEvent.textDelta({ id, text: "answer" }),
+      LLMEvent.textEnd({ id }),
+      LLMEvent.reasoningStart({ id }),
+      LLMEvent.reasoningDelta({ id, text: "thought" }),
+      LLMEvent.reasoningEnd({ id }),
+      LLMEvent.finish({ reason: "stop" }),
+    ])
+    expect(response?.message.content).toEqual([
+      { type: "text", text: "answer" },
+      { type: "reasoning", text: "thought" },
+    ])
+  })
+
+  test.each(["__proto__", "constructor", "toString"])("initializes tool deltas without start for ID %s", (id) => {
+    const state = reduce([
+      LLMEvent.toolInputDelta({ id, name: "lookup", text: '{"q":' }),
+      LLMEvent.toolInputDelta({ id, name: "lookup", text: '"weather"}' }),
+      LLMEvent.toolInputEnd({ id, name: "lookup" }),
+    ])
+    expect(state.toolInputs[id]).toEqual({ name: "lookup", text: '{"q":"weather"}' })
+    expect(state.message.content).toEqual([])
+  })
+
+  test.each(["__proto__", "constructor", "toString"])("handles end events without start for ID %s", (id) => {
+    const state = reduce([
+      LLMEvent.textEnd({ id }),
+      LLMEvent.reasoningEnd({ id }),
+      LLMEvent.toolInputEnd({ id, name: "lookup" }),
+    ])
+    expect(state.toolInputs[id]).toEqual({ name: "lookup", text: "" })
+    expect(state.message.content).toEqual([])
+    expect(Object.keys(state.textParts)).toEqual([])
+    expect(Object.keys(state.reasoningParts)).toEqual([])
+  })
+
   test("assembles interleaved reasoning and text with end metadata", () => {
     const events = [
       LLMEvent.reasoningStart({ id: "r1" }),

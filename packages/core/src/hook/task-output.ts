@@ -57,7 +57,7 @@ class DiskOutput {
 
   append(content: string) {
     if (this.capped) return
-    this.bytesWritten += content.length
+    this.bytesWritten += Buffer.byteLength(content, "utf8")
     if (this.bytesWritten > MAX_DISK_BYTES) {
       this.capped = true
       this.queue.push("\n[output truncated: exceeded 5GB disk cap]\n")
@@ -89,10 +89,7 @@ class DiskOutput {
             this.outputPath,
             process.platform === "win32"
               ? "a"
-              : constants.O_WRONLY |
-                  constants.O_APPEND |
-                  constants.O_CREAT |
-                  (constants.O_NOFOLLOW ?? 0),
+              : constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
           )
         }
         while (this.queue.length > 0) await this.writeAll()
@@ -144,6 +141,7 @@ export class TaskOutput {
   private readonly recentLines = new CircularBuffer<string>(1_000)
   private totalLineCount = 0
   private totalByteCount = 0
+  private readonly partialLines = { stdout: "", stderr: "" }
 
   constructor(
     readonly outputPath: string,
@@ -190,48 +188,53 @@ export class TaskOutput {
     this.stdout = ""
     this.stderr = ""
     this.recentLines.clear()
+    this.partialLines.stdout = ""
+    this.partialLines.stderr = ""
     this.disk?.cancel()
   }
 
   private write(data: string, isStderr: boolean) {
-    this.totalByteCount += data.length
-    this.updateProgress(data)
+    this.totalByteCount += Buffer.byteLength(data, "utf8")
     if (this.disk) {
       this.disk.append(isStderr ? `[stderr] ${data}` : data)
+      this.updateProgress(data, isStderr)
       return
     }
-    if (this.stdout.length + this.stderr.length + data.length > this.maxMemory) {
+    if (this.totalByteCount > this.maxMemory) {
       this.spill(isStderr ? data : undefined, isStderr ? undefined : data)
+      this.updateProgress(data, isStderr)
       return
     }
     if (isStderr) this.stderr += data
     else this.stdout += data
+    this.updateProgress(data, isStderr)
   }
 
-  private updateProgress(data: string) {
-    const lines: string[] = []
-    let extractedBytes = 0
-    let lineCount = 0
-    let position = data.length
-    while (position > 0) {
-      const previous = data.lastIndexOf("\n", position - 1)
-      if (previous === -1) break
-      lineCount++
-      if (lines.length < 100 && extractedBytes < 4_096) {
-        const length = position - previous - 1
-        if (length > 0 && length <= 4_096 - extractedBytes) {
-          const line = data.slice(previous + 1, position)
-          if (line.trim()) {
-            lines.push(Buffer.from(line).toString())
-            extractedBytes += length
-          }
-        }
+  private updateProgress(data: string, isStderr: boolean) {
+    const stream = isStderr ? "stderr" : "stdout"
+    let position = 0
+    let completed = false
+    while (position < data.length) {
+      const newline = data.indexOf("\n", position)
+      const end = newline === -1 ? data.length : newline
+      const bytes = Buffer.from(
+        (this.partialLines[stream] + data.slice(position, end)).slice(-4_096).replace(/^[\uDC00-\uDFFF]/, ""),
+        "utf8",
+      )
+      let start = Math.max(0, bytes.length - 4_096)
+      // Do not cut a UTF-8 character when bounding an unfinished line.
+      while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++
+      const line = bytes.toString("utf8", start)
+      this.partialLines[stream] = newline === -1 ? line : ""
+      if (newline === -1) break
+      this.totalLineCount++
+      if (line.trim()) {
+        this.recentLines.add(line)
+        completed = true
       }
-      position = previous
+      position = newline + 1
     }
-    this.totalLineCount += lineCount
-    lines.toReversed().forEach((line) => this.recentLines.add(line))
-    if (!this.onProgress || lines.length === 0) return
+    if (!this.onProgress || !completed) return
     this.onProgress({
       lastLines: this.recentLines.getRecent(5).join("\n"),
       allLines: this.recentLines.getRecent(100).join("\n"),

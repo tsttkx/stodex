@@ -29,6 +29,7 @@ function isBlockedV6(address: string): boolean {
   const lower = address.toLowerCase()
   if (lower === "::1") return false
   if (lower === "::") return true
+  if (expandIPv6Groups(lower)?.every((group) => group === 0)) return true
 
   const mapped = extractMappedIPv4(lower)
   if (mapped !== undefined) return isBlockedV4(mapped)

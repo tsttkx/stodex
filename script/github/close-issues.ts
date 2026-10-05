@@ -25,6 +25,7 @@ type Issue = {
   updated_at: string
   author_association: string
   user: { login: string } | null
+  pull_request?: { url: string }
 }
 
 const headers = {
@@ -35,6 +36,7 @@ const headers = {
 }
 
 function shouldSkip(i: Issue) {
+  if (i.pull_request) return true
   const login = i.user?.login.toLowerCase()
   return login === agentLogin || (login ? teamMembers.has(login) : false) || teamAssociations.has(i.author_association)
 }
@@ -62,8 +64,10 @@ async function close(num: number) {
 async function main() {
   let page = 1
   let closed = 0
+  const stale: number[] = []
 
-  while (true) {
+  // Closing issues changes open-list offsets, so finish pagination before writing.
+  pages: while (true) {
     const res = await fetch(
       `https://api.github.com/repos/${repo}/issues?state=open&sort=updated&direction=asc&per_page=100&page=${page}`,
       { headers },
@@ -74,36 +78,25 @@ async function main() {
     if (all.length === 0) break
     console.log(`Fetched page ${page} ${all.length} issues`)
 
-    const stale: number[] = []
     for (const i of all) {
       const updated = new Date(i.updated_at)
-      if (updated < cutoff) {
-        if (shouldSkip(i)) {
-          console.log(`Skipping stale issue #${i.number}; author ${i.user?.login ?? "unknown"} is exempt`)
-          continue
-        }
-        stale.push(i.number)
-      } else {
+      if (!(updated < cutoff)) {
         console.log(`\nFound fresh issue #${i.number}, stopping`)
-        if (stale.length > 0) {
-          for (const num of stale) {
-            await close(num)
-            closed++
-          }
-        }
-        console.log(`Closed ${closed} issues total`)
-        return
+        break pages
       }
-    }
-
-    if (stale.length > 0) {
-      for (const num of stale) {
-        await close(num)
-        closed++
+      if (shouldSkip(i)) {
+        console.log(`Skipping protected item #${i.number}; exempt author or pull request`)
+        continue
       }
+      stale.push(i.number)
     }
 
     page++
+  }
+
+  for (const num of stale) {
+    await close(num)
+    closed++
   }
 
   console.log(`Closed ${closed} issues total`)

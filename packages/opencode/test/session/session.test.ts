@@ -48,6 +48,41 @@ const awaitDeferred = <T>(deferred: Deferred.Deferred<T>, message: string) =>
 const remove = (id: SessionID) => SessionNs.use.remove(id)
 
 describe("session.created event", () => {
+  it.instance("preserves independent concurrent session patches", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const info = yield* session.create({})
+      yield* Effect.all(
+        [
+          session.setTitle({ sessionID: info.id, title: "changed title", automatic: true }),
+          session.setArchived({ sessionID: info.id, time: 123 }),
+          session.setMetadata({ sessionID: info.id, metadata: { marker: "keep" } }),
+          session.setShare({ sessionID: info.id, share: { url: "https://example.test/share" } }),
+        ],
+        { concurrency: "unbounded" },
+      )
+      expect(yield* session.get(info.id)).toMatchObject({
+        title: "changed title",
+        metadata: { marker: "keep" },
+        time: { archived: 123 },
+        share: { url: "https://example.test/share" },
+      })
+      yield* session.remove(info.id)
+    }),
+  )
+
+  it.instance("persists manual title provenance but not automatic title provenance", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const info = yield* session.create({})
+      yield* session.setTitle({ sessionID: info.id, title: "Start a new conversation", automatic: true })
+      expect((yield* session.get(info.id)).metadata?.manualTitle).toBeUndefined()
+      yield* session.setTitle({ sessionID: info.id, title: "Start a new conversation" })
+      expect((yield* session.get(info.id)).metadata?.manualTitle).toBe("Start a new conversation")
+      yield* session.remove(info.id)
+    }),
+  )
+
   it.instance("encodes retry timestamps and durable timestamps for GlobalBus consumers", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service

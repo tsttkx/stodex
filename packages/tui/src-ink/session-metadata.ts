@@ -6,8 +6,14 @@ export async function completeSessionMetadata(
   sessionID: string,
   metadata: Record<string, unknown>,
 ) {
-  if (Object.hasOwn(metadata, "forkTranscript")) return metadata
+  const current = metadata.forkTranscript
+  // Lightweight lists retain querySource for Task/Team classification, but
+  // only a snapshot with messages carries the inherited conversation.
+  if (current && typeof current === "object" && "messages" in current && Array.isArray(current.messages)) return metadata
   const session = await client.session.get({ sessionID }, { throwOnError: true })
   const transcript = session.data.metadata?.forkTranscript
-  return transcript === undefined ? metadata : { ...metadata, forkTranscript: transcript }
+  if (transcript !== undefined) return { ...metadata, forkTranscript: transcript }
+  return Object.hasOwn(metadata, "forkTranscript")
+    ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== "forkTranscript"))
+    : metadata
 }

@@ -2,7 +2,8 @@ import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, setThemeCo
 import type { KeybindingWarning } from "@anthropic/ink"
 import { Effect } from "effect"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
-import React, { useCallback, useEffect, useRef, useState } from "react"
+import type { Session } from "@opencode-ai/sdk/v2"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { TuiApp } from "./app"
 import { AppStateProvider, loadSessionMessageHistory } from "./state"
 import type { PreparedSession } from "./state"
@@ -20,6 +21,7 @@ import { stopCapturingEarlyInput } from "../src-claude/utils/earlyInput"
 import { isEnvTruthy } from "../src-claude/utils/envUtils"
 import { isMouseClicksDisabled } from "../src-claude/utils/fullscreen"
 import { logError } from "../src-claude/utils/log"
+import { getCliHighlightPromise } from "../src-claude/utils/cliHighlight"
 import { getStodexConfigDirectory } from "./stodex-paths"
 
 export type { TuiInput } from "./types"
@@ -87,63 +89,143 @@ export function TuiRoot({
   const [screenActive, setScreenActive] = useState(isFullscreenEnvEnabled)
   const current = useRef(input)
   const navigation = useRef(0)
+  const releasing = useRef(new Map<string, Promise<void>>())
   const pendingNavigation = useRef<{ sessionID: string; controller: AbortController } | undefined>(undefined)
   useEffect(() => () => { pendingNavigation.current?.controller.abort() }, [])
   useEffect(() => {
     keybindings.setDirectory(currentInput.directory)
   }, [currentInput.directory, keybindings])
+  const releaseConnection = useCallback((sessionID: string, attempt: number) => {
+    if (current.current.args.sessionID === sessionID ||
+      (attempt !== navigation.current && pendingNavigation.current?.sessionID === sessionID)) return Promise.resolve()
+    const pending = releasing.current.get(sessionID)
+    if (pending) return pending
+    const request = input.host!.release(sessionID).finally(() => {
+      if (releasing.current.get(sessionID) === request) releasing.current.delete(sessionID)
+    })
+    releasing.current.set(sessionID, request)
+    return request
+  }, [input.host])
   const navigateSession = useCallback(
-    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string, cancellation?: AbortSignal, agentViewReturn?: TuiInput["args"]["agentViewReturn"]) => {
+    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string, cancellation?: AbortSignal, agentViewReturn?: TuiInput["args"]["agentViewReturn"], sessionHint?: Session) => {
       if (!input.host) throw new Error("This connection does not provide independent local session hosts")
+      cancellation?.throwIfAborted()
       pendingNavigation.current?.controller.abort()
       const controller = new AbortController()
+      const historyController = new AbortController()
+      const bootstrapController = new AbortController()
       pendingNavigation.current = { sessionID, controller }
       const signal = cancellation ? AbortSignal.any([cancellation, controller.signal]) : controller.signal
       signal.throwIfAborted()
       const attempt = ++navigation.current
-      const connection = await input.host.connect(sessionID, directory)
-      if (attempt !== navigation.current || signal.aborted) {
-        if (current.current.args.sessionID !== sessionID && (attempt === navigation.current || pendingNavigation.current.sessionID !== sessionID)) await input.host.release(sessionID)
-        return
+      try {
+        // A cancelled attachment must finish releasing before the same target
+        // can acquire a new lease; otherwise its late cleanup detaches the retry.
+        await releasing.current.get(sessionID)
+        signal.throwIfAborted()
+        const connecting = input.host.connect(sessionID, directory)
+        // Local hosts share durable history. Read it while the destination host
+        // starts; its event subscription reconciles writes made during attachment.
+        const source = current.current
+        const sourceClient = createOpencodeClient({
+          baseUrl: source.url,
+          directory,
+          headers: source.headers,
+          fetch: source.fetch,
+        })
+        const sourceHistory: { current?: PreparedSession["history"] } = {}
+        void loadSessionMessageHistory(sourceClient, source, sessionID, directory, AbortSignal.any([signal, historyController.signal]))
+          .then(history => {
+            sourceHistory.current = history
+            // Reuse the transcript's loader while the destination host starts.
+            // Loading its language registry after the first frame stalls typing.
+            if (!signal.aborted && attempt === navigation.current && (history.projected.length || history.legacy?.length))
+              void getCliHighlightPromise()
+          }).catch(() => undefined)
+        const connection = await connecting.catch((error: unknown) => {
+          controller.abort()
+          throw error
+        })
+        if (attempt !== navigation.current || signal.aborted) {
+          await releaseConnection(sessionID, attempt)
+          return
+        }
+        const previous = current.current.args.sessionID
+        const next = {
+          ...input,
+          ...connection,
+          directory,
+          fetch: undefined,
+          events: undefined,
+          args: {
+            sessionID, fromAgentView, prompt,
+            agentViewReturn: fromAgentView
+              ? agentViewReturn ?? current.current.args.agentViewReturn ?? (current.current.args.agentView || !previous
+                ? "shell" as const
+                : { sessionID: previous, directory: current.current.directory ?? directory })
+              : undefined,
+          },
+        }
+        const client = createOpencodeClient({ baseUrl: next.url, directory, headers: next.headers })
+        const ready = await (async () => {
+          const initial = client.session.get({ sessionID }, { throwOnError: true, signal })
+          const runtime = client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal })
+          // Ordinary sessions can load configuration while their authoritative
+          // metadata is fetched. Worktrees must first finish restoring placement.
+          const prefetchedCore = sessionHint?.id === sessionID && sessionHint.directory === directory && !sessionHint.metadata?.sessionWorktree
+            ? loadBootstrapCore(client, undefined, AbortSignal.any([signal, bootstrapController.signal]), initial.then(result => result.data))
+            : undefined
+          // Metadata may fail or change placement before this result is consumed.
+          void prefetchedCore?.catch(() => undefined)
+          // Observe runtime failure immediately, even while the session GET is pending.
+          const result = await Promise.all([
+            initial.then(async initial => {
+              if (initial.data.directory !== directory || initial.data.metadata?.sessionWorktree) bootstrapController.abort()
+              // Reopening a worktree may change placement. Configuration must be read
+              // from its effective directory, not the stale resume-list entry.
+              const session = initial.data.metadata?.sessionWorktree
+                ? await runtime.then(() => client.session.get({ sessionID }, { throwOnError: true, signal })).then(result => result.data)
+                : initial.data
+              const core = session.directory === directory && !initial.data.metadata?.sessionWorktree ? prefetchedCore : undefined
+              const destination = { ...next, directory: session.directory }
+              const targetClient = session.directory === directory ? client : createOpencodeClient({
+                baseUrl: next.url, directory: session.directory, headers: next.headers,
+              })
+              // A stuck source host must not hold a ready destination hostage.
+              // Reuse only complete prefetched history; otherwise read the destination.
+              const prefetched = session.directory === directory ? sourceHistory.current : undefined
+              if (!prefetched) historyController.abort()
+              const result = await Promise.all([
+                core ?? loadBootstrapCore(targetClient, undefined, signal, session),
+                prefetched ?? loadSessionMessageHistory(targetClient, destination, sessionID, session.directory, signal),
+              ])
+              return { input: destination, core: result[0], history: result[1] }
+            }),
+            runtime,
+          ])
+          return result[0]
+        })().catch(async (error: unknown) => {
+          controller.abort()
+          await releaseConnection(sessionID, attempt).catch(logError)
+          throw error
+        })
+        if (attempt !== navigation.current || signal.aborted) {
+          await releaseConnection(sessionID, attempt)
+          return
+        }
+        current.current = ready.input
+        setPrepared({ sessionID, core: ready.core, history: ready.history, runtimeOpened: true })
+        setCurrentInput(ready.input)
+        if (previous && previous !== sessionID) await releaseConnection(previous, attempt).catch(logError)
+      } finally {
+        historyController.abort()
+        bootstrapController.abort()
+        if (pendingNavigation.current?.controller === controller) pendingNavigation.current = undefined
       }
-      const previous = current.current.args.sessionID
-      const next = {
-        ...input,
-        ...connection,
-        directory,
-        fetch: undefined,
-        events: undefined,
-        args: {
-          sessionID, fromAgentView, prompt,
-          agentViewReturn: fromAgentView
-            ? agentViewReturn ?? current.current.args.agentViewReturn ?? (current.current.args.agentView || !previous
-              ? "shell" as const
-              : { sessionID: previous, directory: current.current.directory ?? directory })
-            : undefined,
-        },
-      }
-      const client = createOpencodeClient({ baseUrl: next.url, directory, headers: next.headers })
-      const ready = await Promise.all([
-        loadBootstrapCore(client, undefined, signal),
-        loadSessionMessageHistory(client, next, sessionID, directory, signal),
-        client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal }),
-      ]).catch(async (error: unknown) => {
-        controller.abort()
-        if (current.current.args.sessionID !== sessionID && (attempt === navigation.current || pendingNavigation.current?.sessionID !== sessionID)) await input.host?.release(sessionID).catch(logError)
-        throw error
-      })
-      if (attempt !== navigation.current || signal.aborted) {
-        if (current.current.args.sessionID !== sessionID && (attempt === navigation.current || pendingNavigation.current?.sessionID !== sessionID)) await input.host.release(sessionID)
-        return
-      }
-      current.current = next
-      setPrepared({ sessionID, core: ready[0], history: ready[1] })
-      setCurrentInput(next)
-      if (previous && previous !== sessionID) await input.host.release(previous).catch(logError)
     },
-    [input],
+    [input, releaseConnection],
   )
-  const activeInput = { ...currentInput, ...(input.host ? { navigateSession } : {}) }
+  const activeInput = useMemo(() => ({ ...currentInput, ...(input.host ? { navigateSession } : {}) }), [currentInput, input.host, navigateSession])
   const view = (
     <KeybindingSetup
       loadBindings={keybindings.load}

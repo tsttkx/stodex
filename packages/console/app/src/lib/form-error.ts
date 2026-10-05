@@ -80,7 +80,7 @@ export function localizeError(t: (key: Key, params?: Record<string, string | num
   const trigger = error.match(/^Balance trigger must be at least \$(\d+)$/)
   if (trigger) return t("error.reloadTriggerMin", { amount: Number(trigger[1]) })
 
-  const key = map[error as keyof typeof map]
+  const key = Object.hasOwn(map, error) ? map[error as keyof typeof map] : undefined
   if (key) return t(key)
   return error
 }

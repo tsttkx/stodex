@@ -77,7 +77,7 @@ const cache = new Map<SoundID, Promise<string | undefined>>()
 
 export function soundSrc(id: string | undefined) {
   const loads = getLoads()
-  if (!id || !(id in loads)) return Promise.resolve(undefined)
+  if (!id || !Object.hasOwn(loads, id)) return Promise.resolve(undefined)
   const key = id as SoundID
   const hit = cache.get(key)
   if (hit) return hit

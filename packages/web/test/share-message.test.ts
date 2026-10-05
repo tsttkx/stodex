@@ -91,3 +91,26 @@ test("legacy user text and file attachments retain their content", () => {
     ],
   })
 })
+
+test("legacy tool results survive delayed per-tool metadata", () => {
+  const source: Message.Info = message({ command: "echo test" })
+  expect(fromV1({ ...source, metadata: { ...source.metadata, tool: {} } }).parts).toMatchObject([
+    { type: "tool", state: { status: "completed", output: "command output" } },
+  ])
+})
+
+test("legacy assistant records may omit optional assistant metadata", () => {
+  const source: Message.Info = message({})
+  expect(fromV1({ ...source, metadata: { ...source.metadata, assistant: undefined } })).toMatchObject({
+    role: "assistant",
+    cost: 0,
+    path: { cwd: "", root: "" },
+  })
+})
+
+test("legacy reasoning parts retain their existing content", () => {
+  const source: Message.Info = message({})
+  expect(fromV1({ ...source, parts: [{ type: "reasoning", text: "Thinking text" }] }).parts).toMatchObject([
+    { type: "reasoning", text: "Thinking text" },
+  ])
+})

@@ -1,4 +1,9 @@
 .root {
+  [data-slot="form-error"] {
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+  }
+
   [data-slot="payments-table"] {
     overflow-x: auto;
   }

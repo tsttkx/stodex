@@ -7,9 +7,70 @@ import figures from "figures"
 import { BusySpinner } from "../src-ink/busy-spinner"
 import { TeammateSpinnerTree } from "../src-ink/spinner/TeammateSpinnerTree"
 import { AppStoreContext, useAppState } from "../src-ink/state"
-import type { AppState, MessageBundle } from "../src-ink/state"
+import type { AppState, MessageBundle, SpinnerMode } from "../src-ink/state"
+import { cellAt } from "../../ink/src/core/screen"
 import { createStore } from "../src-ink/store"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
+
+test.each(["waiting", "duration"])("thinking status expires across intermediate mode changes (%s)", async stage => {
+  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 30, isTTY: true })
+  stdout.on("data", () => {})
+  const store = createStore({ sessionID: "first", messages: {}, todos: {}, status: {} } as AppState)
+  const started = { current: Date.now() }
+  const view = (mode: SpinnerMode, sessionID = "first") => (
+    <ThemeProvider initialState="dark"><AppStoreContext.Provider value={store}>
+      <BusySpinner mode={mode} sessionID={sessionID} showTodos={false} loadingStartTimeRef={started} />
+    </AppStoreContext.Provider></ThemeProvider>
+  )
+  const instance = renderSync(view("thinking"), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false })
+  const frame = () => {
+    const screen = instances.get(stdout)?.frontFrame.screen
+    return screen ? Array.from({ length: screen.height }, (_, y) => Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? " ").join("")).join("\n") : ""
+  }
+  try {
+    await Bun.sleep(stage === "waiting" ? 120 : 2200)
+    expect(frame()).toContain("thinking")
+    instance.rerender(view("responding"))
+    await Bun.sleep(120)
+    if (stage === "duration") expect(frame()).toContain("thought for")
+    instance.rerender(view("tool-use"))
+    await Bun.sleep(stage === "waiting" ? 2200 : 120)
+    expect(frame()).toContain("thought for")
+    expect(frame()).not.toContain("thinking")
+    await Bun.sleep(2200)
+    expect(frame()).not.toContain("thought for")
+    expect(frame()).not.toContain("thinking")
+  } finally { instance.unmount(); instance.cleanup() }
+})
+
+test("switching sessions clears the previous session's thinking presentation", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 30, isTTY: true })
+  stdout.on("data", () => {})
+  const store = createStore({ sessionID: "first", messages: {}, todos: {}, status: {} } as AppState)
+  const started = { current: Date.now() }
+  const view = (mode: SpinnerMode, sessionID: string) => (
+    <ThemeProvider initialState="dark"><AppStoreContext.Provider value={store}>
+      <BusySpinner mode={mode} sessionID={sessionID} showTodos={false} loadingStartTimeRef={started} />
+    </AppStoreContext.Provider></ThemeProvider>
+  )
+  const instance = renderSync(view("thinking", "first"), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false })
+  const frame = () => {
+    const screen = instances.get(stdout)?.frontFrame.screen
+    return screen ? Array.from({ length: screen.height }, (_, y) => Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? " ").join("")).join("\n") : ""
+  }
+  try {
+    await Bun.sleep(120)
+    expect(frame()).toContain("thinking")
+    instance.rerender(view("responding", "second"))
+    await Bun.sleep(120)
+    expect(frame()).not.toContain("thinking")
+    await Bun.sleep(2200)
+    expect(frame()).not.toContain("thought for")
+    instance.rerender(view("thinking", "second"))
+    await Bun.sleep(120)
+    expect(frame()).toContain("thinking")
+  } finally { instance.unmount(); instance.cleanup() }
+})
 
 test("busy progress uses the CCB TaskUpdate line and todo checklist", async () => {
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
@@ -172,7 +233,7 @@ test("active tools do not replace the Claude Code spinner verb", async () => {
   }
 })
 
-test("provider retry renders the Claude Code countdown and attempt fields", async () => {
+test.each([60_000, 0, -20_000])("provider retry displays a countdown only while waiting (delayMs=%s)", async delayMs => {
   const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 30, isTTY: true })
   const chunks: string[] = []
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
@@ -195,7 +256,7 @@ test("provider retry renders the Claude Code countdown and attempt fields", asyn
         retry: {
           attempt: 4,
           maxRetries: 10,
-          delayMs: 60_000,
+          delayMs,
           startedAt,
           error: "Provider request failed with HTTP 503",
         },
@@ -218,7 +279,9 @@ test("provider retry renders the Claude Code countdown and attempt fields", asyn
   )
   try {
     await Bun.sleep(120)
-    expect(stripAnsi(chunks.join("")).replace(/\s/g, "")).toContain("Retryingin60seconds…(attempt4/10)")
+    const output = stripAnsi(chunks.join("")).replace(/\s/g, "")
+    expect(output).toContain(delayMs > 0 ? "Retryingin60seconds…(attempt4/10)" : "Retrying…(attempt4/10)")
+    expect(output).not.toContain("Retryingin0seconds")
   } finally {
     instance.unmount()
     instance.cleanup()

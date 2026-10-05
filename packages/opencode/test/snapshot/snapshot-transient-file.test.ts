@@ -122,6 +122,7 @@ for (const transient of ["sqlite", "source", "locked", "repeated"] as const) {
         }
         const after = yield* snapshot.track()
         if (transient === "locked" || transient === "repeated") {
+          expect(after).toBeUndefined()
           expect(race.attempts).toBe(transient === "locked" ? 1 : 2)
           expect(race.errors).toHaveLength(race.attempts)
           expect(

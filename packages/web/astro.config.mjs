@@ -8,6 +8,7 @@ import config from "./config.mjs"
 import { rehypeHeadingIds } from "@astrojs/markdown-remark"
 import rehypeAutolinkHeadings from "rehype-autolink-headings"
 import { spawnSync } from "child_process"
+import { fileURLToPath } from "node:url"
 
 // https://astro.build/config
 export default defineConfig({
@@ -311,13 +312,24 @@ export default defineConfig({
   ],
 })
 
+/** @returns {import("astro").AstroIntegration} */
 function configSchema() {
   return {
     name: "configSchema",
     hooks: {
-      "astro:build:done": async () => {
+      "astro:build:done": async ({ dir }) => {
         console.log("generating config schema")
-        spawnSync("../opencode/script/schema.ts", ["./dist/config.json", "./dist/tui.json"])
+        const result = spawnSync(
+          "bun",
+          [
+            fileURLToPath(new URL("../opencode/script/schema.ts", import.meta.url)),
+            fileURLToPath(new URL("config.json", dir)),
+            fileURLToPath(new URL("tui.json", dir)),
+          ],
+          { stdio: "inherit", windowsHide: true },
+        )
+        if (result.error) throw result.error
+        if (result.status !== 0) throw new Error(`Config schema generation failed: ${result.status ?? result.signal}`)
       },
     },
   }

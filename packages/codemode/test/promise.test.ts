@@ -48,6 +48,62 @@ const failingTool = Tool.make({
   run: () => Effect.fail(toolError("Lookup refused")),
 })
 
+test.each([
+  ["caught", true],
+  ["uncaught", false],
+] as const)("Promise.all observes later rejections while an earlier tool is pending (%s)", async (_label, caught) => {
+  const release = Promise.withResolvers<string>()
+  const state = { completed: 0, interrupted: 0 }
+  const result = await Effect.runPromise(
+    CodeMode.execute({
+      code: caught
+        ? `
+        const pending = tools.hold({})
+        try { await Promise.all([pending, tools.fail({})]) }
+        catch { await tools.release({}) }
+        return await pending
+      `
+        : "return await Promise.all([tools.hold({}), tools.fail({})])",
+      tools: {
+        fail: failingTool,
+        hold: Tool.make({
+          description: "Wait for explicit release",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          run: () =>
+            Effect.promise(() => release.promise).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  state.completed++
+                }),
+              ),
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  state.interrupted++
+                }),
+              ),
+            ),
+        }),
+        release: Tool.make({
+          description: "Release the pending tool",
+          input: Schema.Struct({}),
+          output: Schema.Null,
+          run: () =>
+            Effect.sync(() => {
+              release.resolve("released")
+              return null
+            }),
+        }),
+      },
+      limits: { timeoutMs: 500 },
+    }),
+  )
+  expect(result).toMatchObject(
+    caught ? { ok: true, value: "released" } : { ok: false, error: { kind: "ToolFailure", message: "Lookup refused" } },
+  )
+  expect(state).toEqual(caught ? { completed: 1, interrupted: 0 } : { completed: 0, interrupted: 1 })
+})
+
 const run = (
   code: string,
   options: { trace?: Trace; limits?: CodeMode.ExecutionLimits } = {},

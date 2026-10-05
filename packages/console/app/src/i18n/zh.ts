@@ -71,7 +71,7 @@ export const dict = {
   "error.limitRequired": "缺少限制设置。",
   "error.monthlyLimitInvalid": "设置有效的每月限额。",
   "error.workspaceNameRequired": "缺少工作区名称。",
-  "error.nameTooLong": "名称必须少于 255 个字符。",
+  "error.nameTooLong": "名称不能超过 255 个字符。",
   "error.emailRequired": "缺少电子邮箱",
   "error.roleRequired": "缺少角色",
   "error.idRequired": "缺少 ID",

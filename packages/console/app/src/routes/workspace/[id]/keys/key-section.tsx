@@ -1,5 +1,5 @@
 import { json, query, action, useParams, createAsync, useSubmission } from "@solidjs/router"
-import { createEffect, createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { IconCopy, IconCheck } from "~/component/icon"
 import { Key } from "@opencode-ai/console-core/key.js"
 import { withActor } from "~/context/auth.withActor"
@@ -48,13 +48,21 @@ export function KeySection() {
   const params = useParams()
   const i18n = useI18n()
   const keys = createAsync(() => listKeys(params.id!))
-  const submission = useSubmission(createKey)
+  const submission = useSubmission(createKey, (input) => input[0].get("workspaceID") === params.id)
+  const error = createMemo(() => submission.result?.error || submission.error?.message)
   const [store, setStore] = createStore({ show: false })
 
   let input: HTMLInputElement
 
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("show", false),
+    ),
+  )
+
   createEffect(() => {
-    if (!submission.pending && submission.result && !submission.result.error) {
+    if (!submission.pending && submission.result && !error()) {
       setStore("show", false)
     }
   })
@@ -62,7 +70,7 @@ export function KeySection() {
   function show() {
     while (true) {
       submission.clear()
-      if (!submission.result) break
+      if (!submission.result && !submission.error) break
     }
     setStore("show", true)
     setTimeout(() => input?.focus(), 0)
@@ -93,8 +101,12 @@ export function KeySection() {
               type="text"
               placeholder={i18n.t("workspace.keys.placeholder")}
             />
-            <Show when={submission.result && submission.result.error}>
-              {(err) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+            <Show when={error()}>
+              {(err) => (
+                <div role="alert" data-slot="form-error">
+                  {localizeError(i18n.t, err())}
+                </div>
+              )}
             </Show>
           </div>
           <input type="hidden" name="workspaceID" value={params.id} />
@@ -130,7 +142,16 @@ export function KeySection() {
               <For each={keys()!}>
                 {(key) => {
                   const [copied, setCopied] = createSignal(false)
-                  // const submission = useSubmission(removeKey, ([fd]) => fd.get("id")?.toString() === key.id)
+                  let copyTimer: ReturnType<typeof setTimeout> | undefined
+                  onCleanup(() => clearTimeout(copyTimer))
+                  const removeSubmission = useSubmission(
+                    removeKey,
+                    (input) => input[0].get("id") === key.id && input[0].get("workspaceID") === params.id,
+                  )
+                  const removeError = createMemo(() => {
+                    const result = removeSubmission.result
+                    return (result && "error" in result ? result.error : undefined) || removeSubmission.error?.message
+                  })
                   return (
                     <tr>
                       <td data-slot="key-name">{key.name}</td>
@@ -139,10 +160,17 @@ export function KeySection() {
                           <button
                             data-color="ghost"
                             disabled={copied()}
-                            onClick={async () => {
-                              await navigator.clipboard.writeText(key.key!)
+                            onClick={async (event) => {
+                              const button = event.currentTarget
+                              if (!key.key || !navigator.clipboard) return
+                              const copied = await navigator.clipboard.writeText(key.key).then(
+                                () => true,
+                                () => false,
+                              )
+                              if (!copied || !button.isConnected) return
+                              clearTimeout(copyTimer)
                               setCopied(true)
-                              setTimeout(() => setCopied(false), 1000)
+                              copyTimer = setTimeout(() => setCopied(false), 1000)
                             }}
                             title={i18n.t("workspace.keys.copyApiKey")}
                           >
@@ -158,8 +186,17 @@ export function KeySection() {
                         <form action={removeKey} method="post">
                           <input type="hidden" name="id" value={key.id} />
                           <input type="hidden" name="workspaceID" value={params.id} />
-                          <button data-color="ghost">{i18n.t("workspace.keys.delete")}</button>
+                          <button data-color="ghost" disabled={removeSubmission.pending}>
+                            {i18n.t("workspace.keys.delete")}
+                          </button>
                         </form>
+                        <Show when={removeError()}>
+                          {(err) => (
+                            <div role="alert" data-slot="form-error">
+                              {localizeError(i18n.t, err())}
+                            </div>
+                          )}
+                        </Show>
                       </td>
                     </tr>
                   )

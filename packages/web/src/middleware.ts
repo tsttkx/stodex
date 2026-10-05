@@ -63,9 +63,10 @@ function localeFromAcceptLanguage(header: string | null) {
         ?.slice(2)
       return {
         lang,
-        q: q ? Number.parseFloat(q) : 1,
+        q: q === undefined ? 1 : Number(q),
       }
     })
+    .filter((item) => Number.isFinite(item.q) && item.q > 0 && item.q <= 1)
     .sort((a, b) => b.q - a.q)
 
   const locale = items

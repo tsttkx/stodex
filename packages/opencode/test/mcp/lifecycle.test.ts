@@ -40,8 +40,10 @@ import { McpOAuthCallback } from "../../src/mcp/oauth-callback"
 import { InstanceStore } from "../../src/project/instance-store"
 import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
+import { SessionID } from "../../src/session/schema"
+import { Config } from "../../src/config/config"
 
-const it = testEffect(LayerNode.compile(MCP.node))
+const it = testEffect(LayerNode.compile(LayerNode.group([MCP.node, Config.node])))
 const stdioFixture = path.join(import.meta.dir, "../fixture/mcp-lifecycle-stdio.ts")
 const headersHelperFixture = path.join(import.meta.dir, "../fixture/mcp-headers-helper.ts")
 
@@ -57,6 +59,8 @@ interface LifecycleServerState {
   resourcePages?: Record<string, Page<{ name: string; uri: string; description?: string }>>
   resourceTemplatePages?: Record<string, Page<{ name: string; uriTemplate: string; description?: string }>>
   listToolsError?: string
+  toolListGate?: Promise<void>
+  toolListRequests: number
   requestDelay?: number
   toolCallDelay?: number
   roots?: Array<{ uri: string; name?: string }>
@@ -79,6 +83,7 @@ function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructio
         requests: [],
         requestHeaders: [],
         aborted: 0,
+        toolListRequests: 0,
       }
 
       const makeProtocol = async () => {
@@ -92,7 +97,9 @@ function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructio
         })
 
         if (capabilities.tools) {
-          protocol.setRequestHandler(ListToolsRequestSchema, (request) => {
+          protocol.setRequestHandler(ListToolsRequestSchema, async (request) => {
+            state.toolListRequests++
+            if (state.toolListGate) await state.toolListGate
             if (state.listToolsError) throw new Error(state.listToolsError)
             const page = state.toolPages?.[request.params?.cursor ?? "initial"]
             return Promise.resolve({ tools: page?.items ?? state.tools, nextCursor: page?.nextCursor })
@@ -290,6 +297,206 @@ it.instance("inspection uses cached tool definitions and disabling removes calla
 )
 
 const remote = (url: string, timeout?: number) => ({ type: "remote" as const, url, oauth: false as const, timeout })
+
+for (const action of ["disconnect", "disable", "replace"] as const) {
+  it.instance(`${action} wins over an earlier pending MCP connection`, () =>
+    Effect.gen(function* () {
+      const server = yield* lifecycleServer()
+      const gate = Promise.withResolvers<void>()
+      server.state.toolListGate = gate.promise
+      const mcp = yield* MCP.Service
+      yield* mcp.status()
+      const pending = yield* mcp.add("pending", remote(server.url)).pipe(Effect.forkScoped)
+      yield* pollWithTimeout(
+        Effect.sync(() => (server.state.toolListRequests > 0 ? true : undefined)),
+        "connection did not reach tools/list",
+      )
+      if (action === "disconnect") yield* mcp.disconnect("pending")
+      if (action === "disable") yield* mcp.setEnabled("pending", false)
+      if (action === "replace") yield* mcp.add("pending", { ...remote(server.url), enabled: false })
+      gate.resolve()
+      yield* Fiber.join(pending)
+      expect((yield* mcp.status()).pending?.status).toBe("disabled")
+      expect((yield* mcp.clients()).pending).toBeUndefined()
+      expect(yield* mcp.tools()).toEqual({})
+    }),
+  )
+}
+
+for (const outcome of ["connected", "failed"] as const) {
+  it.instance(`newer MCP configuration wins when the older connection finishes last as ${outcome}`, () =>
+    Effect.gen(function* () {
+      const older = yield* lifecycleServer()
+      const newer = yield* lifecycleServer()
+      older.state.tools[0]!.name = "older"
+      if (outcome === "failed") older.state.listToolsError = "late failure"
+      newer.state.tools[0]!.name = "newer"
+      const gate = Promise.withResolvers<void>()
+      older.state.toolListGate = gate.promise
+      const mcp = yield* MCP.Service
+      yield* mcp.status()
+      const pending = yield* mcp.add("race", remote(older.url)).pipe(Effect.forkScoped)
+      yield* pollWithTimeout(
+        Effect.sync(() => (older.state.toolListRequests > 0 ? true : undefined)),
+        "older connection did not reach tools/list",
+      )
+      yield* mcp.add("race", remote(newer.url))
+      gate.resolve()
+      yield* Fiber.join(pending)
+      expect(Object.keys(yield* mcp.tools())).toEqual(["race_newer"])
+      expect(JSON.stringify(yield* mcp.callTool("ses_race", "race_newer", {}))).toContain("called:")
+    }),
+  )
+}
+
+for (const parentID of [undefined, "ses_definition_parent"]) {
+  it.instance(`unchanged session MCP definition retries a failed connection for ${parentID ? "child" : "root"}`, () =>
+    Effect.gen(function* () {
+      const server = yield* lifecycleServer()
+      const healthy = yield* lifecycleServer()
+      server.state.listToolsError = "temporary catalog failure"
+      const mcp = yield* MCP.Service
+      const config = { probe: remote(server.url), healthy: remote(healthy.url) }
+      const definition = { source: "inline" as const, parentID }
+      expect((yield* mcp.configureSession("ses_retry_definition", config, true, definition)).probe?.status).toBe(
+        "failed",
+      )
+      const connected = (yield* mcp.clients("ses_retry_definition")).healthy
+      server.state.listToolsError = undefined
+      yield* Effect.promise(server.restart)
+      expect((yield* mcp.configureSession("ses_retry_definition", config, true, definition)).probe?.status).toBe(
+        "connected",
+      )
+      expect(Object.keys(yield* mcp.tools("ses_retry_definition")).sort()).toEqual([
+        "healthy_test_tool",
+        "probe_test_tool",
+      ])
+      expect((yield* mcp.clients("ses_retry_definition")).healthy).toBe(connected)
+    }),
+  )
+}
+
+for (const capturedFrom of ["parent", "child"]) {
+  it.instance(`cached ${capturedFrom} MCP tool cannot bypass a later child disable`, () =>
+    Effect.gen(function* () {
+      const server = yield* lifecycleServer()
+      const mcp = yield* MCP.Service
+      const config = remote(server.url)
+      yield* mcp.configureSession("ses_cached_parent", { probe: config }, true)
+      yield* mcp.configureSession("ses_cached_child", {}, false, { parentID: "ses_cached_parent", source: "inline" })
+      const tool = Object.values(yield* mcp.tools(`ses_cached_${capturedFrom}`))[0]!
+      yield* mcp.configureSession("ses_cached_child", { probe: { ...config, enabled: false } }, false, {
+        parentID: "ses_cached_parent",
+        source: "inline",
+      })
+      const requests = server.state.requests.length
+      const result = yield* Effect.tryPromise({
+        try: () => tool.invoke!({}, SessionID.make("ses_cached_child")),
+        catch: (error) => error,
+      }).pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(server.state.requests.length).toBe(requests)
+      expect(JSON.stringify(yield* mcp.callTool("ses_cached_parent", "probe_test_tool", {}))).toContain("called:")
+    }),
+  )
+}
+
+it.instance("MCP policy updates block connected prompts and resources at the request boundary", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer()
+    server.state.prompts = [{ name: "prompt" }]
+    server.state.resources = [{ name: "resource", uri: "test://resource" }]
+    server.state.resourceTemplates = [{ name: "template", uriTemplate: "test://{id}" }]
+    const mcp = yield* MCP.Service
+    const config = yield* Config.Service
+    yield* mcp.add("probe", remote(server.url))
+    yield* config.update({ deniedMcpServers: [{ serverName: "probe" }] })
+    yield* config.updatePermissionSource({ source: "localSettings", permission: {} })
+    expect(Object.keys(yield* mcp.tools())).toEqual([])
+    const requests = server.state.requests.length
+    const results = [
+      yield* mcp.prompts(),
+      yield* mcp.resources(),
+      yield* mcp.resourceTemplates(),
+      yield* mcp.getPrompt("probe", "prompt"),
+      yield* mcp.readResource("probe", "test://resource"),
+    ]
+    expect(results).toEqual([{}, {}, {}, undefined, undefined])
+    expect(server.state.requests.length).toBe(requests)
+    yield* config.update({ deniedMcpServers: [] })
+    yield* config.updatePermissionSource({ source: "localSettings", permission: {} })
+    expect(yield* mcp.getPrompt("probe", "prompt")).toBeDefined()
+    expect(yield* mcp.readResource("probe", "test://resource")).toBeDefined()
+  }),
+)
+
+for (const name of ["constructor", "__proto__"]) {
+  it.instance(`MCP literal names do not resolve unregistered servers or tools: ${name}`, () =>
+    Effect.gen(function* () {
+      const mcp = yield* MCP.Service
+      expect(yield* mcp.connect(name).pipe(Effect.flip)).toBeInstanceOf(MCP.NotFoundError)
+      expect(yield* mcp.callTool("ses_literal", name, {}).pipe(Effect.flip)).toBeInstanceOf(MCP.ToolNotFoundError)
+    }),
+  )
+
+  it.instance(`MCP literal server names complete a real connection lifecycle: ${name}`, () =>
+    Effect.gen(function* () {
+      const server = yield* lifecycleServer()
+      const mcp = yield* MCP.Service
+      yield* mcp.add(name, remote(server.url))
+      expect(Object.hasOwn(yield* mcp.clients(), name)).toBe(true)
+      expect((yield* mcp.inspect())[name].status).toBe("connected")
+      expect(JSON.stringify(yield* mcp.callTool("ses_literal", `mcp__${name}__test_tool`, {}))).toContain("called:")
+      yield* mcp.disconnect(name)
+      expect(Object.hasOwn(yield* mcp.clients(), name)).toBe(false)
+      expect((yield* mcp.status())[name].status).toBe("disabled")
+    }),
+  )
+}
+
+for (const replacement of ["disabled", "failed"] as const) {
+  it.instance(`session MCP replacement retires the previous connection when ${replacement}`, () =>
+    Effect.gen(function* () {
+      const server = yield* lifecycleServer()
+      const mcp = yield* MCP.Service
+      const config = { probe: remote(server.url) }
+      yield* mcp.configureSession("ses_replacement", config, true)
+      const tools = yield* mcp.tools("ses_replacement")
+      const tool = Object.values(tools)[0]!
+      expect(yield* mcp.readResource("probe", "test://resource", "ses_replacement")).toBeDefined()
+      const statuses = yield* mcp.configureSession(
+        "ses_replacement",
+        {
+          probe: replacement === "disabled" ? { ...config.probe, enabled: false } : remote("invalid-url"),
+        },
+        true,
+        { source: "inline" },
+      )
+      expect(statuses.probe.status).toBe(replacement)
+      expect(Object.keys(yield* mcp.clients("ses_replacement"))).toEqual([])
+      expect(yield* mcp.readResource("probe", "test://resource", "ses_replacement")).toBeUndefined()
+      yield* Effect.promise(async () => {
+        await expect(tool.invoke!({}, SessionID.make("ses_replacement"))).rejects.toThrow("disconnected")
+      })
+    }),
+  )
+}
+
+it.instance("disabled child MCP overlay does not read its inherited connection", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer()
+    const mcp = yield* MCP.Service
+    const config = remote(server.url)
+    yield* mcp.configureSession("ses_overlay_parent", { probe: config }, true)
+    yield* mcp.configureSession("ses_overlay_child", { probe: { ...config, enabled: false } }, false, {
+      parentID: "ses_overlay_parent",
+      source: "inline",
+    })
+    expect(yield* mcp.readResource("probe", "test://resource", "ses_overlay_child")).toBeUndefined()
+    expect(yield* mcp.getPrompt("probe", "prompt", undefined, "ses_overlay_child")).toBeUndefined()
+    expect(yield* mcp.readResource("probe", "test://resource", "ses_overlay_parent")).toBeDefined()
+  }),
+)
 
 it.instance("advertises and lists the instance directory as its root", () =>
   Effect.gen(function* () {

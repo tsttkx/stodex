@@ -131,7 +131,7 @@ beforeAll(async () => {
 
   mock.module("@/context/tabs", () => ({
     useTabs: () => ({
-      draft: () => ({ server: "project-server" }),
+      draft: (draftID: string) => ({ type: "draft", draftID, server: "project-server" }),
       promoteDraft: (draftID: string, session: { server: string; sessionId: string }) => {
         promotedDrafts.push({ draftID, ...session })
       },
@@ -140,6 +140,7 @@ beforeAll(async () => {
 
   mock.module("@/context/prompt", () => ({
     usePrompt: () => prompt,
+    createTabPromptState: () => prompt,
   }))
 
   mock.module("@/context/layout", () => ({

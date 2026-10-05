@@ -58,8 +58,13 @@ export function usePasteHandler({
   const isMacOS = React.useMemo(() => getPlatform() === 'macos', [])
 
   React.useEffect(() => {
+    isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      if (pasteTimeoutRef.current !== null) clearTimeout(pasteTimeoutRef.current)
+      pasteTimeoutRef.current = null
+      pastePendingRef.current = false
+      pasteChunksRef.current = []
     }
   }, [])
 
@@ -109,6 +114,7 @@ export function usePasteHandler({
           isMacOS,
           pastePendingRef,
         ) => {
+          if (!isMountedRef.current) return
           pastePendingRef.current = false
           pasteTimeoutRef.current = null
           const chunks = pasteChunksRef.current
@@ -146,6 +152,7 @@ export function usePasteHandler({
               void Promise.all(
                 imagePaths.map(imagePath => tryReadImageFromPath(imagePath)),
               ).then(results => {
+                if (!isMountedRef.current) return
                 const validImages = results.filter(
                   (r): r is NonNullable<typeof r> => r !== null,
                 )
@@ -180,14 +187,14 @@ export function usePasteHandler({
                   setIsPasting(false)
                 }
               })
-              return { chunks: [], timeoutId: null }
+              return
             }
 
             // If paste is empty (common when trying to paste images with Cmd+V),
             // check if clipboard has an image (macOS only)
             if (isMacOS && onImagePaste && pastedText.length === 0) {
               checkClipboardForImage()
-              return { chunks: [], timeoutId: null }
+              return
             }
 
             // Handle regular paste

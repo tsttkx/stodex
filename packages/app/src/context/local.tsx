@@ -95,7 +95,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     const validModel = (model: ModelKey) => {
       const provider = providers.all().get(model.providerID)
-      return !!provider?.models[model.modelID] && connected().has(model.providerID)
+      return !!provider && Object.hasOwn(provider.models, model.modelID) && connected().has(model.providerID)
     }
 
     const firstModel = (...items: Array<() => ModelKey | undefined>) => {
@@ -149,8 +149,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const configuredModel = () => {
       const configured = sync().data.config.model
       if (!configured) return
-      const [providerID, modelID] = configured.split("/")
-      const model = { providerID, modelID }
+      const separator = configured.indexOf("/")
+      if (separator <= 0) return
+      const model = { providerID: configured.slice(0, separator), modelID: configured.slice(separator + 1) }
       if (validModel(model)) return model
     }
 

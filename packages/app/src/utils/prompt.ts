@@ -8,6 +8,7 @@ type Inline =
       end: number
       value: string
       path: string
+      attachment: FilePart
       selection?: {
         startLine: number
         endLine: number
@@ -29,7 +30,8 @@ function selectionFromFileUrl(url: string): Extract<Inline, { type: "file" }>["s
   const params = new URLSearchParams(url.slice(queryIndex + 1))
   const startLine = Number(params.get("start"))
   const endLine = Number(params.get("end"))
-  if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) return undefined
+  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < 1)
+    return undefined
   return {
     startLine,
     endLine,
@@ -62,16 +64,12 @@ export function extractPromptFromParts(parts: Part[], opts?: { directory?: strin
   const toRelative = (path: string) => {
     if (!directory) return path
 
-    const prefix = directory.endsWith("/") ? directory : directory + "/"
-    if (path.startsWith(prefix)) return path.slice(prefix.length)
-
-    if (path.startsWith(directory)) {
-      const next = path.slice(directory.length)
-      if (next.startsWith("/")) return next.slice(1)
-      return next
-    }
-
-    return path
+    const windows = /^[A-Za-z]:/.test(directory) || directory.startsWith("\\\\")
+    const root = windows ? directory.replaceAll("\\", "/").toLowerCase() : directory
+    const candidate = windows ? path.replaceAll("\\", "/").toLowerCase() : path
+    if (candidate === root) return ""
+    const prefix = root.endsWith("/") ? root : root + "/"
+    return candidate.startsWith(prefix) ? path.slice(prefix.length) : path
   }
 
   const inline: Inline[] = []
@@ -95,7 +93,8 @@ export function extractPromptFromParts(parts: Part[], opts?: { directory?: strin
           start,
           end,
           value,
-          path: toRelative(path),
+          path: filePart.source?.type === "resource" ? filePart.source.uri : toRelative(path),
+          attachment: filePart,
           selection: selectionFromFileUrl(filePart.url),
         })
         continue
@@ -155,6 +154,10 @@ export function extractPromptFromParts(parts: Part[], opts?: { directory?: strin
       start: position,
       end: position + content.length,
       selection: item.selection,
+      mime: item.attachment.mime,
+      filename: item.attachment.filename,
+      url: item.attachment.source?.type === "resource" ? item.attachment.url : undefined,
+      source: item.attachment.source,
     }
     result.push(attachment)
     position += content.length

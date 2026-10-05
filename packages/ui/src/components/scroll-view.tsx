@@ -265,7 +265,9 @@ export function ScrollView(props: ScrollViewProps) {
         onScroll={(e) => {
           updateThumb()
           markScrolling()
-          if (typeof events.onScroll === "function") events.onScroll(e as any)
+          const handler = events.onScroll
+          if (typeof handler === "function") handler(e)
+          if (Array.isArray(handler)) handler[0](handler[1], e)
         }}
         onWheel={(e) => {
           markScrolling()
@@ -284,7 +286,9 @@ export function ScrollView(props: ScrollViewProps) {
         aria-label={i18n.t("ui.scrollView.ariaLabel")}
         onKeyDown={(e) => {
           onKeyDown(e)
-          if (typeof events.onKeyDown === "function") events.onKeyDown(e as any)
+          const handler = events.onKeyDown
+          if (typeof handler === "function") handler(e)
+          if (Array.isArray(handler)) handler[0](handler[1], e)
         }}
       >
         {local.children}

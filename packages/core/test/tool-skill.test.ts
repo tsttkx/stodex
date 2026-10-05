@@ -60,13 +60,23 @@ describe("SkillTool", () => {
           let current = [info]
           const registrations: Hook.SessionHookInput[] = []
           const assertions: PermissionV2.AssertInput[] = []
-          let deny = false
+          let deny: false | "blocked" | "declined" | "corrected" = false
           const permission = Layer.succeed(
             PermissionV2.Service,
             PermissionV2.Service.of({
               assert: (input) =>
                 Effect.sync(() => assertions.push(input)).pipe(
-                  Effect.andThen(deny ? Effect.fail(new PermissionV2.BlockedError({ rules: [] })) : Effect.void),
+                  Effect.andThen(
+                    deny
+                      ? Effect.fail(
+                          deny === "declined"
+                            ? new PermissionV2.DeclinedError({})
+                            : deny === "corrected"
+                              ? new PermissionV2.CorrectedError({ feedback: "Do not load this skill" })
+                              : new PermissionV2.BlockedError({ rules: [] }),
+                        )
+                      : Effect.void,
+                  ),
                 ),
               ask: () => Effect.die("unused"),
               reply: () => Effect.die("unused"),
@@ -226,14 +236,23 @@ describe("SkillTool", () => {
                 call: { type: "tool-call", id: "call-attached-skill", name: "skill", input: { name: "attached" } },
               }),
             ).toEqual({ type: "text", value: SkillTool.toModelOutput(attached, []) })
-            deny = true
-            expect(
-              yield* executeTool(registry, {
+            const registered = registrations.length
+            for (const rejected of ["blocked", "declined", "corrected"] as const) {
+              deny = rejected
+              const denied = yield* settleTool(registry, {
                 sessionID,
                 ...toolIdentity,
                 call: { type: "tool-call", id: "call-denied-skill", name: "skill", input: { name: "effect" } },
-              }),
-            ).toEqual({ type: "error", value: "Unable to load skill effect" })
+              })
+              expect(denied.result.type).toBe("error")
+              expect(denied.output?.structured).toMatchObject({
+                kind: "permission_denied",
+                source: rejected === "blocked" ? "policy" : "user",
+              })
+              if (rejected === "corrected")
+                expect(denied.result).toMatchObject({ value: expect.stringContaining("Do not load this skill") })
+              expect(registrations).toHaveLength(registered)
+            }
             deny = false
             const flat = SkillV2.Info.make({
               name: "public",

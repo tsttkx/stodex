@@ -10,6 +10,7 @@ type Release = {
 
 type Commit = {
   hash: string
+  reverts?: string
   author: string | null
   message: string
   areas: Set<string>
@@ -87,46 +88,34 @@ function type(message: string) {
 }
 
 function reverted(commits: Commit[]) {
-  const seen = new Map<string, Commit>()
-
-  for (const commit of commits) {
-    const match = commit.message.match(/^Revert "(.+)"$/)
-    if (match) {
-      const msg = match[1]!
-      if (seen.has(msg)) seen.delete(msg)
-      else seen.set(commit.message, commit)
-      continue
-    }
-
-    const revert = `Revert "${commit.message}"`
-    if (seen.has(revert)) {
-      seen.delete(revert)
-      continue
-    }
-
-    seen.set(commit.message, commit)
-  }
-
-  return [...seen.values()]
+  const hashes = new Set(commits.map((commit) => commit.hash))
+  const removed = new Set<string>()
+  // Git returns descendants first, so reverting a revert restores its original change.
+  return commits.filter((commit) => {
+    if (removed.has(commit.hash)) return false
+    if (!commit.reverts || !hashes.has(commit.reverts)) return true
+    removed.add(commit.reverts)
+    return false
+  })
 }
 
 async function commits(from: string, to: string) {
   const base = ref(from)
   const head = ref(to)
 
-  const data = new Map<string, { login: string | null; message: string }>()
+  const data = new Map<string, Diff>()
   for (const item of await diff(base, head)) {
-    data.set(item.sha, { login: item.login, message: item.message.split("\n")[0] ?? "" })
+    data.set(item.sha, item)
   }
 
-  const log =
-    await $`git log ${base}..${head} --format=%H -- packages/opencode packages/sdk packages/plugin packages/desktop packages/app sdks/vscode packages/extensions github`.text()
+  const log = await $`git log ${base}..${head} --topo-order --format=%H -- packages sdks/vscode github`.text()
 
   const list: Commit[] = []
   for (const hash of log.split("\n").filter(Boolean)) {
     const item = data.get(hash)
     if (!item) continue
-    if (item.message.match(/^(ignore:|test:|chore:|ci:|release:)/i)) continue
+    const message = item.message.split("\n")[0] ?? ""
+    if (message.match(/^(ignore:|test:|chore:|ci:|release:)/i)) continue
 
     const diff = await $`git diff-tree --no-commit-id --name-only -r ${hash}`.text()
     const areas = new Set<string>()
@@ -134,18 +123,27 @@ async function commits(from: string, to: string) {
     for (const file of diff.split("\n").filter(Boolean)) {
       if (file.startsWith("packages/opencode/src/cli/cmd/")) areas.add("tui")
       else if (file.startsWith("packages/opencode/")) areas.add("core")
+      else if (
+        /^packages\/(core|schema|protocol|server|llm|codemode|workflow-engine|effect-sqlite-node|effect-drizzle-sqlite|omp)\//.test(
+          file,
+        )
+      )
+        areas.add("core")
+      else if (/^packages\/(tui|ink|session-ui|cli)\//.test(file)) areas.add("tui")
       else if (file.startsWith("packages/desktop/src-tauri/")) areas.add("tauri")
-      else if (file.startsWith("packages/desktop/") || file.startsWith("packages/app/")) areas.add("app")
-      else if (file.startsWith("packages/sdk/") || file.startsWith("packages/plugin/")) areas.add("sdk")
-      else if (file.startsWith("sdks/vscode/") || file.startsWith("github/")) areas.add("extensions/vscode")
+      else if (/^packages\/(desktop|app|ui)\//.test(file)) areas.add("app")
+      else if (/^packages\/(sdk|sdk-next|client|plugin)\//.test(file)) areas.add("sdk")
+      else if (file.startsWith("sdks/vscode/") || file.startsWith("packages/extensions/") || file.startsWith("github/"))
+        areas.add("extensions/vscode")
     }
 
     if (areas.size === 0) continue
 
     list.push({
-      hash: hash.slice(0, 7),
+      hash,
+      reverts: item.message.match(/^This reverts commit ([0-9a-f]{40})(?:\.|,)/m)?.[1],
       author: item.login,
-      message: item.message,
+      message,
       areas,
     })
   }
@@ -209,7 +207,10 @@ function format(from: string, to: string, list: Commit[], thanks: string[]) {
 
   for (const commit of list) {
     const attr = commit.author && !team.includes(commit.author) ? ` (@${commit.author})` : ""
-    grouped.get(section(commit.areas))!.get(type(commit.message))!.push(`- \`${commit.hash}\` ${commit.message}${attr}`)
+    grouped
+      .get(section(commit.areas))!
+      .get(type(commit.message))!
+      .push(`- \`${commit.hash.slice(0, 7)}\` ${commit.message}${attr}`)
   }
 
   const lines = [`Last release: ${ref(from)}`, `Target ref: ${to}`, ""]

@@ -40,6 +40,139 @@ const expectToolOutput = (body: OpenAIResponses.OpenAIResponsesBody): OpenAITool
 }
 
 describe("OpenAI Responses route", () => {
+  for (const id of ["__proto__", "constructor", "toString"]) {
+    it.effect(`replays reasoning summaries with item ID ${id}`, () =>
+      Effect.gen(function* () {
+        const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(
+          LLM.request({
+            model,
+            messages: [
+              Message.assistant([
+                { type: "reasoning", text: "First", providerMetadata: { openai: { itemId: id } } },
+                {
+                  type: "reasoning",
+                  text: "Second",
+                  providerMetadata: { openai: { itemId: id, reasoningEncryptedContent: "encrypted" } },
+                },
+              ]),
+            ],
+          }),
+        )
+        expect(prepared.body.input).toEqual([
+          {
+            type: "reasoning",
+            summary: [
+              { type: "summary_text", text: "First" },
+              { type: "summary_text", text: "Second" },
+            ],
+            encrypted_content: "encrypted",
+          },
+        ])
+      }),
+    )
+
+    it.effect(`preserves completed tool calls without start for item ID ${id}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                {
+                  type: "response.output_item.done",
+                  item: { type: "function_call", id, call_id: "call_1", name: "lookup", arguments: '{"q":"weather"}' },
+                },
+                { type: "response.completed", response: {} },
+              ),
+            ),
+          ),
+        )
+        expect(response.events.filter(LLMEvent.is.toolCall)).toMatchObject([
+          { id: "call_1", name: "lookup", input: { q: "weather" } },
+        ])
+        expect(response.finishReason).toBe("tool-calls")
+      }),
+    )
+
+    it.effect(`preserves reasoning without item-added for ID ${id}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.reasoning_summary_text.delta", item_id: id, delta: "Thinking" },
+                { type: "response.output_item.done", item: { type: "reasoning", id, encrypted_content: "encrypted" } },
+                { type: "response.completed", response: {} },
+              ),
+            ),
+          ),
+        )
+        expect(response.message.content).toEqual([
+          {
+            type: "reasoning",
+            text: "Thinking",
+            providerMetadata: { openai: { itemId: id, reasoningEncryptedContent: "encrypted" } },
+          },
+        ])
+      }),
+    )
+
+    it.effect(`ignores unknown output item type ${id}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.output_item.done", item: { type: id, id: "unknown_1" } },
+                { type: "response.completed", response: {} },
+              ),
+            ),
+          ),
+        )
+        expect(response.message.content).toEqual([])
+        expect(response.finishReason).toBe("stop")
+      }),
+    )
+
+    it.effect(`collects multiple reasoning summaries without item-added for ID ${id}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.reasoning_summary_part.done", item_id: id, summary_index: 0 },
+                { type: "response.reasoning_summary_part.added", item_id: id, summary_index: 0 },
+                { type: "response.reasoning_summary_text.delta", item_id: id, summary_index: 0, delta: "First" },
+                { type: "response.reasoning_summary_part.done", item_id: id, summary_index: 0 },
+                { type: "response.reasoning_summary_part.added", item_id: id, summary_index: 1 },
+                { type: "response.reasoning_summary_text.delta", item_id: id, summary_index: 1, delta: "Second" },
+                { type: "response.reasoning_summary_part.done", item_id: id, summary_index: 1 },
+                { type: "response.output_item.done", item: { type: "reasoning", id, encrypted_content: "encrypted" } },
+                { type: "response.completed", response: {} },
+              ),
+            ),
+          ),
+        )
+        expect(response.message.content).toHaveLength(2)
+        const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(
+          LLM.request({
+            model,
+            messages: [response.message],
+          }),
+        )
+        expect(prepared.body.input).toEqual([
+          {
+            type: "reasoning",
+            summary: [
+              { type: "summary_text", text: "First" },
+              { type: "summary_text", text: "Second" },
+            ],
+            encrypted_content: "encrypted",
+          },
+        ])
+      }),
+    )
+  }
+
   it.effect("prepares OpenAI Responses target", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare(request)
@@ -1405,9 +1538,17 @@ describe("OpenAI Responses route", () => {
   ])
     it.effect(`reports a Responses stream ending without completion: ${name}`, () =>
       Effect.gen(function* () {
-        const events = yield* LLMClient.stream(request).pipe(Stream.runCollect, Effect.provide(fixedResponse(body)))
+        const events = yield* LLMClient.stream(request).pipe(
+          Stream.runCollect,
+          Effect.provide(fixedResponse(body)),
+          Effect.provideService(RequestExecutor.RetryLimit, 0),
+        )
         expect(events.filter((event) => event.type === "provider-error")).toEqual([
-          { type: "provider-error", message: "OpenAI Responses stream ended before a completion event was received." },
+          {
+            type: "provider-error",
+            message: "OpenAI Responses stream ended before a completion event was received.",
+            retryable: true,
+          },
         ])
         expect(events.some((event) => event.type === "finish")).toBe(false)
         if (name === "partial text")

@@ -66,7 +66,7 @@ const layer = Layer.effectDiscard(
             return {
               team_name: created.info.name,
               team_file_path: created.path,
-              lead_agent_id: `team-lead@${created.info.name}`,
+              lead_agent_id: created.info.leadAgentId,
             }
           }).pipe(
             Effect.mapError((error) =>

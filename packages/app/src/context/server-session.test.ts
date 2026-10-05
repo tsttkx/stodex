@@ -1208,6 +1208,7 @@ describe("server session", () => {
 
     await store.history.loadMore("child")
 
+    guard.active = false
     expect(store.data.message.child).toEqual([older, latest])
   })
 
@@ -1395,6 +1396,43 @@ describe("server session", () => {
     expect(ctx.store.get("root")?.directory).toBe("/repo")
     expect(ctx.store.data.session_working("root")).toBe(true)
     expect(ctx.get).toEqual([])
+  })
+
+  test.each([false, true])("evicts session metadata with a pinned parent cycle (self: %s)", (self) => {
+    const ctx = setup({})
+    ctx.store.remember(session("ses_parent", self ? "ses_parent" : "ses_child"))
+    ctx.store.remember(session("ses_child", "ses_parent"))
+    ctx.store.pin("ses_child")
+    Array.from({ length: 2047 }, (_, index) => ctx.store.remember(session(`ses_unused_${index}`)))
+
+    expect(ctx.store.get("ses_parent")?.id).toBe("ses_parent")
+    expect(ctx.store.get("ses_child")?.id).toBe("ses_child")
+    expect(ctx.store.get("ses_unused_0")).toBeUndefined()
+    expect(ctx.store.get("ses_unused_2046")?.id).toBe("ses_unused_2046")
+    expect(Object.keys(ctx.store.data.info)).toHaveLength(2048)
+    expect(ctx.get).toEqual([])
+  })
+
+  test("preserves shared ancestors while evicting unpinned metadata", () => {
+    const ctx = setup({})
+    ctx.store.remember(session("ses_root"))
+    ctx.store.remember(session("ses_parent", "ses_root"))
+    ctx.store.remember(session("ses_child_a", "ses_parent"))
+    ctx.store.remember(session("ses_child_b", "ses_parent"))
+    ctx.store.pin("ses_child_a")
+    ctx.store.pin("ses_child_b")
+    Array.from({ length: 2048 }, (_, index) => ctx.store.remember(session(`ses_unused_${index}`)))
+
+    expect(ctx.store.lineage.peek("ses_child_a")?.root.id).toBe("ses_root")
+    expect(ctx.store.lineage.peek("ses_child_b")?.root.id).toBe("ses_root")
+    expect(ctx.store.get("ses_unused_0")).toBeUndefined()
+    expect(Object.keys(ctx.store.data.info)).toHaveLength(2048)
+
+    ctx.store.unpin("ses_child_a")
+    ctx.store.unpin("ses_child_b")
+    ctx.store.remember(session("ses_overflow"))
+    expect(ctx.store.get("ses_root")).toBeUndefined()
+    expect(Object.keys(ctx.store.data.info)).toHaveLength(2048)
   })
 
   test("preserves pinned session content under server-wide cache pressure", () => {

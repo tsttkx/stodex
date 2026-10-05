@@ -1,7 +1,7 @@
 import path from "path"
 import { pathToFileURL, fileURLToPath } from "url"
 import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from "vscode-jsonrpc/node"
-import type { Diagnostic as VSCodeDiagnostic } from "vscode-languageserver-types"
+import { Diagnostic } from "vscode-languageserver-types"
 import { Process } from "@/util/process"
 import { LANGUAGE_EXTENSIONS } from "./language"
 import { Effect, Schema } from "effect"
@@ -25,7 +25,7 @@ const TEXT_DOCUMENT_SYNC_INCREMENTAL = 2
 
 export type Info = NonNullable<Awaited<ReturnType<typeof create>>>
 
-export type Diagnostic = VSCodeDiagnostic
+export type { Diagnostic }
 
 export class InitializeError extends Schema.TaggedErrorClass<InitializeError>()("LSPInitializeError", {
   serverID: Schema.String,
@@ -40,6 +40,7 @@ type DocumentDiagnosticReport = {
 type WorkspaceDiagnosticReport = {
   items?: {
     uri?: string
+    version?: number | null
     items?: Diagnostic[]
   }[]
 }
@@ -48,6 +49,7 @@ type DiagnosticRequestResult = {
   handled: boolean
   matched: boolean
   byFile: Map<string, Diagnostic[]>
+  versions?: Map<string, number>
 }
 
 type CapabilityRegistration = {
@@ -69,9 +71,13 @@ type ServerCapabilities = {
   [key: string]: unknown
 }
 
-function getFilePath(uri: string) {
-  if (!uri.startsWith("file://")) return
-  return Filesystem.normalizePath(fileURLToPath(uri))
+function getFilePath(uri: unknown) {
+  if (typeof uri !== "string" || !uri.startsWith("file://")) return
+  try {
+    return Filesystem.normalizePath(fileURLToPath(uri))
+  } catch {
+    return
+  }
 }
 
 function getSyncKind(capabilities?: ServerCapabilities) {
@@ -92,6 +98,12 @@ function endPosition(text: string) {
 function dedupeDiagnostics(items: Diagnostic[]) {
   const seen = new Set<string>()
   return items.filter((item) => {
+    try {
+      // The upstream predicate can throw on null fields in an untrusted report.
+      if (!Diagnostic.is(item)) return false
+    } catch {
+      return false
+    }
     const key = JSON.stringify({
       code: item.code,
       severity: item.severity,
@@ -143,6 +155,9 @@ export async function create(input: {
   const diagnosticRegistrations = new Map<string, CapabilityRegistration>()
   const registrationListeners = new Set<() => void>()
   const diagnosticListeners = new Set<(input: { path: string; serverID: string }) => void>()
+  const files: Record<string, { version: number; text: string }> = {}
+  const isCurrentVersion = (filePath: string, version?: number) =>
+    version === undefined || !files[filePath] || files[filePath].version === version
   const mergedDiagnostics = (filePath: string) =>
     dedupeDiagnostics([...(pushDiagnostics.get(filePath) ?? []), ...(pullDiagnostics.get(filePath) ?? [])])
   const updatePushDiagnostics = (filePath: string, next: Diagnostic[]) => {
@@ -159,8 +174,10 @@ export async function create(input: {
   // --- LSP connection handlers ---
 
   connection.onNotification("textDocument/publishDiagnostics", (params) => {
+    if (!params || !Array.isArray(params.diagnostics)) return
     const filePath = getFilePath(params.uri)
     if (!filePath) return
+    if (typeof params.version === "number" && !isCurrentVersion(filePath, params.version)) return
     published.set(filePath, {
       at: Date.now(),
       version: typeof params.version === "number" ? params.version : undefined,
@@ -266,19 +283,23 @@ export async function create(input: {
     })
   }
 
-  const files: Record<string, { version: number; text: string }> = {}
   const updates = KeyedMutex.makeUnsafe<string>()
 
   // --- Diagnostic helpers ---
 
-  const mergeResults = (filePath: string, results: DiagnosticRequestResult[]) => {
+  const mergeResults = (filePath: string, results: DiagnosticRequestResult[], version: number) => {
     const handled = results.some((result) => result.handled)
-    const matched = results.some((result) => result.matched)
+    const matched = results.some(
+      (result) => result.matched && isCurrentVersion(filePath, result.versions?.get(filePath)),
+    )
     if (!handled) return { handled: false, matched: false }
+    // Late pulls may finish, but must not replace diagnostics for a newer edit.
+    if (!isCurrentVersion(filePath, version)) return { handled, matched }
 
     const merged = new Map<string, Diagnostic[]>()
     for (const result of results) {
       for (const [target, items] of result.byFile.entries()) {
+        if (!isCurrentVersion(target, result.versions?.get(target))) continue
         const existing = merged.get(target) ?? []
         merged.set(target, existing.concat(items))
       }
@@ -319,7 +340,7 @@ export async function create(input: {
     }
     for (const [uri, related] of Object.entries(report.relatedDocuments ?? {})) {
       const relatedPath = getFilePath(uri)
-      if (!relatedPath || !Array.isArray(related.items)) continue
+      if (!relatedPath || !related || !Array.isArray(related.items)) continue
       push(relatedPath, related.items)
       handled = true
       matched = matched || relatedPath === filePath
@@ -342,16 +363,22 @@ export async function create(input: {
     if (!report) return { handled: false, matched: false, byFile: new Map<string, Diagnostic[]>() }
 
     const byFile = new Map<string, Diagnostic[]>()
+    const versions = new Map<string, number>()
     let matched = false
-    for (const item of report.items ?? []) {
+    for (const item of Array.isArray(report.items) ? report.items : []) {
+      if (!item) continue
       const relatedPath = item.uri ? getFilePath(item.uri) : undefined
       if (!relatedPath || !Array.isArray(item.items)) continue
+      if (typeof item.version === "number") {
+        if (!isCurrentVersion(relatedPath, item.version)) continue
+        versions.set(relatedPath, item.version)
+      }
       const existing = byFile.get(relatedPath) ?? []
       byFile.set(relatedPath, existing.concat(item.items))
       matched = matched || relatedPath === filePath
     }
 
-    return { handled: true, matched, byFile }
+    return { handled: true, matched, byFile, versions }
   }
 
   function documentPullState() {
@@ -383,6 +410,7 @@ export async function create(input: {
 
   async function requestDiagnostics(
     filePath: string,
+    version: number,
     requests: Promise<DiagnosticRequestResult>[],
     done: (results: DiagnosticRequestResult[]) => boolean,
   ) {
@@ -400,13 +428,19 @@ export async function create(input: {
       }
 
       for (const request of requests) {
-        request.then((result) => {
-          results.push(result)
-          pending -= 1
-          const merged = mergeResults(filePath, results)
-          finish(merged)
-          if (pending === 0) finish(merged, true)
-        })
+        request.then(
+          (result) => {
+            results.push(result)
+            pending -= 1
+            const merged = mergeResults(filePath, results, version)
+            finish(merged)
+            if (pending === 0) finish(merged, true)
+          },
+          () => {
+            pending -= 1
+            if (pending === 0) finish(mergeResults(filePath, results, version), true)
+          },
+        )
       }
     })
   }
@@ -415,11 +449,12 @@ export async function create(input: {
   // batch already produced diagnostics for the current file. Let slower pulls keep
   // merging in the background; do not sequence identifier-by-identifier, and do
   // not add a post-match settle/debounce delay. See PR #23771.
-  async function requestDocumentDiagnostics(filePath: string) {
+  async function requestDocumentDiagnostics(filePath: string, version: number) {
     const state = documentPullState()
     if (!state.supported) return { handled: false, matched: false }
     return requestDiagnostics(
       filePath,
+      version,
       [
         requestDiagnosticReport(filePath),
         ...state.documentIdentifiers.map((identifier) => requestDiagnosticReport(filePath, identifier)),
@@ -428,7 +463,7 @@ export async function create(input: {
     )
   }
 
-  async function requestFullDiagnostics(filePath: string) {
+  async function requestFullDiagnostics(filePath: string, version: number) {
     const documentState = documentPullState()
     const workspaceState = workspacePullState()
     if (!documentState.supported && !workspaceState.supported) return { handled: false, matched: false }
@@ -442,6 +477,7 @@ export async function create(input: {
           requestWorkspaceDiagnosticReport(filePath, identifier),
         ),
       ]),
+      version,
     )
   }
 
@@ -508,7 +544,7 @@ export async function create(input: {
     })
 
     while (Date.now() - startedAt < DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS) {
-      const result = await requestDocumentDiagnostics(request.path)
+      const result = await requestDocumentDiagnostics(request.path, request.version)
       if (result.matched) return
       const remaining = DIAGNOSTICS_DOCUMENT_WAIT_TIMEOUT_MS - (Date.now() - startedAt)
       if (remaining <= 0) return
@@ -530,7 +566,7 @@ export async function create(input: {
     })
 
     while (Date.now() - startedAt < DIAGNOSTICS_FULL_WAIT_TIMEOUT_MS) {
-      const result = await requestFullDiagnostics(request.path)
+      const result = await requestFullDiagnostics(request.path, request.version)
       if (result.handled || result.matched) return
       const remaining = DIAGNOSTICS_FULL_WAIT_TIMEOUT_MS - (Date.now() - startedAt)
       if (remaining <= 0) return
@@ -562,7 +598,9 @@ export async function create(input: {
             try: async () => {
               const text = await Filesystem.readText(filePath)
               const extension = path.extname(filePath) || path.basename(filePath).toLowerCase()
-              const languageId = Object.hasOwn(LANGUAGE_EXTENSIONS, extension) ? LANGUAGE_EXTENSIONS[extension] : "plaintext"
+              const languageId = Object.hasOwn(LANGUAGE_EXTENSIONS, extension)
+                ? LANGUAGE_EXTENSIONS[extension]
+                : "plaintext"
 
               const document = files[filePath]
               if (document !== undefined) {

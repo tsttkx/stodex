@@ -31,6 +31,7 @@ export async function statsProxy(evt: APIEvent) {
     method: req.method,
     headers: requestHeaders,
     body: req.body,
+    signal: req.signal,
   })
 
   if (!response.headers.get("content-type")?.includes("text/html")) return response

@@ -93,7 +93,8 @@ function parseEntry(label: string) {
     return null
   }
   const name = label.slice(0, marker).replace(/\+/g, "/")
-  const version = label.slice(marker + 1)
+  // Peer resolution suffixes identify store entries, not semantic versions.
+  const version = label.slice(marker + 1).split("_")[0]
   if (!name || !version) {
     return null
   }

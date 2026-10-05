@@ -22,6 +22,24 @@ const error = async (code: string) => {
   return result.error
 }
 
+test.each([
+  "for (const { first, second = fail() } of [{ first: 1 }]) {}",
+  "for (const { missing: { value } } in { key: 1 }) {}",
+  "for (const item of [1]) { fail() }",
+])("loop failures restore the enclosing lexical scope: %s", async (loop) => {
+  expect(
+    await value(`
+    function fail() { throw new Error("binding failed") }
+    let caught = false
+    try {
+      const temporary = "inside"
+      ${loop}
+    } catch { caught = true }
+    return { caught, visible: typeof temporary }
+  `),
+  ).toEqual({ caught: true, visible: "undefined" })
+})
+
 describe("H2: string property access reads as undefined (not a throw)", () => {
   test("unknown property on a string is undefined", async () => {
     expect(await value(`const s = "hi"; return s.login === undefined`)).toBe(true)
@@ -342,6 +360,24 @@ describe("string methods: localeCompare, normalize, trim aliases", () => {
 })
 
 describe("compound assignment matches its binary operator", () => {
+  test("reads the previous variable value before evaluating a compound assignment RHS", async () => {
+    expect(await value("let x = 1; x += (x = 10); return x")).toBe(11)
+  })
+
+  test.each(["=", "+="])("evaluates member targets before the RHS for %s", async (operator) => {
+    expect(
+      await value(`
+      const trace = []
+      const target = { value: 1 }
+      function object() { trace.push("object"); return target }
+      function key() { trace.push("key"); return "value" }
+      function right() { trace.push("right"); target.value = 10; return 2 }
+      object()[key()] ${operator} right()
+      return { trace, value: target.value }
+    `),
+    ).toEqual({ trace: ["object", "key", "right"], value: operator === "=" ? 2 : 3 })
+  })
+
   // `x op= y` must behave exactly like `x = x op y`, sharing the binary operator's coercion
   // semantics (Dates string-coerce for `+` and use their time value for arithmetic; data
   // objects/arrays coerce to their JS string form).

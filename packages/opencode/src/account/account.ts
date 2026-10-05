@@ -1,5 +1,6 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
+import { resolveVerificationUrl } from "@opencode-ai/core/oauth/device-url"
 import { Cache, Clock, Duration, Effect, Layer, Option, Schema, SchemaGetter, Context } from "effect"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import {
@@ -237,6 +238,7 @@ const layer: Layer.Layer<Service, never, AccountRepo.Service | HttpClient.HttpCl
 
       yield* repo.persistToken({
         accountID: row.id,
+        expected: row,
         accessToken: parsed.access_token,
         refreshToken: parsed.refresh_token,
         expiry,
@@ -384,10 +386,14 @@ const layer: Layer.Layer<Service, never, AccountRepo.Service | HttpClient.HttpCl
       const parsed = yield* HttpClientResponse.schemaBodyJson(DeviceAuth)(response).pipe(
         mapAccountServiceError("Failed to decode response"),
       )
+      const url = yield* Effect.try({
+        try: () => resolveVerificationUrl(normalizedServer, parsed.verification_uri_complete),
+        catch: (cause) => new AccountServiceError({ message: "Invalid device verification URL", cause }),
+      })
       return new Login({
         code: parsed.device_code,
         user: parsed.user_code,
-        url: `${normalizedServer}${parsed.verification_uri_complete}`,
+        url,
         server: normalizedServer,
         expiry: parsed.expires_in,
         interval: parsed.interval,

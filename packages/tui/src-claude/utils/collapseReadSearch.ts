@@ -7,8 +7,8 @@ import { POWERSHELL_TOOL_NAME } from '../tools/PowerShellTool/toolName.js'
 import { FILE_EDIT_TOOL_NAME } from '../tools/FileEditTool/constants.js'
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/prompt.js'
 import { REPL_TOOL_NAME } from '../tools/REPLTool/constants.js'
-import { replPresentationTools } from '../stodex/presentation-tools.js'
-import { INTERRUPT_MESSAGE_FOR_TOOL_USE } from '../stodex/message-text.js'
+import { isHiddenPresentationTool, replPresentationTools } from '../stodex/presentation-tools.js'
+import { isEmptyMessageText, NO_RESPONSE_REQUESTED } from './uiMessages.js'
 import {
   type BranchAction,
   type CommitKind,
@@ -142,17 +142,23 @@ export function getToolSearchOrReadInfo(
   toolInput: unknown,
   tools: Tools,
 ): SearchOrReadResult {
+  // REPL virtual calls use presentation tools even when the execution tool
+  // list omits Bash/Read/Grep. Hidden Stodex tools use the same boundary.
+  const tool =
+    findToolByName(tools, toolName) ??
+    findToolByName(replPresentationTools, toolName)
   // REPL is absorbed silently — its inner tool calls are emitted as virtual
   // messages (isVirtual: true) via newMessages and flow through this function
   // as regular Read/Grep/Bash messages. The REPL wrapper itself contributes
   // no counts and doesn't break the group, so consecutive REPL calls merge.
-  if (toolName === REPL_TOOL_NAME) {
+  // Likewise, bookkeeping and tools without a Stodex UI render no boundary.
+  if (toolName === REPL_TOOL_NAME || isHiddenPresentationTool(tool)) {
     return {
       isCollapsible: true,
       isSearch: false,
       isRead: false,
       isList: false,
-      isREPL: true,
+      isREPL: toolName === REPL_TOOL_NAME,
       isMemoryWrite: false,
       isAbsorbedSilently: true,
     }
@@ -185,13 +191,6 @@ export function getToolSearchOrReadInfo(
     }
   }
 
-  // Fallback to REPL primitives: in REPL mode, Bash/Read/Grep/etc. are
-  // stripped from the execution tools list, but REPL emits them as virtual
-  // messages. Without the fallback they'd return isCollapsible: false and
-  // vanish from the summary line.
-  const tool =
-    findToolByName(tools, toolName) ??
-    findToolByName(replPresentationTools, toolName)
   if (!tool?.isSearchOrReadCommand) {
     return {
       isCollapsible: false,
@@ -762,11 +761,10 @@ export function collapseReadSearchGroups(
   includeThinking = false,
 ): RenderableMessage[] {
   const result: RenderableMessage[] = []
-  const interruptedToolIDs = new Set(messages.flatMap(msg => msg.type === 'user'
-    ? msg.message.content.flatMap(content => content.type === 'tool_result' && content.is_error &&
-        typeof content.content === 'string' && content.content.includes(INTERRUPT_MESSAGE_FOR_TOOL_USE)
-      ? [content.tool_use_id] : [])
-    : []))
+  const erroredToolIDs = new Set(messages.flatMap(msg =>
+    (msg.type === 'user' ? [msg] : msg.type === 'grouped_tool_use' ? msg.results : [])
+      .flatMap(result => result.message.content.flatMap(content =>
+        content.type === 'tool_result' && content.is_error ? [content.tool_use_id] : []))))
   let currentGroup = createEmptyGroup()
   let deferredSkippable: RenderableMessage[] = []
 
@@ -784,6 +782,12 @@ export function collapseReadSearchGroups(
 
   for (const msg of messages) {
     const block = msg.type === 'assistant' ? msg.message.content[0] : undefined
+    // Match AssistantTextMessage's invisible provider placeholders instead
+    // of breaking an otherwise continuous activity group on hidden text.
+    if (includeThinking && block?.type === 'text' &&
+        (isEmptyMessageText(block.text) || block.text === NO_RESPONSE_REQUESTED)) {
+      continue
+    }
     if (includeThinking && msg.type === 'assistant' && block?.type === 'thinking' && block.thinking) {
       // Stodex's prompt summary includes the durable reasoning blocks in the
       // same group; transcript mode keeps Claude Code's original ordering.
@@ -793,7 +797,7 @@ export function collapseReadSearchGroups(
         (typeof duration === 'number' && Number.isFinite(duration) ? Math.max(0, duration) : 0)
       continue
     }
-    if (isCollapsibleToolUse(msg, tools) && !getToolUseIdsFromMessage(msg).some(id => interruptedToolIDs.has(id))) {
+    if (isCollapsibleToolUse(msg, tools) && !getToolUseIdsFromMessage(msg).some(id => erroredToolIDs.has(id))) {
       // This is a collapsible tool use - type predicate narrows to CollapsibleMessage
       const toolInfo = getCollapsibleToolInfo(msg, tools)!
 

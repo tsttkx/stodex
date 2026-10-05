@@ -1,6 +1,6 @@
 export * as MemoryMaintenance from "./memory-maintenance"
 
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { open, readdir, stat } from "node:fs/promises"
 import matter from "gray-matter"
 import { Cause, DateTime, Effect } from "effect"
@@ -79,13 +79,15 @@ export function make(input: {
         prompt: Prompt.make({ text: MemoryExtractionPrompt.build(modelVisibleCount(messages), manifest) }),
         cacheSafeParams: current.cacheSafeParams,
         canUseTool: (tool, value) =>
-          Effect.succeed(
-            canUseMemoryTool(tool.name, value, memoryDirectory, input.location.directory)
-              ? { behavior: "allow" as const, updatedInput: value }
-              : {
-                  behavior: "deny" as const,
-                  message: `only Read, Grep, Glob, and Edit/Write within ${memoryDirectory} are allowed`,
-                },
+          Effect.promise(() => canUseMemoryTool(tool.name, value, memoryDirectory, input.location.directory)).pipe(
+            Effect.map((allowed) =>
+              allowed
+                ? { behavior: "allow" as const, updatedInput: value }
+                : {
+                    behavior: "deny" as const,
+                    message: `only Read, Grep, Glob, and Edit/Write within ${memoryDirectory} are allowed`,
+                  },
+            ),
           ),
         permissions: [
           { action: "read", resource: "*", effect: "allow" },
@@ -172,18 +174,11 @@ function modelVisibleCount(messages: ReadonlyArray<SessionMessage.Message>) {
   return messages.filter((message) => message.type === "user" || message.type === "assistant").length
 }
 
-function canUseMemoryTool(name: string, value: unknown, memoryDirectory: string, cwd: string) {
+async function canUseMemoryTool(name: string, value: unknown, memoryDirectory: string, cwd: string) {
   if (name === "read" || name === "grep" || name === "glob") return true
   if (name === "bash") return isReadOnlyBashCommand(toolCommand(value) ?? "", cwd)
   if (name !== "edit" && name !== "write") return false
-  return inside(memoryDirectory, toolPath(value), cwd)
-}
-
-function inside(root: string, file: string | undefined, cwd: string) {
-  if (!file) return false
-  const target = isAbsolute(file) ? file : resolve(cwd, file)
-  const value = relative(resolve(root), resolve(target))
-  return value === "" || (!value.startsWith("..") && !isAbsolute(value))
+  return MemoryWrites.canWrite(memoryDirectory, toolPath(value), cwd)
 }
 
 function toolPath(input: unknown) {

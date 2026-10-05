@@ -93,6 +93,7 @@ export function PromptInput({
   const [isExternalEditorActive, setIsExternalEditorActive] = useState(false)
   const [stashedPrompt, setStashedPrompt] = useState<{
     text: string
+    mode: "prompt" | "bash"
     cursorOffset: number
     pastedContents: Record<number, PastedText>
   }>()
@@ -100,17 +101,20 @@ export function PromptInput({
   const queuedCommands = queued.filter(isQueuedCommandEditable).map((command) => command.value)
   const [pastedContents, setPastedContents] = useState<Record<number, PastedText>>({})
   const nextPasteID = useRef(1)
+  const inputEdited = useRef(false)
   const { pushToBuffer, undo, canUndo, clearBuffer } = useInputBuffer({
     maxBufferSize: 50,
     debounceMs: 1000,
   })
   useEffect(() => {
+    const edited = inputEdited.current
+    inputEdited.current = false
     if (value) return
     setPastedContents({})
     nextPasteID.current = 1
     setMode("prompt")
     setVimMode("INSERT")
-    clearBuffer()
+    if (!edited) clearBuffer()
   }, [clearBuffer, value])
   useEffect(() => {
     onVimModeChange?.(vimMode)
@@ -148,14 +152,15 @@ export function PromptInput({
     removeByFilter((command) => historySet.has(command.value))
   }, [history, queued.length])
   const handleChange = useCallback((next: string) => {
-    if (next === "?") {
+    if (next === "?" && value.length === 0) {
       setHelpOpen((current) => !current)
       return
     }
     setHelpOpen(false)
     const processed = next.replaceAll("\t", "    ")
     if (value !== processed) {
-      pushToBuffer(value, cursorOffset, toClaudePastedContents(pastedContents))
+      inputEdited.current = true
+      pushToBuffer(value, cursorOffset, toClaudePastedContents(pastedContents), mode)
     }
     if (next.startsWith("!") && value.length === 0) {
       setMode("bash")
@@ -171,10 +176,11 @@ export function PromptInput({
     if (!canUndo) return
     const previousState = undo()
     if (!previousState) return
+    inputEdited.current = true
     onChange(previousState.text)
     setCursorOffset(previousState.cursorOffset)
     setPastedContents(fromClaudePastedContents(previousState.pastedContents))
-    setMode(getPromptMode(previousState.text))
+    setMode(previousState.mode ?? getPromptMode(previousState.text))
   }, [canUndo, onChange, undo])
 
   const handleExternalEditor = useCallback(async () => {
@@ -190,7 +196,7 @@ export function PromptInput({
         })
       }
       if (result.content === null || result.content === value) return
-      pushToBuffer(value, cursorOffset, toClaudePastedContents(pastedContents))
+      pushToBuffer(value, cursorOffset, toClaudePastedContents(pastedContents), mode)
       onChange(result.content)
       setCursorOffset(result.content.length)
       setMode(getPromptMode(result.content))
@@ -204,27 +210,28 @@ export function PromptInput({
     } finally {
       setIsExternalEditorActive(false)
     }
-  }, [addNotification, cursorOffset, onChange, pastedContents, pushToBuffer, value])
+  }, [addNotification, cursorOffset, mode, onChange, pastedContents, pushToBuffer, value])
 
   const handleStash = useCallback(() => {
     if (value.trim() === "" && stashedPrompt) {
       onChange(stashedPrompt.text)
       setCursorOffset(stashedPrompt.cursorOffset)
       setPastedContents(stashedPrompt.pastedContents)
-      setMode(getPromptMode(stashedPrompt.text))
+      setMode(stashedPrompt.mode)
       setStashedPrompt(undefined)
       return
     }
     if (value.trim() === "") return
     setStashedPrompt({
       text: value,
+      mode,
       cursorOffset,
       pastedContents,
     })
     onChange("")
     setCursorOffset(0)
     setPastedContents({})
-  }, [cursorOffset, onChange, pastedContents, stashedPrompt, value])
+  }, [cursorOffset, mode, onChange, pastedContents, stashedPrompt, value])
 
   const chatHandlers = {
     "chat:undo": handleUndo,
@@ -343,9 +350,11 @@ export function PromptInput({
     placeholder,
     onPaste: (rawText: string) => {
       queueMicrotask(() => {
-        const text = stripAnsi(rawText).replace(/\r/g, "\n").replaceAll("\t", "    ")
+        const text = stripAnsi(rawText).replace(/\r\n?/g, "\n").replaceAll("\t", "    ")
         const numLines = getPastedTextRefNumLines(text)
         const collapse = text.length > 800 || numLines > Math.min(rows - 10, 2)
+        // Restored drafts can contain IDs from before the empty-input reset.
+        while (Object.hasOwn(pastedContents, nextPasteID.current)) nextPasteID.current++
         const pasteID = collapse ? nextPasteID.current++ : undefined
         const inserted = pasteID ? formatPastedTextRef(pasteID, numLines) : text
         if (pasteID) {
@@ -388,7 +397,7 @@ export function PromptInput({
   />
 
   return (
-    <Box flexDirection="column" marginTop={1} width={columns}>
+    <Box flexDirection="column" width={columns}>
       {hasSuppressedDialogs ? (
         <Box marginTop={1} marginLeft={2}>
           <Text dimColor>Waiting for permission…</Text>
@@ -396,7 +405,7 @@ export function PromptInput({
       ) : null}
       {stashedPrompt ? (
         <Box paddingLeft={2}>
-          <Text dimColor>{figures.pointerSmall} Stashed (auto-restores after submit)</Text>
+          <Text dimColor>{figures.pointerSmall} Stashed (Ctrl+S to restore)</Text>
         </Box>
       ) : null}
       <PromptInputQueuedCommands commands={queued} />

@@ -32,6 +32,7 @@ import {
 } from "../model-catalog"
 import { SectionHeading } from "../section-heading"
 import { runStatsEffect } from "../../stats-runtime"
+import { formatUsageTooltipDate } from "../../usage-date"
 import { setStatsPageCacheHeaders } from "../stats-cache"
 import {
   ComparisonCardsSection,
@@ -676,7 +677,7 @@ function ModelTrendSection(props: {
       tooltipY: (linePoints()[index]?.y ?? 100) * lineScale,
     }
   })
-  const monthTicks = createMemo(() => modelUsageMonthTicks(usage(), props.data?.updatedAt ?? null))
+  const monthTicks = createMemo(() => modelUsageMonthTicks(usage()))
 
   return (
     <section id={props.id} data-section="model-panel">
@@ -840,7 +841,7 @@ function ModelTrendSection(props: {
                     } as JSX.CSSProperties
                   }
                 >
-                  <strong>{formatModelUsageTooltipDate(active.point.date, props.data?.updatedAt ?? null)}</strong>
+                  <strong>{formatUsageTooltipDate(active.point.start)}</strong>
                   <span>
                     {props.formatValue(props.value(active.point))} {props.valueUnit}
                   </span>
@@ -1281,13 +1282,13 @@ function formatGeoShare(value: number) {
 }
 
 function momentumChart(data: ModelUsagePoint[], updatedAt: string | null) {
-  const fallbackDate = updatedAt ? formatMomentumDateLabel(updatedAt) : "JAN 1"
+  const fallbackStart = updatedAt ? new Date(updatedAt).getTime() : Date.UTC(1970, 0, 1)
   const points =
-    data.length > 1 ? data : [data[0] ?? emptyUsagePoint(fallbackDate), data[0] ?? emptyUsagePoint(fallbackDate)]
+    data.length > 1 ? data : [data[0] ?? emptyUsagePoint(fallbackStart), data[0] ?? emptyUsagePoint(fallbackStart)]
   const max = Math.max(1, ...points.map((point) => point.tokens))
   const split = Math.max(1, Math.floor((points.length - 1) / 2))
   const coordinates = points.map((point, index) => ({
-    date: point.date,
+    date: new Date(point.start).toISOString(),
     tokens: point.tokens,
     x: (index / Math.max(1, points.length - 1)) * 1200,
     y: 364 - (point.tokens / max) * 364,
@@ -1310,8 +1311,8 @@ function momentumChart(data: ModelUsagePoint[], updatedAt: string | null) {
   }
 }
 
-function emptyUsagePoint(date: string): ModelUsagePoint {
-  return { date, tokens: 0, users: 0, sessions: 0, cost: 0 }
+function emptyUsagePoint(start: number): ModelUsagePoint {
+  return { date: formatMomentumDateLabel(new Date(start).toISOString()), start, tokens: 0, users: 0, sessions: 0, cost: 0 }
 }
 
 function smoothLinePath(points: { x: number; y: number }[]) {
@@ -1445,10 +1446,10 @@ function clampUsagePercent(value: number) {
   return Math.max(0, Math.min(100, value))
 }
 
-function modelUsageMonthTicks(points: ModelUsagePoint[], updatedAt: string | null) {
+function modelUsageMonthTicks(points: ModelUsagePoint[]) {
   const seen = new Set<string>()
   return points.flatMap((point, index) => {
-    const parsed = parseMomentumDate(point.date, updatedAt)
+    const parsed = new Date(point.start)
     const label = shortMonths[parsed.getUTCMonth()]
     if (!label || seen.has(label)) return []
     seen.add(label)
@@ -1460,17 +1461,6 @@ function modelUsageMonthTicks(points: ModelUsagePoint[], updatedAt: string | nul
       },
     ]
   })
-}
-
-function formatModelUsageTooltipDate(value: string, updatedAt: string | null) {
-  const date = parseMomentumDate(value, updatedAt)
-  if (date.getUTCFullYear() === 1970) return value
-  return new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(date)
 }
 
 function formatRankLabel(rank: number | null) {

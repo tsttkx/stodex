@@ -10,7 +10,13 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
-import { type ContextItem, type ImageAttachmentPart, type Prompt, type usePrompt } from "@/context/prompt"
+import {
+  createTabPromptState,
+  type ContextItem,
+  type ImageAttachmentPart,
+  type Prompt,
+  type usePrompt,
+} from "@/context/prompt"
 import { useSDK, type DirectorySDK } from "@/context/sdk"
 import { useSync, type DirectorySync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
@@ -27,6 +33,7 @@ type PendingPrompt = {
 }
 
 const pending = new Map<string, PendingPrompt>()
+const admitting = new WeakSet<ReturnType<ReturnType<typeof usePrompt>["capture"]>>()
 
 export type FollowupDraft = {
   sessionID: string
@@ -263,9 +270,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
   }
 
-  const seed = (dir: string, info: Session) => {
-    serverSync().session.remember(info)
-    const [, setStore] = serverSync().child(dir)
+  const seed = (server: ServerSync, dir: string, info: Session) => {
+    server.session.remember(info)
+    const [, setStore] = server.child(dir)
     setStore("session", (list: Session[]) => {
       const result = Binary.search(list, info.id, (item) => item.id)
       const next = [...list]
@@ -282,6 +289,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     event.preventDefault()
 
     const target = prompt.capture()
+    const currentSDK = sdk()
+    const currentSync = sync()
+    const currentServerSync = serverSync()
+    const initialSession = input.info()
+    const draftTab = search.draftId ? { ...tabs.draft(search.draftId) } : undefined
     const submission = createPromptSubmissionState({
       target,
       prompt: target.current(),
@@ -312,13 +324,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     input.addToHistory(currentPrompt, mode)
     input.resetHistoryNavigation()
 
-    const projectDirectory = sdk().directory
+    const projectDirectory = currentSDK.directory
     const isNewSession = !params.id
     const shouldAutoAccept = isNewSession && input.autoAccept()
     const worktreeSelection = input.newSessionWorktree?.() || "main"
 
     let sessionDirectory = projectDirectory
-    let client = sdk().client
+    let client = currentSDK.client
 
     if (isNewSession) {
       if (worktreeSelection === "create") {
@@ -340,7 +352,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           })
           return
         }
-        WorktreeState.pending(sdk().scope, createdWorktree.directory)
+        WorktreeState.pending(currentSDK.scope, createdWorktree.directory)
         sessionDirectory = createdWorktree.directory
       }
 
@@ -349,17 +361,17 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       }
 
       if (sessionDirectory !== projectDirectory) {
-        client = sdk().createClient({
+        client = currentSDK.createClient({
           directory: sessionDirectory,
           throwOnError: true,
         })
-        serverSync().child(sessionDirectory)
+        currentServerSync.child(sessionDirectory)
       }
 
-      input.onNewSessionWorktreeReset?.()
+      if (submission.current(prompt.capture())) input.onNewSessionWorktreeReset?.()
     }
 
-    let session = input.info()
+    let session = initialSession
     if (!session && isNewSession) {
       const created = await client.session
         .create()
@@ -372,15 +384,28 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           return undefined
         })
       if (created) {
-        seed(sessionDirectory, created)
+        seed(currentServerSync, sessionDirectory, created)
         session = created
         if (shouldAutoAccept) permission.enableAutoAccept(session.id, sessionDirectory)
-        local.session.promote(sessionDirectory, session.id)
-        layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
-        const draftID = search.draftId
-        if (draftID) tabs.promoteDraft(draftID, { server: tabs.draft(draftID).server, sessionId: session.id })
-        else navigate(`/${base64Encode(sessionDirectory)}/session/${session.id}`)
-        submission.retarget(prompt.capture({ dir: base64Encode(sessionDirectory), id: session.id }))
+        const active = submission.current(prompt.capture())
+        if (active) {
+          local.session.promote(sessionDirectory, session.id)
+          layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
+        }
+        if (draftTab) {
+          const tab = { type: "session" as const, server: draftTab.server, sessionId: session.id }
+          submission.retarget(
+            createTabPromptState(tabs, tab, currentSDK.scope, {
+              dir: base64Encode(sessionDirectory),
+              id: session.id,
+            }).capture(),
+          )
+          tabs.promoteDraft(draftTab.draftID, { server: tab.server, sessionId: tab.sessionId })
+        }
+        if (!draftTab && active) {
+          submission.retarget(prompt.capture({ dir: base64Encode(sessionDirectory), id: session.id }))
+          navigate(`/${base64Encode(sessionDirectory)}/session/${session.id}`)
+        }
       }
     }
     if (!session) {
@@ -407,7 +432,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const clearInput = () => {
+      const active = submission.current(prompt.capture())
       submission.clear()
+      if (!active) return
       input.setMode("normal")
       input.setPopover(null)
     }
@@ -420,6 +447,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       input.setMode(mode)
       input.setPopover(null)
       requestAnimationFrame(() => {
+        if (!submission.current(prompt.capture())) return
         const editor = input.editor()
         if (!editor) return
         editor.focus()
@@ -436,7 +464,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    input.onSubmit?.()
+    if (submission.current(prompt.capture())) input.onSubmit?.()
 
     if (mode === "shell") {
       clearInput()
@@ -460,7 +488,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (text.startsWith("/")) {
       const [cmdName, ...args] = text.split(" ")
       const commandName = cmdName.slice(1)
-      const customCommand = sync().data.command.find((c) => c.name === commandName)
+      const customCommand = currentSync.data.command.find((c) => c.name === commandName)
       if (customCommand) {
         clearInput()
         client.session
@@ -494,7 +522,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const messageID = Identifier.ascending("message")
 
     const removeOptimisticMessage = () => {
-      sync().session.optimistic.remove({
+      currentSync.session.optimistic.remove({
         directory: sessionDirectory,
         sessionID: session.id,
         messageID,
@@ -505,23 +533,25 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     clearInput()
 
     const waitForWorktree = async () => {
-      const worktree = WorktreeState.get(sdk().scope, sessionDirectory)
+      const worktree = WorktreeState.get(currentSDK.scope, sessionDirectory)
       if (!worktree || worktree.status !== "pending") return true
 
       if (sessionDirectory === projectDirectory) {
-        sync().set("session_status", session.id, { type: "busy" })
+        currentSync.set("session_status", session.id, { type: "busy" })
       }
 
       const controller = new AbortController()
       const cleanup = () => {
         if (sessionDirectory === projectDirectory) {
-          sync().set("session_status", session.id, { type: "idle" })
+          currentSync.set("session_status", session.id, { type: "idle" })
         }
         removeOptimisticMessage()
         if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
       }
 
-      pending.set(pendingKey(session.id), { abort: controller, cleanup })
+      const key = ScopedKey.from(currentSDK.scope, session.id)
+      const entry = { abort: controller, cleanup }
+      pending.set(key, entry)
 
       const abortWait = new Promise<Awaited<ReturnType<typeof WorktreeState.wait>>>((resolve) => {
         if (controller.signal.aborted) {
@@ -549,14 +579,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       })
 
       const result = await Promise.race([
-        WorktreeState.wait(sdk().scope, sessionDirectory),
+        WorktreeState.wait(currentSDK.scope, sessionDirectory),
         abortWait,
         timeout,
       ]).finally(() => {
         if (timer.id === undefined) return
         clearTimeout(timer.id)
       })
-      pending.delete(pendingKey(session.id))
+      if (pending.get(key) === entry) pending.delete(key)
       if (controller.signal.aborted) return false
       if (result.status === "failed") throw new Error(result.message)
       return true
@@ -564,16 +594,15 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     void sendFollowupDraft({
       client,
-      sync: sync(),
-      serverSync: serverSync(),
+      sync: currentSync,
+      serverSync: currentServerSync,
       draft,
       messageID,
       optimisticBusy: sessionDirectory === projectDirectory,
       before: waitForWorktree,
     }).catch((err) => {
-      pending.delete(pendingKey(session.id))
       if (sessionDirectory === projectDirectory) {
-        sync().set("session_status", session.id, { type: "idle" })
+        currentSync.set("session_status", session.id, { type: "idle" })
       }
       showToast({
         title: language.t("prompt.toast.promptSendFailed.title"),
@@ -586,6 +615,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
   return {
     abort,
-    handleSubmit,
+    async handleSubmit(event: Event) {
+      event.preventDefault()
+      const target = prompt.capture()
+      if (admitting.has(target)) return
+      admitting.add(target)
+      try {
+        await handleSubmit(event)
+      } finally {
+        admitting.delete(target)
+      }
+    },
   }
 }

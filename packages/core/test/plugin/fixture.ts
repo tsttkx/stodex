@@ -31,38 +31,40 @@ const npmLayer = Layer.succeed(
   }),
 )
 
-export const PluginTestLayer = AppNodeBuilder.build(
-  LayerNode.group([
-    FileSystem.node,
-    FSUtil.node,
-    Location.node,
-    Npm.node,
-    Credential.node,
-    EventV2.node,
-    LayerNodePlatform.httpClient,
-    PluginV2.node,
-    SessionPlugin.node,
-    PermissionV2.node,
-    AgentV2.node,
-    AISDK.node,
-    Catalog.node,
-    CommandV2.node,
-    Integration.node,
-    Hook.node,
-    Reference.node,
-    SkillV2.node,
-    ToolRegistry.node,
-  ]),
-  [
-    [Location.node, tempLocationLayer],
-    [Npm.node, npmLayer],
-    [
+export const pluginTestLayer = (
+  permission = Layer.mock(PermissionV2.Service, {
+    assert: () => Effect.void,
+    registerToolCall: () => Effect.void,
+    clearToolCall: () => Effect.void,
+  }),
+) =>
+  AppNodeBuilder.build(
+    LayerNode.group([
+      FileSystem.node,
+      FSUtil.node,
+      Location.node,
+      Npm.node,
+      Credential.node,
+      EventV2.node,
+      LayerNodePlatform.httpClient,
+      PluginV2.node,
+      SessionPlugin.node,
       PermissionV2.node,
-      Layer.mock(PermissionV2.Service, {
-        assert: () => Effect.void,
-        registerToolCall: () => Effect.void,
-        clearToolCall: () => Effect.void,
-      }),
+      AgentV2.node,
+      AISDK.node,
+      Catalog.node,
+      CommandV2.node,
+      Integration.node,
+      Hook.node,
+      Reference.node,
+      SkillV2.node,
+      ToolRegistry.node,
+    ]),
+    [
+      [Location.node, tempLocationLayer],
+      [Npm.node, npmLayer],
+      [PermissionV2.node, permission],
     ],
-  ],
-)
+  )
+
+export const PluginTestLayer = pluginTestLayer()

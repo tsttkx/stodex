@@ -1,4 +1,10 @@
 .root {
+  [data-slot="form-error"] {
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+    line-height: 1.4;
+  }
+
   [data-slot="title-row"] {
     display: flex;
     justify-content: space-between;
@@ -103,9 +109,6 @@
     }
 
     [data-slot="form-error"] {
-      color: var(--color-danger);
-      font-size: var(--font-size-sm);
-      line-height: 1.4;
       margin-top: calc(var(--space-1) * -1);
     }
   }
@@ -189,7 +192,12 @@
       &[data-slot="member-actions"] {
         font-family: var(--font-sans);
         display: flex;
+        flex-wrap: wrap;
         gap: var(--space-2);
+
+        [data-slot="form-error"] {
+          flex-basis: 100%;
+        }
 
         [data-slot="inline-edit-form"] {
           display: flex;

@@ -4,6 +4,7 @@ import {
   WorkflowAbortedError,
   createFileJournalStore,
   createHostHandle,
+  containsPath,
   listNamedWorkflows,
   parseScript,
   persistInlineScript,
@@ -680,9 +681,9 @@ async function resolveSource(directory: string, input: WorkflowInput) {
   if (input.script) return { script: input.script, workflowName }
   if (input.scriptPath) {
     const resolved = path.resolve(directory, input.scriptPath)
-    if (!isInside(directory, resolved)) throw new Error(`Workflow script is outside the project: ${input.scriptPath}`)
+    if (!containsPath(directory, resolved)) throw new Error(`Workflow script is outside the project: ${input.scriptPath}`)
     const [canonicalDirectory, canonicalScript] = await Promise.all([realpath(directory), realpath(resolved)])
-    if (!isInside(canonicalDirectory, canonicalScript))
+    if (!containsPath(canonicalDirectory, canonicalScript))
       throw new Error(`Workflow script is outside the project: ${input.scriptPath}`)
     return { script: await Bun.file(canonicalScript).text(), workflowFile: resolved, workflowName }
   }
@@ -724,7 +725,7 @@ function normalizeAllowedTools(tools: string[] | undefined) {
     WebSearch: "websearch",
     Write: "write",
   }
-  return tools?.map((tool) => names[tool] ?? tool)
+  return tools?.map((tool) => Object.hasOwn(names, tool) ? names[tool] : tool)
 }
 
 function hash(value: string) {
@@ -796,11 +797,6 @@ function formatReturnValue(value: unknown) {
   } catch {
     return String(value).slice(0, 500)
   }
-}
-
-function isInside(root: string, target: string) {
-  const relative = path.relative(path.resolve(root), path.resolve(target))
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
 }
 
 function readHost(handle: Parameters<typeof unwrapHostHandle>[0]) {

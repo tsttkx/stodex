@@ -124,6 +124,24 @@ test("Math.random() in script throws non-determinism error", async () => {
   await expect(execute(stubHooks, {}, { total: null })).rejects.toThrow(/Math\.random/)
 })
 
+test.each([
+  "globalThis.Date.now()",
+  "new globalThis.Date()",
+  "globalThis.Math.random()",
+  "new Date(0).constructor.now()",
+  "new (new Date(0).constructor)()",
+])("deterministic script globals cannot be bypassed through %s", async (expression) => {
+  await expect(parseScript(`return ${expression}`).execute(stubHooks, {}, { total: null }))
+    .rejects.toThrow(/not available/)
+})
+
+test("explicit workflow dates preserve their constructor and date methods", async () => {
+  await expect(parseScript(`
+    const date = new Date('2020-06-12T00:00:00Z')
+    return [date instanceof Date, date.constructor === Date, date.getUTCFullYear(), Date.UTC(2020, 5, 12), Math.max(2, 3)]
+  `).execute(stubHooks, {}, { total: null })).resolves.toEqual([true, true, 2020, 1591920000000, 3])
+})
+
 test("no-arg new Date() throws, but new Date(arg) is allowed", async () => {
   const bad = parseScript(`return new Date()`)
   await expect(bad.execute(stubHooks, {}, { total: null })).rejects.toThrow(/new Date/)

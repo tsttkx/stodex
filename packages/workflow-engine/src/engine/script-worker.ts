@@ -209,6 +209,10 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
   SafeDate.now = () => { throw new ContextError("Date.now() is not available in workflow scripts (would break resume determinism). Pass timestamps via args.") }
   SafeDate.parse = NativeDate.parse
   SafeDate.UTC = NativeDate.UTC
+  SafeDate.prototype = NativeDate.prototype
+  Object.defineProperty(NativeDate.prototype, "constructor", {
+    value: SafeDate, writable: false, configurable: false,
+  })
   Object.freeze(SafeDate)
   const SafeMath = Object.create(null)
   for (const property of Object.getOwnPropertyNames(NativeMath)) {
@@ -217,6 +221,10 @@ globalThis.__workflowRun = ((user, host, rawArgs, initialBudget, maxItems) => {
       : NativeMath[property]
   }
   Object.freeze(SafeMath)
+  Object.defineProperties(globalThis, {
+    Date: { value: SafeDate, writable: false, configurable: false },
+    Math: { value: SafeMath, writable: false, configurable: false },
+  })
   const args = rawArgs === undefined ? undefined : parse(rawArgs)
   return () => user(agent, parallel, pipeline, phase, log, workflow, args, budget, SafeDate, SafeMath)
 })(globalThis.__workflowUser, globalThis.__workflowHost, globalThis.__workflowArgs, globalThis.__workflowBudget, globalThis.__workflowMaxItems)

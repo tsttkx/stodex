@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream"
 import { instances, renderSync, Text, ThemeProvider } from "@anthropic/ink"
 import React, { useState } from "react"
 import stripAnsi from "strip-ansi"
-import { StatusLine } from "../src-ink/app"
+import { PromptModelStatus, StatusLine } from "../src-ink/app"
 import { adaptSessionMessages, AppStoreContext } from "../src-ink/state"
 import type { AppState, MessageBundle } from "../src-ink/state"
 import { createStore } from "../src-ink/store"
@@ -40,6 +40,7 @@ test("StatusLine ignores parent input renders but updates from store changes", a
     agents: [],
     providers: [],
     pendingInputs: {},
+    notifications: { current: null, queue: [] },
     messages: {
       session: [
         assistantMessage(42_000, () => {
@@ -60,6 +61,7 @@ test("StatusLine ignores parent input renders but updates from store changes", a
     return (
       <>
         <Text>{value}</Text>
+        <PromptModelStatus />
         <StatusLine />
       </>
     )

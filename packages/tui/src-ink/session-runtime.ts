@@ -5,6 +5,10 @@ export function createSessionRuntime(client: OpencodeClient, closeSession?: (ses
   const opened = new Map<string, Promise<void>>()
   let closing: Promise<void> | undefined
   return {
+    adopt(sessionID: string) {
+      if (closing) throw new Error("Session runtime is closing")
+      if (!opened.has(sessionID)) opened.set(sessionID, Promise.resolve())
+    },
     open(sessionID: string) {
       if (closing) return Promise.reject(new Error("Session runtime is closing"))
       const existing = opened.get(sessionID)

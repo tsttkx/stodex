@@ -25,7 +25,14 @@ import { ContentDiff } from "./content-diff"
 import { ContentText } from "./content-text"
 import { ContentBash } from "./content-bash"
 import { ContentError } from "./content-error"
-import { formatCount, formatDuration, formatNumber, normalizeLocale, useShareMessages } from "../share/common"
+import {
+  createCopyFeedback,
+  formatCount,
+  formatDuration,
+  formatNumber,
+  normalizeLocale,
+  useShareMessages,
+} from "../share/common"
 import { ContentMarkdown } from "./content-markdown"
 import type { AssistantMessage, SessionMessageResponse, ToolPart, ToolStateCompleted } from "@opencode-ai/sdk/v2"
 import { Diagnostic } from "vscode-languageserver-types"
@@ -42,7 +49,7 @@ export interface PartProps {
 }
 
 export function Part(props: PartProps) {
-  const [copied, setCopied] = createSignal(false)
+  const feedback = createCopyFeedback()
   const id = createMemo(() => props.message.id + "-" + props.index)
   const messages = useShareMessages()
 
@@ -53,7 +60,7 @@ export function Part(props: PartProps) {
       data-component="part"
       data-type={props.part.type}
       data-role={props.message.role}
-      data-copied={copied() ? true : undefined}
+      data-copied={feedback.copied() ? true : undefined}
     >
       <div data-component="decoration">
         <div data-slot="anchor" title={messages.link_to_message}>
@@ -64,12 +71,7 @@ export function Part(props: PartProps) {
               const anchor = e.currentTarget
               const hash = anchor.getAttribute("href") || ""
               const { origin, pathname, search } = window.location
-              navigator.clipboard
-                .writeText(`${origin}${pathname}${search}${hash}`)
-                .catch((err) => console.error("Copy failed", err))
-
-              setCopied(true)
-              setTimeout(() => setCopied(false), 3000)
+              void feedback.copy(`${origin}${pathname}${search}${hash}`)
             }}
           >
             <Switch>
@@ -400,11 +402,24 @@ export function TodoWriteTool(props: ToolProps) {
     pending: 1,
     completed: 2,
   }
-  const todos = createMemo(() =>
-    ((props.state.input?.todos ?? []) as Todo[]).slice().sort((a, b) => priority[a.status] - priority[b.status]),
-  )
-  const starting = () => todos().every((t: Todo) => t.status === "pending")
-  const finished = () => todos().every((t: Todo) => t.status === "completed")
+  const todos = createMemo(() => {
+    const input = props.state.input?.todos
+    if (!Array.isArray(input)) return []
+    return input
+      .filter(
+        (todo: unknown): todo is Pick<Todo, "content" | "status"> =>
+          typeof todo === "object" &&
+          todo !== null &&
+          "content" in todo &&
+          typeof todo.content === "string" &&
+          "status" in todo &&
+          typeof todo.status === "string" &&
+          Object.hasOwn(priority, todo.status),
+      )
+      .sort((a, b) => priority[a.status] - priority[b.status])
+  })
+  const starting = () => todos().every((t) => t.status === "pending")
+  const finished = () => todos().every((t) => t.status === "completed")
 
   return (
     <>
@@ -813,21 +828,21 @@ function getProvider(model: string) {
 }
 
 export function ProviderIcon(props: { model: string; size?: number }) {
-  const provider = getProvider(props.model)
-  const size = props.size || 16
+  const provider = () => getProvider(props.model)
+  const size = () => props.size || 16
   return (
-    <Switch fallback={<IconSparkles width={size} height={size} />}>
-      <Match when={provider === "openai"}>
-        <IconOpenAI width={size} height={size} />
+    <Switch fallback={<IconSparkles width={size()} height={size()} />}>
+      <Match when={provider() === "openai"}>
+        <IconOpenAI width={size()} height={size()} />
       </Match>
-      <Match when={provider === "anthropic"}>
-        <IconAnthropic width={size} height={size} />
+      <Match when={provider() === "anthropic"}>
+        <IconAnthropic width={size()} height={size()} />
       </Match>
-      <Match when={provider === "gemini"}>
-        <IconGemini width={size} height={size} />
+      <Match when={provider() === "gemini"}>
+        <IconGemini width={size()} height={size()} />
       </Match>
-      <Match when={provider === "meta"}>
-        <IconMeta width={size} height={size} />
+      <Match when={provider() === "meta"}>
+        <IconMeta width={size()} height={size()} />
       </Match>
     </Switch>
   )

@@ -11,6 +11,7 @@ import { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionCommandV2 } from "@/session/command-v2"
+import { AgentViewCommand } from "@/session/agent-view-command"
 import { SessionMessageCompat } from "@/session/message-compat"
 import { LegacySessionHistory } from "@opencode-ai/core/session/legacy-history"
 import { Database } from "@opencode-ai/core/database/database"
@@ -29,6 +30,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder, HttpApiError, HttpApiSchema } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import {
+  ChildrenQuery,
   CommandPayload,
   DiffQuery,
   ForkPayload,
@@ -43,7 +45,7 @@ import {
   SummarizePayload,
   UpdatePayload,
 } from "../groups/session"
-import { PermissionNotFoundError, UnknownError } from "../errors"
+import { InvalidRequestError, PermissionNotFoundError, UnknownError, notFound } from "../errors"
 import * as SessionError from "./session-errors"
 
 const tryParseJson = (text: string) =>
@@ -69,6 +71,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const summary = yield* SessionSummary.Service
     const events = yield* EventV2Bridge.Service
     const scope = yield* Scope.Scope
+    const backgroundCommand = yield* AgentViewCommand.Service
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       const directory = ctx.query.directory ? yield* InstanceState.directory : undefined
@@ -94,13 +97,26 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return yield* SessionError.mapStorageNotFound(session.get(sessionID))
     })
 
+    const requirePart = Effect.fn("SessionHttpApi.requirePart")(function* (input: {
+      sessionID: SessionID
+      messageID: MessageID
+      partID: PartID
+    }) {
+      const part = yield* session.getPart(input)
+      if (!part) return yield* notFound(`Part not found: ${input.partID}`)
+      return part
+    })
+
     const get = Effect.fn("SessionHttpApi.get")(function* (ctx: { params: { sessionID: SessionID } }) {
       return yield* requireSession(ctx.params.sessionID)
     })
 
-    const children = Effect.fn("SessionHttpApi.children")(function* (ctx: { params: { sessionID: SessionID } }) {
+    const children = Effect.fn("SessionHttpApi.children")(function* (ctx: {
+      params: { sessionID: SessionID }
+      query: typeof ChildrenQuery.Type
+    }) {
       yield* requireSession(ctx.params.sessionID)
-      return yield* session.children(ctx.params.sessionID)
+      return yield* session.children(ctx.params.sessionID, { includeForkTranscript: ctx.query.includeForkTranscript })
     })
 
     const todo = Effect.fn("SessionHttpApi.todo")(function* (ctx: { params: { sessionID: SessionID } }) {
@@ -289,14 +305,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof SummarizePayload.Type
     }) {
       yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
-      yield* sessionV2.compact({
-        sessionID: SessionV2.ID.make(ctx.params.sessionID),
-        model: {
-          providerID: ctx.payload.providerID,
-          id: ctx.payload.modelID,
-        },
-        reason: ctx.payload.auto ? "auto" : "manual",
-      }).pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+      yield* sessionV2
+        .compact({
+          sessionID: SessionV2.ID.make(ctx.params.sessionID),
+          model: {
+            providerID: ctx.payload.providerID,
+            id: ctx.payload.modelID,
+          },
+          reason: ctx.payload.auto ? "auto" : "manual",
+        })
+        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
       return true
     })
 
@@ -342,27 +360,53 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       const request = yield* HttpServerRequest.HttpServerRequest
       yield* requireSession(ctx.params.sessionID)
-      return yield* promptSvc
-        .command({ ...ctx.payload, sessionID: ctx.params.sessionID }, ctx.payload.runtime === "v2" ? {
-          model: (sessionID) => SessionCommandV2.model(sessionID, sessionV2, locations),
-          prompt: (input) => SessionCommandV2.prompt(input, { current: sessionV2, interactive: request.headers["x-stodex-interactive"] === "true" }),
-          result: (input) => SessionCommandV2.result(input, { events, current: sessionV2 }).pipe(
-            Effect.tap(() => session.touch(input.sessionID)),
-          ),
-          messages: (sessionID) => Effect.gen(function* () {
-            const id = SessionV2.ID.make(sessionID)
-            return [
-              ...yield* LegacySessionHistory.load(database.db, id),
-              ...SessionMessageCompat.messages(yield* sessionV2.messages({ sessionID: id, order: "asc" }), yield* sessionV2.get(id)),
-            ]
-          }).pipe(Effect.orDie),
-          summary: (input) => Effect.gen(function* () {
-            yield* sessionV2.summarize(SessionV2.ID.make(input.sessionID))
-            const instance = yield* InstanceState.context
-            return { success: true, content: yield* Effect.promise(() => content({ instance, sessionID: input.sessionID })) }
-          }).pipe(Effect.catch((error) => Effect.succeed({ success: false, error: String(error) }))),
-        } : undefined)
-        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+      const background = ctx.payload.runtime === "v2" && request.headers["x-stodex-background-dispatch"] === "true"
+      const input = { ...ctx.payload, sessionID: ctx.params.sessionID }
+      const execute = (commandEpoch?: number) =>
+        promptSvc.command(
+          { ...ctx.payload, sessionID: ctx.params.sessionID },
+          ctx.payload.runtime === "v2"
+            ? {
+                model: (sessionID) => SessionCommandV2.model(sessionID, sessionV2, locations),
+                prompt: (input) =>
+                  SessionCommandV2.prompt(input, {
+                    current: sessionV2,
+                    interactive: request.headers["x-stodex-interactive"] === "true",
+                    background: request.headers["x-stodex-background-dispatch"] === "true",
+                    commandEpoch,
+                  }),
+                result: (input) =>
+                  SessionCommandV2.result(input, { events, current: sessionV2 }).pipe(
+                    Effect.tap(() => session.touch(input.sessionID)),
+                  ),
+                messages: (sessionID) =>
+                  Effect.gen(function* () {
+                    const id = SessionV2.ID.make(sessionID)
+                    return [
+                      ...(yield* LegacySessionHistory.load(database.db, id)),
+                      ...SessionMessageCompat.messages(
+                        yield* sessionV2.messages({ sessionID: id, order: "asc" }),
+                        yield* sessionV2.get(id),
+                      ),
+                    ]
+                  }).pipe(Effect.orDie),
+                summary: (input) =>
+                  Effect.gen(function* () {
+                    yield* sessionV2.summarize(SessionV2.ID.make(input.sessionID))
+                    const instance = yield* InstanceState.context
+                    return {
+                      success: true,
+                      content: yield* Effect.promise(() => content({ instance, sessionID: input.sessionID })),
+                    }
+                  }).pipe(Effect.catch((error) => Effect.succeed({ success: false, error: String(error) }))),
+              }
+            : undefined,
+        )
+      if (background)
+        return yield* backgroundCommand(input, request.headers["x-stodex-interactive"] === "true", execute).pipe(
+          Effect.mapError((error) => new InvalidRequestError({ message: error.message })),
+        )
+      return yield* execute().pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
     })
 
     const sideQuestion = Effect.fn("SessionHttpApi.sideQuestion")(function* (ctx: {
@@ -411,16 +455,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PermissionResponsePayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
-      yield* permissionSvc.reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response }).pipe(
-        Effect.catchTag("Permission.NotFoundError", (error) =>
-          Effect.fail(
-            new PermissionNotFoundError({
-              requestID: String(error.requestID),
-              message: `Permission request not found: ${error.requestID}`,
-            }),
+      yield* permissionSvc
+        .reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response }, { sessionID: ctx.params.sessionID })
+        .pipe(
+          Effect.catchTag("Permission.NotFoundError", (error) =>
+            Effect.fail(
+              new PermissionNotFoundError({
+                requestID: String(error.requestID),
+                message: `Permission request not found: ${error.requestID}`,
+              }),
+            ),
           ),
-        ),
-      )
+        )
       return true
     })
 
@@ -437,6 +483,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID; messageID: MessageID; partID: PartID }
     }) {
       yield* requireSession(ctx.params.sessionID)
+      yield* requirePart(ctx.params)
       yield* session.removePart(ctx.params)
       return true
     })
@@ -454,6 +501,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       ) {
         return yield* new HttpApiError.BadRequest({})
       }
+      yield* requirePart(ctx.params)
       return yield* session.updatePart(payload)
     })
 
@@ -480,8 +528,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
       .handle("command", command)
-      .handle("goal", (ctx) => requireSession(ctx.params.sessionID).pipe(Effect.andThen(goals.get(SessionV2.ID.make(ctx.params.sessionID)))))
-      .handle("goalCommand", (ctx) => requireSession(ctx.params.sessionID).pipe(Effect.andThen(goals.command(SessionV2.ID.make(ctx.params.sessionID), ctx.payload))))
+      .handle("goal", (ctx) =>
+        requireSession(ctx.params.sessionID).pipe(Effect.andThen(goals.get(SessionV2.ID.make(ctx.params.sessionID)))),
+      )
+      .handle("goalCommand", (ctx) =>
+        requireSession(ctx.params.sessionID).pipe(
+          Effect.andThen(goals.command(SessionV2.ID.make(ctx.params.sessionID), ctx.payload)),
+        ),
+      )
       .handle("sideQuestion", sideQuestion)
       .handle("shell", shell)
       .handle("revert", revert)

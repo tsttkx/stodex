@@ -12,8 +12,11 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
 
     const authSet = Effect.fn("ControlHttpApi.authSet")(function* (ctx: {
       params: { providerID: ProviderV2.ID }
+      headers: { "if-match"?: string }
       payload: Auth.Info
     }) {
+      if (ctx.headers["if-match"] !== undefined)
+        return yield* auth.replace(ctx.params.providerID, ctx.headers["if-match"], ctx.payload).pipe(Effect.orDie)
       yield* auth.set(ctx.params.providerID, ctx.payload).pipe(Effect.orDie)
       return true
     })

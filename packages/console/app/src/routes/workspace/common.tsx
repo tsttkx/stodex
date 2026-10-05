@@ -1,7 +1,7 @@
 import { Resource } from "@opencode-ai/console-resource"
 import { Actor } from "@opencode-ai/console-core/actor.js"
 import { action, json, query } from "@solidjs/router"
-import { withActor } from "~/context/auth.withActor"
+import { withActor, withAdmin } from "~/context/auth.withActor"
 import { Billing } from "@opencode-ai/console-core/billing.js"
 import { and, Database, desc, eq, isNull } from "@opencode-ai/console-core/drizzle/index.js"
 import { WorkspaceTable } from "@opencode-ai/console-core/schema/workspace.sql.js"
@@ -75,7 +75,7 @@ export const createCheckoutUrl = action(
   async (workspaceID: string, amount: number, successUrl: string, cancelUrl: string) => {
     "use server"
     return json(
-      await withActor(
+      await withAdmin(
         () =>
           Billing.generateCheckoutUrl({ amount, successUrl, cancelUrl })
             .then((data) => ({ error: undefined, data }))

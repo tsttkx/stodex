@@ -23,7 +23,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
   const notFound = notFoundText(locals)
 
   if (!doc) {
-    return new Response(notFound, { status: 404, statusText: notFound })
+    return new Response(notFound, { status: 404 })
   }
 
   return new Response(doc.body, {

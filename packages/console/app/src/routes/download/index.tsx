@@ -13,6 +13,7 @@ import { useI18n } from "~/context/i18n"
 import { useLanguage } from "~/context/language"
 import desktopAppIcon from "../../asset/lander/opencode-desktop-icon.png"
 import type { DownloadPlatform } from "./types"
+import { createCopyFeedback } from "~/lib/copy-feedback"
 
 type OS = "macOS" | "Windows" | "Linux" | null
 
@@ -21,6 +22,7 @@ function detectOS(): OS {
   const platform = navigator.platform.toLowerCase()
   const userAgent = navigator.userAgent.toLowerCase()
 
+  if (/android|iphone|ipad|ipod/.test(userAgent)) return null
   if (platform.includes("mac") || userAgent.includes("mac")) return "macOS"
   if (platform.includes("win") || userAgent.includes("win")) return "Windows"
   if (platform.includes("linux") || userAgent.includes("linux")) return "Linux"
@@ -70,6 +72,7 @@ export default function Download() {
   const i18n = useI18n()
   const language = useLanguage()
   const [detectedOS, setDetectedOS] = createSignal<OS>(null)
+  const copy = createCopyFeedback()
 
   onMount(() => {
     setDetectedOS(detectOS())
@@ -77,11 +80,7 @@ export default function Download() {
 
   const handleCopyClick = (command: string) => (event: Event) => {
     const button = event.currentTarget as HTMLButtonElement
-    void navigator.clipboard.writeText(command)
-    button.setAttribute("data-copied", "")
-    setTimeout(() => {
-      button.removeAttribute("data-copied")
-    }, 1500)
+    void copy(button, command)
   }
   return (
     <main data-page="download">

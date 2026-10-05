@@ -1,12 +1,37 @@
 export * as ConfigMarkdown from "./markdown"
 
 import matter from "gray-matter"
-export function parse(content: string) {
-  try {
-    return matter(content)
-  } catch {
-    return matter(sanitize(content))
+import { safeLoad } from "js-yaml"
+
+export class UnsupportedLanguageError extends Error {
+  constructor(language: string) {
+    super(`Unsupported Markdown frontmatter language: ${language}`)
+    this.name = "UnsupportedLanguageError"
   }
+}
+
+export function parse(content: string, options?: { discardMetadata?: boolean }) {
+  // Normalize every leading BOM before inspecting the header; gray-matter also
+  // strips a BOM and must never reveal a language that escaped this check.
+  const input = content.replace(/^\uFEFF+/, "")
+  const language = input.startsWith("---") && !input.startsWith("----") ? matter.language(input.slice(3)).name : "yaml"
+  if (language && !["yaml", "yml"].includes(language.toLowerCase())) throw new UnsupportedLanguageError(language)
+  const engine = (source: string) => ({ value: options?.discardMetadata ? {} : safeLoad(source) })
+  // Explicit options bypass gray-matter's cache of partially parsed failures.
+  // Bind the data parser directly so shared engine registrations cannot replace it.
+  try {
+    return parseMatter(input, language, engine)
+  } catch {
+    return parseMatter(sanitize(input), language, engine)
+  }
+}
+
+function parseMatter(content: string, language: string, engine: (source: string) => { value: unknown }) {
+  const file = matter(content, { engines: { yaml: engine, [language || "yaml"]: engine } })
+  // gray-matter types engines as returning objects. Preserve YAML scalars for
+  // downstream schema validation by unwrapping the parser result afterward.
+  if (Object.hasOwn(file.data, "value")) file.data = file.data.value
+  return file
 }
 
 export function parseOption(content: string) {

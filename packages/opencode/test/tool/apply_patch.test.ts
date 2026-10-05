@@ -13,6 +13,8 @@ import { Truncate } from "@/tool/truncate"
 import { TestInstance } from "../fixture/fixture"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { testEffect } from "../lib/effect"
+import { Permission } from "../../src/permission"
+import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 
 const it = testEffect(
   LayerNode.compile(
@@ -173,6 +175,7 @@ describe("tool.apply_patch freeform", () => {
         expect(calls.length).toBe(1)
         const permissionCall = calls[0]
         expect(permissionCall.metadata.files).toHaveLength(1)
+        expect(permissionCall.patterns).toEqual(["old/name.txt", "renamed/dir/name.txt"])
 
         const moveFile = permissionCall.metadata.files[0]
         expect(moveFile.type).toBe("move")
@@ -180,6 +183,44 @@ describe("tool.apply_patch freeform", () => {
         expect(moveFile.movePath).toBe(path.join(test.directory, "renamed/dir/name.txt"))
         expect(moveFile.patch).toContain("-old content")
         expect(moveFile.patch).toContain("+new content")
+      }),
+    { git: true },
+  )
+
+  it.instance(
+    "preserves both files when a move destination is denied",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const original = path.join(test.directory, "source.txt")
+        const destination = path.join(test.directory, "protected.txt")
+        yield* writeText(original, "source content\n")
+        yield* writeText(destination, "protected content\n")
+        const ruleset: PermissionV1.Rule[] = [
+          { permission: "edit", pattern: "*", action: "allow" },
+          { permission: "edit", pattern: "protected.txt", action: "deny" },
+        ]
+        const denied = execute(
+          {
+            patchText:
+              "*** Begin Patch\n*** Update File: source.txt\n*** Move to: protected.txt\n@@\n-source content\n+replacement\n*** End Patch",
+          },
+          {
+            ...baseCtx,
+            ask: (input) =>
+              Effect.sync(() => {
+                if (
+                  input.patterns.some(
+                    (pattern) => Permission.evaluate(input.permission, pattern, ruleset).action === "deny",
+                  )
+                )
+                  throw new PermissionV1.DeniedError({ ruleset })
+              }),
+          },
+        )
+        yield* expectFailure(denied)
+        expect(yield* readText(original)).toBe("source content\n")
+        expect(yield* readText(destination)).toBe("protected content\n")
       }),
     { git: true },
   )
@@ -198,6 +239,27 @@ describe("tool.apply_patch freeform", () => {
 
       expect(yield* readText(target)).toBe("line1\nchanged2\nline3\nchanged4\n")
     }),
+  )
+
+  it.instance(
+    "updates a move to the same normalized file without deleting it",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const target = path.join(test.directory, "same.txt")
+        yield* writeText(target, "old content\n")
+        const input = makeCtx()
+        yield* execute(
+          {
+            patchText:
+              "*** Begin Patch\n*** Update File: same.txt\n*** Move to: nested/../same.txt\n@@\n-old content\n+updated content\n*** End Patch",
+          },
+          input.ctx,
+        )
+        expect(yield* readText(target)).toBe("updated content\n")
+        expect(input.calls[0].patterns).toEqual(["same.txt"])
+      }),
+    { git: true },
   )
 
   it.instance("does not invent a first-line diff for BOM files", () =>
@@ -429,7 +491,7 @@ describe("tool.apply_patch freeform", () => {
       const { ctx } = makeCtx()
       const target = path.join(test.directory, "eof_anchor.txt")
       // File has duplicate "marker" lines - one in middle, one at end
-      yield* writeText(target, "start\nmarker\nmiddle\nmarker\nend\n")
+      yield* writeText(target, "start\nmarker\nend\nmiddle\nmarker\nend\n")
 
       // With EOF anchor, should match the LAST "marker" line, not the first
       const patchText =
@@ -437,7 +499,7 @@ describe("tool.apply_patch freeform", () => {
 
       yield* execute({ patchText }, ctx)
       // First marker unchanged, second marker changed
-      expect(yield* readText(target)).toBe("start\nmarker\nmiddle\nmarker-changed\nend\n")
+      expect(yield* readText(target)).toBe("start\nmarker\nend\nmiddle\nmarker-changed\nend\n")
     }),
   )
 

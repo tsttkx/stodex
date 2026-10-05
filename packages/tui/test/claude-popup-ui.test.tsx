@@ -17,10 +17,18 @@ test("an add-dir completion after unmount cannot close a later dialog", async ()
   const pending = Promise.withResolvers<{ absolute: string; saved: boolean }>()
   const started = Promise.withResolvers<void>()
   const completed: string[] = []
-  const harness = renderPopup(<ClaudeAddDirPanel directory={"D:\\workspace"} directoryPath={"D:\\shared"}
-    onValidate={async (value) => value}
-    onAdd={() => { started.resolve(); return pending.promise }}
-    onDone={(message) => completed.push(message)} />)
+  const harness = renderPopup(
+    <ClaudeAddDirPanel
+      directory={"D:\\workspace"}
+      directoryPath={"D:\\shared"}
+      onValidate={async (value) => value}
+      onAdd={() => {
+        started.resolve()
+        return pending.promise
+      }}
+      onDone={(message) => completed.push(message)}
+    />,
+  )
   try {
     await waitForFrame(harness, (value) => value.includes("Yes,forthissession"))
     harness.stdin.write("\r")
@@ -41,10 +49,18 @@ test("add-dir confirmation submits only once while the directory update is pendi
   const pending = Promise.withResolvers<{ absolute: string; saved: boolean }>()
   const added: string[] = []
   const completed: string[] = []
-  const harness = renderPopup(<ClaudeAddDirPanel directory={"D:\\workspace"} directoryPath={"D:\\shared"}
-    onValidate={async (value) => value}
-    onAdd={(absolute) => { added.push(absolute); return pending.promise }}
-    onDone={(message) => completed.push(message)} />)
+  const harness = renderPopup(
+    <ClaudeAddDirPanel
+      directory={"D:\\workspace"}
+      directoryPath={"D:\\shared"}
+      onValidate={async (value) => value}
+      onAdd={(absolute) => {
+        added.push(absolute)
+        return pending.promise
+      }}
+      onDone={(message) => completed.push(message)}
+    />,
+  )
   try {
     await waitForFrame(harness, (value) => value.includes("Yes,forthissession"))
     harness.stdin.write("\r")
@@ -99,7 +115,9 @@ test("Claude copy Enter copies content and the always option persists preference
   const harness = renderPopup(
     <ClaudeCopyPanel
       text={"Intro\n```ts\nconst one = 1\n```"}
-      onSavePreference={async () => { saved += 1 }}
+      onSavePreference={async () => {
+        saved += 1
+      }}
       onDone={(message) => completed.push(message)}
     />,
   )
@@ -119,47 +137,118 @@ test("Claude copy Enter copies content and the always option persists preference
   }
 })
 
-test("Claude export dialog keeps the option and filename subviews", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "stodex-export-"))
+test("Claude copy reports preference failures without claiming the response was copied", async () => {
   const completed: string[] = []
   const harness = renderPopup(
-    <ClaudeExportPanel
-      data={{ content: "User:\nhello", defaultFilename: "conversation.txt" }}
-      directory={directory}
+    <ClaudeCopyPanel
+      text="A response"
+      onSavePreference={async () => {
+        throw new Error("Preference storage unavailable")
+      }}
       onDone={(message) => completed.push(message)}
     />,
   )
   try {
-    const options = await waitForFrame(harness, (value) => value.includes("ExportConversation"))
-    expect(options).toContain("Selectexportmethod:")
-    expect(options).toContain("Copytoclipboard")
-    expect(options).toContain("Savetofile")
-    expect(options).not.toContain("╭")
-
+    await waitForFrame(harness, (value) => value.includes("Alwayscopyfullresponse"))
     harness.stdin.write("\u001b[B")
-    await waitForFrame(harness, (value) => value.includes("❯2.Savetofile"))
+    await waitForFrame(harness, (value) => value.includes("❯2.Alwayscopyfullresponse"))
     harness.stdin.write("\r")
-    const filename = await waitForFrame(harness, (value) => value.includes("Enterfilename:"))
-    expect(filename).toContain(">conversation.txt")
-    expect(filename).toContain("Entertosave")
-    expect(filename).toContain("Esctogoback")
-    expect(filename).not.toContain("╭")
-
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, (value) => value.includes("Copytoclipboard"))
-    harness.stdin.write("\u001b[B")
-    await waitForFrame(harness, (value) => value.includes("❯2.Savetofile"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (value) => value.includes("Enterfilename:"))
-    harness.stdin.write("\r")
-    await waitFor(() => completed.some((message) => message.startsWith("Conversation exported to:")))
-    expect(await readFile(path.join(directory, "conversation.txt"), "utf8")).toBe("User:\nhello")
+    await waitFor(() => completed.length > 0)
+    expect(completed).toEqual(["Failed to copy: Preference storage unavailable"])
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
-    await rm(directory, { recursive: true, force: true })
   }
 })
+
+test.each(["cancel", "unmount"])("Claude copy ignores pending preference results after %s", async (close) => {
+  const pending = Promise.withResolvers<void>()
+  const completed: string[] = []
+  let saved = 0
+  const harness = renderPopup(
+    <ClaudeCopyPanel
+      text="A response"
+      onSavePreference={() => {
+        saved++
+        return pending.promise
+      }}
+      onDone={(message) => completed.push(message)}
+    />,
+  )
+  try {
+    await waitForFrame(harness, (value) => value.includes("Alwayscopyfullresponse"))
+    harness.stdin.write("\u001b[B")
+    await waitForFrame(harness, (value) => value.includes("❯2.Alwayscopyfullresponse"))
+    harness.stdin.write("\r")
+    await waitFor(() => saved > 0)
+    harness.stdin.write("\r")
+    await Bun.sleep(30)
+    expect(saved).toBe(1)
+    if (close === "cancel") {
+      harness.stdin.write("\u001b")
+      await waitFor(() => completed.length > 0)
+    }
+    if (close === "unmount") {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+    pending.reject(new Error("Preference storage unavailable"))
+    await Bun.sleep(30)
+    expect(completed).toEqual(close === "cancel" ? ["Copy cancelled"] : [])
+  } finally {
+    pending.reject(new Error("Preference storage unavailable"))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each(["conversation.txt", "parent.dir/conversation", "absolute"])(
+  "Claude export dialog saves the selected path %s",
+  async (name) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "stodex-export-"))
+    const filename = name === "absolute" ? path.join(directory, "exports", "conversation.txt") : name
+    const destination =
+      name === "absolute" ? filename : path.join(directory, name.endsWith(".txt") ? name : `${name}.txt`)
+    const completed: string[] = []
+    const harness = renderPopup(
+      <ClaudeExportPanel
+        data={{ content: "User:\nhello", defaultFilename: filename }}
+        directory={directory}
+        onDone={(message) => completed.push(message)}
+      />,
+    )
+    try {
+      const options = await waitForFrame(harness, (value) => value.includes("ExportConversation"))
+      expect(options).toContain("Selectexportmethod:")
+      expect(options).toContain("Copytoclipboard")
+      expect(options).toContain("Savetofile")
+      expect(options).not.toContain("╭")
+
+      harness.stdin.write("\u001b[B")
+      await waitForFrame(harness, (value) => value.includes("❯2.Savetofile"))
+      harness.stdin.write("\r")
+      const entry = await waitForFrame(harness, (value) => value.includes("Enterfilename:"))
+      expect(entry).toContain(filename)
+      expect(entry).toContain("Entertosave")
+      expect(entry).toContain("Esctogoback")
+      expect(entry).not.toContain("╭")
+
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (value) => value.includes("Copytoclipboard"))
+      harness.stdin.write("\u001b[B")
+      await waitForFrame(harness, (value) => value.includes("❯2.Savetofile"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (value) => value.includes("Enterfilename:"))
+      harness.stdin.write("\r")
+      await waitFor(() => completed.some((message) => message.startsWith("Conversation exported to:")))
+      expect(await readFile(destination, "utf8")).toBe("User:\nhello")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+)
 
 test("Claude add-dir dialog keeps the source input and confirmation layouts", async () => {
   const input = renderPopup(
@@ -217,10 +306,15 @@ test("Claude plugin panel keeps the source suggestion pane and four tabs", async
     />,
   )
   try {
-    const discover = await waitForFrame(harness, (value) => value.includes("PluginsDiscoverInstalledMarketplacesErrors"))
+    const discover = await waitForFrame(harness, (value) =>
+      value.includes("PluginsDiscoverInstalledMarketplacesErrors"),
+    )
     expect(discover).toContain("Nopluginsavailable.")
     harness.stdin.write("\u001b[C")
-    const installed = await waitForFrame(harness, (value) => value.includes("user-plugin") && value.includes("project-plugin"))
+    const installed = await waitForFrame(
+      harness,
+      (value) => value.includes("user-plugin") && value.includes("project-plugin"),
+    )
     expect(installed).toContain("User")
     expect(installed).toContain("Project")
     expect(installed).not.toContain("ConfiguredClaude-compatibleplugins")
@@ -242,7 +336,13 @@ test("Claude model panel keeps one permission pane and upstream effort navigatio
     },
   }
   const harness = renderPopup(
-    <ClaudeModelPanel models={[model as never]} current={model as never} variant="high" onSelect={() => {}} onCancel={() => {}} />,
+    <ClaudeModelPanel
+      models={[model as never]}
+      current={model as never}
+      variant="high"
+      onSelect={() => {}}
+      onCancel={() => {}}
+    />,
   )
   try {
     const frame = await waitForFrame(harness, (value) => value.includes("Selectmodel"))

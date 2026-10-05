@@ -130,6 +130,7 @@ function invokeButtonHandler<E extends Event>(
   e: E & { currentTarget: HTMLButtonElement },
 ) {
   if (typeof handler === "function") (handler as (ev: typeof e) => void)(e)
+  if (Array.isArray(handler)) handler[0](handler[1], e)
 }
 
 export function SegmentedControlItemV2(props: SegmentedControlItemV2Props) {

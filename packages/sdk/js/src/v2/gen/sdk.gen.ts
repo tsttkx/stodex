@@ -428,6 +428,8 @@ import type {
   V2ReferenceListResponses,
   V2SessionActiveErrors,
   V2SessionActiveResponses,
+  V2SessionBackgroundTasksErrors,
+  V2SessionBackgroundTasksResponses,
   V2SessionClearCompletedTasksErrors,
   V2SessionClearCompletedTasksResponses,
   V2SessionCloseRuntimeErrors,
@@ -524,6 +526,8 @@ import type {
   WorktreeResetErrors,
   WorktreeResetInput,
   WorktreeResetResponses,
+  WorktreeStatusErrors,
+  WorktreeStatusResponses,
 } from "./types.gen.js"
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean> = Options2<
@@ -596,6 +600,7 @@ export class Auth extends HeyApiClient {
    */
   public set<ThrowOnError extends boolean = false>(
     parameters: {
+      "if-match"?: string
       providerID: string
       auth?: Auth3
     },
@@ -606,6 +611,7 @@ export class Auth extends HeyApiClient {
       [
         {
           args: [
+            { in: "headers", key: "if-match" },
             { in: "path", key: "providerID" },
             { key: "auth", map: "body" },
           ],
@@ -2341,6 +2347,36 @@ export class Worktree extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * Check worktree changes
+   *
+   * Check uncommitted files and commits not merged into the default branch before removing or resetting a worktree.
+   */
+  public status<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WorktreeStatusResponses, WorktreeStatusErrors, ThrowOnError>({
+      url: "/experimental/worktree/status",
+      ...options,
+      ...params,
     })
   }
 
@@ -4676,6 +4712,7 @@ export class Session3 extends HeyApiClient {
       sessionID: string
       directory?: string
       workspace?: string
+      includeForkTranscript?: "true" | "false"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4687,6 +4724,7 @@ export class Session3 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "includeForkTranscript" },
           ],
         },
       ],
@@ -7342,6 +7380,27 @@ export class Session4 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).get<V2SessionContextResponses, V2SessionContextErrors, ThrowOnError>({
       url: "/api/session/{sessionID}/context",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Move foreground tasks to the background
+   */
+  public backgroundTasks<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<
+      V2SessionBackgroundTasksResponses,
+      V2SessionBackgroundTasksErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/background-tasks",
       ...options,
       ...params,
     })

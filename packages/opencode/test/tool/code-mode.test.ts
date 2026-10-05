@@ -94,6 +94,31 @@ async function failure(effect: Effect.Effect<unknown>) {
 }
 
 describe("code mode execute", () => {
+  test("keeps inherited namespace names in the catalog without modifying host prototypes", () => {
+    const tool = "stodex_review_probe"
+    const inherited = [Object.prototype, Object.prototype.toString]
+    const previous = inherited.map((target) => Object.getOwnPropertyDescriptor(target, tool))
+    try {
+      const description = describeFor(
+        Object.fromEntries(
+          ["__proto__", "toString"].map((server) => [`${server}_${tool}`, { ...mcpTool(tool, () => ""), server }]),
+        ),
+        ["__proto__", "toString"],
+      )
+      for (const [index, target] of inherited.entries()) {
+        expect(Object.getOwnPropertyDescriptor(target, tool)).toEqual(previous[index])
+      }
+      expect(description).toContain("- __proto__ (1 tool)")
+      expect(description).toContain("- toString (1 tool)")
+    } finally {
+      for (const [index, target] of inherited.entries()) {
+        const descriptor = previous[index]
+        if (descriptor) Object.defineProperty(target, tool, descriptor)
+        if (!descriptor) Reflect.deleteProperty(target, tool)
+      }
+    }
+  })
+
   test("defines execute input with an Effect schema", async () => {
     const decode = Schema.decodeUnknownEffect(Parameters)
     await expect(Effect.runPromise(decode({ code: "return 1" }))).resolves.toEqual({ code: "return 1" })

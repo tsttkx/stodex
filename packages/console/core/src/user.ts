@@ -59,7 +59,7 @@ export namespace User {
     z.object({
       email: z.string(),
       role: z.enum(UserRole),
-      monthlyLimit: z.number().nullable().optional(),
+      monthlyLimit: z.number().int().min(0).max(2147483647).nullable().optional(),
     }),
     async ({ email, role, monthlyLimit }) => {
       Actor.assertAdmin()
@@ -161,11 +161,12 @@ export namespace User {
 
   export const joinInvitedWorkspaces = fn(z.void(), async () => {
     const account = Actor.assert("account")
-    const invitations = await Database.use(async (tx) => {
+    return Database.transaction(async (tx) => {
       const active = await tx
         .select({ id: AccountTable.id })
         .from(AccountTable)
         .where(and(eq(AccountTable.id, account.properties.accountID), isNull(AccountTable.timeDeleted)))
+        .for("update")
         .then((rows) => rows[0])
       if (!active) throw new Error("Account is not active")
 
@@ -175,36 +176,35 @@ export namespace User {
           workspaceID: UserTable.workspaceID,
         })
         .from(UserTable)
-        .where(eq(UserTable.email, account.properties.email))
+        .innerJoin(WorkspaceTable, eq(WorkspaceTable.id, UserTable.workspaceID))
+        .where(
+          and(
+            eq(UserTable.email, account.properties.email),
+            isNull(UserTable.accountID),
+            isNull(UserTable.timeDeleted),
+            isNull(WorkspaceTable.timeDeleted),
+          ),
+        )
+        .for("update")
 
-      await tx
-        .update(UserTable)
-        .set({
-          accountID: account.properties.accountID,
-          email: null,
-        })
-        .where(eq(UserTable.email, account.properties.email))
-      return invitations
+      // Keep writes sequential on this transaction so a failure cannot enqueue work after rollback.
+      for (const invite of invitations) {
+        await tx
+          .update(UserTable)
+          .set({ accountID: account.properties.accountID, email: null })
+          .where(and(eq(UserTable.workspaceID, invite.workspaceID), eq(UserTable.id, invite.id)))
+        await Actor.provide("system", { workspaceID: invite.workspaceID }, () =>
+          Key.create({ userID: invite.id, name: "Default API Key" }),
+        )
+      }
     })
-
-    await Promise.all(
-      invitations.map((invite) =>
-        Actor.provide(
-          "system",
-          {
-            workspaceID: invite.workspaceID,
-          },
-          () => Key.create({ userID: invite.id, name: "Default API Key" }),
-        ),
-      ),
-    )
   })
 
   export const update = fn(
     z.object({
       id: z.string(),
       role: z.enum(UserRole),
-      monthlyLimit: z.number().nullable(),
+      monthlyLimit: z.number().int().min(0).max(2147483647).nullable(),
     }),
     async ({ id, role, monthlyLimit }) => {
       Actor.assertAdmin()

@@ -17,10 +17,21 @@ type Encoding = "gzip" | "deflate"
 
 function pickEncoding(acceptEncoding: string | undefined): Encoding | undefined {
   if (!acceptEncoding) return undefined
-  const lower = acceptEncoding.toLowerCase()
-  if (lower.includes("gzip")) return "gzip"
-  if (lower.includes("deflate")) return "deflate"
-  return undefined
+  const weights = new Map(
+    acceptEncoding
+      .toLowerCase()
+      .split(",")
+      .map((part) => {
+        const fields = part.trim().split(/\s*;\s*/)
+        const quality = fields.slice(1).find((field) => /^q\s*=/.test(field))
+        const match = quality?.match(/^q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/)
+        return [fields[0], quality === undefined ? 1 : match ? Number(match[1]) : 0] as const
+      }),
+  )
+  return (["gzip", "deflate"] as const)
+    .map((encoding) => ({ encoding, weight: weights.get(encoding) ?? weights.get("*") ?? 0 }))
+    .filter((entry) => entry.weight > 0 && entry.weight >= (weights.get("identity") ?? 0))
+    .sort((left, right) => right.weight - left.weight)[0]?.encoding
 }
 
 function pathOf(url: string): string {
@@ -51,12 +62,21 @@ export const compressionLayer = HttpRouter.middleware<{ handles: unknown }>()((e
     const contentType = body.contentType
     if (!COMPRESSIBLE_CONTENT_TYPE_REGEX.test(contentType)) return response
 
+    const vary = response.headers.vary?.split(",").map((field) => field.trim().toLowerCase()) ?? []
+    const negotiated =
+      vary.includes("*") || vary.includes("accept-encoding")
+        ? response
+        : HttpServerResponse.setHeader(
+            response,
+            "vary",
+            [response.headers.vary, "Accept-Encoding"].filter(Boolean).join(", "),
+          )
     const encoding = pickEncoding(request.headers["accept-encoding"])
-    if (!encoding) return response
+    if (!encoding) return negotiated
 
     const compressed = encoding === "gzip" ? gzipSync(body.body) : deflateSync(body.body)
     return HttpServerResponse.setHeader(
-      HttpServerResponse.setBody(response, HttpBody.uint8Array(compressed, contentType)),
+      HttpServerResponse.setBody(negotiated, HttpBody.uint8Array(compressed, contentType)),
       "content-encoding",
       encoding,
     )

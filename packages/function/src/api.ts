@@ -176,7 +176,8 @@ export default new Hono<{ Bindings: Env }>()
     const id = c.env.SYNC_SERVER.idFromName(name)
     const stub = c.env.SYNC_SERVER.get(id)
     await stub.assertSecret(body.secret)
-    await stub.publish(body.key, body.content)
+    const result = await stub.publish(body.key, body.content)
+    if (result) return result
     return c.json({})
   })
   .get("/share_poll", async (c) => {

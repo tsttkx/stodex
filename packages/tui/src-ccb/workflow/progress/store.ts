@@ -6,6 +6,10 @@ export type AgentProgress = {
   id: number
   label?: string
   role?: string
+  /** Ordinal of this task's dispatches for the same role, derived from durable jobs. */
+  attempt?: number
+  scope?: string
+  taskStatus?: string
   phase?: string
   status: "running" | "paused" | "done"
   resultKind?: string

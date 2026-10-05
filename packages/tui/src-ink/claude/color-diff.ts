@@ -20,6 +20,7 @@
 import { diffArrays } from 'diff'
 import type hljsNamespace from 'highlight.js'
 import { basename, extname } from 'path'
+import { firstGrapheme, getGraphemeSegmenter } from './intl'
 
 // Lazy: defers loading highlight.js until first render. The full bundle
 // registers 190+ language grammars at require time (~50MB, 100-200ms on
@@ -428,7 +429,9 @@ function detectLanguage(
 
   // Filename-based lookup (handles Dockerfile, Makefile, CMakeLists.txt, etc.)
   const stem = base.split('.')[0] ?? ''
-  const byName = FILENAME_LANGS[base] ?? FILENAME_LANGS[stem]
+  const byName = Object.hasOwn(FILENAME_LANGS, base)
+    ? FILENAME_LANGS[base]
+    : Object.hasOwn(FILENAME_LANGS, stem) ? FILENAME_LANGS[stem] : undefined
   if (byName && hljs().getLanguage(byName)) return byName
   if (ext) {
     const lang = hljs().getLanguage(ext)
@@ -677,19 +680,18 @@ function wrapText(h: Highlight, width: number, theme: Theme): void {
         const remaining = width - curW
         let bytePos = 0
         let accW = 0
-        // iterate by codepoint
-        for (const ch of text) {
-          const cw = charWidth(ch)
+        // Keep combining marks and joined emoji on the same visual row.
+        for (const part of getGraphemeSegmenter().segment(text)) {
+          const cw = charWidth(part.segment)
           if (accW + cw > remaining) break
           accW += cw
-          bytePos += ch.length
+          bytePos += part.segment.length
         }
         if (bytePos === 0) {
           if (curW === 0) {
-            // Fresh line and first char still doesn't fit — force one codepoint
+            // Fresh line and first character still doesn't fit — force one grapheme
             // to guarantee forward progress (overflows, but prevents infinite loop)
-            const firstCp = text.codePointAt(0)!
-            bytePos = firstCp > 0xffff ? 2 : 1
+            bytePos = firstGrapheme(text).length
           } else {
             // Line has content and next char doesn't fit — finish this line,
             // re-queue the whole block for a fresh line

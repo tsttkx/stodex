@@ -1,4 +1,5 @@
 import { parse } from "acorn"
+import { executeIsolated, type ProgramResult } from "./isolated.js"
 import { Cause, Effect, Exit, Fiber, Semaphore } from "effect"
 import { DiagnosticCategory, ModuleKind, ScriptTarget, flattenDiagnosticMessageText, transpileModule } from "typescript"
 import {
@@ -1102,14 +1103,16 @@ class Interpreter<R> {
       }
 
       for (const value of iterable) {
-        if (declaration) {
-          self.pushScope()
-          yield* self.declarePattern(declaration.pattern, value, declaration.mutable, left)
-        } else if (assignmentName) {
-          self.setIdentifierValue(assignmentName, value, left)
-        }
-
-        const result = yield* self.evaluateStatement(body).pipe(
+        const result = yield* Effect.gen(function* () {
+          if (declaration) {
+            self.pushScope()
+            yield* self.declarePattern(declaration.pattern, value, declaration.mutable, left)
+          }
+          if (assignmentName) {
+            self.setIdentifierValue(assignmentName, value, left)
+          }
+          return yield* self.evaluateStatement(body)
+        }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
               if (declaration) self.popScope()
@@ -1195,14 +1198,16 @@ class Interpreter<R> {
       }
 
       for (const key of keys) {
-        if (declaration) {
-          self.pushScope()
-          yield* self.declarePattern(declaration.pattern, key, declaration.mutable, left)
-        } else if (assignmentName) {
-          self.setIdentifierValue(assignmentName, key, left)
-        }
-
-        const result = yield* self.evaluateStatement(body).pipe(
+        const result = yield* Effect.gen(function* () {
+          if (declaration) {
+            self.pushScope()
+            yield* self.declarePattern(declaration.pattern, key, declaration.mutable, left)
+          }
+          if (assignmentName) {
+            self.setIdentifierValue(assignmentName, key, left)
+          }
+          return yield* self.evaluateStatement(body)
+        }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
               if (declaration) self.popScope()
@@ -1804,25 +1809,24 @@ class Interpreter<R> {
       if (operator === "??=" || operator === "||=" || operator === "&&=") {
         return yield* self.evaluateLogicalAssignment(node, left, operator)
       }
-      const rightValue = yield* self.evaluateExpression(getNode(node, "right"))
       if (left.type === "Identifier") {
         const name = getString(left, "name")
+        const current = operator === "=" ? undefined : self.getIdentifierValue(name, left)
+        const rightValue = yield* self.evaluateExpression(getNode(node, "right"))
         if (operator === "=") return self.setIdentifierValue(name, rightValue, left)
-        const next = boundedData(
-          self.applyCompoundAssignment(operator, self.getIdentifierValue(name, left), rightValue, node),
-          "Assignment result",
-        )
+        const next = boundedData(self.applyCompoundAssignment(operator, current, rightValue, node), "Assignment result")
         return self.setIdentifierValue(name, next, left)
       }
       if (left.type === "MemberExpression") {
-        if (operator === "=") return yield* self.writeMember(left, rightValue)
-        return yield* self.modifyMember(left, (current) => {
-          const next = boundedData(
-            self.applyCompoundAssignment(operator, current, rightValue, node),
-            "Assignment result",
-          )
-          return Effect.succeed({ write: true, next, result: next })
-        })
+        return yield* self.modifyMember(left, (current) =>
+          Effect.map(self.evaluateExpression(getNode(node, "right")), (rightValue) => {
+            const next =
+              operator === "="
+                ? rightValue
+                : boundedData(self.applyCompoundAssignment(operator, current, rightValue, node), "Assignment result")
+            return { write: true, next, result: next }
+          }),
+        )
       }
       throw new InterpreterRuntimeError("Assignment target must be an Identifier or MemberExpression.", left)
     })
@@ -2103,8 +2107,7 @@ class Interpreter<R> {
   // Promise.* over ordinary runtime values. Combinators accept ANY array (or spreadable
   // collection) mixing promise values and plain data - built inline, beforehand, via spread,
   // whatever - because tool calls already run eagerly on their own fibers; the combinators
-  // only observe settlements. Joining is therefore sequential (no extra fibers) without
-  // costing parallelism, and the concurrency cap stays where the work is: the fork semaphore.
+  // only observe settlements. The concurrency cap stays where the work is: the fork semaphore.
   private invokePromiseMethod(
     ref: PromiseMethodReference,
     args: Array<unknown>,
@@ -2134,16 +2137,12 @@ class Interpreter<R> {
     switch (ref.name) {
       case "all": {
         // Mark every promise element observed up-front (Promise.all handles all of its
-        // members' failures, as in JS), then join in index order; the first failure rejects
-        // the whole call while unrelated in-flight members keep running.
+        // members' failures, as in JS), then observe concurrently so a later failure does not
+        // wait on an earlier pending call. Interrupting observers leaves the tool fibers running.
         const settles = items.map((item) =>
           item instanceof SandboxPromise ? this.settlePromise(item, node) : Effect.succeed(item),
         )
-        return Effect.gen(function* () {
-          const values: Array<unknown> = []
-          for (const settle of settles) values.push(yield* settle)
-          return values
-        })
+        return Effect.all(settles, { concurrency: "unbounded" })
       }
       case "allSettled": {
         const observations = items.map((item) =>
@@ -3147,10 +3146,6 @@ class Interpreter<R> {
     })
   }
 
-  private writeMember(node: AstNode, value: unknown): Effect.Effect<unknown, unknown, R> {
-    return this.modifyMember(node, () => Effect.succeed({ write: true, next: value, result: value }))
-  }
-
   // Resolves the member reference EXACTLY ONCE (so a side-effecting object/key expression
   // runs once), then lets `compute` decide whether to write - enabling compound assignment,
   // updates, plain writes, and short-circuiting logical assignment to share one safe path.
@@ -3326,17 +3321,27 @@ class Interpreter<R> {
   }
 }
 
-/**
- * Executes one Effect-native CodeMode program without constructing a reusable runtime.
- *
- * @example
- * ```ts
- * const result = yield* CodeMode.execute({
- *   tools: { lookup },
- *   code: `return await tools.lookup({ id: "order_42" })`,
- * })
- * ```
- */
+/** Runs the confined AST interpreter inside its worker; host capabilities cross the supplied tool boundary. */
+export const runProgram = <R>(
+  code: string,
+  invoke: ToolRuntime<R>["invoke"],
+  keys: ToolRuntime<R>["keys"],
+  logs: Array<string>,
+): Effect.Effect<ProgramResult, never, R> =>
+  Effect.gen(function* () {
+    const program = parseProgram(code)
+    const interpreter = new Interpreter<R>(invoke, keys, logs)
+    const value = yield* interpreter.run(program)
+    return { ok: true, value: copyOut(copyIn(value, "Execution result"), true) as DataValue } satisfies ProgramResult
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.succeed({ ok: false, error: normalizeError(Cause.squash(cause)) } satisfies ProgramResult),
+    ),
+  )
+
+/** Executes one Effect-native CodeMode program with host-owned limits and tools. */
 export const executeWithLimits = <const Tools extends Record<string, unknown>>(
   options: ExecuteOptions<Tools>,
   limits: ResolvedExecutionLimits,
@@ -3363,33 +3368,9 @@ export const executeWithLimits = <const Tools extends Record<string, unknown>>(
     })
   }
 
-  const operation = Effect.gen(function* () {
-    const program = parseProgram(options.code)
-    const interpreter = new Interpreter<Services<Tools>>(tools.invoke, tools.keys, logs)
-    const value = yield* interpreter.run(program)
-    const result = copyOut(copyIn(value, "Execution result"), true) as DataValue
-    return {
-      ok: true,
-      value: result,
-      ...logged(),
-      toolCalls: tools.calls,
-    } satisfies Result
-  }).pipe((program) => {
-    const timeoutMs = limits.timeoutMs
-    if (timeoutMs === undefined) return program
-    return program.pipe(
-      Effect.timeoutOrElse({
-        duration: timeoutMs,
-        orElse: () =>
-          Effect.succeed({
-            ok: false,
-            error: { kind: "TimeoutExceeded", message: `Execution timed out after ${timeoutMs}ms.` },
-            ...logged(),
-            toolCalls: tools.calls,
-          } satisfies Result),
-      }),
-    )
-  })
+  const operation = executeIsolated(options.code, tools, logs, limits.timeoutMs).pipe(
+    Effect.map((result) => ({ ...result, ...logged(), toolCalls: tools.calls }) satisfies Result),
+  )
 
   return operation.pipe(
     Effect.catchCause((cause) =>

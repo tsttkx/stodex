@@ -264,9 +264,11 @@ export function compile<A, E, const Items extends Replacements = readonly []>(
         }
         const dependencies = node.dependencies.flatMap(flatten).map(context.visit)
         const implementation = node.implementation! as RuntimeLayer
+        // Effect memoizes service acquisition, but not Layer.provide's dependency
+        // traversal. Memoize the composed node too so shared DAGs stay bounded.
         return dependencies.length === 0
           ? implementation
-          : implementation.pipe(Layer.provide(dependencies as [RuntimeLayer, ...RuntimeLayer[]]))
+          : Layer.suspend(() => implementation.pipe(Layer.provide(dependencies as [RuntimeLayer, ...RuntimeLayer[]])))
       },
       { cache, resolve: (node) => replacementMap.get(node.name) ?? node },
     )

@@ -132,24 +132,25 @@ const layer = Layer.effect(
             defer: (providerID, load) => {
               result.provider.update(providerID, () => {})
               const record = draft.providers.get(providerID)!
-              const previous = record.models
+              // Capture the previous accessor without materializing its models.
+              // Each deferred stage caches separately so later stages retain order.
+              const previous = Object.getOwnPropertyDescriptor(record, "models")!
+              let loaded: ProviderRecord["models"] | undefined
               Object.defineProperty(record, "models", {
                 configurable: true,
                 enumerable: true,
                 get: () => {
-                  const models = new Map(previous)
+                  if (loaded) return loaded
+                  const models = new Map<ModelV2.ID, ModelV2.MutableInfo>(
+                    previous.get ? previous.get.call(record) : previous.value,
+                  )
                   load(models)
                   for (const [id, model] of models) {
                     model.id = id
                     model.providerID = providerID
                     normalizeApi(model)
                   }
-                  Object.defineProperty(record, "models", {
-                    configurable: true,
-                    enumerable: true,
-                    writable: true,
-                    value: models,
-                  })
+                  loaded = models
                   return models
                 },
               })

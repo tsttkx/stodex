@@ -1,0 +1,291 @@
+{
+  "sample": "One instrumented-native + OTEL attribution sample; no model requests and no original state mutation.",
+  "rawReport": "startup-cold-stage-profile.json",
+  "nativeExecutableDirectory": "startup-native-profile",
+  "nativeStages": [
+    {
+      "stage": "entry-body",
+      "ms": 265.0446,
+      "unixMs": 1790065715497,
+      "relativeToMeasurementStartMs": 815
+    },
+    {
+      "stage": "host-run",
+      "ms": 596.0933,
+      "unixMs": 1790065715828,
+      "relativeToMeasurementStartMs": 1146
+    },
+    {
+      "stage": "server-import-start",
+      "ms": 630.5463,
+      "unixMs": 1790065715863,
+      "relativeToMeasurementStartMs": 1181
+    },
+    {
+      "stage": "server-import-end",
+      "ms": 1438.169,
+      "unixMs": 1790065716670,
+      "relativeToMeasurementStartMs": 1988
+    },
+    {
+      "stage": "server-listen-start",
+      "ms": 1438.2769,
+      "unixMs": 1790065716670,
+      "relativeToMeasurementStartMs": 1988
+    },
+    {
+      "stage": "listener-build-start",
+      "ms": 1441.4135,
+      "unixMs": 1790065716673,
+      "relativeToMeasurementStartMs": 1991
+    },
+    {
+      "stage": "listener-build-start",
+      "ms": 1537.2634,
+      "unixMs": 1790065716769,
+      "relativeToMeasurementStartMs": 2087
+    },
+    {
+      "stage": "listener-build-end",
+      "ms": 3397.278,
+      "unixMs": 1790065718629,
+      "relativeToMeasurementStartMs": 3947
+    },
+    {
+      "stage": "server-listen-end",
+      "ms": 3398.2985,
+      "unixMs": 1790065718630,
+      "relativeToMeasurementStartMs": 3948
+    },
+    {
+      "stage": "registration-written",
+      "ms": 3571.8473,
+      "unixMs": 1790065718804,
+      "relativeToMeasurementStartMs": 4122
+    }
+  ],
+  "timeline": {
+    "cacheManifestValidationMs": 348.8209999999999,
+    "managerEnsureStartMs": 350.8745999999992,
+    "managerEnsureReturnedMs": 4195.4359,
+    "leaseAttachedMs": 4379.215399999999,
+    "renderStartMs": 4409.152899999999,
+    "firstCoreRequestMs": 5165.9807,
+    "providerHeadersMs": 11212.718799999999,
+    "providerBodyCompleteMs": 11213.4466,
+    "bootstrapCoreSettledUpperBoundMs": 11250.8206,
+    "actualModelPromptFrameMs": 11251.716199999999,
+    "postSessionRequests": 0
+  },
+  "providerBreakdown": {
+    "httpDurationMs": 6047.465899999999,
+    "handlerDurationMs": 3539.0949,
+    "handlerEntryAfterHttpStartMs": 2491.0925421875,
+    "legacyProviderListMs": 444.069,
+    "locationPreparationBeforeCatalogQueryMs": 3489.2373046875,
+    "providerBodyToActualModelPromptMs": 38.26959999999963
+  },
+  "keySpans": [
+    {
+      "name": "InstanceStore.boot",
+      "startMs": 5227.871337890625,
+      "endMs": 7617.147216796875,
+      "durationMs": 2389.2758,
+      "spanId": "5102f4f649c201af",
+      "parentSpanId": "cb610d483a986c6c"
+    },
+    {
+      "name": "Project.fromDirectory",
+      "startMs": 5228.448974609375,
+      "endMs": 6219.607666015625,
+      "durationMs": 991.1588,
+      "spanId": "7246f3c12ce2ea44",
+      "parentSpanId": "5102f4f649c201af"
+    },
+    {
+      "name": "Project.resolve",
+      "startMs": 5229.724365234375,
+      "endMs": 6190.759521484375,
+      "durationMs": 961.0352,
+      "spanId": "dc2518efd188c07b",
+      "parentSpanId": "7246f3c12ce2ea44"
+    },
+    {
+      "name": "Git.repo.discover",
+      "startMs": 5230.119873046875,
+      "endMs": 5702.299072265625,
+      "durationMs": 472.1792,
+      "spanId": "5bd3a9fb46d225ff",
+      "parentSpanId": "dc2518efd188c07b"
+    },
+    {
+      "name": "Git.remote.get",
+      "startMs": 5755.456298828125,
+      "endMs": 6030.18603515625,
+      "durationMs": 274.7297,
+      "spanId": "c15107e788a9fed8",
+      "parentSpanId": "dc2518efd188c07b"
+    },
+    {
+      "name": "Git.history.rootCommits",
+      "startMs": 6030.519775390625,
+      "endMs": 6190.6669921875,
+      "durationMs": 160.1471,
+      "spanId": "dacee388d3741444",
+      "parentSpanId": "dc2518efd188c07b"
+    },
+    {
+      "name": "InstanceBootstrap",
+      "startMs": 6219.870361328125,
+      "endMs": 7617.114501953125,
+      "durationMs": 1397.2441,
+      "spanId": "fe5d853e457c74f0",
+      "parentSpanId": "5102f4f649c201af"
+    },
+    {
+      "name": "Config.loadInstanceState",
+      "startMs": 6223.568603515625,
+      "endMs": 7592.0078125,
+      "durationMs": 1368.4392,
+      "spanId": "56a6c199a5345980",
+      "parentSpanId": "43418634a45c75f5"
+    },
+    {
+      "name": "ConfigHttpApi.providers",
+      "startMs": 7657.0732421875,
+      "endMs": 11196.16796875,
+      "durationMs": 3539.0949,
+      "spanId": "8a6b08ad33018745",
+      "parentSpanId": "fe6314b35734f996"
+    },
+    {
+      "name": "Provider.list",
+      "startMs": 7658.40966796875,
+      "endMs": 8102.478759765625,
+      "durationMs": 444.069,
+      "spanId": "ff4f17f62979947c",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "ModelsDev.populate",
+      "startMs": 7665.0966796875,
+      "endMs": 8078.726318359375,
+      "durationMs": 413.6296,
+      "spanId": "07f88f4915da1e16",
+      "parentSpanId": "ff4f17f62979947c"
+    },
+    {
+      "name": "Project.resolve",
+      "startMs": 7701.209228515625,
+      "endMs": 9160.247314453125,
+      "durationMs": 1459.0381,
+      "spanId": "00a2930d90bcfb18",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Git.repo.discover",
+      "startMs": 7701.535888671875,
+      "endMs": 8586.4033203125,
+      "durationMs": 884.8674,
+      "spanId": "08b26ba9fc5c0014",
+      "parentSpanId": "00a2930d90bcfb18"
+    },
+    {
+      "name": "Git.remote.get",
+      "startMs": 8671.110107421875,
+      "endMs": 8932.5439453125,
+      "durationMs": 261.4338,
+      "spanId": "93a460898722ff3f",
+      "parentSpanId": "00a2930d90bcfb18"
+    },
+    {
+      "name": "Git.history.rootCommits",
+      "startMs": 8932.871826171875,
+      "endMs": 9160.20068359375,
+      "durationMs": 227.3289,
+      "spanId": "479c52e2fd8a08fc",
+      "parentSpanId": "00a2930d90bcfb18"
+    },
+    {
+      "name": "PluginInternal.boot",
+      "startMs": 9532.9052734375,
+      "endMs": 10377.53759765625,
+      "durationMs": 844.6323,
+      "spanId": "ddfd0fe6da14d418",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "Git.repo.discover",
+      "startMs": 10524.97998046875,
+      "endMs": 11011.210205078125,
+      "durationMs": 486.23,
+      "spanId": "846f803cbe021850",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "CatalogV2.provider.available",
+      "startMs": 11146.310546875,
+      "endMs": 11164.2724609375,
+      "durationMs": 17.962,
+      "spanId": "1dfc36d9d4d7b45b",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "CatalogV2.model.available",
+      "startMs": 11164.39892578125,
+      "endMs": 11191.52685546875,
+      "durationMs": 27.1279,
+      "spanId": "9446b90b8bfdd650",
+      "parentSpanId": "8a6b08ad33018745"
+    },
+    {
+      "name": "CatalogV2.provider.available",
+      "startMs": 11164.736083984375,
+      "endMs": 11176.97509765625,
+      "durationMs": 12.2388,
+      "spanId": "6f0ca7c6bb924c5c",
+      "parentSpanId": "9446b90b8bfdd650"
+    }
+  ],
+  "reactBeforeReady": {
+    "commits": 50,
+    "actualDurationSumMs": 632.6011999999482
+  },
+  "findings": [
+    "The providers request waits for InstanceStore.boot before entering its handler: Project.fromDirectory followed by Config.loadInstanceState.",
+    "Inside the providers handler, legacy Provider.list finishes much earlier than the catalog branch. Catalog queries start only after the full Location services layer has initialized.",
+    "That Location initialization repeats Project.resolve/Git discovery after legacy instance bootstrap; PluginInternal.boot and a later Git discovery also lie within the provider-handler window.",
+    "The actual model/prompt frame appears about 38ms after provider body completion in this sample; UI rendering is not the multi-second tail.",
+    "Native import and listener construction are separate startup costs before the TUI sends bootstrap requests."
+  ],
+  "nextValidationPoints": [
+    "Check reusing the already resolved project identity across legacy InstanceStore and Location boundary while preserving worktree/workspace placement and refresh correctness.",
+    "Check whether the Catalog request can obtain the same fully initialized effective catalog without waiting for unrelated Location services; preserve provider policy/config/plugin transformations.",
+    "Profile or instrument listener layer initialization separately before changing it; this trace proves time there but not which service owns it.",
+    "Validate any change using the actual CLI entry-to-prompt path, including imports and session create/validation, and a non-Git isolated project matching the real directory."
+  ],
+  "limitations": [
+    "One diagnostic sample, not a general startup latency guarantee.",
+    "Nine configured model entries retain schema shape but endpoint/key replaced by rejecting loopback; no inference requested.",
+    "Four configured stdio MCP servers replaced by empty local JSON-RPC responders; real external commands/network are not reproduced.",
+    "Three settings sources enabled; configured effort and project skill-settings copied. Default plugins/external skills/models-fetch/LSP downloads/filewatcher disabled.",
+    "Health probe is an independent Python client and thread; TUI route proxy and screen polling add overhead.",
+    "Private coordinator copy retains historical rows but all executions/jobs/outbox/wakes are terminal; main session database is empty. Actual authentication and extensions omitted.",
+    "The measurement begins after the Bun test imports; it does not include actual CLI entry imports or TuiSessionHost.prepare create/validate. Empty-home args produce no POST /session.",
+    "The private project is an empty Git repository to prevent ancestor workspace discovery; the real D:/ts4 directory was non-Git. Git timings cannot be transferred directly to that directory.",
+    "OTEL export, React Profiler, and instrumented native timing add overhead. This is attribution, not a new latency guarantee.",
+    "Span durations include waiting and may overlap. Background child spans can outlive their parents; durations must not be summed as CPU cost."
+  ],
+  "safety": {
+    "modelRequestsObserved": 0,
+    "coordinatorCountsUnchanged": true,
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "ownedNativeAndFourMcpProcessesVerifiedExited": true
+  }
+}

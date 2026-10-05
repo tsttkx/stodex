@@ -4,13 +4,16 @@ import { makeLocationNode } from "./effect/app-node"
 import path from "path"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Skill } from "@opencode-ai/schema/skill"
-import { ConfigMarkdown } from "./config/markdown"
 import { ConfigHook } from "./config/hook"
+import { ConfigDirectory } from "./config/directory"
 import { FSUtil } from "./fs-util"
+import { Global } from "./global"
 import { AbsolutePath } from "./schema"
 import { SkillDiscovery } from "./skill/discovery"
+import { SkillMarkdown } from "./skill/markdown"
 import { SkillSettings } from "./skill/settings"
 import { State } from "./state"
+import { PathContainment } from "./util/path-containment"
 
 export const DirectorySource = Skill.DirectorySource
 export type DirectorySource = Skill.DirectorySource
@@ -60,6 +63,12 @@ const layer = Layer.effect(
     const discovery = yield* SkillDiscovery.Service
     const fs = yield* FSUtil.Service
     const settings = yield* SkillSettings.Service
+    const global = yield* Global.Service
+    const personalDirectories = [global.config, ...ConfigDirectory.names.map((name) => path.join(global.home, name))]
+      .flatMap((directory) => [path.join(directory, "skill"), path.join(directory, "skills")])
+      .concat(path.join(global.home, ".agents", "skills"))
+    const isPersonal = (skill: Info | undefined) =>
+      skill !== undefined && personalDirectories.some((directory) => PathContainment.contains(directory, skill.location))
     let cache = new Map<string, Info[]>()
 
     const state = State.create<Data, Draft>({
@@ -88,20 +97,25 @@ const layer = Layer.effect(
         for (const filepath of files.toSorted()) {
           const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.catch(() => Effect.succeed(undefined)))
           if (!content) continue
-          const markdown = ConfigMarkdown.parseOption(content)
-          if (!markdown) continue
+          const markdown = SkillMarkdown.parse(content)
+          if (markdown.error) {
+            yield* Effect.logDebug(markdown.skipped ? "skill skipped" : "skill frontmatter ignored", {
+              skill: filepath,
+              error: markdown.error,
+            })
+          }
+          if (markdown.skipped) continue
           const frontmatter = decodeFrontmatter(markdown.data).valueOrUndefined
           if (!frontmatter) continue
           const name =
-            frontmatter.name !== undefined
-              ? frontmatter.name
-              : path.dirname(filepath) === directory
-                ? path.basename(filepath, ".md")
-                : undefined
+            frontmatter.name ??
+            (path.basename(filepath) === "SKILL.md"
+              ? path.basename(path.dirname(filepath))
+              : path.basename(filepath, ".md"))
           if (!name) continue
           skills.push({
             name,
-            description: frontmatter.description,
+            description: frontmatter.description ?? markdown.content.split(/\r?\n/).find((line) => line.trim())?.trim(),
             slash: frontmatter.slash,
             ...SkillSettings.invocationSettings(frontmatter),
             hooks: frontmatter.hooks,
@@ -123,7 +137,11 @@ const layer = Layer.effect(
         const key = Source.key(source)
         const loaded = current.get(key) ?? (yield* load(source))
         current.set(key, loaded)
-        for (const skill of loaded) skills.set(skill.name, skill)
+        for (const skill of loaded) {
+          // Source registration order must not let a project replace a personal definition.
+          if (isPersonal(skills.get(skill.name)) && !isPersonal(skill)) continue
+          skills.set(skill.name, skill)
+        }
       }
       return yield* settings.apply(Array.from(skills.values()))
     })
@@ -139,7 +157,7 @@ const layer = Layer.effect(
       }),
       list,
       listAdditional: Effect.fn("SkillV2.listAdditional")(function* (directories) {
-        return yield* listSources(
+        const additional = yield* listSources(
           directories.map((directory) =>
             DirectorySource.make({
               type: "directory",
@@ -147,9 +165,16 @@ const layer = Layer.effect(
             }),
           ),
         )
+        if (!additional.length) return additional
+        const personalNames = new Set((yield* list()).filter(isPersonal).map((skill) => skill.name))
+        return additional.filter((skill) => !personalNames.has(skill.name))
       }),
     })
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [SkillDiscovery.node, FSUtil.node, SkillSettings.node] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [SkillDiscovery.node, FSUtil.node, SkillSettings.node, Global.node],
+})

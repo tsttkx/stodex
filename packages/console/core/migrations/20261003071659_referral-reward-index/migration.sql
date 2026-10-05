@@ -1,0 +1,1 @@
+CREATE INDEX `referral_id` ON `referral_reward` (`referral_id`);

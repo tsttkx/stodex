@@ -1,12 +1,11 @@
-import { Effect } from "effect"
+import { Effect, Option, Redacted, SchemaIssue } from "effect"
 import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
 import { InvalidRequestError } from "../errors"
 
-// Effect's Issue formatter recursively dumps the rejected `actual` value with
-// no truncation, so a 5KB invalid array produces a ~360KB string. Cap to keep
-// 4xx responses small and avoid mirroring entire request payloads (which may
-// contain secrets) into the response body and log file.
+// Redact values before formatting: truncation alone leaks short secrets and
+// still formats arbitrarily large rejected inputs before dropping their tails.
+const formatReason = SchemaIssue.makeFormatterDefault()
 const REASON_LIMIT = 1024
 function truncateReason(reason: string) {
   if (reason.length <= REASON_LIMIT) return reason
@@ -23,7 +22,7 @@ export class SchemaErrorMiddleware extends HttpApiMiddleware.Service<SchemaError
 ) {}
 
 export const schemaErrorLayer = HttpApiMiddleware.layerSchemaErrorTransform(SchemaErrorMiddleware, (error, context) => {
-  const reason = truncateReason(error.cause.message)
+  const reason = truncateReason(formatReason(redactIssue(error.cause.issue)))
   const response = context.endpoint.path.startsWith("/api/")
     ? Effect.fail(
         new InvalidRequestError({
@@ -39,3 +38,33 @@ export const schemaErrorLayer = HttpApiMiddleware.layerSchemaErrorTransform(Sche
       )
   return Effect.logWarning("schema rejection", { kind: error.kind, reason }).pipe(Effect.andThen(response))
 })
+
+function redactIssue(issue: SchemaIssue.Issue): SchemaIssue.Issue {
+  switch (issue._tag) {
+    case "MissingKey":
+      return issue
+    case "Pointer":
+      return new SchemaIssue.Pointer(issue.path, redactIssue(issue.issue))
+    case "Filter":
+      return new SchemaIssue.Filter(Redacted.make(issue.actual), issue.filter, redactIssue(issue.issue))
+    case "Encoding":
+      return new SchemaIssue.Encoding(issue.ast, Option.map(issue.actual, Redacted.make), redactIssue(issue.issue))
+    case "Composite":
+      return new SchemaIssue.Composite(issue.ast, Option.map(issue.actual, Redacted.make), [
+        redactIssue(issue.issues[0]),
+        ...issue.issues.slice(1).map(redactIssue),
+      ])
+    case "AnyOf":
+      return new SchemaIssue.AnyOf(issue.ast, Redacted.make(issue.actual), issue.issues.map(redactIssue))
+    case "OneOf":
+      return new SchemaIssue.OneOf(issue.ast, Redacted.make(issue.actual), issue.successes)
+    case "InvalidType":
+      return new SchemaIssue.InvalidType(issue.ast, Option.map(issue.actual, Redacted.make))
+    case "InvalidValue":
+      return new SchemaIssue.InvalidValue(Option.map(issue.actual, Redacted.make), issue.annotations)
+    case "UnexpectedKey":
+      return new SchemaIssue.UnexpectedKey(issue.ast, Redacted.make(issue.actual))
+    case "Forbidden":
+      return new SchemaIssue.Forbidden(Option.map(issue.actual, Redacted.make), issue.annotations)
+  }
+}

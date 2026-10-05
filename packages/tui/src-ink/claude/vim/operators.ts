@@ -258,7 +258,7 @@ export function executeToggleCase(count: number, ctx: OperatorContext): void {
 export function executeJoin(count: number, ctx: OperatorContext): void {
   const text = ctx.text
   const lines = text.split('\n')
-  const { line: currentLine } = ctx.cursor.getPosition()
+  const currentLine = countCharInString(text.slice(0, ctx.cursor.offset), '\n')
 
   if (currentLine >= lines.length - 1) return
 
@@ -305,7 +305,7 @@ export function executePaste(
   if (isLinewise) {
     const text = ctx.text
     const lines = text.split('\n')
-    const { line: currentLine } = ctx.cursor.getPosition()
+    const currentLine = countCharInString(text.slice(0, ctx.cursor.offset), '\n')
 
     const insertLine = after ? currentLine + 1 : currentLine
     const contentLines = content.split('\n')
@@ -352,7 +352,7 @@ export function executeIndent(
 ): void {
   const text = ctx.text
   const lines = text.split('\n')
-  const { line: currentLine } = ctx.cursor.getPosition()
+  const currentLine = countCharInString(text.slice(0, ctx.cursor.offset), '\n')
   const linesToAffect = Math.min(count, lines.length - currentLine)
   const indent = '  ' // Two spaces
 
@@ -400,7 +400,7 @@ export function executeOpenLine(
 ): void {
   const text = ctx.text
   const lines = text.split('\n')
-  const { line: currentLine } = ctx.cursor.getPosition()
+  const currentLine = countCharInString(text.slice(0, ctx.cursor.offset), '\n')
 
   const insertLine = direction === 'below' ? currentLine + 1 : currentLine
   const newLines = [

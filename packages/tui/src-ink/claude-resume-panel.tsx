@@ -14,6 +14,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Select } from "./claude/CustomSelect"
 import TextInput from "./claude/TextInput"
 import { truncateToWidth } from "./claude/truncate"
+import { firstGrapheme, lastGrapheme } from "./claude/intl"
 import { ClaudeSearchBox } from "./claude-search-box"
 import { ClaudeSpinner } from "./claude-spinner"
 import { ClaudeTagTabs } from "./claude-tag-tabs"
@@ -59,18 +60,33 @@ export function ClaudeResumePanel({
   const [focusedSessionID, setFocusedSessionID] = useState<string>()
   const [renameValue, setRenameValue] = useState("")
   const [renameCursorOffset, setRenameCursorOffset] = useState(0)
+  const [renameError, setRenameError] = useState<string>()
+  const renamingRef = useRef<AbortController | undefined>(undefined)
   const [restoring, setRestoring] = useState<string>()
   const [restoreError, setRestoreError] = useState<string>()
   const restoringRef = useRef<AbortController | undefined>(undefined)
-  useEffect(() => () => restoringRef.current?.abort(), [])
+  useEffect(
+    () => () => {
+      restoringRef.current?.abort()
+      renamingRef.current?.abort()
+    },
+    [],
+  )
+
+  const cancelRename = () => {
+    renamingRef.current?.abort()
+    renamingRef.current = undefined
+    setRenameValue("")
+    setRenameError(undefined)
+    setViewMode("list")
+  }
 
   useEffect(() => {
     let active = true
     setMetadata(undefined)
     void Promise.all(
       resumable.map(
-        async (session) =>
-          [session.id, await loadMetadata(session).catch(() => ({ messageCount: 0 }))] as const,
+        async (session) => [session.id, await loadMetadata(session).catch(() => ({ messageCount: 0 }))] as const,
       ),
     ).then((items) => {
       if (active) setMetadata(Object.fromEntries(items))
@@ -107,7 +123,7 @@ export function ClaudeResumePanel({
     if (!metadata || logs.length > 0) return
     onDone("No conversations found to resume")
   }, [logs.length, metadata, onDone])
-  const visibleCount = Math.max(1, Math.floor((rows - 10 - (tags.length > 1 ? 1 : 0) - (restoring || restoreError ? 1 : 0)) / 3))
+  const visibleCount = Math.max(1, Math.floor((rows - 10 - (tags.length > 1 ? 1 : 0) - (restoreError ? 1 : 0)) / 3))
   const focusedIndex = Math.max(1, filtered.findIndex((log) => log.session.id === focusedSessionID) + 1)
 
   useEffect(() => {
@@ -126,8 +142,7 @@ export function ClaudeResumePanel({
     if (viewMode === "rename") {
       if (key.escape) {
         event.stopImmediatePropagation()
-        setRenameValue("")
-        setViewMode("list")
+        cancelRename()
       }
       return
     }
@@ -140,6 +155,7 @@ export function ClaudeResumePanel({
       event.stopImmediatePropagation()
       const title = logs.find((log) => log.session.id === focusedSessionID)?.title ?? ""
       setRenameValue(title)
+      setRenameError(undefined)
       setRenameCursorOffset(title.length)
       setViewMode("rename")
       return
@@ -162,19 +178,20 @@ export function ClaudeResumePanel({
     }
     if (key.leftArrow) {
       event.stopImmediatePropagation()
-      setCursorOffset((current) => Math.max(0, current - 1))
+      setCursorOffset((current) => current - lastGrapheme(query.slice(0, current)).length)
       return
     }
     if (key.rightArrow) {
       event.stopImmediatePropagation()
-      setCursorOffset((current) => Math.min(query.length, current + 1))
+      setCursorOffset((current) => current + firstGrapheme(query.slice(current)).length)
       return
     }
     if (key.backspace || key.delete) {
       event.stopImmediatePropagation()
       if (cursorOffset === 0) return
-      setQuery((current) => current.slice(0, cursorOffset - 1) + current.slice(cursorOffset))
-      setCursorOffset((current) => current - 1)
+      const previous = cursorOffset - lastGrapheme(query.slice(0, cursorOffset)).length
+      setQuery((current) => current.slice(0, previous) + current.slice(cursorOffset))
+      setCursorOffset(previous)
       return
     }
     if (!key.ctrl && !key.meta && input.length > 0 && !key.return) {
@@ -184,6 +201,22 @@ export function ClaudeResumePanel({
     }
   })
 
+  if (restoring) {
+    return (
+      <Box flexDirection="column">
+        {!insideModal && <Divider color="suggestion" />}
+        <Box flexDirection="column" paddingX={insideModal ? 0 : 2} paddingY={1}>
+          <Text bold color="suggestion">
+            Resume session
+          </Text>
+          <Box marginTop={1}>
+            <ClaudeSpinner />
+            <Text> Resuming conversation…</Text>
+          </Box>
+        </Box>
+      </Box>
+    )
+  }
   if (!metadata) {
     return (
       <Box>
@@ -205,13 +238,23 @@ export function ClaudeResumePanel({
               value={renameValue}
               onChange={setRenameValue}
               onSubmit={() => {
-                if (!focused || !renameValue.trim()) return
-                void onRename(focused.session.id, renameValue.trim()).then(() => setViewMode("list"))
+                if (!focused || !renameValue.trim() || renamingRef.current) return
+                const controller = new AbortController()
+                renamingRef.current = controller
+                setRenameError(undefined)
+                void onRename(focused.session.id, renameValue.trim())
+                  .then(() => {
+                    if (!controller.signal.aborted) setViewMode("list")
+                  })
+                  .catch((error: unknown) => {
+                    if (!controller.signal.aborted)
+                      setRenameError(error instanceof Error ? error.message : String(error))
+                  })
+                  .finally(() => {
+                    if (renamingRef.current === controller) renamingRef.current = undefined
+                  })
               }}
-              onExit={() => {
-                setRenameValue("")
-                setViewMode("list")
-              }}
+              onExit={cancelRename}
               placeholder={focused?.title ?? "Enter new session name"}
               columns={Math.max(1, columns - 4)}
               cursorOffset={renameCursorOffset}
@@ -220,6 +263,7 @@ export function ClaudeResumePanel({
               focus
             />
           </Box>
+          {renameError ? <Text color="error">{renameError}</Text> : null}
           <Text dimColor italic>
             <Byline>
               <KeyboardShortcutHint shortcut="Enter" action="save" />
@@ -233,9 +277,11 @@ export function ClaudeResumePanel({
 
   return (
     <Box flexDirection="column" height={Math.max(1, rows - 1)}>
-      {!insideModal && <Box flexShrink={0}>
-        <Divider color="suggestion" />
-      </Box>}
+      {!insideModal && (
+        <Box flexShrink={0}>
+          <Divider color="suggestion" />
+        </Box>
+      )}
       <Box flexShrink={0}>
         <Text> </Text>
       </Box>
@@ -255,8 +301,11 @@ export function ClaudeResumePanel({
         </Box>
       )}
       <ClaudeSearchBox query={query} isFocused={viewMode === "search"} cursorOffset={cursorOffset} />
-      {restoring ? <Box><ClaudeSpinner /><Text> Restoring conversation...</Text></Box> : null}
-      {restoreError ? <Text color="error" wrap="truncate-end">{restoreError}</Text> : null}
+      {restoreError ? (
+        <Text color="error" wrap="truncate-end">
+          {restoreError}
+        </Text>
+      ) : null}
       <Box flexShrink={0}>
         <Text> </Text>
       </Box>
@@ -268,7 +317,6 @@ export function ClaudeResumePanel({
         </Box>
       ) : (
         <Select
-          isDisabled={Boolean(restoring)}
           key={`${selectedTag}:${query}`}
           options={filtered.map((log) => ({
             value: log.session.id,
@@ -282,17 +330,20 @@ export function ClaudeResumePanel({
             restoringRef.current = controller
             setRestoreError(undefined)
             setRestoring(sessionID)
-            void Promise.resolve().then(() => onSelect(sessionID, controller.signal)).catch((error: unknown) => {
-              if (controller.signal.aborted) return
-              setRestoreError(error instanceof Error ? error.message : String(error))
-            }).finally(() => {
-              restoringRef.current = undefined
-              setRestoring(undefined)
-            })
+            void Promise.resolve()
+              .then(() => onSelect(sessionID, controller.signal))
+              .catch((error: unknown) => {
+                if (controller.signal.aborted) return
+                setRestoreError(error instanceof Error ? error.message : String(error))
+              })
+              .finally(() => {
+                restoringRef.current = undefined
+                setRestoring(undefined)
+              })
           }}
           onFocus={setFocusedSessionID}
           onCancel={
-            restoring ? () => { restoringRef.current?.abort(); onDone("Resume cancelled") } : viewMode === "search"
+            viewMode === "search"
               ? () => {
                   setQuery("")
                   setCursorOffset(0)

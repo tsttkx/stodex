@@ -127,6 +127,7 @@ function mount(
       })), default: {} })
       if (pathname === "/agent") return Response.json([{ name: "general", mode: "all", hidden: false, permission: [], options: {} }])
       if (pathname === "/session") return Response.json([session])
+      if (pathname === `/session/${session.id}/children`) return Response.json([])
       if (pathname === `/session/${session.id}`) return Response.json(session)
       if (pathname === `/api/session/${session.id}/model`) {
         const model = (await value.json()).model as NonNullable<Session["model"]>

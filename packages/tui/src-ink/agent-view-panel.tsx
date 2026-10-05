@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import path from "node:path"
 import { Box, ScrollBox, Text, useAnimationFrame, useDoublePress, useInput, useTerminalSize } from "@anthropic/ink"
 import type { Key, ScrollBoxHandle } from "@anthropic/ink"
 import type { AgentViewInfo, AgentViewPeek } from "@opencode-ai/sdk/v2"
@@ -9,6 +10,14 @@ import packageInfo from "../package.json"
 import { Identifier } from "./id"
 import { AgentViewRequest } from "./agent-view-request"
 import { ScrollKeybindingHandler } from "../src-claude/components/ScrollKeybindingHandler"
+import type { StodexCommand } from "./command"
+import type { ModelChoice } from "./state"
+import { applyCommandSuggestion, generateCommandSuggestions, getCommandName } from "./claude-command-suggestions"
+import { PromptInputFooterSuggestions } from "./suggestions"
+import { Picker } from "./picker"
+import { claudeSessionDisplayTitle, isDefaultSessionTitle } from "./claude-resume"
+
+const ClaudeResumePanel = React.lazy(() => import("./claude-resume-panel").then(module => ({ default: module.ClaudeResumePanel })))
 
 const groups = [
   { label: "Pinned", matches: (item: AgentViewInfo) => item.pinned },
@@ -18,7 +27,6 @@ const groups = [
     label: "Completed",
     matches: (item: AgentViewInfo) => !item.pinned && item.status === "completed",
   },
-  { label: "Failed / Stopped", matches: (item: AgentViewInfo) => !item.pinned && ["failed", "stopped"].includes(item.status) },
 ]
 
 export function AgentViewPanel({
@@ -27,17 +35,61 @@ export function AgentViewPanel({
   onQuit,
   initialSessionID,
   returnToSession,
+  commands,
+  directory,
 }: {
   onDone: () => void | Promise<void>
   onAttach: (session: AgentViewInfo) => Promise<void>
   onQuit: () => void
   initialSessionID?: string
   returnToSession?: boolean
+  commands: StodexCommand[]
+  directory: string
 }) {
   const actions = useAppActions()
   const model = useAppState(selectModel)
+  const models = useAppState(state => state.models)
+  const sessions = useAppState(state => state.sessions)
+  const [dispatchModel, setDispatchModel] = useState<ModelChoice>()
+  const [commandPanel, setCommandPanel] = useState<"model" | "resume">()
+  const [selectedSuggestion, setSelectedSuggestion] = useState(0)
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string>()
   const { columns, rows } = useTerminalSize()
   const [items, setItems] = useState<AgentViewInfo[]>([])
+  const [titles, setTitles] = useState<Record<string, { key: string; firstPrompt?: string }>>({})
+  const titleRequests = items.flatMap(item => {
+    const session = sessions.find(session => session.id === item.sessionID)
+    if (!session || session.metadata?.manualTitle === item.title) return []
+    if (!isDefaultSessionTitle(item.title) && claudeSessionDisplayTitle({ ...session, title: item.title })) return []
+    return [{ session, key: `${item.title}:${item.updatedAt}:${session.time.updated}` }]
+  })
+  const titleLoads = useRef(new Set<string>())
+  const latestTitleRequests = useRef(titleRequests)
+  latestTitleRequests.current = titleRequests
+  const titleRequestKey = JSON.stringify(titleRequests.map(request => [request.session.id, request.key]))
+  useEffect(() => {
+    const load = (request: typeof titleRequests[number]) => {
+      const id = request.session.id
+      if (titleLoads.current.has(id)) return
+      titleLoads.current.add(id)
+      void actions.getResumeSessionMetadata(request.session).catch(() => undefined).then(metadata => {
+        if (metadata && live.current && latestTitleRequests.current.some(current => current.session.id === id))
+          setTitles(previous => ({ ...previous, [id]: { key: request.key, firstPrompt: metadata?.firstPrompt } }))
+      }).finally(() => {
+        titleLoads.current.delete(id)
+        const latest = latestTitleRequests.current.find(current => current.session.id === id)
+        // Coalesce changes during this read without discarding another session's
+        // result or starting concurrent full-history reads for the same session.
+        if (live.current && latest && latest.key !== request.key) load(latest)
+      })
+    }
+    titleRequests.filter(request => titles[request.session.id]?.key !== request.key).forEach(load)
+  }, [titleRequestKey, items, actions.getResumeSessionMetadata])
+  const displayTitle = (item: AgentViewInfo) => claudeSessionDisplayTitle({
+    id: item.sessionID,
+    title: item.title,
+    metadata: sessions.find(session => session.id === item.sessionID)?.metadata,
+  }, titles[item.sessionID]?.firstPrompt) || "current session"
   const [selected, setSelected] = useState(initialSessionID)
   const [selectedGroup, setSelectedGroup] = useState<string>()
   const [collapsed, setCollapsed] = useState<string[]>([])
@@ -49,6 +101,8 @@ export function AgentViewPanel({
   const [peek, setPeek] = useState<AgentViewPeek>()
   const [peeking, setPeeking] = useState<string>()
   const [renaming, setRenaming] = useState<string>()
+  const suggestions = useMemo(() => renaming || dismissedSuggestions === text ? [] : generateCommandSuggestions(text, commands), [text, commands, renaming, dismissedSuggestions])
+  useEffect(() => setSelectedSuggestion(0), [text])
   const [review, setReview] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -60,7 +114,7 @@ export function AgentViewPanel({
   const peekTarget = useRef<string | undefined>(undefined)
   const scroll = useRef<ScrollBoxHandle>(null)
   const peekScroll = useRef<ScrollBoxHandle>(null)
-  const submission = useRef<{ text: string; target?: string; sessionID: string; messageID: string } | undefined>(
+  const submission = useRef<{ text: string; target?: string; model?: ModelChoice; sessionID: string; messageID: string } | undefined>(
     undefined,
   )
   const sections = groups
@@ -76,6 +130,16 @@ export function AgentViewPanel({
     ordered.findIndex((item) => item.sessionID === selected),
   )
   const current = peeking ? (peek?.info ?? ordered.find((item) => item.sessionID === peeking)) : ordered[index]
+  const listedSessionIDs = items.map(item => item.sessionID).sort().join("\n")
+  const resumable = useMemo(() => {
+    const listed = new Set(listedSessionIDs.split("\n"))
+    const source = path.resolve(directory)
+    return sessions.filter(session => !session.parentID && !listed.has(session.id) && (
+      process.platform === "win32"
+        ? path.resolve(session.directory).toLowerCase() === source.toLowerCase()
+        : path.resolve(session.directory) === source
+    ))
+  }, [sessions, directory, listedSessionIDs])
   useLayoutEffect(() => {
     if (selectedGroup) {
       if (!sections.some(group => group.label === selectedGroup)) {
@@ -182,6 +246,24 @@ export function AgentViewPanel({
     if (sessionID) run(() => refreshPeek(sessionID))
   }
   const onKeypress = (character: string, key: Key) => {
+    if (suggestions.length && !working.current) {
+      if (key.escape) {
+        setDismissedSuggestions(text)
+        return true
+      }
+      if (key.upArrow || key.downArrow) {
+        setSelectedSuggestion(value => (value + (key.upArrow ? -1 : 1) + suggestions.length) % suggestions.length)
+        return true
+      }
+      if (key.tab || key.return) {
+        const suggestion = suggestions[Math.min(selectedSuggestion, suggestions.length - 1)]!
+        applyCommandSuggestion(suggestion, !!key.return, commands, value => {
+          setText(value)
+          setDismissedSuggestions(value)
+        }, setCursorOffset, value => submit(value))
+        return true
+      }
+    }
     if (key.escape) {
       if (shortcuts) {
         setShortcuts(false)
@@ -235,11 +317,14 @@ export function AgentViewPanel({
       }
       return true
     }
-    if (key.ctrl && character === "x" && remove?.targets && remove.until > Date.now()) {
-      const targets = remove.targets
+    if (key.ctrl && character === "x" && remove && remove.until > Date.now()) {
+      const targets = remove.targets ?? [remove.sessionID]
       setRemove(undefined)
       run(
-        () => Promise.all(targets.map(sessionID => actions.agentView.update(sessionID, { removed: true }))),
+        async () => {
+          await Promise.all(targets.map(sessionID => actions.agentView.update(sessionID, { removed: true })))
+          if (peekTarget.current && targets.includes(peekTarget.current)) openPeek()
+        },
         () => setSelectedGroup(undefined),
       )
       return true
@@ -275,19 +360,11 @@ export function AgentViewPanel({
     }
     if (key.ctrl && character === "r") {
       setRenaming(current.sessionID)
-      setText(current.title)
-      setCursorOffset(current.title.length)
+      setText(displayTitle(current))
+      setCursorOffset(displayTitle(current).length)
       return true
     }
     if (key.ctrl && character === "x") {
-      if (remove?.sessionID === current.sessionID && remove.until > Date.now()) {
-        setRemove(undefined)
-        run(async () => {
-          await actions.agentView.update(current.sessionID, { removed: true })
-          if (peekTarget.current === current.sessionID) openPeek()
-        })
-        return true
-      }
       setRemove(undefined)
       run(
         () => actions.agentView.stop(current.sessionID),
@@ -299,9 +376,9 @@ export function AgentViewPanel({
     }
     return false
   }
-  const submit = () => {
-    if (!text.trim() || working.current) return
-    const prompt = text
+  const submit = (value = text) => {
+    if (!value.trim() || working.current) return
+    const prompt = value.trimStart()
     if (renaming) {
       run(async () => {
         await actions.agentView.update(renaming, { title: prompt.trim() })
@@ -313,11 +390,55 @@ export function AgentViewPanel({
       })
       return
     }
+    if (prompt.trimStart().startsWith("/")) {
+      const [name = "", ...args] = prompt.trim().slice(1).split(/\s+/)
+      const command = commands.find(command => getCommandName(command) === name || command.aliases?.includes(name))
+      if (!command) {
+        setError(`Unknown command: /${name}`)
+        return
+      }
+      if (command.name === "exit") {
+        onQuit()
+        return
+      }
+      if (command.name === "model" && !peeking) {
+        if (!args.length) setCommandPanel("model")
+        if (args.length) {
+          const query = args.join(" ").toLocaleLowerCase()
+          const matches = models.filter(model => [model.modelID, `${model.providerID}/${model.modelID}`, model.model.name].some(name => name.toLocaleLowerCase() === query))
+          if (query !== "default" && matches.length !== 1) {
+            setError(matches.length > 1 ? "Use provider/model to select an unambiguous model" : `Unknown model: ${args.join(" ")}`)
+            return
+          }
+          setDispatchModel(query === "default" ? undefined : matches[0])
+        }
+        setError(undefined)
+        setText("")
+        setCursorOffset(0)
+        return
+      }
+      if (command.name === "resume" && !args.length && !peeking) {
+        run(async () => {
+          await actions.refreshSessions()
+          if (live.current) {
+            setCommandPanel("resume")
+            setText("")
+            setCursorOffset(0)
+          }
+        })
+        return
+      }
+      if (command.type !== "prompt") {
+        setError(`Attach to a session to run /${name}`)
+        return
+      }
+    }
     // A transport retry keeps its admission IDs; a successful new submission gets new IDs.
     if (submission.current?.text !== prompt || submission.current.target !== peeking)
       submission.current = {
         text: prompt,
         target: peeking,
+        model: dispatchModel ?? model,
         sessionID: Identifier.descending("session"),
         messageID: Identifier.ascending("message"),
       }
@@ -325,7 +446,8 @@ export function AgentViewPanel({
     run(async () => {
       if (request.target) await actions.agentView.reply(request.target, prompt, request.messageID)
       else {
-        const item = await actions.agentView.dispatch(prompt, request)
+        // A transport retry must keep the original model as well as its IDs.
+        const item = await actions.agentView.dispatch(prompt, request, request.model)
         if (live.current) {
           setSelected(item.sessionID)
           setSelectedGroup(undefined)
@@ -343,6 +465,30 @@ export function AgentViewPanel({
   const request = review
     ? [...(peek?.requests?.permissions ?? []), ...(peek?.requests?.questions ?? [])].find((item) => item.id === review)
     : undefined
+  if (commandPanel === "model") return <Picker
+    title="Select dispatch model (this Agent View only)"
+    items={[{ id: "default", label: "Default", description: model?.model.name }, ...models.map(model => ({ id: `${model.providerID}/${model.modelID}`, label: model.model.name, description: model.providerName }))]}
+    onCancel={() => setCommandPanel(undefined)}
+    onSelect={item => {
+      setDispatchModel(models.find(model => `${model.providerID}/${model.modelID}` === item.id))
+      setCommandPanel(undefined)
+    }}
+  />
+  if (commandPanel === "resume") return <React.Suspense fallback={<Text dimColor>Loading conversations…</Text>}><ClaudeResumePanel
+    sessions={resumable}
+    loadMetadata={actions.getResumeSessionMetadata}
+    onRename={(sessionID, title) => actions.renameSession(title, sessionID)}
+    onDone={message => { setCommandPanel(undefined); setError(message) }}
+    onSelect={async (sessionID, signal) => {
+      if (signal.aborted) return
+      const item = await actions.agentView.background(sessionID)
+      if (!live.current || signal.aborted) return
+      setSelected(item.sessionID)
+      setSelectedGroup(undefined)
+      setCommandPanel(undefined)
+      await refresh()
+    }}
+  /></React.Suspense>
   return (
     <Box flexDirection="column" paddingX={1} paddingTop={rows >= 20 ? 1 : 0} height={rows} overflow="hidden">
       <AgentViewExit onInterrupt={quit} />
@@ -350,7 +496,7 @@ export function AgentViewPanel({
         {rows >= 20 && columns >= 60 ? <StodexLogo /> : null}
         <Box flexDirection="column" flexGrow={1} minWidth={0}>
           <Text bold color="rgb(35,184,153)">Stodex v{packageInfo.version}</Text>
-          {rows >= 20 ? <Text dimColor wrap="truncate-end">{model?.model.name ?? ""} · {current?.sourceDirectory ?? ""}</Text> : null}
+          {rows >= 20 ? <Text dimColor wrap="truncate-end">{(dispatchModel ?? model)?.model.name ?? ""}{dispatchModel ? " (session)" : ""} · {directory}</Text> : null}
         <Text dimColor wrap="truncate-end">{items.filter(item => ["needs_input", "idle"].includes(item.status)).length} awaiting input · {items.filter(item => item.status === "working").length} working · {items.filter(item => item.status === "completed").length} completed</Text>
         </Box>
       </Box>
@@ -380,12 +526,12 @@ export function AgentViewPanel({
               <Text bold={selectedGroup === group.label} dimColor={selectedGroup !== group.label}>{group.label}</Text>
               {!collapsed.includes(group.label) && group.entries.map((item) => (
                 <Box key={item.sessionID} height={1} flexShrink={0} width="100%" overflow="hidden" backgroundColor={!selectedGroup && item.sessionID === current?.sessionID ? "rgb(58,58,58)" : undefined}>
-                  <Box width={columns >= 70 ? Math.floor((columns - 2) * 0.32) : Math.max(8, columns - 20)} flexShrink={0} overflow="hidden">
+                  <Box width={columns >= 70 ? Math.floor((columns - 2) * 0.30) : Math.max(8, columns - 20)} marginRight={2} flexShrink={0} overflow="hidden">
                     <Box width={1} flexShrink={0} />
                     <AgentViewIndicator status={item.status} connected={item.connected} />
                     <Text bold={!selectedGroup && item.sessionID === current?.sessionID} dimColor={!!selectedGroup || item.sessionID !== current?.sessionID} wrap="truncate-end">
                       {item.pinned ? "★ " : ""}
-                      {item.title}
+                      {displayTitle(item)}
                     </Text>
                   </Box>
                   <Box flexGrow={1} minWidth={0} overflow="hidden">
@@ -399,10 +545,13 @@ export function AgentViewPanel({
             </Box>
           ))
         )}
-        {!peeking && items.length === 0 && (
+        {!peeking && sections.length === 0 && (
           <Text dimColor>No background sessions</Text>
         )}
       </ScrollBox>
+      {suggestions.length > 0 && <Box flexDirection="column" flexShrink={0} marginTop={1} marginBottom={1}>
+        <PromptInputFooterSuggestions suggestions={suggestions} selectedSuggestion={Math.min(selectedSuggestion, suggestions.length - 1)} maxColumnWidth={Math.max(8, Math.floor(columns * 0.28))} />
+      </Box>}
       {shortcuts && <Box flexDirection="column" flexShrink={0}>
         <Text>↑/↓ select · enter open / collapse · space reply</Text>
         <Text>ctrl+x delete · ctrl+t pin · ctrl+r rename · esc back</Text>
@@ -436,14 +585,14 @@ export function AgentViewPanel({
           <Text>{renaming ? "Name: " : "❯ "}</Text>
           <TextInput
             value={text}
-            onChange={setText}
-            onSubmit={submit}
+            onChange={value => { setText(value); setDismissedSuggestions(undefined) }}
+            onSubmit={() => submit()}
             onExit={onQuit}
             focus
             showCursor
             onKeypress={onKeypress}
             disableEscapeDoublePress
-            disableCursorMovementForUpDownKeys={!text}
+            disableCursorMovementForUpDownKeys={!text || suggestions.length > 0}
             columns={Math.max(1, columns - (renaming ? 8 : 4) - (peeking ? 4 : 0))}
             cursorOffset={cursorOffset}
             onChangeCursorOffset={setCursorOffset}
@@ -483,13 +632,13 @@ function AgentViewExit({ onInterrupt }: { onInterrupt: () => void }) {
 
 function AgentViewIndicator({ status, connected }: Pick<AgentViewInfo, "status" | "connected">) {
   const [ref, time] = useAnimationFrame(connected && status === "working" ? 120 : null)
+  const needsInput = status === "needs_input" || status === "idle"
   return (
     <Box ref={ref} width={2} height={1} flexShrink={0}>
       <Text
-        color={status === "failed" ? "error" : status === "needs_input" ? "warning" : status === "completed" ? "success" : status === "stopped" ? "subtle" : "text"}
-        dimColor={status === "idle"}
+        color={status === "failed" ? "error" : needsInput ? "warning" : status === "completed" ? "success" : status === "stopped" ? "subtle" : "text"}
       >
-        {!connected ? "∙" : status === "working" && Math.floor(time / 120) % 2 ? "✽" : "✻"}
+        {needsInput ? "✻" : !connected ? "∙" : status === "working" && Math.floor(time / 120) % 2 ? "✽" : "✻"}
       </Text>
     </Box>
   )

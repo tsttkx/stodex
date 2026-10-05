@@ -1,5 +1,5 @@
 import type { Theme } from "@anthropic/ink"
-import type { DynamicWorkflowAgent, DynamicWorkflowRun } from "../state"
+import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun } from "../state"
 
 export type WorkflowStatus = "running" | "completed" | "paused" | "failed" | "stopped" | "permission"
 
@@ -21,18 +21,41 @@ export const WORKFLOW_STATUS_COLOR: Record<WorkflowStatus, keyof Theme> = {
   stopped: "subtle",
 }
 
+export function isStaticWorkflowUnfinished(status: string) {
+  return ["active", "pausing", "paused", "cancelling"].includes(status)
+}
+
 export function staticWorkflowStatus(
   status: string,
   graphRevision: number | string,
-  hasRunningAgent: boolean,
+  hasRunningPlanningAgent: boolean,
   waitingPermission = false,
+  planningStatus?: string,
 ): WorkflowStatus {
+  // A failed planning result is durable even though the execution's confirmation gate stays paused.
+  if (status === "paused" && Number(graphRevision) === 0 && planningStatus === "failed") return "failed"
   if (waitingPermission && ["active", "pausing", "paused"].includes(status)) return "permission"
-  if (status === "paused") return Number(graphRevision) === 0 && hasRunningAgent ? "running" : "paused"
-  if (["active", "pausing"].includes(status)) return "running"
+  // Publishing a graph does not finish planning or its confirmation gate.
+  if (status === "paused") return hasRunningPlanningAgent ? "running" : "paused"
+  if (["active", "pausing", "cancelling"].includes(status)) return "running"
   if (["completed", "succeeded"].includes(status)) return "completed"
   if (["failed", "blocked"].includes(status)) return "failed"
   return "stopped"
+}
+
+export function staticWorkflowPlanningStatus(executionID: string, sessions: AppState["sessions"]) {
+  const latest = sessions
+    .filter((session) => {
+      const metadata = session.metadata?.staticWorkflow
+      return metadata && typeof metadata === "object" && "executionID" in metadata &&
+        metadata.executionID === executionID && "role" in metadata && metadata.role === "coordinator"
+    })
+    .reduce<AppState["sessions"][number] | undefined>((latest, session) =>
+      !latest || session.time.created > latest.time.created ? session : latest, undefined)
+  const metadata = latest?.metadata?.staticWorkflow
+  return metadata && typeof metadata === "object" && "status" in metadata && typeof metadata.status === "string"
+    ? metadata.status
+    : undefined
 }
 
 export function staticWorkflowAgentStatus(status: string | undefined, sessionRunning = false): WorkflowStatus {

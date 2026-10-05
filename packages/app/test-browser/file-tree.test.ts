@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test"
-import { createRoot } from "solid-js"
+import { createMemo, createRoot } from "solid-js"
 import type { FileNode } from "@opencode-ai/sdk/v2"
 import { createFileTreeStore } from "../src/context/file/tree-store"
 
 test.each(["constructor", "__proto__", "toString"])("file tree handles prototype-named directory %s", async (name) => {
-  const state = createRoot((dispose) => ({
-    dispose,
-    tree: createFileTreeStore({
+  const state = createRoot((dispose) => {
+    const tree = createFileTreeStore({
       scope: () => "/repo",
       normalizeDir: (path) => path,
       list: async (dir) =>
@@ -14,8 +13,14 @@ test.each(["constructor", "__proto__", "toString"])("file tree handles prototype
       onError: (message) => {
         throw new Error(message)
       },
-    }),
-  }))
+    })
+    return {
+      dispose,
+      tree,
+      expanded: createMemo(() => tree.dirState(name)?.expanded),
+      node: createMemo(() => tree.node(name)?.name),
+    }
+  })
   try {
     for (const reset of [false, true]) {
       if (reset) state.tree.reset()
@@ -23,9 +28,13 @@ test.each(["constructor", "__proto__", "toString"])("file tree handles prototype
       expect(state.tree.dirState(name)).toBeUndefined()
       await state.tree.listDir("")
       expect(state.tree.children("").map((node) => node.name)).toEqual([name])
+      expect(state.node()).toBe(name)
       await state.tree.listDir(name)
       state.tree.expandDir(name, { list: false })
       expect(state.tree.dirState(name)).toMatchObject({ loaded: true, expanded: true, loading: false })
+      expect(state.expanded()).toBe(true)
+      state.tree.collapseDir(name)
+      expect(state.expanded()).toBe(false)
     }
   } finally {
     state.dispose()

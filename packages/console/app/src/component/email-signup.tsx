@@ -5,7 +5,10 @@ import { useI18n } from "~/context/i18n"
 
 const emailSignup = action(async (formData: FormData) => {
   "use server"
-  const emailAddress = formData.get("email")!
+  const emailAddress = formData.get("email")
+  if (typeof emailAddress !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress)) {
+    throw new Error("Invalid email address")
+  }
   const listId = "8b9bb82c-9d5f-11f0-975f-0df6fd1e4945"
   const response = await fetch(`https://api.emailoctopus.com/lists/${listId}/contacts`, {
     method: "PUT",
@@ -17,7 +20,7 @@ const emailSignup = action(async (formData: FormData) => {
       email_address: emailAddress,
     }),
   })
-  console.log(response)
+  if (!response.ok) throw new Error("Email subscription failed")
   return true
 })
 
@@ -40,7 +43,9 @@ export function EmailSignup() {
         <div style="color: #03B000; margin-top: 24px;">{i18n.t("email.success")}</div>
       </Show>
       <Show when={submission.error}>
-        <div style="color: #FF408F; margin-top: 24px;">{submission.error}</div>
+        <div style="color: #FF408F; margin-top: 24px;">
+          {submission.error instanceof Error ? submission.error.message : String(submission.error)}
+        </div>
       </Show>
     </section>
   )

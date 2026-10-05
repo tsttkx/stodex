@@ -132,6 +132,45 @@ const providerCfg = (url: string) => ({
 })
 
 it.live(
+  "streamed shell output preserves execution start through completion and failure",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        for (const code of [0, 7]) {
+          const session = yield* sessions.create({
+            title: `stream duration ${code}`,
+            permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          yield* llm.toolMatch((hit) => JSON.stringify(hit.body).includes(`timed output ${code}`), "bash", {
+            command: `bun -e 'console.log(1); await Bun.sleep(300); console.log(2); await Bun.sleep(300); console.log(3); process.exit(${code})'`,
+          })
+          yield* llm.textMatch((hit) => JSON.stringify(hit.body).includes("bash"), "done")
+          yield* prompt.prompt({
+            sessionID: session.id,
+            agent: "build",
+            noReply: true,
+            parts: [{ type: "text", text: `timed output ${code}` }],
+          })
+          yield* prompt.loop({ sessionID: session.id })
+          const messages = yield* MessageV2.filterCompactedEffect(session.id)
+          const part = messages
+            .flatMap((message) => message.parts)
+            .find((part) => part.type === "tool" && part.tool === "bash")
+          if (part?.type !== "tool" || part.state.status !== "completed") throw new Error("Expected completed shell")
+          expect(typeof part.state.metadata.exit).toBe("number")
+          expect(part.state.metadata.exit === 0).toBe(code === 0)
+          expect(part.state.output).toContain("3")
+          expect(part.state.time.end - part.state.time.start).toBeGreaterThanOrEqual(550)
+        }
+      }),
+      { git: true, config: providerCfg },
+    ),
+  { timeout: 60_000 },
+)
+
+it.live(
   "tool execution produces non-empty session diff (snapshot race)",
   () =>
     provideTmpdirServer(

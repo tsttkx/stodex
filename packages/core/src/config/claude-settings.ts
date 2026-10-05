@@ -16,7 +16,15 @@ export function v1(input: unknown) {
     default_agent: string(settings.agent),
     shell: shell(settings.defaultShell),
     permission: permissions.reduce<Record<string, Record<string, Behavior>>>((result, rule) => {
-      result[rule.action] = { ...result[rule.action], [rule.resource]: rule.effect }
+      Object.defineProperty(result, rule.action, {
+        value: {
+          ...(Object.hasOwn(result, rule.action) ? result[rule.action] : {}),
+          [rule.resource]: rule.effect,
+        },
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
       return result
     }, {}),
     permission_mode: mode,
@@ -111,7 +119,7 @@ function tool(value: string) {
     WebSearch: "websearch",
     Write: "write",
   }
-  return aliases[value] ?? value
+  return Object.hasOwn(aliases, value) ? aliases[value] : value
 }
 
 function permissionMode(input: unknown) {

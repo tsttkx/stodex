@@ -1,0 +1,953 @@
+{
+  "status": "api-screen-rejected-stop-replication-not-adopted",
+  "model": "tiaohe/gpt-5.6-luna",
+  "plan": "specs/static-workflow-adaptive-api-plan.json",
+  "scope": "One real matched pair; complete Worker/review/repair/Main/external acceptance cost; fixed graph excludes planning. Original raw PASS results retained, never substituted for complete requirement coverage.",
+  "rows": [
+    {
+      "root": "D:/stodex-tests/general-api-baseline-a1-1790669909411",
+      "policy": "baseline",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+      "graphSHA256": "f99f43af234a703184dbd3349e1d88f62162d58b691aa6b746aacfd09402254d",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "73d88cc4bc0b125bd53652707bd1db94f724e6b0ee54ba07ffd81ed3d9c8920a"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "1ff32da3dbcf55d57922cb537170696d40371a6d0a34a035804ef29a7dd19f5c"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c6f6602f60f6e76c66506a8910d649a8e9667bf7264386ffb855bce3a0e6ab62"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "687530c0d1fcc2495347b5d9e43c49b5bf4edb94ce8a4548e657c6404bd47bb0"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "0c27c2759d52f0061316f05060dee0bb9084b548be3224792932fb247c7595df"
+        }
+      ],
+      "acceptedMs": 615546,
+      "tokens": 697638,
+      "providerRequests": 36,
+      "usageComplete": true,
+      "jobs": [
+        {
+          "id": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 438204,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13bab873ffeBqEXwPiGrz02SR",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 145738,
+          "withinNineMinutes": true
+        }
+      ],
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 24,
+          "recordedTokens": 522523,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12194,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 8,
+          "recordedTokens": 162098,
+          "unknownTurns": 0
+        }
+      ],
+      "auxiliaryTokens": 823,
+      "verdicts": [
+        "PASS"
+      ],
+      "workerEffortDecisions": [],
+      "actualEffortAudit": {
+        "passed": true,
+        "policy": "baseline",
+        "requests": [
+          {
+            "index": 1,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 2,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 3,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 10,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 11,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 12,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 13,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 14,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 15,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 16,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 17,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 18,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 19,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 20,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 21,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 22,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 23,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 24,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 25,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 26,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "expected": "high"
+          },
+          {
+            "index": 27,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 28,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 29,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 30,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 31,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 32,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 33,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 34,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "expected": "high"
+          },
+          {
+            "index": 35,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 36,
+            "role": "other",
+            "effort": "high"
+          }
+        ],
+        "jobs": [
+          {
+            "id": "ses_f13c16c60ffeZLQF4Wz8tGJJ9o",
+            "taskID": "notes-api",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p3wvjzf1gnz54rv96mv8c6/notes-api#1",
+            "requests": [
+              1,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26
+            ]
+          },
+          {
+            "id": "ses_f13bab873ffeBqEXwPiGrz02SR",
+            "taskID": "notes-api",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p3wvjzf1gnz54rv96mv8c6/notes-api#2",
+            "requests": [
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34
+            ]
+          }
+        ]
+      },
+      "postRunBoundaryChecks": [
+        {
+          "name": "title-js-length",
+          "expected": 400,
+          "actual": 400,
+          "passed": true
+        },
+        {
+          "name": "body-js-length",
+          "expected": 400,
+          "actual": 400,
+          "passed": true
+        },
+        {
+          "name": "patch-title-js-length",
+          "expected": 400,
+          "actual": 400,
+          "passed": true
+        },
+        {
+          "name": "patch-body-js-length",
+          "expected": 400,
+          "actual": 400,
+          "passed": true
+        }
+      ],
+      "allBoundaryChecksPassed": true,
+      "qualityQualification": "No defect in frozen external acceptance or additional length probes; delivered test files omit explicit simultaneous-create coverage and do not substantively assert pagination results. Reviewer PASS does not prove complete delivered regression coverage."
+    },
+    {
+      "root": "D:/stodex-tests/general-api-adaptive-b1-1790670574424",
+      "policy": "adaptive-worker",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+      "graphSHA256": "f99f43af234a703184dbd3349e1d88f62162d58b691aa6b746aacfd09402254d",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "73d88cc4bc0b125bd53652707bd1db94f724e6b0ee54ba07ffd81ed3d9c8920a"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "1ff32da3dbcf55d57922cb537170696d40371a6d0a34a035804ef29a7dd19f5c"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c6f6602f60f6e76c66506a8910d649a8e9667bf7264386ffb855bce3a0e6ab62"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "687530c0d1fcc2495347b5d9e43c49b5bf4edb94ce8a4548e657c6404bd47bb0"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "0c27c2759d52f0061316f05060dee0bb9084b548be3224792932fb247c7595df"
+        }
+      ],
+      "acceptedMs": 745991,
+      "tokens": 808179,
+      "providerRequests": 41,
+      "usageComplete": true,
+      "jobs": [
+        {
+          "id": "ses_f13b74959ffeMQ6dECjZWocnHY",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 206773,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 156348,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13b1b595ffelYaCgieb4RcYje",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 210366,
+          "withinNineMinutes": true
+        },
+        {
+          "id": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 141537,
+          "withinNineMinutes": true
+        }
+      ],
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 23,
+          "recordedTokens": 497540,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12224,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 14,
+          "recordedTokens": 297595,
+          "unknownTurns": 0
+        }
+      ],
+      "auxiliaryTokens": 820,
+      "verdicts": [
+        "FAIL",
+        "PASS"
+      ],
+      "workerEffortDecisions": [
+        "medium",
+        "high"
+      ],
+      "actualEffortAudit": {
+        "passed": true,
+        "policy": "adaptive-worker",
+        "requests": [
+          {
+            "index": 1,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 2,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 3,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 10,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 11,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 12,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 13,
+            "role": "worker",
+            "effort": "medium",
+            "jobID": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "expected": "medium"
+          },
+          {
+            "index": 14,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 15,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 16,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 17,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 18,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 19,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 20,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 21,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "expected": "high"
+          },
+          {
+            "index": 22,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 23,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 24,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 25,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 26,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 27,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 28,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 29,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 30,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 31,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 32,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 33,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "expected": "high"
+          },
+          {
+            "index": 34,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "expected": "high"
+          },
+          {
+            "index": 35,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "expected": "high"
+          },
+          {
+            "index": 36,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "expected": "high"
+          },
+          {
+            "index": 37,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "expected": "high"
+          },
+          {
+            "index": 38,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "expected": "high"
+          },
+          {
+            "index": 39,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "expected": "high"
+          },
+          {
+            "index": 40,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 41,
+            "role": "other",
+            "effort": "high"
+          }
+        ],
+        "jobs": [
+          {
+            "id": "ses_f13b74959ffeMQ6dECjZWocnHY",
+            "taskID": "notes-api",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p4h4zdzhjz3120a3n2n95v/notes-api#1",
+            "requests": [
+              1,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13
+            ]
+          },
+          {
+            "id": "ses_f13b41e3bffeLHr5nuPxNPnLR0",
+            "taskID": "notes-api",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p4h4zdzhjz3120a3n2n95v/notes-api#2",
+            "requests": [
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21
+            ]
+          },
+          {
+            "id": "ses_f13b1b595ffelYaCgieb4RcYje",
+            "taskID": "notes-api",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p4h4zdzhjz3120a3n2n95v/notes-api#3",
+            "requests": [
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33
+            ]
+          },
+          {
+            "id": "ses_f13ae7abdffe3NxbXN3n6DxS0z",
+            "taskID": "notes-api",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p4h4zdzhjz3120a3n2n95v/notes-api#4",
+            "requests": [
+              34,
+              35,
+              36,
+              37,
+              38,
+              39
+            ]
+          }
+        ]
+      },
+      "postRunBoundaryChecks": [
+        {
+          "name": "title-js-length",
+          "expected": 400,
+          "actual": 201,
+          "passed": false
+        },
+        {
+          "name": "body-js-length",
+          "expected": 400,
+          "actual": 201,
+          "passed": false
+        },
+        {
+          "name": "patch-title-js-length",
+          "expected": 400,
+          "actual": 200,
+          "passed": false
+        },
+        {
+          "name": "patch-body-js-length",
+          "expected": 400,
+          "actual": 200,
+          "passed": false
+        }
+      ],
+      "allBoundaryChecksPassed": false,
+      "qualityQualification": "Repair and independent re-review completed; frozen external acceptance passed, but all four post-run JS string-length probes expose surviving contract violations. Overall quality is not accepted."
+    }
+  ],
+  "timeChangePercent": 21.191754962261157,
+  "tokenChangePercent": 15.845037110937188,
+  "totalTokens": 1505817,
+  "decision": "Stop API replication per preregistered rule: candidate is both slower and more token-expensive. Additional symmetric probes independently find a surviving candidate defect. Do not extend this policy as a generic optimization or adopt it based on CLI means.",
+  "repairEvidence": {
+    "observed": true,
+    "chain": "medium Worker -> independent high Reviewer FAIL -> new high Worker -> new high Reviewer PASS",
+    "independentSessions": true,
+    "rawProviderEffortValidated": true,
+    "limitation": "Correct control flow and useful repair do not prove all original requirements were satisfied."
+  },
+  "postRunControl": {
+    "path": "D:\\stodex-tests\\api-length-control-1790671384431\\result.json",
+    "modelCalls": 0,
+    "includedInFrozenTiming": false,
+    "originalArtifactHashesUnchanged": true
+  },
+  "remaining": [
+    "New mechanism must improve complete delivery, not merely initial Worker speed",
+    "Reviewer requirement-to-evidence coverage and surviving edge cases",
+    "Frontend and full planning validation",
+    "External benchmark and stability"
+  ]
+}

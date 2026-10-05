@@ -7,6 +7,7 @@ import { Git } from "@/git"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { VcsEvent } from "@opencode-ai/schema/vcs-event"
+import path from "node:path"
 
 const PATCH_CONTEXT_LINES = 2_147_483_647
 const MAX_PATCH_BYTES = 10_000_000
@@ -41,7 +42,19 @@ const parseQuotedPath = (value: string) => {
     }
 
     const next = value[++idx]
-    if (next === "t") out += "\t"
+    const octal = /^[0-3]$/.test(next ?? "") ? /^(?:\\[0-3][0-7]{2})+/.exec(value.slice(idx - 1))?.[0] : undefined
+    if (octal) {
+      out += Buffer.from([...octal.matchAll(/\\([0-3][0-7]{2})/g)].map((match) => parseInt(match[1], 8))).toString(
+        "utf8",
+      )
+      idx += octal.length - 2
+      continue
+    }
+    if (next === "a") out += "\x07"
+    else if (next === "b") out += "\b"
+    else if (next === "f") out += "\f"
+    else if (next === "v") out += "\v"
+    else if (next === "t") out += "\t"
     else if (next === "n") out += "\n"
     else if (next === "r") out += "\r"
     else if (next === '"' || next === "\\") out += next
@@ -66,12 +79,18 @@ const fileFromGitHeader = (header: string) => {
     const first = parseQuotedPath(header)
     const second = first ? header.slice(first.end).trimStart() : undefined
     if (!second) return
-    if (!second.startsWith('"')) return fileFromDiffPath(second)
-    return fileFromDiffPath(parseQuotedPath(second)?.value)
+    return fileFromDiffPath(second)
   }
 
-  const separator = header.indexOf(" b/")
-  if (separator === -1) return
+  // patchAll disables renames, so both tokens name the same file. A path
+  // can itself contain " b/", which is not the separator between tokens.
+  const separator = (header.length - 1) / 2
+  if (
+    !Number.isInteger(separator) ||
+    header.slice(separator, separator + 3) !== " b/" ||
+    header.slice(0, separator) !== `a/${header.slice(separator + 3)}`
+  )
+    return
   return fileFromDiffPath(header.slice(separator + 1))
 }
 
@@ -202,6 +221,7 @@ const files = Effect.fnUntraced(function* (
 const diffAgainstRef = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
+  worktree: string,
   ref: string,
   options?: DiffOptions,
 ) {
@@ -210,7 +230,7 @@ const diffAgainstRef = Effect.fnUntraced(function* (
   })
   return yield* files(
     git,
-    cwd,
+    worktree,
     ref,
     merge(
       list,
@@ -225,11 +245,13 @@ const diffAgainstRef = Effect.fnUntraced(function* (
 const track = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
+  worktree: string,
   ref: string | undefined,
   options?: DiffOptions,
 ) {
-  if (!ref) return yield* files(git, cwd, ref, yield* git.status(cwd), new Map(), emptyBatch(), options)
-  return yield* diffAgainstRef(git, cwd, ref, options)
+  // Git lists worktree-relative paths even when discovery is scoped to a nested directory.
+  if (!ref) return yield* files(git, worktree, ref, yield* git.status(cwd), new Map(), emptyBatch(), options)
+  return yield* diffAgainstRef(git, cwd, worktree, ref, options)
 })
 
 export const Mode = Schema.Literals(["git", "branch"])
@@ -290,8 +312,18 @@ export interface Interface {
 
 interface State {
   current: string | undefined
-  root: Git.Base | undefined
+  root: Effect.Effect<Git.Base | undefined>
 }
+
+const defaultRoot = Effect.fnUntraced(function* (state: State) {
+  while (true) {
+    const generation = state.root
+    const root = yield* generation
+    // A metadata change during a lookup replaces the cache generation. Readers
+    // converge on the new generation rather than returning the superseded base.
+    if (state.root === generation) return root
+  }
+})
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Vcs") {}
 
@@ -305,24 +337,42 @@ const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Service> = 
     const state = yield* InstanceState.make<State>(
       Effect.fn("Vcs.state")(function* (ctx) {
         if (ctx.project.vcs !== "git") {
-          return { current: undefined, root: undefined }
+          return { current: undefined, root: Effect.succeed(undefined) }
         }
 
-        const get = Effect.fnUntraced(function* () {
-          return yield* git.branch(ctx.directory)
-        })
-        const [current, root] = yield* Effect.all([git.branch(ctx.directory), git.defaultBranch(ctx.directory)], {
+        const [current, repository] = yield* Effect.all([git.branch(ctx.directory), git.repository(ctx.directory)], {
           concurrency: 2,
         })
+        const root = yield* Effect.cached(git.defaultBranch(ctx.directory))
         const value = { current, root }
+        const directories = repository ? [...new Set([repository.gitDirectory, repository.commonDirectory])] : []
 
         const unsubscribe = yield* events.listen((event) => {
           if (event.type !== Watcher.Event.Updated.type || event.location?.directory !== ctx.directory)
             return Effect.void
           const data = event.data as EventV2.Data<typeof Watcher.Event.Updated>
-          if (!data.file.endsWith("HEAD")) return Effect.void
+          const head = repository && path.relative(repository.gitDirectory, data.file) === "HEAD"
+          const metadata = directories.some((directory) => {
+            const file = path.relative(directory, data.file).split(path.sep).join("/")
+            if (file.endsWith(".lock")) return false
+            return (
+              file === "config" ||
+              file === "config.worktree" ||
+              file === "packed-refs" ||
+              file === "refs" ||
+              file === "refs/heads" ||
+              file === "refs/remotes" ||
+              file.startsWith("refs/heads/") ||
+              file.startsWith("refs/remotes/")
+            )
+          })
+          if (!head && !metadata) return Effect.void
           return Effect.gen(function* () {
-            const next = yield* get()
+            // Invalidation does not run Git. Concurrent readers share the next
+            // lazy lookup, and a burst of file events only replaces that lookup.
+            value.root = yield* Effect.cached(git.defaultBranch(ctx.directory))
+            if (!head) return
+            const next = yield* git.branch(ctx.directory)
             if (next !== value.current) {
               value.current = next
               yield* events.publish(Event.BranchUpdated, { branch: next })
@@ -343,7 +393,8 @@ const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Service> = 
         return yield* InstanceState.use(state, (x) => x.current)
       }),
       defaultBranch: Effect.fn("Vcs.defaultBranch")(function* () {
-        return yield* InstanceState.use(state, (x) => x.root?.name)
+        const value = yield* InstanceState.get(state)
+        return (yield* defaultRoot(value))?.name
       }),
       status: Effect.fn("Vcs.status")(function* () {
         const ctx = yield* InstanceState.context
@@ -375,14 +426,21 @@ const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Service> = 
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git") return []
         if (mode === "git") {
-          return yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+          return yield* track(
+            git,
+            ctx.directory,
+            ctx.worktree,
+            (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined,
+            options,
+          )
         }
 
-        if (!value.root) return []
-        if (value.current && value.current === value.root.name) return []
-        const ref = yield* git.mergeBase(ctx.directory, value.root.ref)
+        const root = yield* defaultRoot(value)
+        if (!root) return []
+        if (value.current && value.current === root.name) return []
+        const ref = yield* git.mergeBase(ctx.directory, root.ref)
         if (!ref) return []
-        return yield* diffAgainstRef(git, ctx.directory, ref, options)
+        return yield* diffAgainstRef(git, ctx.directory, ctx.worktree, ref, options)
       }),
       diffRaw: Effect.fn("Vcs.diffRaw")(function* () {
         const ctx = yield* InstanceState.context
@@ -393,7 +451,7 @@ const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Service> = 
         const tracked = hasHead ? (yield* git.patchAll(ctx.directory, "HEAD")).text : ""
         const untracked = yield* Effect.forEach(
           status.filter((item) => item.code === "??"),
-          (item) => git.patchUntracked(ctx.directory, item.file).pipe(Effect.map((patch) => patch.text)),
+          (item) => git.patchUntracked(ctx.worktree, item.file).pipe(Effect.map((patch) => patch.text)),
         )
         return [tracked, ...untracked].filter(Boolean).join("\n")
       }),

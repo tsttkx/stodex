@@ -1,0 +1,14 @@
+{
+  "candidate": "reference-artifacts-v1",
+  "status": "registered-before-provider-runs",
+  "model": "tiaohe/gpt-5.6-luna",
+  "effort": "high for Worker, Reviewer and Main in both arms",
+  "mechanism": "Default-off STODEX_EXPERIMENTAL_REFERENCE_ARTIFACTS=1 keeps the existing allowed-path index and complete contract reference, but omits inline source excerpts for Workers and full Reviewers. The existing bounded fetch tool retrieves needed files. Light review is unchanged.",
+  "invariants": ["No permission or tool availability changes", "No role/session reuse", "No changes to review requirements or evidence gates", "Complete requirements and durable review feedback retained", "No task-name/domain-specific runtime rules", "No production activation"],
+  "hypothesis": "Avoid carrying initial partial source excerpts alongside later actual reads; may reduce repeated input, but added file-fetch calls can outweigh savings.",
+  "firstScreen": {"task": "log-cli", "order": ["reference-artifacts", "baseline", "baseline", "reference-artifacts"], "wallMsPerRun": 900000, "providerRequestsPerRun": 60},
+  "stopRule": "Stop this candidate on a delivery/quality/integrity failure, or if the first matched pair is both slower and consumes more total tokens. Keep all failed and repair costs. First-pair failure is screening evidence, not proof of universal inferiority.",
+  "advanceRule": "After four valid CLI runs, require equal checked delivery quality and at least 10% mean improvement in time or total provider tokens without more than 5% regression in the other. Then freeze cross-domain API and UI tasks, actual repair and complete planning evaluations before considering adoption.",
+  "measurement": ["Wall time through Main delivery and external acceptance", "All provider input/output including Main, auxiliary calls and failed attempts", "Cache fields separately when reported", "Actual request capsule and effort audit", "Reviewer verdicts and fresh repair/re-review sessions", "Frozen harness/scaffold/runtime hashes and final host cleanup"],
+  "limits": "Fixed-graph screening excludes planning. Neither source-character reductions nor existing baseline capabilities count as proven optimization. Finite tasks cannot establish a global optimum. No candidate is accepted from a lone successful task."
+}

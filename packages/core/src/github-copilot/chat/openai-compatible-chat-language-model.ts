@@ -390,6 +390,8 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
               controller.enqueue({ type: "raw", rawValue: chunk.rawValue })
             }
 
+            if (finishReason.unified === "error") return
+
             // handle failed chunk parsing / validation:
             if (!chunk.success) {
               finishReason = {
@@ -655,11 +657,17 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
             }
 
             if (isActiveText) {
-              controller.enqueue({ type: "text-end", id: "txt-0" })
+              controller.enqueue({
+                type: "text-end",
+                id: "txt-0",
+                ...(reasoningOpaque ? { providerMetadata: { copilot: { reasoningOpaque } } } : {}),
+              })
             }
 
             // go through all tool calls and send the ones that are not finished
-            for (const toolCall of toolCalls.filter((toolCall) => !toolCall.hasFinished)) {
+            for (const toolCall of toolCalls.filter(
+              (toolCall) => !toolCall.hasFinished && finishReason.unified !== "error",
+            )) {
               controller.enqueue({
                 type: "tool-input-end",
                 id: toolCall.id,

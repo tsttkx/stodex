@@ -423,7 +423,7 @@ function applyPositionEdge(
   v: number | `${number}%` | undefined,
 ): void {
   if (typeof v === 'string') {
-    node.setPositionPercent(edge, Number.parseInt(v, 10))
+    node.setPositionPercent(edge, Number.parseFloat(v))
   } else if (typeof v === 'number') {
     node.setPosition(edge, v)
   } else {
@@ -453,61 +453,61 @@ const applyOverflowStyles = (node: LayoutNode, style: Styles): void => {
 
 const applyMarginStyles = (node: LayoutNode, style: Styles): void => {
   if ('margin' in style) {
-    node.setMargin(LayoutEdge.All, style.margin ?? 0)
+    node.setMargin(LayoutEdge.All, style.margin ?? Number.NaN)
   }
 
   if ('marginX' in style) {
-    node.setMargin(LayoutEdge.Horizontal, style.marginX ?? 0)
+    node.setMargin(LayoutEdge.Horizontal, style.marginX ?? Number.NaN)
   }
 
   if ('marginY' in style) {
-    node.setMargin(LayoutEdge.Vertical, style.marginY ?? 0)
+    node.setMargin(LayoutEdge.Vertical, style.marginY ?? Number.NaN)
   }
 
   if ('marginLeft' in style) {
-    node.setMargin(LayoutEdge.Start, style.marginLeft || 0)
+    node.setMargin(LayoutEdge.Start, style.marginLeft ?? Number.NaN)
   }
 
   if ('marginRight' in style) {
-    node.setMargin(LayoutEdge.End, style.marginRight || 0)
+    node.setMargin(LayoutEdge.End, style.marginRight ?? Number.NaN)
   }
 
   if ('marginTop' in style) {
-    node.setMargin(LayoutEdge.Top, style.marginTop || 0)
+    node.setMargin(LayoutEdge.Top, style.marginTop ?? Number.NaN)
   }
 
   if ('marginBottom' in style) {
-    node.setMargin(LayoutEdge.Bottom, style.marginBottom || 0)
+    node.setMargin(LayoutEdge.Bottom, style.marginBottom ?? Number.NaN)
   }
 }
 
 const applyPaddingStyles = (node: LayoutNode, style: Styles): void => {
   if ('padding' in style) {
-    node.setPadding(LayoutEdge.All, style.padding ?? 0)
+    node.setPadding(LayoutEdge.All, style.padding ?? Number.NaN)
   }
 
   if ('paddingX' in style) {
-    node.setPadding(LayoutEdge.Horizontal, style.paddingX ?? 0)
+    node.setPadding(LayoutEdge.Horizontal, style.paddingX ?? Number.NaN)
   }
 
   if ('paddingY' in style) {
-    node.setPadding(LayoutEdge.Vertical, style.paddingY ?? 0)
+    node.setPadding(LayoutEdge.Vertical, style.paddingY ?? Number.NaN)
   }
 
   if ('paddingLeft' in style) {
-    node.setPadding(LayoutEdge.Left, style.paddingLeft || 0)
+    node.setPadding(LayoutEdge.Left, style.paddingLeft ?? Number.NaN)
   }
 
   if ('paddingRight' in style) {
-    node.setPadding(LayoutEdge.Right, style.paddingRight || 0)
+    node.setPadding(LayoutEdge.Right, style.paddingRight ?? Number.NaN)
   }
 
   if ('paddingTop' in style) {
-    node.setPadding(LayoutEdge.Top, style.paddingTop || 0)
+    node.setPadding(LayoutEdge.Top, style.paddingTop ?? Number.NaN)
   }
 
   if ('paddingBottom' in style) {
-    node.setPadding(LayoutEdge.Bottom, style.paddingBottom || 0)
+    node.setPadding(LayoutEdge.Bottom, style.paddingBottom ?? Number.NaN)
   }
 }
 
@@ -558,7 +558,7 @@ const applyFlexStyles = (node: LayoutNode, style: Styles): void => {
     if (typeof style.flexBasis === 'number') {
       node.setFlexBasis(style.flexBasis)
     } else if (typeof style.flexBasis === 'string') {
-      node.setFlexBasisPercent(Number.parseInt(style.flexBasis, 10))
+      node.setFlexBasisPercent(Number.parseFloat(style.flexBasis))
     } else {
       node.setFlexBasis(Number.NaN)
     }
@@ -632,7 +632,7 @@ const applyDimensionStyles = (node: LayoutNode, style: Styles): void => {
     if (typeof style.width === 'number') {
       node.setWidth(style.width)
     } else if (typeof style.width === 'string') {
-      node.setWidthPercent(Number.parseInt(style.width, 10))
+      node.setWidthPercent(Number.parseFloat(style.width))
     } else {
       node.setWidthAuto()
     }
@@ -642,7 +642,7 @@ const applyDimensionStyles = (node: LayoutNode, style: Styles): void => {
     if (typeof style.height === 'number') {
       node.setHeight(style.height)
     } else if (typeof style.height === 'string') {
-      node.setHeightPercent(Number.parseInt(style.height, 10))
+      node.setHeightPercent(Number.parseFloat(style.height))
     } else {
       node.setHeightAuto()
     }
@@ -650,7 +650,7 @@ const applyDimensionStyles = (node: LayoutNode, style: Styles): void => {
 
   if ('minWidth' in style) {
     if (typeof style.minWidth === 'string') {
-      node.setMinWidthPercent(Number.parseInt(style.minWidth, 10))
+      node.setMinWidthPercent(Number.parseFloat(style.minWidth))
     } else {
       node.setMinWidth(style.minWidth ?? 0)
     }
@@ -658,7 +658,7 @@ const applyDimensionStyles = (node: LayoutNode, style: Styles): void => {
 
   if ('minHeight' in style) {
     if (typeof style.minHeight === 'string') {
-      node.setMinHeightPercent(Number.parseInt(style.minHeight, 10))
+      node.setMinHeightPercent(Number.parseFloat(style.minHeight))
     } else {
       node.setMinHeight(style.minHeight ?? 0)
     }
@@ -666,17 +666,17 @@ const applyDimensionStyles = (node: LayoutNode, style: Styles): void => {
 
   if ('maxWidth' in style) {
     if (typeof style.maxWidth === 'string') {
-      node.setMaxWidthPercent(Number.parseInt(style.maxWidth, 10))
+      node.setMaxWidthPercent(Number.parseFloat(style.maxWidth))
     } else {
-      node.setMaxWidth(style.maxWidth ?? 0)
+      node.setMaxWidth(style.maxWidth ?? Number.NaN)
     }
   }
 
   if ('maxHeight' in style) {
     if (typeof style.maxHeight === 'string') {
-      node.setMaxHeightPercent(Number.parseInt(style.maxHeight, 10))
+      node.setMaxHeightPercent(Number.parseFloat(style.maxHeight))
     } else {
-      node.setMaxHeight(style.maxHeight ?? 0)
+      node.setMaxHeight(style.maxHeight ?? Number.NaN)
     }
   }
 }
@@ -684,7 +684,7 @@ const applyDimensionStyles = (node: LayoutNode, style: Styles): void => {
 const applyDisplayStyles = (node: LayoutNode, style: Styles): void => {
   if ('display' in style) {
     node.setDisplay(
-      style.display === 'flex' ? LayoutDisplay.Flex : LayoutDisplay.None,
+      style.display === 'none' ? LayoutDisplay.None : LayoutDisplay.Flex,
     )
   }
 }
@@ -700,8 +700,8 @@ const applyBorderStyles = (
   // unchanged border side values (e.g. borderTop stays false but isn't in the diff).
   const resolved = resolvedStyle ?? style
 
-  if ('borderStyle' in style) {
-    const borderWidth = style.borderStyle ? 1 : 0
+  if ('borderStyle' in style || 'borderTop' in style || 'borderBottom' in style || 'borderLeft' in style || 'borderRight' in style) {
+    const borderWidth = resolved.borderStyle ? 1 : 0
 
     node.setBorder(
       LayoutEdge.Top,
@@ -719,36 +719,20 @@ const applyBorderStyles = (
       LayoutEdge.Right,
       resolved.borderRight !== false ? borderWidth : 0,
     )
-  } else {
-    // Handle individual border property changes (when only borderX changes without borderStyle).
-    // Skip undefined values — they mean the prop was removed or never set,
-    // not that a border should be enabled.
-    if ('borderTop' in style && style.borderTop !== undefined) {
-      node.setBorder(LayoutEdge.Top, style.borderTop === false ? 0 : 1)
-    }
-    if ('borderBottom' in style && style.borderBottom !== undefined) {
-      node.setBorder(LayoutEdge.Bottom, style.borderBottom === false ? 0 : 1)
-    }
-    if ('borderLeft' in style && style.borderLeft !== undefined) {
-      node.setBorder(LayoutEdge.Left, style.borderLeft === false ? 0 : 1)
-    }
-    if ('borderRight' in style && style.borderRight !== undefined) {
-      node.setBorder(LayoutEdge.Right, style.borderRight === false ? 0 : 1)
-    }
   }
 }
 
 const applyGapStyles = (node: LayoutNode, style: Styles): void => {
   if ('gap' in style) {
-    node.setGap(LayoutGutter.All, style.gap ?? 0)
+    node.setGap(LayoutGutter.All, style.gap ?? Number.NaN)
   }
 
   if ('columnGap' in style) {
-    node.setGap(LayoutGutter.Column, style.columnGap ?? 0)
+    node.setGap(LayoutGutter.Column, style.columnGap ?? Number.NaN)
   }
 
   if ('rowGap' in style) {
-    node.setGap(LayoutGutter.Row, style.rowGap ?? 0)
+    node.setGap(LayoutGutter.Row, style.rowGap ?? Number.NaN)
   }
 }
 

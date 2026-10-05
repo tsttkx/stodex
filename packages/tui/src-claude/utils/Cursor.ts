@@ -854,7 +854,7 @@ export class Cursor {
     return Cursor.fromText(
       newText,
       this.columns,
-      startOffset + insertString.normalize('NFC').length,
+      (this.text.slice(0, startOffset) + insertString).normalize('NFC').length,
     )
   }
 

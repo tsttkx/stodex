@@ -7,6 +7,7 @@ import IMG_SPLASH from "../asset/lander/screenshot-splash.png"
 import { IconCopy, IconCheck } from "../component/icon"
 import { useI18n } from "~/context/i18n"
 import { useLanguage } from "~/context/language"
+import { createCopyFeedback } from "~/lib/copy-feedback"
 
 function CopyStatus() {
   return (
@@ -20,19 +21,13 @@ function CopyStatus() {
 export default function Home() {
   const i18n = useI18n()
   const language = useLanguage()
+  const copy = createCopyFeedback()
 
   onMount(() => {
     const commands = document.querySelectorAll("[data-copy]")
     for (const button of commands) {
       const callback = () => {
-        const text = button.textContent
-        if (text) {
-          void navigator.clipboard.writeText(text)
-          button.setAttribute("data-copied", "")
-          setTimeout(() => {
-            button.removeAttribute("data-copied")
-          }, 1500)
-        }
+        void copy(button, button.textContent)
       }
       button.addEventListener("click", callback)
       onCleanup(() => {

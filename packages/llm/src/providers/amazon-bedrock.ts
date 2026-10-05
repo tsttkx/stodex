@@ -26,7 +26,10 @@ const configuredRoute = (input: Config) => {
     ...rest,
     provider: id,
     endpoint: { baseURL: baseURL ?? bedrockBaseURL(resolvedRegion) },
-    auth: apiKey === undefined ? BedrockConverse.sigV4Auth(credentials) : Auth.bearer(apiKey),
+    auth:
+      apiKey === undefined
+        ? BedrockConverse.sigV4Auth(credentials ? { ...credentials, region: resolvedRegion } : undefined)
+        : Auth.bearer(apiKey),
   })
 }
 

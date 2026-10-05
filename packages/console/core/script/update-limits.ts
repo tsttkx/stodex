@@ -10,7 +10,7 @@ const secrets = await $`bun sst secret list --fallback`.cwd(root).text()
 
 // read value
 const lines = secrets.split("\n")
-const oldValue = lines.find((line) => line.startsWith("ZEN_LIMITS"))?.split("=")[1] ?? "{}"
+const oldValue = lines.find((line) => line.startsWith("ZEN_LIMITS="))?.slice("ZEN_LIMITS=".length) ?? "{}"
 if (!oldValue) throw new Error("ZEN_LIMITS not found")
 
 // store the prettified json to a temp file

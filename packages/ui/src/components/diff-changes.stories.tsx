@@ -40,6 +40,7 @@ export default {
   title: "UI/DiffChanges",
   id: "components-diff-changes",
   component: story.meta.component,
+  args: story.Basic.args,
   tags: ["autodocs"],
   parameters: {
     docs: {

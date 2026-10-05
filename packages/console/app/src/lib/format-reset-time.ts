@@ -11,6 +11,8 @@ type ResetTimeKeys = {
   fewSeconds: Key
 }
 
+const formatters = new Map<string, Intl.NumberFormat>()
+
 export const liteResetTimeKeys = {
   day: "workspace.lite.time.day",
   days: "workspace.lite.time.days",
@@ -35,13 +37,19 @@ export function formatResetTime(seconds: number, i18n: ReturnType<typeof useI18n
   const days = Math.floor(seconds / 86400)
   if (days >= 1) {
     const hours = Math.floor((seconds % 86400) / 3600)
-    return `${days} ${days === 1 ? i18n.t(keys.day) : i18n.t(keys.days)} ${hours} ${hours === 1 ? i18n.t(keys.hour) : i18n.t(keys.hours)}`
+    return `${formatUnit(days, "day", i18n.locale())} ${formatUnit(hours, "hour", i18n.locale())}`
   }
 
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
-  if (hours >= 1)
-    return `${hours} ${hours === 1 ? i18n.t(keys.hour) : i18n.t(keys.hours)} ${minutes} ${minutes === 1 ? i18n.t(keys.minute) : i18n.t(keys.minutes)}`
+  if (hours >= 1) return `${formatUnit(hours, "hour", i18n.locale())} ${formatUnit(minutes, "minute", i18n.locale())}`
   if (minutes === 0) return i18n.t(keys.fewSeconds)
-  return `${minutes} ${minutes === 1 ? i18n.t(keys.minute) : i18n.t(keys.minutes)}`
+  return formatUnit(minutes, "minute", i18n.locale())
+}
+
+function formatUnit(value: number, unit: "day" | "hour" | "minute", locale: string) {
+  const key = `${locale}:${unit}`
+  const formatter = formatters.get(key) ?? new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" })
+  formatters.set(key, formatter)
+  return formatter.format(value)
 }

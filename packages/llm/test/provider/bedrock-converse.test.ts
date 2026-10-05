@@ -2,12 +2,12 @@ import { EventStreamCodec } from "@smithy/eventstream-codec"
 import { fromUtf8, toUtf8 } from "@smithy/util-utf8"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { CacheHint, LLM, Message, ToolCallPart, ToolChoice } from "../../src"
+import { CacheHint, LLM, LLMEvent, Message, ToolCallPart, ToolChoice } from "../../src"
 import { LLMClient } from "../../src/route"
 import { AmazonBedrock } from "../../src/providers"
 import * as BedrockConverse from "../../src/protocols/bedrock-converse"
 import { it } from "../lib/effect"
-import { fixedResponse } from "../lib/http"
+import { dynamicResponse, fixedResponse } from "../lib/http"
 import {
   eventSummary,
   expectWeatherToolLoop,
@@ -24,11 +24,11 @@ const utf8Encoder = new TextEncoder()
 // Build a single AWS event-stream frame for a Converse stream event. Each
 // frame carries `:message-type=event` + `:event-type=<name>` headers and a
 // JSON payload body.
-const eventFrame = (type: string, payload: object) =>
+const eventFrame = (type: string, payload: object, messageType = "event") =>
   codec.encode({
     headers: {
-      ":message-type": { type: "string", value: "event" },
-      ":event-type": { type: "string", value: type },
+      ":message-type": { type: "string", value: messageType },
+      [messageType === "exception" ? ":exception-type" : ":event-type"]: { type: "string", value: type },
       ":content-type": { type: "string", value: "application/json" },
     },
     body: utf8Encoder.encode(JSON.stringify(payload)),
@@ -70,6 +70,103 @@ const baseRequest = LLM.request({
 })
 
 describe("Bedrock Converse route", () => {
+  for (const region of [undefined, "eu-west-1"]) {
+    it.effect(`signs requests in the resolved endpoint region (${region ?? "credentials"})`, () =>
+      Effect.gen(function* () {
+        const credentials = {
+          region: "us-east-1",
+          accessKeyId: "EXAMPLE",
+          secretAccessKey: "test-secret",
+          sessionToken: "test-session",
+        }
+        const signed = AmazonBedrock.configure({ region, credentials }).model("test-model")
+        const response = yield* LLMClient.generate(LLM.updateRequest(baseRequest, { model: signed })).pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.sync(() => {
+                expect(new URL(input.request.url).hostname).toBe(
+                  `bedrock-runtime.${region ?? credentials.region}.amazonaws.com`,
+                )
+                expect(input.request.headers.authorization).toContain(`/${region ?? credentials.region}/bedrock/`)
+                expect(input.request.headers["x-amz-security-token"]).toBe("test-session")
+                return input.respond(eventStreamBody(["messageStop", { stopReason: "end_turn" }]).slice().buffer)
+              }),
+            ),
+          ),
+        )
+        expect(response.finishReason).toBe("stop")
+        expect(credentials.region).toBe("us-east-1")
+      }),
+    )
+  }
+
+  for (const type of [
+    "internalServerException",
+    "modelStreamErrorException",
+    "serviceUnavailableException",
+    "validationException",
+    "throttlingException",
+  ]) {
+    it.effect(`preserves modeled exception frame ${type}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(baseRequest).pipe(
+          Effect.provide(
+            fixedBytes(
+              concat([
+                eventFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "partial" } }),
+                eventFrame("messageStop", { stopReason: "end_turn" }),
+                eventFrame(type, { message: "Provider failure" }, "exception"),
+              ]),
+            ),
+          ),
+        )
+        expect(response.events.filter(LLMEvent.is.providerError)).toEqual([
+          { type: "provider-error", message: "Provider failure", retryable: type !== "validationException" },
+        ])
+        expect(response.events.filter(LLMEvent.is.finish)).toEqual([])
+      }),
+    )
+  }
+
+  for (const length of [1, 4, 12, -1]) {
+    it.effect(`rejects truncated trailing metadata (${length}) after messageStop`, () =>
+      Effect.gen(function* () {
+        const result = yield* LLMClient.generate(baseRequest).pipe(
+          Effect.provide(
+            fixedBytes(
+              concat([
+                eventFrame("messageStop", { stopReason: "end_turn" }),
+                eventFrame("metadata", { usage: { inputTokens: 3, outputTokens: 2 } }).slice(0, length),
+              ]),
+            ),
+          ),
+          Effect.result,
+        )
+        expect(result._tag).toBe("Failure")
+        if (result._tag === "Failure") expect(result.failure.message).toContain("Incomplete Bedrock")
+      }),
+    )
+  }
+
+  it.effect("reports unmodeled error frames after messageStop", () =>
+    Effect.gen(function* () {
+      const error = codec.encode({
+        headers: {
+          ":message-type": { type: "string", value: "error" },
+          ":error-code": { type: "string", value: "InternalError" },
+          ":error-message": { type: "string", value: "Stream failed" },
+        },
+        body: new Uint8Array(),
+      })
+      const result = yield* LLMClient.generate(baseRequest).pipe(
+        Effect.provide(fixedBytes(concat([eventFrame("messageStop", { stopReason: "end_turn" }), error]))),
+        Effect.result,
+      )
+      expect(result._tag).toBe("Failure")
+      if (result._tag === "Failure") expect(result.failure.message).toContain("InternalError: Stream failed")
+    }),
+  )
+
   it.effect("prepares Converse target with system, inference config, and messages", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare(baseRequest)

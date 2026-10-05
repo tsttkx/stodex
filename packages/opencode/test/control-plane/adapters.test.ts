@@ -34,6 +34,15 @@ function adapter(dir: string) {
 }
 
 describe("control-plane/adapters", () => {
+  test("inherited object names are not built-in workspace adapters", () => {
+    const project = ProjectV2.ID.make("adapter-boundary")
+    for (const type of ["constructor", "toString", "__proto__"]) {
+      expect(() => getAdapter(project, type)).toThrow(`Unknown workspace adapter: ${type}`)
+      const configured = adapter(`/test-${type}`)
+      registerAdapter(project, type, configured)
+      expect(getAdapter(project, type)).toBe(configured)
+    }
+  })
   test("isolates custom adapters by project", async () => {
     const type = `demo-${Math.random().toString(36).slice(2)}`
     const one = ProjectV2.ID.make(`project-${Math.random().toString(36).slice(2)}`)

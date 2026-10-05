@@ -96,6 +96,72 @@ async function fixture<A>(body: (ctx: Effect.Success<ReturnType<typeof setup>>) 
 }
 
 describe("Team task collaboration", () => {
+  test("ordinary dependency validation rejects missing or self links before changing task fields", () => fixture((ctx) => Effect.gen(function* () {
+    const task = yield* ctx.create(ctx.ordinary.id, "Keep original")
+    for (const dependency of ["missing", task.id]) {
+      const result = yield* ctx.update(ctx.ordinary.id, { taskId: task.id, subject: "Must not persist", metadata: { invalid: true }, addBlockedBy: [dependency] })
+      expect(result.success).toBe(false)
+      expect(yield* ctx.tasks.get({ listID: ctx.ordinary.id, taskID: task.id })).toMatchObject({ subject: "Keep original", blocks: [], blockedBy: [] })
+      expect((yield* ctx.tasks.get({ listID: ctx.ordinary.id, taskID: task.id }))?.metadata).toBeUndefined()
+    }
+    const dependencies = yield* Effect.forEach(["first", "second", "third"], (name) => ctx.create(ctx.ordinary.id, name))
+    const results = yield* Effect.forEach(dependencies, (dependency) =>
+      ctx.update(ctx.ordinary.id, { taskId: task.id, addBlockedBy: [dependency.id], metadata: { [dependency.id]: true } }), { concurrency: "unbounded" })
+    expect(results.every((result) => result.success)).toBe(true)
+    const updated = yield* ctx.tasks.get({ listID: ctx.ordinary.id, taskID: task.id })
+    expect(updated?.blockedBy.toSorted()).toEqual(dependencies.map((dependency) => dependency.id).toSorted())
+    expect(updated?.metadata).toEqual(Object.fromEntries(dependencies.map((dependency) => [dependency.id, true])))
+    for (const dependency of dependencies)
+      expect((yield* ctx.get(ctx.ordinary.id, dependency.id))?.blocks).toEqual([task.id])
+  })), 30_000)
+
+  test("ordinary task completion cannot approve work changed while its hook is pending", () => fixture((ctx) => Effect.gen(function* () {
+    const task = yield* ctx.create(ctx.ordinary.id, "Verified ordinary task")
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const hook: Hook.Callback = { type: "callback", callback: () => Effect.gen(function* () {
+      yield* Deferred.succeed(entered, undefined)
+      yield* Deferred.await(release)
+      return {}
+    }).pipe(Effect.runPromise) }
+    yield* ctx.hooks.addSession({ sessionID: ctx.ordinary.id, event: "TaskCompleted", hook })
+    yield* Effect.gen(function* () {
+      const completing = yield* ctx.update(ctx.ordinary.id, { taskId: task.id, status: "completed" }).pipe(Effect.forkChild)
+      yield* Deferred.await(entered).pipe(Effect.timeout(5_000))
+      expect((yield* ctx.update(ctx.ordinary.id, { taskId: task.id, description: "Additional unverified work" })).success).toBe(true)
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* Fiber.join(completing)).toMatchObject({ success: false, error: expect.stringContaining("changed") })
+      expect(yield* ctx.get(ctx.ordinary.id, task.id)).toMatchObject({ description: "Additional unverified work", status: "pending" })
+    }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+  })), 30_000)
+
+  test("ordinary concurrent task metadata updates preserve independent keys and remove null keys", () => fixture((ctx) => Effect.gen(function* () {
+    const task = yield* ctx.create(ctx.ordinary.id, "Concurrent metadata")
+    expect((yield* ctx.update(ctx.ordinary.id, { taskId: task.id, metadata: { original: true, remove: true } })).success).toBe(true)
+    const changes = [{ alpha: 1 }, { beta: 2 }, { gamma: 3 }, { remove: null }]
+    const results = yield* Effect.forEach(changes, (metadata) =>
+      ctx.update(ctx.ordinary.id, { taskId: task.id, metadata }), { concurrency: "unbounded" })
+    expect(results.every((result) => result.success)).toBe(true)
+    expect((yield* ctx.tasks.get({ listID: ctx.ordinary.id, taskID: task.id }))?.metadata).toEqual({ original: true, alpha: 1, beta: 2, gamma: 3 })
+  })), 30_000)
+
+  test("ordinary task completion validates the subject and description being committed", () => fixture((ctx) => Effect.gen(function* () {
+    const task = yield* ctx.create(ctx.ordinary.id, "Original scope")
+    const checked: unknown[] = []
+    const hook: Hook.Callback = { type: "callback", callback: async (input) => {
+      checked.push(input)
+      return "task_subject" in input && input.task_subject === "Changed scope"
+        ? { decision: "block", reason: "Changed scope needs verification" }
+        : {}
+    } }
+    yield* ctx.hooks.addSession({ sessionID: ctx.ordinary.id, event: "TaskCompleted", hook })
+    expect(yield* ctx.update(ctx.ordinary.id, {
+      taskId: task.id, subject: "Changed scope", description: "Additional work", status: "completed",
+    })).toMatchObject({ success: false, error: expect.stringContaining("Changed scope needs verification") })
+    expect(checked).toEqual([expect.objectContaining({ task_subject: "Changed scope", task_description: "Additional work" })])
+    expect(yield* ctx.get(ctx.ordinary.id, task.id)).toMatchObject({ subject: "Original scope", description: "Original scope details", status: "pending" })
+  })), 30_000)
+
   test("a pending TaskCreated hook neither publishes claimable work nor blocks unrelated Team tasks", () => fixture((ctx) => Effect.gen(function* () {
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()

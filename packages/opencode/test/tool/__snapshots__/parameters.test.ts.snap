@@ -262,7 +262,7 @@ exports[`tool parameters JSON Schema (wire shape) read 1`] = `
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "filePath": {
-      "description": "The absolute path to the file or directory to read",
+      "description": "Path to the file or directory. Relative paths resolve from the current project directory.",
       "type": "string",
     },
     "limit": {

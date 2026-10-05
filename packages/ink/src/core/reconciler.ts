@@ -290,6 +290,7 @@ const reconciler = createReconciler<
     if (typeof rootNode.onComputeLayout === 'function') {
       rootNode.onComputeLayout()
     }
+    rootNode.focusManager?.reconcile(rootNode)
     if (COMMIT_LOG) {
       const layoutMs = performance.now() - _t0
       if (layoutMs > 20) {
@@ -392,7 +393,7 @@ const reconciler = createReconciler<
   },
   unhideInstance(node) {
     node.isHidden = false
-    node.yogaNode?.setDisplay(LayoutDisplay.Flex)
+    node.yogaNode?.setDisplay(node.style.display === 'none' ? LayoutDisplay.None : LayoutDisplay.Flex)
     markDirty(node)
   },
   appendInitialChild: appendChildNode,
@@ -466,6 +467,7 @@ const reconciler = createReconciler<
 
     if (style && node.yogaNode) {
       applyStyles(node.yogaNode, style, newProps['style'] as Styles)
+      if (node.isHidden) node.yogaNode.setDisplay(LayoutDisplay.None)
     }
   },
   commitTextUpdate(node: TextNode, _oldText: string, newText: string): void {

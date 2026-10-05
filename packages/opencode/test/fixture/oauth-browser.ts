@@ -43,6 +43,24 @@ for (const provider of [
     try {
       assert.equal(address.address, "127.0.0.1")
       if (provider.name === "DigitalOcean") {
+        for (const streamed of [false, true]) {
+          const body = "x".repeat(1_048_577)
+          const response = await fetch(url, {
+            method: "POST",
+            body: streamed
+              ? new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode(body.slice(0, 524_288)))
+                    controller.enqueue(new TextEncoder().encode(body.slice(524_288)))
+                    controller.close()
+                  },
+                })
+              : body,
+          })
+          assert.equal(response.status, 413)
+          assert.deepEqual(await response.json(), { error: "payload_too_large" })
+          assert(server.listening)
+        }
         for (const body of ["null", "[]", '"token"', "{invalid"]) {
           const response = await fetch(url, { method: "POST", body })
           assert.equal(response.status, 400)

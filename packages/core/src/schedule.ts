@@ -30,6 +30,12 @@ export type Task = typeof Task.Type
 export const MAX_JOBS = 50
 export const MAX_RECURRING_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
+export class LimitError extends Schema.TaggedErrorClass<LimitError>()("ScheduleStore.LimitError", {}) {
+  override get message() {
+    return `Too many scheduled jobs (max ${MAX_JOBS})`
+  }
+}
+
 const jitterFraction = (id: string) => {
   const value = Number.parseInt(id.slice(0, 8), 16)
   return Number.isFinite(value) ? value / 0x1_0000_0000 : 0
@@ -54,8 +60,8 @@ export function nextCronRunMs(expression: string, from: number) {
   const fields = parseCronExpression(expression)
   if (!fields) return
   const [minutes, hours, days, months, weekdays] = fields.map((field) => new Set(field))
-  const dayOfMonthWildcard = days.size === 31
-  const dayOfWeekWildcard = weekdays.size === 7
+  const parts = expression.trim().split(/\s+/)
+  const wildcardDay = parts[2]!.startsWith("*") || parts[4]!.startsWith("*")
   const date = new Date(from)
   date.setSeconds(0, 0)
   date.setMinutes(date.getMinutes() + 1)
@@ -65,14 +71,9 @@ export function nextCronRunMs(expression: string, from: number) {
       date.setHours(0, 0, 0, 0)
       continue
     }
-    const dayMatches =
-      dayOfMonthWildcard && dayOfWeekWildcard
-        ? true
-        : dayOfMonthWildcard
-          ? weekdays.has(date.getDay())
-          : dayOfWeekWildcard
-            ? days.has(date.getDate())
-            : days.has(date.getDate()) || weekdays.has(date.getDay())
+    const dayMatches = wildcardDay
+      ? days.has(date.getDate()) && weekdays.has(date.getDay())
+      : days.has(date.getDate()) || weekdays.has(date.getDay())
     if (!dayMatches) {
       date.setDate(date.getDate() + 1)
       date.setHours(0, 0, 0, 0)
@@ -100,7 +101,7 @@ export function nextJitteredCronRunMs(task: Pick<Task, "cron" | "id" | "recurrin
   }
   const second = nextCronRunMs(task.cron, first)
   if (second === undefined) return first
-  return first + Math.min(jitterFraction(task.id) * 0.1 * (second - first), 15 * 60_000)
+  return first + Math.min(jitterFraction(task.id) * 0.5 * (second - first), 30 * 60_000)
 }
 
 export function cronToHuman(expression: string) {
@@ -130,7 +131,7 @@ export interface Interface {
     readonly durable: boolean
     readonly sessionID: SessionSchema.ID
     readonly directory: string
-  }) => Effect.Effect<Task>
+  }) => Effect.Effect<Task, LimitError>
   readonly list: (input?: { readonly sessionID?: SessionSchema.ID }) => Effect.Effect<ReadonlyArray<Task>>
   readonly remove: (input: { readonly id: string }) => Effect.Effect<boolean>
 }
@@ -200,6 +201,12 @@ const layer = Layer.effect(
       return yield* flock
         .withLock(
           Effect.gen(function* () {
+            const durable = yield* readDurable()
+            if (
+              [...durable, ...sessionTasks.values()].filter((task) => task.sessionID === input.sessionID).length >=
+              MAX_JOBS
+            )
+              return yield* new LimitError()
             const id = randomUUID().slice(0, 8)
             const task: Task = {
               id,
@@ -212,14 +219,13 @@ const layer = Layer.effect(
               directory: input.directory,
             }
             if (input.durable) {
-              const durable = yield* readDurable()
               yield* writeDurable([...durable, task])
             } else sessionTasks.set(task.id, task)
             return task
           }),
           "scheduled-tasks",
         )
-        .pipe(Effect.orDie)
+        .pipe(Effect.catch((error) => (error instanceof LimitError ? Effect.fail(error) : Effect.die(error))))
     })
     const fire = Effect.fn("ScheduleStore.fire")(function* (task: Task) {
       yield* admit(task, task.prompt, {})

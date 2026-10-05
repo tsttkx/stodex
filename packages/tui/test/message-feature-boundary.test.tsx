@@ -48,7 +48,7 @@ test("the real compaction marker still renders through Message", async () => {
     />,
     "Conversationcompacted",
   )
-  expect(output).toContain("forhistory")
+  expect(output).toContain("✻Conversationcompacted")
 })
 
 test.each(["prompt", "transcript"] as const)(

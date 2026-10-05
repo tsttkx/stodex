@@ -16,6 +16,9 @@ export function validateAgainstSchema(
     validate = ajv.compile(schema) as ValidateFunction
     cache.set(schema, validate)
   }
+  if ('$async' in validate && validate.$async === true) {
+    return { valid: false, errors: ['Async JSON Schemas are not supported'] }
+  }
   const valid = validate(value) as boolean
   return {
     valid,

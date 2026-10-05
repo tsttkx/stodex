@@ -39,7 +39,7 @@ export namespace ZenData {
         tpsGoal: z.number().optional(),
         budgetPriority: z.number().optional(),
         budgetContribution: z.number().optional(),
-        weight: z.number().optional(),
+        weight: z.number().int().nonnegative().optional(),
         disabled: z.boolean().optional(),
         storeModel: z.string().optional(),
         payloadModifier: z.record(z.string(), z.any()).optional(),
@@ -50,7 +50,12 @@ export namespace ZenData {
   const ProviderSchema = z.object({
     displayName: z.string().optional(),
     api: z.string(),
-    apiKey: z.union([z.string(), z.record(z.string(), z.string())]),
+    apiKey: z.union([
+      z.string(),
+      z
+        .record(z.string(), z.string())
+        .refine((keys) => Object.keys(keys).length > 0, "At least one API key is required"),
+    ]),
     format: FormatSchema.optional(),
     headerModifier: z.record(z.string(), z.any()).optional(),
     payloadModifier: z.record(z.string(), z.any()).optional(),
@@ -132,33 +137,23 @@ export namespace ZenData {
             priority: p.priority ?? Infinity,
             weight: p.weight ?? 1,
           }))
-          const composite = providers.find((p) => compositeProviders[p.id].length > 1)
-          if (!composite)
-            return {
-              trialProvider: model.trialProvider ? [model.trialProvider] : undefined,
-              providers,
-            }
-
-          const weightMulti = compositeProviders[composite.id].length
+          const weightMulti = providers.reduce((multiple, provider) => {
+            const count = compositeProviders[provider.id].length
+            return (multiple / greatestCommonDivisor(multiple, count)) * count
+          }, 1)
 
           return {
             trialProvider: (() => {
               if (!model.trialProvider) return undefined
-              if (model.trialProvider === composite.id) return compositeProviders[composite.id].map((p) => p.id)
-              return [model.trialProvider]
+              return compositeProviders[model.trialProvider].map((p) => p.id)
             })(),
             providers: providers.flatMap((p) =>
-              p.id === composite.id
-                ? compositeProviders[p.id].map((sub) => ({
-                    ...p,
-                    id: sub.id,
-                  }))
-                : [
-                    {
-                      ...p,
-                      weight: p.weight * weightMulti,
-                    },
-                  ],
+              compositeProviders[p.id].map((sub) => ({
+                ...p,
+                id: sub.id,
+                baseID: p.id,
+                weight: p.weight * (weightMulti / compositeProviders[p.id].length),
+              })),
             ),
           }
         }
@@ -174,6 +169,10 @@ export namespace ZenData {
       })(),
     }
   })
+}
+
+function greatestCommonDivisor(a: number, b: number): number {
+  return b === 0 ? a : greatestCommonDivisor(b, a % b)
 }
 
 export namespace Model {

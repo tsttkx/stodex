@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { Parser } from "htmlparser2"
 import * as Tool from "./tool"
@@ -77,39 +77,50 @@ export const WebFetchTool = Tool.define(
           const request = HttpClientRequest.get(params.url).pipe(HttpClientRequest.setHeaders(headers))
 
           // Retry with honest UA if blocked by Cloudflare bot detection (TLS fingerprint mismatch)
-          const response = yield* httpOk.execute(request).pipe(
-            Effect.catchIf(
-              (err) =>
-                err.reason._tag === "StatusCodeError" &&
-                err.reason.response.status === 403 &&
-                err.reason.response.headers["cf-mitigated"] === "challenge",
-              () =>
-                httpOk.execute(
-                  HttpClientRequest.get(params.url).pipe(
-                    HttpClientRequest.setHeaders({ ...headers, "User-Agent": "opencode" }),
+          const fetched = yield* Effect.gen(function* () {
+            const response = yield* httpOk.execute(request).pipe(
+              Effect.catchIf(
+                (err) =>
+                  err.reason._tag === "StatusCodeError" &&
+                  err.reason.response.status === 403 &&
+                  err.reason.response.headers["cf-mitigated"] === "challenge",
+                () =>
+                  httpOk.execute(
+                    HttpClientRequest.get(params.url).pipe(
+                      HttpClientRequest.setHeaders({ ...headers, "User-Agent": "opencode" }),
+                    ),
                   ),
-                ),
-            ),
-            Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(new Error("Request timed out")) }),
-          )
+              ),
+            )
+            const contentLength = response.headers["content-length"]
+            if (contentLength && Number(contentLength) > MAX_RESPONSE_SIZE)
+              throw new Error("Response too large (exceeds 5MB limit)")
 
-          // Check content length
-          const contentLength = response.headers["content-length"]
-          if (contentLength && parseInt(contentLength) > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
+            const body = yield* response.stream.pipe(
+              Stream.runFold(
+                () => ({ chunks: [] as Uint8Array[], bytes: 0 }),
+                (state, chunk) => {
+                  const bytes = state.bytes + chunk.byteLength
+                  if (bytes > MAX_RESPONSE_SIZE) throw new Error("Response too large (exceeds 5MB limit)")
+                  state.chunks.push(chunk)
+                  return { chunks: state.chunks, bytes }
+                },
+              ),
+              Effect.map((state) => Buffer.concat(state.chunks, state.bytes)),
+              Effect.catchIf(
+                (error) => error.reason._tag === "EmptyBodyError",
+                () => Effect.succeed(Buffer.alloc(0)),
+              ),
+            )
+            return { response, body }
+          }).pipe(Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(new Error("Request timed out")) }))
 
-          const arrayBuffer = yield* response.arrayBuffer
-          if (arrayBuffer.byteLength > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
-
-          const contentType = response.headers["content-type"] || ""
+          const contentType = fetched.response.headers["content-type"] || ""
           const mime = contentType.split(";")[0]?.trim().toLowerCase() || ""
           const title = `${params.url} (${contentType})`
 
           if (isImageAttachment(mime)) {
-            const base64Content = Buffer.from(arrayBuffer).toString("base64")
+            const base64Content = fetched.body.toString("base64")
             return {
               title,
               output: "Image fetched successfully",
@@ -124,15 +135,16 @@ export const WebFetchTool = Tool.define(
             }
           }
 
-          const content = new TextDecoder().decode(arrayBuffer)
-          const boundOutput = (output: string) => output.length <= MAX_OUTPUT_CHARACTERS
-            ? output
-            : `${output.slice(0, MAX_OUTPUT_CHARACTERS)}\n\n[WebFetch output truncated at ${MAX_OUTPUT_CHARACTERS} characters. Fetch a narrower page or use a more targeted URL.]`
+          const content = new TextDecoder().decode(fetched.body)
+          const boundOutput = (output: string) =>
+            output.length <= MAX_OUTPUT_CHARACTERS
+              ? output
+              : `${output.slice(0, MAX_OUTPUT_CHARACTERS)}\n\n[WebFetch output truncated at ${MAX_OUTPUT_CHARACTERS} characters. Fetch a narrower page or use a more targeted URL.]`
 
           // Handle content based on requested format and actual content type
           switch (params.format) {
             case "markdown":
-              if (contentType.includes("text/html")) {
+              if (mime === "text/html") {
                 const markdown = boundOutput(convertHTMLToMarkdown(content))
                 return {
                   output: markdown,
@@ -143,7 +155,7 @@ export const WebFetchTool = Tool.define(
               return { output: boundOutput(content), title, metadata: {} }
 
             case "text":
-              if (contentType.includes("text/html")) {
+              if (mime === "text/html") {
                 return { output: boundOutput(extractTextFromHTML(content)), title, metadata: {} }
               }
               return { output: boundOutput(content), title, metadata: {} }

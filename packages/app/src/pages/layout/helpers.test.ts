@@ -226,6 +226,17 @@ describe("layout workspace helpers", () => {
     expect(displayName({ worktree: "/" })).toBe("/")
   })
 
+  test.each([true, false])("stops traversing cyclic parent sessions (self: %s)", (self) => {
+    const list = [
+      session({ id: "child", directory: "/workspace", parentID: self ? "child" : "parent" }),
+      session({ id: "parent", directory: "/workspace", parentID: "child" }),
+      session({ id: "leaf", directory: "/workspace", parentID: "child" }),
+    ]
+    expect(childSessionOnPath(list, "root", "child")).toBeUndefined()
+    expect(childSessionOnPath(list, "root", "leaf")).toBeUndefined()
+    expect(childSessionOnPath(list, "child", "leaf")?.id).toBe("leaf")
+  })
+
   test("scopes home project selection by server", () => {
     expect(
       toggleHomeProjectSelection(undefined, serverKey("https://debian.example"), "/home/luke/repos/amazon"),

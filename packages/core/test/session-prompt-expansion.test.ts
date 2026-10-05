@@ -54,6 +54,16 @@ describe("Claude prompt expansion", () => {
     expect(extractAtMentionedFiles('@"code-reviewer (agent)"')).toEqual([])
   })
 
+  test("preserves Unicode file mentions and existing sentence punctuation boundaries", () => {
+    expect(extractAtMentionedFiles("Read @配置 @docs/指南 @café @cafe\u0301 @src/index.ts, @src/components?"))
+      .toEqual(["配置", "docs/指南", "café", "cafe\u0301", "src/index.ts", "src/components"])
+  })
+
+  test("preserves Unicode MCP resource URI endings", () => {
+    expect(extractMcpResourceMentions("Read @docs:文档 @docs:docs://指南 @docs:docs://cafe\u0301."))
+      .toEqual(["docs:文档", "docs:docs://指南", "docs:docs://cafe\u0301"])
+  })
+
   test("extracts Claude MCP resource mentions with URI colons intact", () => {
     expect(extractMcpResourceMentions("Read @docs:file:///guide.md and @api:https://example.test/v1")).toEqual([
       "docs:file:///guide.md",
@@ -98,6 +108,7 @@ describe("Claude prompt expansion", () => {
     await fs.mkdir(folder)
     await fs.writeFile(`${tmp.path}/sample.txt`, "alpha\nbeta\ngamma\ndelta")
     await fs.writeFile(`${tmp.path}/explicit.txt`, "explicit content")
+    await fs.writeFile(`${tmp.path}/配置`, "Unicode attachment")
     await Promise.all(
       Array.from({ length: 1_001 }, (_, index) =>
         fs.writeFile(`${folder}/entry-${String(index).padStart(4, "0")}`, ""),
@@ -108,8 +119,8 @@ describe("Claude prompt expansion", () => {
       MCPResource.Service,
       MCPResource.Service.of({
         list: () =>
-          Effect.succeed([{ server: "docs", uri: "docs://guide", name: "Guide", description: "Project guide" }]),
-        read: () => Effect.succeed({ contents: [{ uri: "docs://guide", text: "resource result" }] }),
+          Effect.succeed([{ server: "docs", uri: "docs://指南", name: "Guide", description: "Project guide" }]),
+        read: () => Effect.succeed({ contents: [{ uri: "docs://指南", text: "resource result" }] }),
       }),
     )
     const layer = LayerNode.compile(
@@ -144,7 +155,7 @@ describe("Claude prompt expansion", () => {
         yield* commands.transform((editor) =>
           editor.update("inspect", (command) => {
             command.template =
-              "Inspect @sample.txt#L2-3 and @folder and @docs:docs://guide with @agent-explore $ARGUMENTS"
+              "Inspect @sample.txt#L2-3 and @folder and @配置 and @docs:docs://指南 with @agent-explore $ARGUMENTS"
           }),
         )
         const prompt = yield* resolve(
@@ -180,7 +191,7 @@ describe("Claude prompt expansion", () => {
 
     expect(contents?.[0]).toBe("1\texplicit content")
     expect(prompt.text).toBe(
-      "Inspect @sample.txt#L2-3 and @folder and @docs:docs://guide with @agent-explore carefully",
+      "Inspect @sample.txt#L2-3 and @folder and @配置 and @docs:docs://指南 with @agent-explore carefully",
     )
     expect(prompt.agents).toEqual([{ name: "explore" }])
     expect(result.denied.agents).toBeUndefined()
@@ -188,7 +199,8 @@ describe("Claude prompt expansion", () => {
     expect(contents?.[1]).toBe("2\tbeta\n3\tgamma")
     expect(contents?.[2]?.split("\n")).toHaveLength(1_001)
     expect(contents?.[2]?.split("\n").at(-1)).toBe("\u2026 and 1 more entries")
-    expect(contents?.[3]).toBe(
+    expect(contents?.[3]).toBe("1\tUnicode attachment")
+    expect(contents?.[4]).toBe(
       "Full contents of resource:\nresource result\nDo NOT read this resource again unless you think it may have changed, since you already have the full contents.",
     )
   })

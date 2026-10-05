@@ -59,7 +59,9 @@ const layer = Layer.effectDiscard(
           toModelOutput: ({ output }) => [{ type: "text", text: outputText(output) }],
           execute: (input, context) =>
             Effect.gen(function* () {
-              const definition = Settings[input.setting as keyof typeof Settings]
+              const definition = Object.hasOwn(Settings, input.setting)
+                ? Settings[input.setting as keyof typeof Settings]
+                : undefined
               if (!definition) return { success: false, error: `Unknown setting: "${input.setting}"` } satisfies Result
 
               if (input.value === undefined) {
@@ -137,10 +139,7 @@ function readSetting(
   global: Global.Interface,
 ) {
   if (setting === "theme") {
-    return fs.readJson(path.join(global.config, "tui.json")).pipe(
-      Effect.map((value) => (isRecord(value) ? value.theme : undefined)),
-      Effect.catch(() => Effect.succeed(undefined)),
-    )
+    return readThemeConfig(fs, path.join(global.config, "tui.json")).pipe(Effect.map((value) => value.theme))
   }
   const keys = "path" in definition ? definition.path : ["key" in definition ? definition.key : setting]
   return config.getGlobal().pipe(Effect.map((value) => readPath(value, keys)))
@@ -156,16 +155,29 @@ function writeSetting(
 ) {
   if (setting === "theme") {
     const file = path.join(global.config, "tui.json")
-    return fs.readJson(file).pipe(
-      Effect.map((current) => (isRecord(current) ? current : {})),
-      Effect.catch(() => Effect.succeed({})),
-      Effect.flatMap((current) => fs.writeJson(file, { ...current, theme: value })),
-    )
+    return readThemeConfig(fs, file).pipe(Effect.flatMap((current) => fs.writeJson(file, { ...current, theme: value })))
   }
-  const update = "path" in definition
-    ? buildNestedObject(definition.path, value)
-    : { ["key" in definition ? definition.key : setting]: value }
+  const update =
+    "path" in definition
+      ? buildNestedObject(definition.path, value)
+      : { ["key" in definition ? definition.key : setting]: value }
   return config.updateGlobal(update)
+}
+
+function readThemeConfig(fs: FSUtil.Interface, file: string) {
+  return fs.readJson(file).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed({})),
+    Effect.flatMap((value) =>
+      isRecord(value)
+        ? Effect.succeed(value)
+        : Effect.fail(
+            new FSUtil.FileSystemError({
+              method: "readJson",
+              cause: new Error("Theme configuration must be an object"),
+            }),
+          ),
+    ),
+  )
 }
 
 function outputText(output: Result) {
@@ -181,7 +193,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function readPath(value: unknown, path: readonly string[]) {
   let current = value
   for (const key of path) {
-    if (!isRecord(current) || !(key in current)) return undefined
+    if (!isRecord(current) || !Object.hasOwn(current, key)) return undefined
     current = current[key]
   }
   return current

@@ -366,7 +366,7 @@ export default class Output {
           // that region holds the absolute node's stale paint — blitting
           // it back would ghost. See absoluteClears collection above.
           if (absoluteClears.length === 0) {
-            blitRegion(screen, src, startX, startY, maxX, maxY)
+            blitRegion(screen, src, startX, startY, maxX, maxY, clip?.x2, clip?.x1)
             blitCells += (maxY - startY) * (maxX - startX)
             continue
           }
@@ -383,7 +383,7 @@ export default class Output {
               )
             if (excluded || row === maxY) {
               if (row > rowStart) {
-                blitRegion(screen, src, startX, rowStart, maxX, row)
+                blitRegion(screen, src, startX, rowStart, maxX, row, clip?.x2, clip?.x1)
                 blitCells += (row - rowStart) * (maxX - startX)
               }
               rowStart = row + 1
@@ -455,6 +455,9 @@ export default class Output {
                 // not tokenize every unchanged visible row again.
                 if (from === 0 && x + width <= clip.x2!) return line
                 const to = x + width > clip.x2! ? clip.x2! - x : width
+                // A cut through a wide glyph leaves one blank cell. Keep
+                // following glyphs at their original screen columns.
+                const leftPadding = from > 0 && stringWidth(sliceAnsi(line, 0, from)) > from ? 1 : 0
                 let sliced = sliceAnsi(line, from, to)
                 // Wide chars (CJK, emoji) occupy 2 cells. When `to` lands
                 // on the first cell of a wide char, sliceAnsi includes the
@@ -462,10 +465,10 @@ export default class Output {
                 // writing a SpacerTail into the adjacent sibling. Re-slice
                 // one cell earlier; wide chars are exactly 2 cells, so a
                 // single retry always fits.
-                if (stringWidth(sliced) > to - from) {
+                if (stringWidth(sliced) > to - from - leftPadding) {
                   sliced = sliceAnsi(line, from, to - 1)
                 }
-                return sliced
+                return leftPadding ? ' ' + sliced : sliced
               }
               lines = lines.map(clipLine)
               if (previousLine !== undefined) previousLine = clipLine(previousLine)

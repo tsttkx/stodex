@@ -58,6 +58,7 @@ export const Input = Schema.Struct({
 })
 
 const ResultStatus = Schema.Struct({
+  metadata: Schema.Struct({ sessionTurnBoundary: Schema.Boolean }).pipe(Schema.optional),
   exit: Schema.Number.pipe(Schema.optional),
   truncated: Schema.Boolean,
   timeout: Schema.Boolean.pipe(Schema.optional),
@@ -304,12 +305,12 @@ const layer = Layer.effectDiscard(
         )
         if (monitor && backgroundDisabled)
           return yield* Effect.fail(new Error("Monitor is unavailable while background tasks are disabled."))
-        const canBackground =
-          !backgroundDisabled &&
-          (input.run_in_background === true ||
-            (yield* Effect.promise(() => isAutobackgroundingAllowed(input.command, powershell))))
+        const canBackground = !backgroundDisabled
+        const canAutoBackground = input.run_in_background === true ||
+          (yield* Effect.promise(() => isAutobackgroundingAllowed(input.command, powershell)))
         let background = !backgroundDisabled && input.run_in_background === true
         let automaticallyBackgrounded = false
+        let manuallyBackgrounded = false
         if (background && capture) yield* capture.spill()
         const progress = bashProgress()
         const started = Promise.withResolvers<void>()
@@ -512,7 +513,19 @@ const layer = Layer.effectDiscard(
           )
           if (!observed.timedOut)
             return yield* Deferred.await(completed).pipe(Effect.ensuring(backgroundJobs.forget(job.id)))
+          if (observed.info?.metadata?.background !== true && !canAutoBackground) {
+            yield* backgroundJobs.cancel(job.id)
+            yield* backgroundJobs.forget(job.id)
+            const partial = capture ? yield* capture.finalize({ persist: true }) : undefined
+            return {
+              output: [partial ? buildPersistedOutput(partial) : undefined,
+                `Command exceeded timeout of ${timeout} ms. Retry with a larger timeout if the command is expected to take longer.`].filter(Boolean).join("\n\n"),
+              truncated: false, timeout: true, powershell,
+              ...(warnings.length ? { warnings } : {}),
+            }
+          }
           automaticallyBackgrounded = observed.info?.metadata?.background !== true
+          manuallyBackgrounded = !automaticallyBackgrounded
           const promoted = yield* backgroundJobs.promote(job.id)
           if (!promoted)
             return yield* Deferred.await(completed).pipe(Effect.ensuring(backgroundJobs.forget(job.id)))
@@ -523,6 +536,7 @@ const layer = Layer.effectDiscard(
             : "",
           truncated: false,
           task_id: job.id,
+          ...(manuallyBackgrounded ? { metadata: { sessionTurnBoundary: true } } : {}),
           outputFile: capture?.filepath,
           powershell,
           ...(warnings.length ? { warnings } : {}),
@@ -539,6 +553,7 @@ const layer = Layer.effectDiscard(
           output: Output,
           structured: StructuredOutput,
           toStructuredOutput: ({ output }) => ({
+            ...(output.metadata ? { metadata: output.metadata } : {}),
             truncated: output.truncated,
             stdout: output.output === "(no output)" ? "" : output.output,
             stderr: output.stderr ?? "",

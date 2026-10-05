@@ -55,7 +55,8 @@ const layer = Layer.effectDiscard(
                 ? path.relative(path.join(repository?.worktree ?? source, ".claude", "worktrees"), destination)
                 : undefined
               const external =
-                relative !== undefined && (!relative || relative.startsWith("..") || path.isAbsolute(relative))
+                relative !== undefined &&
+                (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
               yield* permission.assert({
                 sessionID: session.id,
                 agent: context.agent,

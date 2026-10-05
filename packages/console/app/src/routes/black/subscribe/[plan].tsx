@@ -1,11 +1,11 @@
 import { A, createAsync, query, redirect, useParams } from "@solidjs/router"
 import { Title } from "@solidjs/meta"
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js"
-import { type Stripe, type PaymentMethod, loadStripe } from "@stripe/stripe-js"
+import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js"
+import type { Stripe } from "@stripe/stripe-js"
 import { Elements, PaymentElement, useStripe, useElements, AddressElement } from "solid-stripe"
 import { PlanID, plans } from "../common"
 import { getActor, useAuthSession } from "~/context/auth"
-import { withActor } from "~/context/auth.withActor"
+import { withActor, withAdmin } from "~/context/auth.withActor"
 import { Actor } from "@opencode-ai/console-core/actor.js"
 import { and, Database, eq, isNull } from "@opencode-ai/console-core/drizzle/index.js"
 import { WorkspaceTable } from "@opencode-ai/console-core/schema/workspace.sql.js"
@@ -24,11 +24,9 @@ const getEnabled = query(async () => {
   return Resource.App.stage !== "production"
 }, "black.subscribe.enabled")
 
-const plansMap = Object.fromEntries(plans.map((p) => [p.id, p])) as Record<PlanID, (typeof plans)[number]>
-const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY!)
-
 const getWorkspaces = query(async (plan: string) => {
   "use server"
+  if (Resource.App.stage === "production") return []
   const actor = await getActor()
   if (actor.type === "public") throw redirect("/auth/authorize?continue=/black/subscribe/" + plan)
   return withActor(async () => {
@@ -44,6 +42,7 @@ const getWorkspaces = query(async (plan: string) => {
             paymentMethodType: BillingTable.paymentMethodType,
             paymentMethodLast4: BillingTable.paymentMethodLast4,
             subscriptionID: BillingTable.subscriptionID,
+            subscriptionPlan: BillingTable.subscriptionPlan,
             timeSubscriptionBooked: BillingTable.timeSubscriptionBooked,
           },
         })
@@ -53,6 +52,7 @@ const getWorkspaces = query(async (plan: string) => {
         .where(
           and(
             eq(UserTable.accountID, Actor.account()),
+            eq(UserTable.role, "admin"),
             isNull(WorkspaceTable.timeDeleted),
             isNull(UserTable.timeDeleted),
           ),
@@ -63,48 +63,42 @@ const getWorkspaces = query(async (plan: string) => {
 
 const createSetupIntent = async (input: { plan: string; workspaceID: string }) => {
   "use server"
+  if (Resource.App.stage === "production") throw new Error("Black subscriptions are paused")
   const { plan, workspaceID } = input
 
   if (!plan || !["20", "100", "200"].includes(plan)) return { error: formError.invalidPlan }
   if (!workspaceID) return { error: formError.workspaceRequired }
 
-  return withActor(async () => {
+  return withAdmin(async () => {
     const session = await useAuthSession()
     const account = session.data.account?.[session.data.current ?? ""]
     const email = account?.email
 
-    const customer = await Database.use((tx) =>
-      tx
+    const customerID = await Database.transaction(async (tx) => {
+      const billing = await tx
         .select({
           customerID: BillingTable.customerID,
           subscriptionID: BillingTable.subscriptionID,
+          timeSubscriptionBooked: BillingTable.timeSubscriptionBooked,
         })
         .from(BillingTable)
         .where(eq(BillingTable.workspaceID, workspaceID))
-        .then((rows) => rows[0]),
-    )
-    if (customer?.subscriptionID) {
-      return { error: formError.alreadySubscribed }
-    }
+        .for("update")
+        .then((rows) => rows[0])
+      if (!billing) throw new Error("Billing workspace not found")
+      if (billing.subscriptionID || billing.timeSubscriptionBooked) throw new Error(formError.alreadySubscribed)
+      if (billing.customerID) return billing.customerID
 
-    let customerID = customer?.customerID
-    if (!customerID) {
-      const customer = await Billing.stripe().customers.create({
-        email,
-        metadata: {
-          workspaceID,
+      const customer = await Billing.stripe().customers.create(
+        {
+          email,
+          metadata: { workspaceID },
         },
-      })
-      customerID = customer.id
-      await Database.use((tx) =>
-        tx
-          .update(BillingTable)
-          .set({
-            customerID,
-          })
-          .where(eq(BillingTable.workspaceID, workspaceID)),
+        { idempotencyKey: `black-customer:${workspaceID}` },
       )
-    }
+      await tx.update(BillingTable).set({ customerID: customer.id }).where(eq(BillingTable.workspaceID, workspaceID))
+      return customer.id
+    })
 
     const intent = await Billing.stripe().setupIntents.create({
       customer: customerID,
@@ -118,28 +112,58 @@ const createSetupIntent = async (input: { plan: string; workspaceID: string }) =
   }, workspaceID)
 }
 
-const bookSubscription = async (input: {
-  workspaceID: string
-  plan: PlanID
-  paymentMethodID: string
-  paymentMethodType: string
-  paymentMethodLast4?: string
-}) => {
+const bookSubscription = async (input: { workspaceID: string; plan: PlanID; paymentMethodID: string }) => {
   "use server"
-  return withActor(
+  if (Resource.App.stage === "production") throw new Error("Black subscriptions are paused")
+  if (!plans.some((plan) => plan.id === input.plan)) throw new Error(formError.invalidPlan)
+  if (!input.workspaceID) throw new Error(formError.workspaceRequired)
+  if (!input.paymentMethodID) throw new Error("Payment method is required")
+  return withAdmin(
     () =>
-      Database.use((tx) =>
-        tx
+      Database.transaction(async (tx) => {
+        const billing = await tx
+          .select({
+            customerID: BillingTable.customerID,
+            subscriptionID: BillingTable.subscriptionID,
+            subscriptionPlan: BillingTable.subscriptionPlan,
+            paymentMethodID: BillingTable.paymentMethodID,
+            paymentMethodType: BillingTable.paymentMethodType,
+            paymentMethodLast4: BillingTable.paymentMethodLast4,
+            timeSubscriptionBooked: BillingTable.timeSubscriptionBooked,
+          })
+          .from(BillingTable)
+          .where(eq(BillingTable.workspaceID, input.workspaceID))
+          .for("update")
+          .then((rows) => rows[0])
+        if (!billing?.customerID) throw new Error("Billing customer not found")
+        if (billing.subscriptionID) throw new Error(formError.alreadySubscribed)
+        if (billing.timeSubscriptionBooked) {
+          if (billing.subscriptionPlan !== input.plan || billing.paymentMethodID !== input.paymentMethodID) {
+            throw new Error(formError.alreadySubscribed)
+          }
+          return {
+            plan: input.plan,
+            paymentMethodType: billing.paymentMethodType ?? "",
+            paymentMethodLast4: billing.paymentMethodLast4 ?? undefined,
+          }
+        }
+
+        const method = await Billing.stripe().paymentMethods.retrieve(input.paymentMethodID)
+        const customerID = typeof method.customer === "string" ? method.customer : method.customer?.id
+        if (customerID !== billing.customerID) throw new Error("Payment method does not belong to this workspace")
+
+        await tx
           .update(BillingTable)
           .set({
-            paymentMethodID: input.paymentMethodID,
-            paymentMethodType: input.paymentMethodType,
-            paymentMethodLast4: input.paymentMethodLast4,
+            paymentMethodID: method.id,
+            paymentMethodType: method.type,
+            paymentMethodLast4: method.card?.last4 ?? null,
             subscriptionPlan: input.plan,
             timeSubscriptionBooked: new Date(),
           })
-          .where(eq(BillingTable.workspaceID, input.workspaceID)),
-      ),
+          .where(eq(BillingTable.workspaceID, input.workspaceID))
+        return { plan: input.plan, paymentMethodType: method.type, paymentMethodLast4: method.card?.last4 }
+      }),
     input.workspaceID,
   )
 }
@@ -154,7 +178,7 @@ function Failure(props: { message: string }) {
   const i18n = useI18n()
 
   return (
-    <div data-slot="failure">
+    <div data-slot="failure" role="alert">
       <p data-slot="message">
         {i18n.t("black.subscribe.failurePrefix")} {props.message}
       </p>
@@ -203,57 +227,58 @@ function IntentForm(props: { plan: PlanID; workspaceID: string; onSuccess: (data
   const elements = useElements()
   const [error, setError] = createSignal<string | undefined>(undefined)
   const [loading, setLoading] = createSignal(false)
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
 
   const handleSubmit = async (e: Event) => {
     e.preventDefault()
-    if (!stripe() || !elements()) return
+    if (loading() || !stripe() || !elements()) return
+    const workspaceID = props.workspaceID
+    const plan = props.plan
 
     setLoading(true)
     setError(undefined)
 
-    const result = await elements()!.submit()
-    if (result.error) {
-      setError(result.error.message ?? i18n.t("black.subscribe.error.generic"))
-      setLoading(false)
-      return
-    }
+    try {
+      const result = await elements()!.submit()
+      if (result.error) throw new Error(result.error.message ?? i18n.t("black.subscribe.error.generic"))
+      if (disposed || workspaceID !== props.workspaceID || plan !== props.plan) return
 
-    const { error: confirmError, setupIntent } = await stripe()!.confirmSetup({
-      elements: elements()!,
-      confirmParams: {
-        expand: ["payment_method"],
-        payment_method_data: {
-          allow_redisplay: "always",
+      const { error: confirmError, setupIntent } = await stripe()!.confirmSetup({
+        elements: elements()!,
+        confirmParams: {
+          expand: ["payment_method"],
+          payment_method_data: {
+            allow_redisplay: "always",
+          },
         },
-      },
-      redirect: "if_required",
-    })
-
-    if (confirmError) {
-      setError(confirmError.message ?? i18n.t("black.subscribe.error.generic"))
-      setLoading(false)
-      return
-    }
-
-    if (setupIntent?.status === "succeeded") {
-      const pm = setupIntent.payment_method as PaymentMethod
-
-      await bookSubscription({
-        workspaceID: props.workspaceID,
-        plan: props.plan,
-        paymentMethodID: pm.id,
-        paymentMethodType: pm.type,
-        paymentMethodLast4: pm.card?.last4,
+        redirect: "if_required",
       })
 
-      props.onSuccess({
-        plan: props.plan,
-        paymentMethodType: pm.type,
-        paymentMethodLast4: pm.card?.last4,
-      })
-    }
+      if (confirmError) throw new Error(confirmError.message ?? i18n.t("black.subscribe.error.generic"))
+      if (disposed || workspaceID !== props.workspaceID || plan !== props.plan) return
 
-    setLoading(false)
+      if (setupIntent?.status === "succeeded") {
+        const paymentMethodID =
+          typeof setupIntent.payment_method === "string" ? setupIntent.payment_method : setupIntent.payment_method?.id
+        if (!paymentMethodID) throw new Error(i18n.t("black.subscribe.error.generic"))
+
+        const booked = await bookSubscription({
+          workspaceID,
+          plan,
+          paymentMethodID,
+        })
+
+        if (disposed || workspaceID !== props.workspaceID || plan !== props.plan) return
+        props.onSuccess(booked)
+      }
+    } catch (error) {
+      if (!disposed) setError(error instanceof Error ? error.message : i18n.t("black.subscribe.error.generic"))
+    } finally {
+      if (!disposed) setLoading(false)
+    }
   }
 
   return (
@@ -261,7 +286,9 @@ function IntentForm(props: { plan: PlanID; workspaceID: string; onSuccess: (data
       <PaymentElement />
       <AddressElement options={{ mode: "billing" }} />
       <Show when={error()}>
-        <p data-slot="error">{error()}</p>
+        <p data-slot="error" role="alert">
+          {error()}
+        </p>
       </Show>
       <button type="submit" disabled={loading() || !stripe() || !elements()} data-slot="submit-button">
         {loading() ? i18n.t("black.subscribe.processing") : i18n.t("black.subscribe.submit", { plan: props.plan })}
@@ -276,15 +303,27 @@ export default function BlackSubscribe() {
   const i18n = useI18n()
   const language = useLanguage()
   const enabled = createAsync(() => getEnabled())
-  const planData = plansMap[(params.plan as PlanID) ?? "20"] ?? plansMap["20"]
-  const plan = planData.id
+  const planData = createMemo(() => plans.find((plan) => plan.id === params.plan))
+  const plan = () => planData()?.id
 
-  const workspaces = createAsync(() => getWorkspaces(plan))
+  const workspaces = createAsync(() => (enabled() && plan() ? getWorkspaces(plan()!) : Promise.resolve([])))
   const [selectedWorkspace, setSelectedWorkspace] = createSignal<string | undefined>(undefined)
   const [success, setSuccess] = createSignal<SuccessData | undefined>(undefined)
   const [failure, setFailure] = createSignal<string | undefined>(undefined)
   const [clientSecret, setClientSecret] = createSignal<string | undefined>(undefined)
   const [stripe, setStripe] = createSignal<Stripe | undefined>(undefined)
+
+  createEffect(
+    on(
+      () => params.plan,
+      () => {
+        setSelectedWorkspace(undefined)
+        setSuccess(undefined)
+        setFailure(undefined)
+        setClientSecret(undefined)
+      },
+    ),
+  )
 
   const formatError = (error: string) => {
     if (error === formError.invalidPlan) return i18n.t("black.subscribe.error.invalidPlan")
@@ -298,8 +337,17 @@ export default function BlackSubscribe() {
 
   // Resolve stripe promise once
   createEffect(() => {
-    void stripePromise.then((s) => {
-      if (s) setStripe(s)
+    if (!enabled() || !plan() || !clientSecret()) return
+    let active = true
+    onCleanup(() => {
+      active = false
+    })
+    void (async () => {
+      const { loadStripe } = await import("@stripe/stripe-js/pure")
+      const result = await loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY!)
+      if (active && result) setStripe(result)
+    })().catch((error: unknown) => {
+      if (active) setFailure(error instanceof Error ? error.message : i18n.t("black.subscribe.error.generic"))
     })
   })
 
@@ -312,39 +360,53 @@ export default function BlackSubscribe() {
   })
 
   // Fetch setup intent when workspace is selected (unless workspace already has payment method)
-  createEffect(async () => {
+  createEffect(() => {
     const id = selectedWorkspace()
-    if (!id) return
+    const selectedPlan = plan()
+    if (!enabled() || !id || !selectedPlan) return
 
     const ws = workspaces()?.find((w) => w.id === id)
-    if (ws?.billing?.subscriptionID) {
-      setFailure(i18n.t("black.subscribe.error.alreadySubscribed"))
-      return
-    }
-    if (ws?.billing?.paymentMethodID) {
-      if (!ws?.billing?.timeSubscriptionBooked) {
-        await bookSubscription({
-          workspaceID: id,
-          plan: planData.id,
-          paymentMethodID: ws.billing.paymentMethodID!,
-          paymentMethodType: ws.billing.paymentMethodType!,
-          paymentMethodLast4: ws.billing.paymentMethodLast4 ?? undefined,
-        })
+    if (!ws) return
+    let active = true
+    onCleanup(() => {
+      active = false
+    })
+    setFailure(undefined)
+    setClientSecret(undefined)
+    setSuccess(undefined)
+    void (async () => {
+      if (ws?.billing?.subscriptionID) {
+        setFailure(i18n.t("black.subscribe.error.alreadySubscribed"))
+        return
       }
-      setSuccess({
-        plan: planData.id,
-        paymentMethodType: ws.billing.paymentMethodType!,
-        paymentMethodLast4: ws.billing.paymentMethodLast4 ?? undefined,
-      })
-      return
-    }
+      if (ws?.billing?.paymentMethodID) {
+        const booked = ws.billing.timeSubscriptionBooked
+          ? {
+              plan: ws.billing.subscriptionPlan ?? selectedPlan,
+              paymentMethodType: ws.billing.paymentMethodType ?? "",
+              paymentMethodLast4: ws.billing.paymentMethodLast4 ?? undefined,
+            }
+          : await bookSubscription({
+              workspaceID: id,
+              plan: selectedPlan,
+              paymentMethodID: ws.billing.paymentMethodID!,
+            })
+        if (!active) return
+        setSuccess(booked)
+        return
+      }
 
-    const result = await createSetupIntent({ plan, workspaceID: id })
-    if (result.error) {
-      setFailure(formatError(result.error))
-    } else if ("clientSecret" in result) {
-      setClientSecret(result.clientSecret)
-    }
+      const result = await createSetupIntent({ plan: selectedPlan, workspaceID: id })
+      if (!active) return
+      if ("error" in result) {
+        setFailure(formatError(result.error))
+      } else if ("clientSecret" in result) {
+        setClientSecret(result.clientSecret)
+      }
+    })().catch((error: unknown) => {
+      if (active)
+        setFailure(formatError(error instanceof Error ? error.message : i18n.t("black.subscribe.error.generic")))
+    })
   })
 
   // Keyboard navigation for workspace picker
@@ -368,122 +430,124 @@ export default function BlackSubscribe() {
   return (
     <Show when={enabled()}>
       <Title>{i18n.t("black.subscribe.title")}</Title>
-      <section data-slot="subscribe-form">
-        <div data-slot="form-card">
-          <Switch>
-            <Match when={success()}>{(data) => <Success {...data()} />}</Match>
-            <Match when={failure()}>{(data) => <Failure message={data()} />}</Match>
-            <Match when={true}>
-              <>
-                <div data-slot="plan-header">
-                  <p data-slot="title">{i18n.t("black.subscribe.title")}</p>
-                  <p data-slot="price">
-                    <span data-slot="amount">${planData.id}</span>{" "}
-                    <span data-slot="period">{i18n.t("black.price.perMonth")}</span>
-                    <Show when={planData.multiplier}>
-                      {(multiplier) => <span data-slot="multiplier">{i18n.t(multiplier())}</span>}
-                    </Show>
-                  </p>
-                </div>
-                <div data-slot="divider" />
-                <p data-slot="section-title">{i18n.t("black.subscribe.paymentMethod")}</p>
+      <Show when={planData()} fallback={<Failure message={i18n.t("black.subscribe.error.invalidPlan")} />}>
+        <section data-slot="subscribe-form">
+          <div data-slot="form-card">
+            <Switch>
+              <Match when={success()}>{(data) => <Success {...data()} />}</Match>
+              <Match when={failure()}>{(data) => <Failure message={data()} />}</Match>
+              <Match when={true}>
+                <>
+                  <div data-slot="plan-header">
+                    <p data-slot="title">{i18n.t("black.subscribe.title")}</p>
+                    <p data-slot="price">
+                      <span data-slot="amount">${planData()!.id}</span>{" "}
+                      <span data-slot="period">{i18n.t("black.price.perMonth")}</span>
+                      <Show when={planData()!.multiplier}>
+                        {(multiplier) => <span data-slot="multiplier">{i18n.t(multiplier())}</span>}
+                      </Show>
+                    </p>
+                  </div>
+                  <div data-slot="divider" />
+                  <p data-slot="section-title">{i18n.t("black.subscribe.paymentMethod")}</p>
 
-                <Show
-                  when={clientSecret() && selectedWorkspace() && stripe()}
-                  fallback={
-                    <div data-slot="loading">
-                      <p>
-                        {selectedWorkspace()
-                          ? i18n.t("black.subscribe.loadingPaymentForm")
-                          : i18n.t("black.subscribe.selectWorkspaceToContinue")}
-                      </p>
-                    </div>
-                  }
-                >
-                  <Elements
-                    stripe={stripe()!}
-                    options={{
-                      clientSecret: clientSecret()!,
-                      appearance: {
-                        theme: "night",
-                        variables: {
-                          colorPrimary: "#ffffff",
-                          colorBackground: "#1a1a1a",
-                          colorText: "#ffffff",
-                          colorTextSecondary: "#999999",
-                          colorDanger: "#ff6b6b",
-                          fontFamily: "JetBrains Mono, monospace",
-                          borderRadius: "4px",
-                          spacingUnit: "4px",
-                        },
-                        rules: {
-                          ".Input": {
-                            backgroundColor: "#1a1a1a",
-                            border: "1px solid rgba(255, 255, 255, 0.17)",
-                            color: "#ffffff",
-                          },
-                          ".Input:focus": {
-                            borderColor: "rgba(255, 255, 255, 0.35)",
-                            boxShadow: "none",
-                          },
-                          ".Label": {
-                            color: "rgba(255, 255, 255, 0.59)",
-                            fontSize: "14px",
-                            marginBottom: "8px",
-                          },
-                        },
-                      },
-                    }}
+                  <Show
+                    when={clientSecret() && selectedWorkspace() && stripe()}
+                    fallback={
+                      <div data-slot="loading">
+                        <p>
+                          {selectedWorkspace()
+                            ? i18n.t("black.subscribe.loadingPaymentForm")
+                            : i18n.t("black.subscribe.selectWorkspaceToContinue")}
+                        </p>
+                      </div>
+                    }
                   >
-                    <IntentForm plan={plan} workspaceID={selectedWorkspace()!} onSuccess={setSuccess} />
-                  </Elements>
-                </Show>
-              </>
-            </Match>
-          </Switch>
-        </div>
-
-        {/* Workspace picker modal */}
-        <Modal
-          open={showWorkspacePicker() ?? false}
-          onClose={() => {}}
-          title={i18n.t("black.workspace.selectPlan")}
-          variant="black"
-        >
-          <div data-component="black-workspace-picker-modal" data-slot="workspace-picker">
-            <ul
-              ref={listRef}
-              data-slot="workspace-list"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && active()) {
-                  handleSelectWorkspace(active()!)
-                } else {
-                  onKeyDown(e)
-                }
-              }}
-            >
-              <For each={workspaces()}>
-                {(workspace) => (
-                  <li
-                    data-slot="workspace-item"
-                    data-active={active() === workspace.id}
-                    onMouseEnter={() => setActive(workspace.id)}
-                    onClick={() => handleSelectWorkspace(workspace.id)}
-                  >
-                    <span data-slot="selected-icon">[*]</span>
-                    <span>{workspace.name || workspace.slug}</span>
-                  </li>
-                )}
-              </For>
-            </ul>
+                    <Elements
+                      stripe={stripe()!}
+                      options={{
+                        clientSecret: clientSecret()!,
+                        appearance: {
+                          theme: "night",
+                          variables: {
+                            colorPrimary: "#ffffff",
+                            colorBackground: "#1a1a1a",
+                            colorText: "#ffffff",
+                            colorTextSecondary: "#999999",
+                            colorDanger: "#ff6b6b",
+                            fontFamily: "JetBrains Mono, monospace",
+                            borderRadius: "4px",
+                            spacingUnit: "4px",
+                          },
+                          rules: {
+                            ".Input": {
+                              backgroundColor: "#1a1a1a",
+                              border: "1px solid rgba(255, 255, 255, 0.17)",
+                              color: "#ffffff",
+                            },
+                            ".Input:focus": {
+                              borderColor: "rgba(255, 255, 255, 0.35)",
+                              boxShadow: "none",
+                            },
+                            ".Label": {
+                              color: "rgba(255, 255, 255, 0.59)",
+                              fontSize: "14px",
+                              marginBottom: "8px",
+                            },
+                          },
+                        },
+                      }}
+                    >
+                      <IntentForm plan={plan()!} workspaceID={selectedWorkspace()!} onSuccess={setSuccess} />
+                    </Elements>
+                  </Show>
+                </>
+              </Match>
+            </Switch>
           </div>
-        </Modal>
-        <p data-slot="fine-print">
-          {i18n.t("black.finePrint.beforeTerms")} ·{" "}
-          <A href={language.route("/legal/terms-of-service")}>{i18n.t("black.finePrint.terms")}</A>
-        </p>
-      </section>
+
+          {/* Workspace picker modal */}
+          <Modal
+            open={showWorkspacePicker() ?? false}
+            onClose={() => {}}
+            title={i18n.t("black.workspace.selectPlan")}
+            variant="black"
+          >
+            <div data-component="black-workspace-picker-modal" data-slot="workspace-picker">
+              <ul
+                ref={listRef}
+                data-slot="workspace-list"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && active()) {
+                    handleSelectWorkspace(active()!)
+                  } else {
+                    onKeyDown(e)
+                  }
+                }}
+              >
+                <For each={workspaces()}>
+                  {(workspace) => (
+                    <li
+                      data-slot="workspace-item"
+                      data-active={active() === workspace.id}
+                      onMouseEnter={() => setActive(workspace.id)}
+                      onClick={() => handleSelectWorkspace(workspace.id)}
+                    >
+                      <span data-slot="selected-icon">[*]</span>
+                      <span>{workspace.name || workspace.slug}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
+          </Modal>
+          <p data-slot="fine-print">
+            {i18n.t("black.finePrint.beforeTerms")} ·{" "}
+            <A href={language.route("/legal/terms-of-service")}>{i18n.t("black.finePrint.terms")}</A>
+          </p>
+        </section>
+      </Show>
     </Show>
   )
 }

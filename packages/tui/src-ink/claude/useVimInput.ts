@@ -71,13 +71,13 @@ export function useVimInput(props: UseVimInputProps): VimInputState {
     // (unless at beginning of line or at offset 0)
     const offset = textInput.offset
     if (offset > 0 && props.value[offset - 1] !== '\n') {
-      textInput.setOffset(offset - 1)
+      textInput.setOffset(Cursor.fromText(props.value, props.columns, offset).left().offset)
     }
 
     vimStateRef.current = { mode: 'NORMAL', command: { type: 'idle' } }
     setMode('NORMAL')
     onModeChange?.('NORMAL')
-  }, [onModeChange, textInput, props.value])
+  }, [onModeChange, textInput, props.value, props.columns])
 
   function createOperatorContext(
     cursor: Cursor,

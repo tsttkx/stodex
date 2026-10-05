@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/unstable/http"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
@@ -44,6 +44,101 @@ const exec = Effect.fn("WebFetchToolTest.exec")(function* (args: Tool.InferParam
 })
 
 describe("tool.webfetch", () => {
+  for (const format of ["text", "markdown"] as const) {
+    it.instance(`normalizes HTML media type casing for ${format}`, () =>
+      withFetch(
+        () =>
+          new Response("<p>Hello <strong>world</strong></p><script>unwanted()</script>", {
+            headers: { "content-type": "TEXT/HTML; charset=UTF-8" },
+          }),
+        (url) =>
+          Effect.gen(function* () {
+            const result = yield* exec({ url: url.href, format })
+            expect(result.output).toBe(format === "text" ? "Hello world" : "Hello **world**")
+          }),
+      ),
+    )
+  }
+
+  it.instance("accepts the exact response-size boundary and still bounds model output", () =>
+    withFetch(
+      () =>
+        new Response("a".repeat(5 * 1024 * 1024), {
+          headers: { "content-type": "text/plain" },
+        }),
+      (url) =>
+        Effect.gen(function* () {
+          const result = yield* exec({ url: url.href, format: "text" })
+          expect(result.output).toStartWith("a".repeat(30_000))
+          expect(result.output).toContain("WebFetch output truncated")
+          expect(result.output.length).toBeLessThan(31_000)
+        }),
+    ),
+  )
+
+  it.instance("applies the timeout while receiving the response body", () =>
+    withFetch(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("partial body"))
+            },
+          }),
+          { headers: { "content-type": "text/plain" } },
+        ),
+      (url) =>
+        Effect.gen(function* () {
+          const result = yield* exec({ url: url.href, format: "text", timeout: 0.1 }).pipe(
+            Effect.timeoutOrElse({
+              duration: "2 seconds",
+              orElse: () => Effect.die(new Error("body deadline was not enforced")),
+            }),
+            Effect.exit,
+          )
+          expect(Exit.isFailure(result)).toBe(true)
+          if (Exit.isFailure(result)) expect(String(Cause.squash(result.cause))).toContain("Request timed out")
+        }),
+    ),
+  )
+
+  it.instance("rejects an oversized chunked body before waiting for EOF", () =>
+    withFetch(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(5 * 1024 * 1024 + 1))
+            },
+          }),
+          { headers: { "content-type": "application/octet-stream" } },
+        ),
+      (url) =>
+        Effect.gen(function* () {
+          const result = yield* exec({ url: url.href, format: "text" }).pipe(
+            Effect.timeoutOrElse({
+              duration: "2 seconds",
+              orElse: () => Effect.die(new Error("body size was not bounded")),
+            }),
+            Effect.exit,
+          )
+          expect(Exit.isFailure(result)).toBe(true)
+          if (Exit.isFailure(result)) expect(String(Cause.squash(result.cause))).toContain("Response too large")
+        }),
+    ),
+  )
+
+  it.instance("accepts an empty successful response", () =>
+    withFetch(
+      () => new Response(null, { status: 204 }),
+      (url) =>
+        Effect.gen(function* () {
+          const result = yield* exec({ url: url.href, format: "text" })
+          expect(result.output).toBe("")
+        }),
+    ),
+  )
+
   it.instance("returns image responses as file attachments", () =>
     Effect.gen(function* () {
       const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])

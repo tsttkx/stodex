@@ -30,6 +30,7 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
 import { makeModelCapacity } from "@/tool/model-capacity"
 import { EffectBridge } from "@/effect/bridge"
+import { ContextProfile } from "@/session/context-profile"
 
 type ConfigModel = NonNullable<NonNullable<ConfigV1.Info["provider"]>[string]["models"]>[string]
 
@@ -1242,73 +1243,109 @@ describe("session.llm.stream", () => {
     },
   )
 
-  it.instance(
-    "keeps tools enabled by prompt permissions",
-    () =>
-      Effect.gen(function* () {
-        const fixture = loadFixture(alibabaQwenFixture.providerID, alibabaQwenFixture.modelID)
-        const request = waitRequest(
-          "/chat/completions",
-          new Response(createChatStream("Hello"), {
-            status: 200,
-            headers: { "Content-Type": "text/event-stream" },
-          }),
-        )
-
-        const resolved = yield* Provider.use.getModel(
-          ProviderV2.ID.make(alibabaQwenFixture.providerID),
-          ModelV2.ID.make(fixture.model.id),
-        )
-        const sessionID = SessionID.make("session-test-tools")
-        const agent = {
-          name: "test",
-          mode: "primary",
-          options: {},
-          permission: [{ permission: "question", pattern: "*", action: "deny" }],
-        } satisfies Agent.Info
-
-        const user = {
-          id: MessageID.make("msg_user-tools"),
-          sessionID,
-          role: "user",
-          time: { created: Date.now() },
-          agent: agent.name,
-          model: { providerID: ProviderV2.ID.make(alibabaQwenFixture.providerID), modelID: resolved.id },
-          tools: { question: true },
-        } satisfies SessionV1.User
-
-        yield* drain({
-          user,
-          sessionID,
-          model: resolved,
-          agent,
-          permission: [{ permission: "question", pattern: "*", action: "allow" }],
-          system: ["You are a helpful assistant."],
-          messages: [{ role: "user", content: "Hello" }],
-          tools: {
-            question: tool({
-              description: "Ask a question",
-              inputSchema: z.object({}),
-              execute: async () => ({ output: "" }),
+  for (const allow of [true, false]) {
+    it.instance(
+      `question aliases honor effective prompt permissions: ${allow ? "allow" : "deny"}`,
+      () =>
+        Effect.gen(function* () {
+          const fixture = loadFixture(alibabaQwenFixture.providerID, alibabaQwenFixture.modelID)
+          const request = waitRequest(
+            "/chat/completions",
+            new Response(createChatStream("Hello"), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
             }),
-          },
-        })
+          )
 
-        const capture = yield* Effect.promise(() => request)
-        const tools = capture.body.tools as Array<{ function?: { name?: string } }> | undefined
-        expect(tools?.some((item) => item.function?.name === "question")).toBe(true)
-      }),
-    {
-      config: () => ({
-        enabled_providers: [alibabaQwenFixture.providerID],
-        provider: {
-          [alibabaQwenFixture.providerID]: {
-            options: { apiKey: "test-key", baseURL: `${state.server!.url.origin}/v1` },
+          const resolved = yield* Provider.use.getModel(
+            ProviderV2.ID.make(alibabaQwenFixture.providerID),
+            ModelV2.ID.make(fixture.model.id),
+          )
+          const sessionID = SessionID.make("session-test-tools")
+          const agent = {
+            name: "test",
+            mode: "primary",
+            options: {},
+            permission: [
+              { permission: "question", pattern: "*", action: "deny" },
+              { permission: "task", pattern: "*", action: "deny" },
+            ],
+          } satisfies Agent.Info
+
+          const user = {
+            id: MessageID.make("msg_user-tools"),
+            sessionID,
+            role: "user",
+            time: { created: Date.now() },
+            agent: agent.name,
+            model: { providerID: ProviderV2.ID.make(alibabaQwenFixture.providerID), modelID: resolved.id },
+            tools: { question: true, AskUserQuestion: true, workflow: false },
+          } satisfies SessionV1.User
+
+          ContextProfile.enable(sessionID)
+          ContextProfile.record(sessionID, {
+            step: 1,
+            tool_schema_stage: "registered",
+            components: {
+              agent_prompt: 0,
+              environment: 0,
+              instructions: 0,
+              mcp_instructions: 0,
+              skills: 0,
+              messages: 0,
+              tool_schema: 99999,
+            },
+            tools: { question: 1, AskUserQuestion: 1, task: 1, workflow: 1, invalid: 1 },
+          })
+          yield* drain({
+            user,
+            sessionID,
+            model: resolved,
+            agent,
+            permission: allow ? [{ permission: "question", pattern: "*", action: "allow" }] : [],
+            system: ["You are a helpful assistant."],
+            messages: [{ role: "user", content: "Hello" }],
+            tools: {
+              question: tool({
+                description: "Ask a question",
+                inputSchema: z.object({}),
+                execute: async () => ({ output: "" }),
+              }),
+              AskUserQuestion: tool({
+                description: "Ask a question",
+                inputSchema: z.object({}),
+                execute: async () => ({ output: "" }),
+              }),
+              task: tool({ inputSchema: z.object({}), execute: async () => ({ output: "" }) }),
+              workflow: tool({ inputSchema: z.object({}), execute: async () => ({ output: "" }) }),
+              invalid: tool({ inputSchema: z.object({}), execute: async () => ({ output: "" }) }),
+            },
+          })
+
+          const capture = yield* Effect.promise(() => request)
+          const tools = capture.body.tools as Array<{ function?: { name?: string } }> | undefined
+          expect((tools ?? []).map((item) => item.function?.name).sort()).toEqual(
+            allow ? ["AskUserQuestion", "question"] : [],
+          )
+          const profile = ContextProfile.take(sessionID)
+          expect(profile).toHaveLength(1)
+          expect(profile[0]?.tool_schema_stage).toBe("prepared")
+          expect(Object.keys(profile[0]!.tools).sort()).toEqual(allow ? ["AskUserQuestion", "question"] : [])
+          expect(profile[0]!.components.tool_schema > 0).toBe(allow)
+          expect(profile[0]!.components.tool_schema).toBeLessThan(99999)
+        }),
+      {
+        config: () => ({
+          enabled_providers: [alibabaQwenFixture.providerID],
+          provider: {
+            [alibabaQwenFixture.providerID]: {
+              options: { apiKey: "test-key", baseURL: `${state.server!.url.origin}/v1` },
+            },
           },
-        },
-      }),
-    },
-  )
+        }),
+      },
+    )
+  }
 
   it.instance(
     "sends responses API payload for OpenAI models",

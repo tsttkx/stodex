@@ -1,9 +1,9 @@
 export * as Npm from "./npm"
 
 import path from "path"
+import { createHash } from "node:crypto"
 import npa from "npm-package-arg"
 import { Effect, Schema, Context, Layer, Option, FileSystem } from "effect"
-import { NodeFileSystem } from "@effect/platform-node"
 import { FSUtil } from "./fs-util"
 import { Global } from "./global"
 import { EffectFlock } from "./util/effect-flock"
@@ -40,11 +40,23 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Npm") {}
 
-const illegal = process.platform === "win32" ? new Set(["<", ">", ":", '"', "|", "?", "*"]) : undefined
-
 export function sanitize(pkg: string) {
-  if (!illegal) return pkg
-  return Array.from(pkg, (char) => (illegal.has(char) || char.charCodeAt(0) < 32 ? "_" : char)).join("")
+  // Retain ordinary registry cache paths; arbitrary specs are identities, not paths.
+  if (
+    pkg.length < 200 &&
+    /^(?:@[a-z0-9_-][a-z0-9._-]*\/)?[a-z0-9_-][a-z0-9._-]*(?:@[a-zA-Z0-9._+^-]+)?$/.test(pkg) &&
+    !pkg.split("/").some((part) => part.endsWith(".") || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))
+  )
+    return pkg
+  return `.${createHash("sha256").update(pkg).digest("hex")}`
+}
+
+function packageName(pkg: string) {
+  try {
+    return npa(pkg).name ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 const resolveEntryPoint = (name: string, dir: string): EntryPoint => {
@@ -123,23 +135,19 @@ const layer = Layer.effect(
 
     const add = Effect.fn("Npm.add")(function* (pkg: string) {
       const dir = directory(pkg)
-      const name = (() => {
-        try {
-          return npa(pkg).name ?? pkg
-        } catch {
-          return pkg
-        }
-      })()
+      const name = packageName(pkg)
 
-      if (yield* afs.existsSafe(path.join(dir, "node_modules", name))) {
+      if (name && (yield* afs.existsSafe(path.join(dir, "node_modules", name)))) {
         return resolveEntryPoint(name, path.join(dir, "node_modules", name))
       }
 
       const tree = yield* reify({ dir, add: [pkg] })
       const first = tree.edgesOut.values().next().value?.to
       if (!first) {
-        const result = resolveEntryPoint(name, path.join(dir, "node_modules", name))
-        if (result.entrypoint) return result
+        if (name) {
+          const result = resolveEntryPoint(name, path.join(dir, "node_modules", name))
+          if (result.entrypoint) return result
+        }
         return yield* new InstallFailedError({ add: [pkg], dir })
       }
       return resolveEntryPoint(first.name, first.path)
@@ -202,6 +210,7 @@ const layer = Layer.effect(
     const which = Effect.fn("Npm.which")(function* (pkg: string, bin?: string) {
       const dir = directory(pkg)
       const binDir = path.join(dir, "node_modules", ".bin")
+      const name = packageName(pkg)
 
       const pick = Effect.fnUntraced(function* () {
         const files = yield* fs.readDirectory(binDir).pipe(Effect.catch(() => Effect.succeed([] as string[])))
@@ -212,12 +221,14 @@ const layer = Layer.effect(
         if (bin) return files.includes(bin) ? Option.some(bin) : Option.none<string>()
         if (files.length === 1) return Option.some(files[0])
 
-        const pkgJson = yield* afs.readJson(path.join(dir, "node_modules", pkg, "package.json")).pipe(Effect.option)
+        const pkgJson = name
+          ? yield* afs.readJson(path.join(dir, "node_modules", name, "package.json")).pipe(Effect.option)
+          : Option.none()
 
         if (Option.isSome(pkgJson)) {
           const parsed = pkgJson.value as { bin?: string | Record<string, string> }
           if (parsed?.bin) {
-            const unscoped = pkg.startsWith("@") ? pkg.split("/")[1] : pkg
+            const unscoped = name!.split("/").at(-1)!
             const parsedBin = parsed.bin
             if (typeof parsedBin === "string") return Option.some(unscoped)
             const keys = Object.keys(parsedBin)

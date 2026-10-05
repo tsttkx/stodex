@@ -145,9 +145,11 @@ export function KeybindingSetup({ children }: Props): React.ReactNode {
   // Using a ref instead of state for synchronous updates - input handlers need
   // to see the current value immediately, not after a React render cycle.
   const activeContextsRef = useRef<Set<KeybindingContextName>>(new Set())
+  const activeContextCounts = useRef(new Map<KeybindingContextName, number>())
 
   const registerActiveContext = useCallback(
     (context: KeybindingContextName) => {
+      activeContextCounts.current.set(context, (activeContextCounts.current.get(context) ?? 0) + 1)
       activeContextsRef.current.add(context)
     },
     [],
@@ -155,6 +157,12 @@ export function KeybindingSetup({ children }: Props): React.ReactNode {
 
   const unregisterActiveContext = useCallback(
     (context: KeybindingContextName) => {
+      const remaining = (activeContextCounts.current.get(context) ?? 0) - 1
+      if (remaining > 0) {
+        activeContextCounts.current.set(context, remaining)
+        return
+      }
+      activeContextCounts.current.delete(context)
       activeContextsRef.current.delete(context)
     },
     [],

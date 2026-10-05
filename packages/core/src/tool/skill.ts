@@ -122,7 +122,7 @@ const layer = Layer.effectDiscard(
                   directory,
                   output: toModelOutput(skill, files),
                 }
-              }).pipe(Effect.mapError((error) => unableToLoad(input.name, error)))
+              }).pipe(Effect.mapError((error) => Tool.executionFailure(error, `Unable to load skill ${input.name}`)))
             }),
         }),
       })

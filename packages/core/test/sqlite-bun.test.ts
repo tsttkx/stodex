@@ -4,7 +4,26 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Exit } from "effect"
 import { SqlClient } from "effect/unstable/sql"
+import { SqlError } from "effect/unstable/sql/SqlError"
 import { layer } from "../src/database/sqlite.bun"
+
+for (const mode of ["rows", "values"] as const) {
+  test.each(["SELECT FROM", "SELECT * FROM missing_table"])(
+    `SQLite ${mode} preparation failures remain typed and release the connection: %s`,
+    async (query) => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const statement = sql.unsafe(query)
+          const result = yield* (mode === "rows" ? statement : statement.values).pipe(Effect.result)
+          expect(result._tag).toBe("Failure")
+          if (result._tag === "Failure") expect(result.failure).toBeInstanceOf(SqlError)
+          expect(yield* sql`SELECT ${1} AS value`).toEqual([{ value: 1 }])
+        }).pipe(Effect.provide(layer({ filename: ":memory:" })), Effect.scoped),
+      )
+    },
+  )
+}
 
 test("SQLite releases cached and overflow queries when its scope closes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "stodex-sqlite-cache-"))

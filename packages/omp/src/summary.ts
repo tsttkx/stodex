@@ -52,11 +52,18 @@ export function summaryInputBudgetTokens(model: Model, maxTokens: number): numbe
  * a provider rejection that no retry can clear, which strands the session with
  * a full window forever.
  */
-export function clampConversationToBudget(text: string, budgetTokens: number, tokens: number): string {
+export function clampConversationToBudget(text: string, budgetTokens: number, tokens: number, tokenizer: Tokenizer): string {
 	if (tokens <= budgetTokens) return text;
-	const keep = Math.max(1024, Math.floor((text.length * budgetTokens * 0.95) / tokens));
-	if (keep >= text.length) return text;
-	return `${text.slice(0, keep)}\n\n[... ${text.length - keep} more characters truncated]`;
+	let keep = Math.min(text.length - 1, Math.floor((text.length * budgetTokens * 0.95) / tokens));
+	while (keep > 0) {
+		const truncated = `${text.slice(0, keep)}\n\n[... ${text.length - keep} more characters truncated]`;
+		const budget = tokenizer.checkTokenBudget(truncated, budgetTokens);
+		if (budget.fits) return truncated;
+		// Prefixes can be denser than the original text; include the truncation
+		// notice in every fit check and always make progress.
+		keep = Math.min(keep - 1, Math.floor((keep * budgetTokens * 0.95) / budget.tokens));
+	}
+	return "";
 }
 
 
@@ -136,8 +143,18 @@ export async function generateSummary(input: {
 		// neither an exact count nor the clamp, and the bust path hands back the
 		// exact count the proportional clamp needs as its denominator.
 		const budget = tokenizer.checkTokenBudget(text, window.budgetTokens);
+		// Byte estimates can undercount tokens. Repartition at message boundaries
+		// before clamping so later messages still reach the summarizer.
+		if (!budget.fits && window.messages.length > 1) {
+			const middle = Math.ceil(window.messages.length / 2);
+			pending.splice(0, 1,
+				{ messages: window.messages.slice(0, middle), budgetTokens: window.budgetTokens },
+				{ messages: window.messages.slice(middle), budgetTokens: window.budgetTokens },
+			);
+			continue;
+		}
 		try {
-			carriedSummary = await input.summarize(budget.fits ? text : clampConversationToBudget(text, window.budgetTokens, budget.tokens), carriedSummary, maxTokens);
+			carriedSummary = await input.summarize(budget.fits ? text : clampConversationToBudget(text, window.budgetTokens, budget.tokens, tokenizer), carriedSummary, maxTokens);
 		} catch (error) {
 			// The catalog window can overstate what the provider actually accepts:
 			// `claude-sonnet-4-5` advertises 1M but is beta-gated to 200k on OAuth

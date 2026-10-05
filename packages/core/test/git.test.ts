@@ -13,6 +13,26 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(LayerNode.compile(Git.node))
 
 describe("Git", () => {
+  it.live("discovers bare metadata without a top-level path and rejects missing or invalid repositories", () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      )
+      const directory = AbsolutePath.make(path.join(root.path, "repository with spaces"))
+      yield* Effect.promise(() => fs.mkdir(directory))
+      const git = yield* Git.Service
+      expect(yield* git.repo.discover(directory)).toBeUndefined()
+      yield* Effect.promise(() => fs.mkdir(path.join(directory, ".git")))
+      expect(yield* git.repo.discover(directory)).toBeUndefined()
+      yield* Effect.promise(() => $`git init --bare ${path.join(directory, ".git")}`.quiet())
+      const repository = yield* git.repo.discover(directory)
+      expect(repository?.worktree).toBe(directory)
+      expect(repository?.gitDirectory).toBe(AbsolutePath.make(path.join(directory, ".git")))
+      expect(repository?.commonDirectory).toBe(repository?.gitDirectory)
+    }),
+  )
+
   it.live("clones a remote and reads checkout metadata", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {

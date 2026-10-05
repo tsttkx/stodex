@@ -7,6 +7,10 @@ CREATE TABLE `referral_code` (
 	CONSTRAINT `code` UNIQUE INDEX(`code`)
 );
 --> statement-breakpoint
+INSERT INTO `referral_code` (`workspace_id`, `code`, `time_created`, `time_updated`, `time_deleted`)
+SELECT `id`, `referral_code`, `time_created`, `time_updated`, `time_deleted`
+FROM `workspace` WHERE `referral_code` IS NOT NULL;
+--> statement-breakpoint
 DROP INDEX `referral_invitee_account_id` ON `referral`;--> statement-breakpoint
 DROP INDEX `referral_code` ON `workspace`;--> statement-breakpoint
 CREATE UNIQUE INDEX `invitee_account_id` ON `referral` (`invitee_account_id`);--> statement-breakpoint

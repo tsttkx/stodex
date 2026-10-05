@@ -89,6 +89,19 @@ describe("getSessionContext", () => {
     expect(two?.message.id).toBe("a2")
   })
 
+  test.each(["constructor", "__proto__", "toString"])("reads only declared metadata for model %s", (modelID) => {
+    const messages = [assistant("a1", { input: 40, output: 10, reasoning: 0, read: 0, write: 0 }, 0.1, "p-1", modelID)]
+    const missing = getSessionContext(messages, [{ id: "p-1", models: {} }])
+    expect(missing?.model).toBeUndefined()
+    expect(missing?.modelLabel).toBe(modelID)
+    expect(missing?.usage).toBeNull()
+    const declared = getSessionContext(messages, [
+      { id: "p-1", models: { [modelID]: { name: "Custom model", limit: { context: 100 } } } },
+    ])
+    expect(declared?.modelLabel).toBe("Custom model")
+    expect(declared?.usage).toBe(50)
+  })
+
   test("returns undefined when inputs are undefined", () => {
     const ctx = getSessionContext(undefined, undefined)
 

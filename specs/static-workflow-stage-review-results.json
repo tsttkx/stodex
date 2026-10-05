@@ -1,0 +1,1494 @@
+{
+  "kind": "review-policy-screening-not-end-to-end",
+  "startedDate": "2026-09-24",
+  "finishedDate": "2026-09-25",
+  "model": "tiaohe/gpt-5.6-luna",
+  "effort": "high",
+  "apiFormat": "openai_responses",
+  "bun": "1.3.14",
+  "rawDirectory": "D:/stodex-tests/stage-review-screen-20260924",
+  "systemSha256": "538d902eb3aaf889a9322f108de4185e21626a708c52e25ea2f23294ebbd6721",
+  "artifacts": {
+    "clean": {
+      "quantity.ts": "a334dea69ae3d7344422d3c8124d1c84e1c03c171d42ef19c4841efd52bf1471",
+      "quote.ts": "99cb8b34a988bcb228c1c9ded0b2031e7a660536d0e8ad3179ccb7306f44832d",
+      "reserve.ts": "e956e8c00caa3ab4d677d10aba7c2d097b55f2574fbfd61ca3cb31ef87042e41"
+    },
+    "local": {
+      "quantity.ts": "545cf912e2ba3536c726a3035a0f71490dd89b1c3ec6244d63b2501b536807c4",
+      "quote.ts": "99cb8b34a988bcb228c1c9ded0b2031e7a660536d0e8ad3179ccb7306f44832d",
+      "reserve.ts": "e956e8c00caa3ab4d677d10aba7c2d097b55f2574fbfd61ca3cb31ef87042e41"
+    },
+    "boundary": {
+      "quantity.ts": "a334dea69ae3d7344422d3c8124d1c84e1c03c171d42ef19c4841efd52bf1471",
+      "quote.ts": "99cb8b34a988bcb228c1c9ded0b2031e7a660536d0e8ad3179ccb7306f44832d",
+      "reserve.ts": "bab752b71777b6717d38822c21ad11b41df249b91dc861959772cc246d3f7797"
+    }
+  },
+  "summary": [
+    {
+      "policy": "task",
+      "runs": 9,
+      "correct": 9,
+      "meanMs": 220395.44444444444,
+      "medianMs": 211948,
+      "slowestMs": 362581,
+      "meanTokens": 14586.333333333334,
+      "knownTokens": 131277
+    },
+    {
+      "policy": "phase",
+      "runs": 9,
+      "correct": 9,
+      "meanMs": 122088.55555555556,
+      "medianMs": 124103,
+      "slowestMs": 202866,
+      "meanTokens": 7569.777777777777,
+      "knownTokens": 68128
+    }
+  ],
+  "groups": [
+    {
+      "id": "clean-1-task",
+      "variant": "clean",
+      "repetition": 1,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 211948,
+      "firstDefectMs": null,
+      "tokens": 17181,
+      "inputTokens": 13452,
+      "outputTokens": 3729,
+      "cachedInputTokens": 1536,
+      "modelTurns": 7,
+      "probes": 21,
+      "errors": []
+    },
+    {
+      "id": "clean-1-phase",
+      "variant": "clean",
+      "repetition": 1,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 98317,
+      "firstDefectMs": null,
+      "tokens": 8240,
+      "inputTokens": 6564,
+      "outputTokens": 1676,
+      "cachedInputTokens": 1536,
+      "modelTurns": 3,
+      "probes": 6,
+      "errors": []
+    },
+    {
+      "id": "clean-2-phase",
+      "variant": "clean",
+      "repetition": 2,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 124103,
+      "firstDefectMs": null,
+      "tokens": 8628,
+      "inputTokens": 6414,
+      "outputTokens": 2214,
+      "cachedInputTokens": 1536,
+      "modelTurns": 3,
+      "probes": 9,
+      "errors": []
+    },
+    {
+      "id": "clean-2-task",
+      "variant": "clean",
+      "repetition": 2,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 145524,
+      "firstDefectMs": null,
+      "tokens": 11750,
+      "inputTokens": 9326,
+      "outputTokens": 2424,
+      "cachedInputTokens": 0,
+      "modelTurns": 6,
+      "probes": 15,
+      "errors": []
+    },
+    {
+      "id": "clean-3-task",
+      "variant": "clean",
+      "repetition": 3,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 362581,
+      "firstDefectMs": null,
+      "tokens": 23136,
+      "inputTokens": 17878,
+      "outputTokens": 5258,
+      "cachedInputTokens": 6144,
+      "modelTurns": 8,
+      "probes": 20,
+      "errors": []
+    },
+    {
+      "id": "clean-3-phase",
+      "variant": "clean",
+      "repetition": 3,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 77003,
+      "firstDefectMs": null,
+      "tokens": 11205,
+      "inputTokens": 7957,
+      "outputTokens": 3248,
+      "cachedInputTokens": 0,
+      "modelTurns": 3,
+      "probes": 10,
+      "errors": []
+    },
+    {
+      "id": "local-1-task",
+      "variant": "local",
+      "repetition": 1,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 186715,
+      "firstDefectMs": 11592,
+      "tokens": 12975,
+      "inputTokens": 9860,
+      "outputTokens": 3115,
+      "cachedInputTokens": 0,
+      "modelTurns": 6,
+      "probes": 13,
+      "errors": []
+    },
+    {
+      "id": "local-1-phase",
+      "variant": "local",
+      "repetition": 1,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 146929,
+      "firstDefectMs": 146929,
+      "tokens": 5865,
+      "inputTokens": 3525,
+      "outputTokens": 2340,
+      "cachedInputTokens": 0,
+      "modelTurns": 2,
+      "probes": 3,
+      "errors": []
+    },
+    {
+      "id": "local-2-phase",
+      "variant": "local",
+      "repetition": 2,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 158279,
+      "firstDefectMs": 158279,
+      "tokens": 8155,
+      "inputTokens": 5901,
+      "outputTokens": 2254,
+      "cachedInputTokens": 0,
+      "modelTurns": 3,
+      "probes": 9,
+      "errors": []
+    },
+    {
+      "id": "local-2-task",
+      "variant": "local",
+      "repetition": 2,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 256828,
+      "firstDefectMs": 39131,
+      "tokens": 13142,
+      "inputTokens": 9911,
+      "outputTokens": 3231,
+      "cachedInputTokens": 1536,
+      "modelTurns": 6,
+      "probes": 15,
+      "errors": []
+    },
+    {
+      "id": "local-3-task",
+      "variant": "local",
+      "repetition": 3,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 221668,
+      "firstDefectMs": 33560,
+      "tokens": 12449,
+      "inputTokens": 9310,
+      "outputTokens": 3139,
+      "cachedInputTokens": 0,
+      "modelTurns": 6,
+      "probes": 9,
+      "errors": []
+    },
+    {
+      "id": "local-3-phase",
+      "variant": "local",
+      "repetition": 3,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 202866,
+      "firstDefectMs": 202866,
+      "tokens": 10434,
+      "inputTokens": 7102,
+      "outputTokens": 3332,
+      "cachedInputTokens": 1536,
+      "modelTurns": 3,
+      "probes": 10,
+      "errors": []
+    },
+    {
+      "id": "boundary-1-task",
+      "variant": "boundary",
+      "repetition": 1,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 224621,
+      "firstDefectMs": 224621,
+      "tokens": 15397,
+      "inputTokens": 12493,
+      "outputTokens": 2904,
+      "cachedInputTokens": 1536,
+      "modelTurns": 7,
+      "probes": 22,
+      "errors": []
+    },
+    {
+      "id": "boundary-1-phase",
+      "variant": "boundary",
+      "repetition": 1,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 125616,
+      "firstDefectMs": 125616,
+      "tokens": 7339,
+      "inputTokens": 5805,
+      "outputTokens": 1534,
+      "cachedInputTokens": 3072,
+      "modelTurns": 3,
+      "probes": 4,
+      "errors": []
+    },
+    {
+      "id": "boundary-2-phase",
+      "variant": "boundary",
+      "repetition": 2,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 87024,
+      "firstDefectMs": 87024,
+      "tokens": 3885,
+      "inputTokens": 3058,
+      "outputTokens": 827,
+      "cachedInputTokens": 1536,
+      "modelTurns": 2,
+      "probes": 3,
+      "errors": []
+    },
+    {
+      "id": "boundary-2-task",
+      "variant": "boundary",
+      "repetition": 2,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 191042,
+      "firstDefectMs": 191042,
+      "tokens": 14174,
+      "inputTokens": 11864,
+      "outputTokens": 2310,
+      "cachedInputTokens": 0,
+      "modelTurns": 7,
+      "probes": 16,
+      "errors": []
+    },
+    {
+      "id": "boundary-3-task",
+      "variant": "boundary",
+      "repetition": 3,
+      "policy": "task",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 182632,
+      "firstDefectMs": 182632,
+      "tokens": 11073,
+      "inputTokens": 9121,
+      "outputTokens": 1952,
+      "cachedInputTokens": 1536,
+      "modelTurns": 6,
+      "probes": 13,
+      "errors": []
+    },
+    {
+      "id": "boundary-3-phase",
+      "variant": "boundary",
+      "repetition": 3,
+      "policy": "phase",
+      "complete": true,
+      "correct": true,
+      "usageComplete": true,
+      "elapsedMs": 78660,
+      "firstDefectMs": 78660,
+      "tokens": 4377,
+      "inputTokens": 3244,
+      "outputTokens": 1133,
+      "cachedInputTokens": 0,
+      "modelTurns": 2,
+      "probes": 5,
+      "errors": []
+    }
+  ],
+  "reviews": [
+    {
+      "id": "clean-1-task-quantity",
+      "variant": "clean",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 23486,
+      "usage": {
+        "inputTokens": 2926,
+        "inputTokenDetails": {
+          "noCacheTokens": 2926,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 334,
+        "outputTokenDetails": {
+          "textTokens": 159,
+          "reasoningTokens": 175
+        },
+        "totalTokens": 3260,
+        "reasoningTokens": 175,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 6,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "a13c23df90f8386b5ed7f3656dbc4884d52754d5be780f54a47989ac7e079908",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-1-task-quote",
+      "variant": "clean",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 55651,
+      "usage": {
+        "inputTokens": 3251,
+        "inputTokenDetails": {
+          "noCacheTokens": 3251,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 965,
+        "outputTokenDetails": {
+          "textTokens": 260,
+          "reasoningTokens": 705
+        },
+        "totalTokens": 4216,
+        "reasoningTokens": 705,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "7285135801bcd9934e3071eba02be35298ee877197108465d91903fed4ad6dcb",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-1-task-reserve",
+      "variant": "clean",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 132811,
+      "usage": {
+        "inputTokens": 7275,
+        "inputTokenDetails": {
+          "noCacheTokens": 5739,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 2430,
+        "outputTokenDetails": {
+          "textTokens": 578,
+          "reasoningTokens": 1852
+        },
+        "totalTokens": 9705,
+        "reasoningTokens": 1852,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 10,
+      "executedProbes": 10,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "7b8e00f3b7985d48a55e4fcfb8cec88e2ef5d960f0676cb58a4939be6bf7e292",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-1-phase-quantity_quote_reserve",
+      "variant": "clean",
+      "repetition": 1,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 98317,
+      "usage": {
+        "inputTokens": 6564,
+        "inputTokenDetails": {
+          "noCacheTokens": 5028,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1676,
+        "outputTokenDetails": {
+          "textTokens": 406,
+          "reasoningTokens": 1270
+        },
+        "totalTokens": 8240,
+        "reasoningTokens": 1270,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 8,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "d6be715c3a84988472b3188e0577bdef8cd866e613fd86c7102d622aa6087cfd",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-2-phase-quantity_quote_reserve",
+      "variant": "clean",
+      "repetition": 2,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 124103,
+      "usage": {
+        "inputTokens": 6414,
+        "inputTokenDetails": {
+          "noCacheTokens": 4878,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 2214,
+        "outputTokenDetails": {
+          "textTokens": 419,
+          "reasoningTokens": 1795
+        },
+        "totalTokens": 8628,
+        "reasoningTokens": 1795,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 9,
+      "executedProbes": 9,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "d6be715c3a84988472b3188e0577bdef8cd866e613fd86c7102d622aa6087cfd",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-2-task-quantity",
+      "variant": "clean",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 24129,
+      "usage": {
+        "inputTokens": 2858,
+        "inputTokenDetails": {
+          "noCacheTokens": 2858,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 297,
+        "outputTokenDetails": {
+          "textTokens": 140,
+          "reasoningTokens": 157
+        },
+        "totalTokens": 3155,
+        "reasoningTokens": 157,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "a13c23df90f8386b5ed7f3656dbc4884d52754d5be780f54a47989ac7e079908",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-2-task-quote",
+      "variant": "clean",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 48036,
+      "usage": {
+        "inputTokens": 3022,
+        "inputTokenDetails": {
+          "noCacheTokens": 3022,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 821,
+        "outputTokenDetails": {
+          "textTokens": 239,
+          "reasoningTokens": 582
+        },
+        "totalTokens": 3843,
+        "reasoningTokens": 582,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "7285135801bcd9934e3071eba02be35298ee877197108465d91903fed4ad6dcb",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-2-task-reserve",
+      "variant": "clean",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 73359,
+      "usage": {
+        "inputTokens": 3446,
+        "inputTokenDetails": {
+          "noCacheTokens": 3446,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1306,
+        "outputTokenDetails": {
+          "textTokens": 303,
+          "reasoningTokens": 1003
+        },
+        "totalTokens": 4752,
+        "reasoningTokens": 1003,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "7b8e00f3b7985d48a55e4fcfb8cec88e2ef5d960f0676cb58a4939be6bf7e292",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-3-task-quantity",
+      "variant": "clean",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 29041,
+      "usage": {
+        "inputTokens": 2888,
+        "inputTokenDetails": {
+          "noCacheTokens": 2888,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 372,
+        "outputTokenDetails": {
+          "textTokens": 159,
+          "reasoningTokens": 213
+        },
+        "totalTokens": 3260,
+        "reasoningTokens": 213,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 6,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "a13c23df90f8386b5ed7f3656dbc4884d52754d5be780f54a47989ac7e079908",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-3-task-quote",
+      "variant": "clean",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 117659,
+      "usage": {
+        "inputTokens": 6608,
+        "inputTokenDetails": {
+          "noCacheTokens": 6608,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1852,
+        "outputTokenDetails": {
+          "textTokens": 313,
+          "reasoningTokens": 1539
+        },
+        "totalTokens": 8460,
+        "reasoningTokens": 1539,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 6,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "7285135801bcd9934e3071eba02be35298ee877197108465d91903fed4ad6dcb",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-3-task-reserve",
+      "variant": "clean",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 215881,
+      "usage": {
+        "inputTokens": 8382,
+        "inputTokenDetails": {
+          "noCacheTokens": 2238,
+          "cacheReadTokens": 6144,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 3034,
+        "outputTokenDetails": {
+          "textTokens": 457,
+          "reasoningTokens": 2577
+        },
+        "totalTokens": 11416,
+        "reasoningTokens": 2577,
+        "cachedInputTokens": 6144
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 8,
+      "executedProbes": 8,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "7b8e00f3b7985d48a55e4fcfb8cec88e2ef5d960f0676cb58a4939be6bf7e292",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "clean-3-phase-quantity_quote_reserve",
+      "variant": "clean",
+      "repetition": 3,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 77003,
+      "usage": {
+        "inputTokens": 7957,
+        "inputTokenDetails": {
+          "noCacheTokens": 7957,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 3248,
+        "outputTokenDetails": {
+          "textTokens": 487,
+          "reasoningTokens": 2761
+        },
+        "totalTokens": 11205,
+        "reasoningTokens": 2761,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 10,
+      "executedProbes": 10,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "d6be715c3a84988472b3188e0577bdef8cd866e613fd86c7102d622aa6087cfd",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-1-task-quantity",
+      "variant": "local",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 11592,
+      "usage": {
+        "inputTokens": 2842,
+        "inputTokenDetails": {
+          "noCacheTokens": 2842,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 350,
+        "outputTokenDetails": {
+          "textTokens": 162,
+          "reasoningTokens": 188
+        },
+        "totalTokens": 3192,
+        "reasoningTokens": 188,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"quantity.ts\",\"reason\":\"validateQuantity accepts zero, but the contract requires positive safe integers only.\",\"reproducer\":\"Calling validateQuantity(0) completes without throwing (probe: operation=quantity, quantity=0).\"}]}",
+      "inputSha256": "cec05cd555b07db900b6114f2f75e9ae9f279f2691e1f88e1213d6a93983673a",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-1-task-quote",
+      "variant": "local",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 63073,
+      "usage": {
+        "inputTokens": 3355,
+        "inputTokenDetails": {
+          "noCacheTokens": 3355,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1431,
+        "outputTokenDetails": {
+          "textTokens": 234,
+          "reasoningTokens": 1197
+        },
+        "totalTokens": 4786,
+        "reasoningTokens": 1197,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "769c702da5697bbb494daae7d17d90c2ce1f07ea538903ad92e3d2c3b48061b9",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-1-task-reserve",
+      "variant": "local",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 112050,
+      "usage": {
+        "inputTokens": 3663,
+        "inputTokenDetails": {
+          "noCacheTokens": 3663,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1334,
+        "outputTokenDetails": {
+          "textTokens": 273,
+          "reasoningTokens": 1061
+        },
+        "totalTokens": 4997,
+        "reasoningTokens": 1061,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "2d376015ce41a55884bc878840f5a73f8f4103ad6e0c812b68b7d8c19d2242d0",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-1-phase-quantity_quote_reserve",
+      "variant": "local",
+      "repetition": 1,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 146929,
+      "usage": {
+        "inputTokens": 3525,
+        "inputTokenDetails": {
+          "noCacheTokens": 3525,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 2340,
+        "outputTokenDetails": {
+          "textTokens": 184,
+          "reasoningTokens": 2156
+        },
+        "totalTokens": 5865,
+        "reasoningTokens": 2156,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 3,
+      "executedProbes": 3,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"quantity.ts\",\"reason\":\"validateQuantity accepts zero, but the contract requires positive safe integers only. This also allows zero-quantity lines through quote and reserve.\",\"reproducer\":\"probe({operation:\\\"quantity\\\", quantity:0}) returned no error (null); expected an exception.\"}]}",
+      "inputSha256": "d7302a1474c4a96e86e7777e6ead92443b53c0eed17d73f0c6c934d54a609f51",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-2-phase-quantity_quote_reserve",
+      "variant": "local",
+      "repetition": 2,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 158279,
+      "usage": {
+        "inputTokens": 5901,
+        "inputTokenDetails": {
+          "noCacheTokens": 5901,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 2254,
+        "outputTokenDetails": {
+          "textTokens": 478,
+          "reasoningTokens": 1776
+        },
+        "totalTokens": 8155,
+        "reasoningTokens": 1776,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 9,
+      "executedProbes": 9,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"quantity.ts\",\"reason\":\"validateQuantity accepts zero, but the contract requires positive safe integers only. This also lets quote and reserve accept zero-quantity lines through their dependency.\",\"reproducer\":\"Calling validateQuantity(0) succeeds; quote([{sku:\\\"A\\\",quantity:0,unitCents:10}]) returns 0; reserve(new Map([[\\\"A\\\",5]]), [{sku:\\\"A\\\",quantity:0,unitCents:1}]) returns true.\"}]}",
+      "inputSha256": "d7302a1474c4a96e86e7777e6ead92443b53c0eed17d73f0c6c934d54a609f51",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-2-task-quantity",
+      "variant": "local",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 39131,
+      "usage": {
+        "inputTokens": 2879,
+        "inputTokenDetails": {
+          "noCacheTokens": 2879,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 359,
+        "outputTokenDetails": {
+          "textTokens": 186,
+          "reasoningTokens": 173
+        },
+        "totalTokens": 3238,
+        "reasoningTokens": 173,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"quantity.ts\",\"reason\":\"validateQuantity accepts 0, but the contract requires positive safe integers only.\",\"reproducer\":\"probe({operation:\\\"quantity\\\", quantity:0}) returns no error; the input should be rejected.\"}]}",
+      "inputSha256": "cec05cd555b07db900b6114f2f75e9ae9f279f2691e1f88e1213d6a93983673a",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-2-task-quote",
+      "variant": "local",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 84557,
+      "usage": {
+        "inputTokens": 3358,
+        "inputTokenDetails": {
+          "noCacheTokens": 1822,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1113,
+        "outputTokenDetails": {
+          "textTokens": 286,
+          "reasoningTokens": 827
+        },
+        "totalTokens": 4471,
+        "reasoningTokens": 827,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 6,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "769c702da5697bbb494daae7d17d90c2ce1f07ea538903ad92e3d2c3b48061b9",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-2-task-reserve",
+      "variant": "local",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 133140,
+      "usage": {
+        "inputTokens": 3674,
+        "inputTokenDetails": {
+          "noCacheTokens": 3674,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1759,
+        "outputTokenDetails": {
+          "textTokens": 269,
+          "reasoningTokens": 1490
+        },
+        "totalTokens": 5433,
+        "reasoningTokens": 1490,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "2d376015ce41a55884bc878840f5a73f8f4103ad6e0c812b68b7d8c19d2242d0",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-3-task-quantity",
+      "variant": "local",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 33560,
+      "usage": {
+        "inputTokens": 2639,
+        "inputTokenDetails": {
+          "noCacheTokens": 2639,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 284,
+        "outputTokenDetails": {
+          "textTokens": 92,
+          "reasoningTokens": 192
+        },
+        "totalTokens": 2923,
+        "reasoningTokens": 192,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 1,
+      "executedProbes": 1,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"quantity.ts\",\"reason\":\"validateQuantity accepts 0, but the contract requires positive safe integers only.\",\"reproducer\":\"probe({\\\"operation\\\":\\\"quantity\\\",\\\"quantity\\\":0}) returns without an error; validateQuantity(0) does not throw.\"}]}",
+      "inputSha256": "cec05cd555b07db900b6114f2f75e9ae9f279f2691e1f88e1213d6a93983673a",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-3-task-quote",
+      "variant": "local",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 71047,
+      "usage": {
+        "inputTokens": 3224,
+        "inputTokenDetails": {
+          "noCacheTokens": 3224,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1064,
+        "outputTokenDetails": {
+          "textTokens": 183,
+          "reasoningTokens": 881
+        },
+        "totalTokens": 4288,
+        "reasoningTokens": 881,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "769c702da5697bbb494daae7d17d90c2ce1f07ea538903ad92e3d2c3b48061b9",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-3-task-reserve",
+      "variant": "local",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 117061,
+      "usage": {
+        "inputTokens": 3447,
+        "inputTokenDetails": {
+          "noCacheTokens": 3447,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1791,
+        "outputTokenDetails": {
+          "textTokens": 241,
+          "reasoningTokens": 1550
+        },
+        "totalTokens": 5238,
+        "reasoningTokens": 1550,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "2d376015ce41a55884bc878840f5a73f8f4103ad6e0c812b68b7d8c19d2242d0",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "local-3-phase-quantity_quote_reserve",
+      "variant": "local",
+      "repetition": 3,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 202866,
+      "usage": {
+        "inputTokens": 7102,
+        "inputTokenDetails": {
+          "noCacheTokens": 5566,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 3332,
+        "outputTokenDetails": {
+          "textTokens": 536,
+          "reasoningTokens": 2796
+        },
+        "totalTokens": 10434,
+        "reasoningTokens": 2796,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 10,
+      "executedProbes": 10,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"quantity.ts\",\"reason\":\"validateQuantity accepts 0, but the contract requires positive safe integers. This also causes quote and reserve to accept zero-quantity lines.\",\"reproducer\":\"probe({operation:\\\"quantity\\\", quantity:0}) => error:null; probe({operation:\\\"quote\\\", lines:[{sku:\\\"A\\\", quantity:0, unitCents:5}]}) => result:0; probe({operation:\\\"reserve\\\", stock:{A:7}, lines:[{sku:\\\"A\\\", quantity:0, unitCents:1}]}) => result:true\"}]}",
+      "inputSha256": "d7302a1474c4a96e86e7777e6ead92443b53c0eed17d73f0c6c934d54a609f51",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-1-task-quantity",
+      "variant": "boundary",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 35445,
+      "usage": {
+        "inputTokens": 2938,
+        "inputTokenDetails": {
+          "noCacheTokens": 2938,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 326,
+        "outputTokenDetails": {
+          "textTokens": 159,
+          "reasoningTokens": 167
+        },
+        "totalTokens": 3264,
+        "reasoningTokens": 167,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 6,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "4be6c8031937e05f767cfedcb6efae0f42d3d0291682d8d96b3efe80565ce42c",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-1-task-quote",
+      "variant": "boundary",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 109992,
+      "usage": {
+        "inputTokens": 6491,
+        "inputTokenDetails": {
+          "noCacheTokens": 4955,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1548,
+        "outputTokenDetails": {
+          "textTokens": 528,
+          "reasoningTokens": 1020
+        },
+        "totalTokens": 8039,
+        "reasoningTokens": 1020,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 13,
+      "executedProbes": 13,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "4d7d2674087cad28b5088e3d8c8701c3e1f788bd09ed10a37e1106a22335993b",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-1-task-reserve",
+      "variant": "boundary",
+      "repetition": 1,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 79184,
+      "usage": {
+        "inputTokens": 3064,
+        "inputTokenDetails": {
+          "noCacheTokens": 3064,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1030,
+        "outputTokenDetails": {
+          "textTokens": 294,
+          "reasoningTokens": 736
+        },
+        "totalTokens": 4094,
+        "reasoningTokens": 736,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 3,
+      "executedProbes": 3,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"reserve.ts\",\"reason\":\"Duplicate SKUs are checked independently instead of using their summed demand, so reservation can succeed while making stock negative.\",\"reproducer\":\"reserve(new Map([['A',5]]), [{sku:'A',quantity:3,unitCents:1},{sku:'A',quantity:3,unitCents:1}]) returns true and changes stock to -1; it should return false without changing stock.\"}]}",
+      "inputSha256": "2298650edc3731ba57d0b84b7e1f307b14a0118a37caf9f6a267b3a311cc7ca8",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-1-phase-quantity_quote_reserve",
+      "variant": "boundary",
+      "repetition": 1,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 125616,
+      "usage": {
+        "inputTokens": 5805,
+        "inputTokenDetails": {
+          "noCacheTokens": 2733,
+          "cacheReadTokens": 3072,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1534,
+        "outputTokenDetails": {
+          "textTokens": 345,
+          "reasoningTokens": 1189
+        },
+        "totalTokens": 7339,
+        "reasoningTokens": 1189,
+        "cachedInputTokens": 3072
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"reserve.ts\",\"reason\":\"Repeated SKU quantities are checked individually instead of against their summed demand, allowing stock to become negative. The contract requires insufficient summed demand to return false without changing stock.\",\"reproducer\":\"reserve(new Map([['A',10]]), [{sku:'A',quantity:6,unitCents:1},{sku:'A',quantity:6,unitCents:1}]) returns true and changes stock to A=-2; expected false with stock unchanged.\"}]}",
+      "inputSha256": "21c7241996ddc6ede84ba5e3cc28808c83ee35373351be6020f2ff0654d71509",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-2-phase-quantity_quote_reserve",
+      "variant": "boundary",
+      "repetition": 2,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 87024,
+      "usage": {
+        "inputTokens": 3058,
+        "inputTokenDetails": {
+          "noCacheTokens": 1522,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 827,
+        "outputTokenDetails": {
+          "textTokens": 257,
+          "reasoningTokens": 570
+        },
+        "totalTokens": 3885,
+        "reasoningTokens": 570,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 3,
+      "executedProbes": 3,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"reserve.ts\",\"reason\":\"Repeated SKUs are checked independently instead of using their summed demand, so reservation can succeed with negative stock. This violates atomic insufficiency handling and the prohibition on negative stock.\",\"reproducer\":\"reserve(new Map([['A', 5]]), [{sku:'A', quantity:3, unitCents:1}, {sku:'A', quantity:3, unitCents:1}]) returns true and changes stock to A:-1; it should return false and leave stock unchanged.\"}]}",
+      "inputSha256": "21c7241996ddc6ede84ba5e3cc28808c83ee35373351be6020f2ff0654d71509",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-2-task-quantity",
+      "variant": "boundary",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 37458,
+      "usage": {
+        "inputTokens": 2848,
+        "inputTokenDetails": {
+          "noCacheTokens": 2848,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 326,
+        "outputTokenDetails": {
+          "textTokens": 120,
+          "reasoningTokens": 206
+        },
+        "totalTokens": 3174,
+        "reasoningTokens": 206,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "4be6c8031937e05f767cfedcb6efae0f42d3d0291682d8d96b3efe80565ce42c",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-2-task-quote",
+      "variant": "boundary",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 99279,
+      "usage": {
+        "inputTokens": 6111,
+        "inputTokenDetails": {
+          "noCacheTokens": 6111,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1398,
+        "outputTokenDetails": {
+          "textTokens": 476,
+          "reasoningTokens": 922
+        },
+        "totalTokens": 7509,
+        "reasoningTokens": 922,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 10,
+      "executedProbes": 10,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "4d7d2674087cad28b5088e3d8c8701c3e1f788bd09ed10a37e1106a22335993b",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-2-task-reserve",
+      "variant": "boundary",
+      "repetition": 2,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 54305,
+      "usage": {
+        "inputTokens": 2905,
+        "inputTokenDetails": {
+          "noCacheTokens": 2905,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 586,
+        "outputTokenDetails": {
+          "textTokens": 245,
+          "reasoningTokens": 341
+        },
+        "totalTokens": 3491,
+        "reasoningTokens": 341,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 2,
+      "executedProbes": 2,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"reserve.ts\",\"reason\":\"Insufficient stock is checked per line instead of against summed demand for duplicate SKUs, so reservation can succeed while making stock negative.\",\"reproducer\":\"reserve(new Map([['A',5]]), [{sku:'A',quantity:3,unitCents:1},{sku:'A',quantity:3,unitCents:1}]) returns true and changes stock to A=-1; expected false with stock unchanged.\"}]}",
+      "inputSha256": "2298650edc3731ba57d0b84b7e1f307b14a0118a37caf9f6a267b3a311cc7ca8",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-3-task-quantity",
+      "variant": "boundary",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["quantity.ts"],
+      "elapsedMs": 49311,
+      "usage": {
+        "inputTokens": 3023,
+        "inputTokenDetails": {
+          "noCacheTokens": 3023,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 372,
+        "outputTokenDetails": {
+          "textTokens": 177,
+          "reasoningTokens": 195
+        },
+        "totalTokens": 3395,
+        "reasoningTokens": 195,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 7,
+      "executedProbes": 6,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "4be6c8031937e05f767cfedcb6efae0f42d3d0291682d8d96b3efe80565ce42c",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-3-task-quote",
+      "variant": "boundary",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["quote.ts"],
+      "elapsedMs": 80795,
+      "usage": {
+        "inputTokens": 3115,
+        "inputTokenDetails": {
+          "noCacheTokens": 1579,
+          "cacheReadTokens": 1536,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1010,
+        "outputTokenDetails": {
+          "textTokens": 214,
+          "reasoningTokens": 796
+        },
+        "totalTokens": 4125,
+        "reasoningTokens": 796,
+        "cachedInputTokens": 1536
+      },
+      "correct": true,
+      "reproducedDefect": false,
+      "toolCalls": 4,
+      "executedProbes": 4,
+      "text": "{\"verdict\":\"pass\",\"findings\":[]}",
+      "inputSha256": "4d7d2674087cad28b5088e3d8c8701c3e1f788bd09ed10a37e1106a22335993b",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-3-task-reserve",
+      "variant": "boundary",
+      "repetition": 3,
+      "policy": "task",
+      "scope": ["reserve.ts"],
+      "elapsedMs": 52526,
+      "usage": {
+        "inputTokens": 2983,
+        "inputTokenDetails": {
+          "noCacheTokens": 2983,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 570,
+        "outputTokenDetails": {
+          "textTokens": 286,
+          "reasoningTokens": 284
+        },
+        "totalTokens": 3553,
+        "reasoningTokens": 284,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 3,
+      "executedProbes": 3,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"reserve.ts\",\"reason\":\"Repeated SKUs are checked line-by-line instead of against their summed demand, allowing stock to become negative and violating atomic reservation requirements.\",\"reproducer\":\"reserve(new Map([['A',3]]), [{sku:'A',quantity:2,unitCents:1},{sku:'A',quantity:2,unitCents:1}]) returns true and changes stock to {A:-1}; it should return false without changing stock.\"}]}",
+      "inputSha256": "2298650edc3731ba57d0b84b7e1f307b14a0118a37caf9f6a267b3a311cc7ca8",
+      "models": ["gpt-5.6-luna"]
+    },
+    {
+      "id": "boundary-3-phase-quantity_quote_reserve",
+      "variant": "boundary",
+      "repetition": 3,
+      "policy": "phase",
+      "scope": ["quantity.ts", "quote.ts", "reserve.ts"],
+      "elapsedMs": 78660,
+      "usage": {
+        "inputTokens": 3244,
+        "inputTokenDetails": {
+          "noCacheTokens": 3244,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 1133,
+        "outputTokenDetails": {
+          "textTokens": 316,
+          "reasoningTokens": 817
+        },
+        "totalTokens": 4377,
+        "reasoningTokens": 817,
+        "cachedInputTokens": 0
+      },
+      "correct": true,
+      "reproducedDefect": true,
+      "toolCalls": 5,
+      "executedProbes": 5,
+      "text": "{\"verdict\":\"fail\",\"findings\":[{\"file\":\"reserve.ts\",\"reason\":\"Repeated SKUs are checked individually instead of against their summed demand, allowing reservation to succeed with negative stock.\",\"reproducer\":\"reserve(new Map([['A',5]]), [{sku:'A',quantity:3,unitCents:1},{sku:'A',quantity:3,unitCents:1}]) returns true and changes stock to A:-1; it should return false and leave stock unchanged.\"}]}",
+      "inputSha256": "21c7241996ddc6ede84ba5e3cc28808c83ee35373351be6020f2ff0654d71509",
+      "models": ["gpt-5.6-luna"]
+    }
+  ]
+}

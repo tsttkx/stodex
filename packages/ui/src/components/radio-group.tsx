@@ -59,8 +59,8 @@ export function RadioGroup<T>(props: RadioGroupProps<T>) {
         ...local.classList,
         [local.class ?? ""]: !!local.class,
       }}
-      value={local.current ? getValue(local.current) : undefined}
-      defaultValue={local.defaultValue ? getValue(local.defaultValue) : undefined}
+      value={local.current !== undefined ? getValue(local.current) : undefined}
+      defaultValue={local.defaultValue !== undefined ? getValue(local.defaultValue) : undefined}
       onChange={(v) => local.onSelect?.(findOption(v))}
     >
       <div role="presentation" data-slot="radio-group-wrapper">

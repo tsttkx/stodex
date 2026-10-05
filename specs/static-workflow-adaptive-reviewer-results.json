@@ -1,0 +1,1068 @@
+{
+  "status": "cli-screen-passed-quality-validation-pending-not-adopted",
+  "plan": "specs/static-workflow-adaptive-reviewer-plan.json",
+  "model": "tiaohe/gpt-5.6-luna",
+  "actualOrder": [
+    "D:/stodex-tests/general-reviewer-b1-1790674977515",
+    "D:/stodex-tests/general-reviewer-a1-1790675233063",
+    "D:/stodex-tests/general-reviewer-a2-1790675537800",
+    "D:/stodex-tests/general-reviewer-b2-1790675870149"
+  ],
+  "rows": [
+    {
+      "root": "D:/stodex-tests/general-reviewer-b1-1790674977515",
+      "label": "reviewer-b1",
+      "policy": "adaptive-reviewer",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "3f81b34b9dd546c7bac3c995fdc206fa141a9ff2cbeb4de4f5d1e7d0c537275e"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "d53e290a0f3bc169a560e3cedb0c8ac9e81a08e6086d1b70dfdb72f6eae9f899"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+          "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "dbed611d9bd6b4da7787288f6f88ece1a08f500efbedad386b95b6a5702ec840"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "afee96f64cbc32f4f717053f1bc59575f202639640aa97870772c0adbb549ab7"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "5e7464042c99917a18743f917b3a00f0c56e63fe8ce643ab1d6a2ed97e37e081"
+        }
+      ],
+      "acceptedMs": 220758,
+      "tokens": 143498,
+      "inputTokens": 134957,
+      "outputTokens": 8541,
+      "cachedInputSubset": 88064,
+      "uncachedInput": 46893,
+      "providerRequests": 14,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 7,
+          "recordedTokens": 88645,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12263,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 3,
+          "recordedTokens": 41761,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f13741b27ffe70ElT0CNgGzPu2",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 142103
+        },
+        {
+          "id": "ses_f1371ece9ffeoAUzKH1DtkJlWx",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 49525
+        }
+      ],
+      "auxiliaryTokens": 829,
+      "verdicts": [
+        "PASS"
+      ],
+      "effortAudit": {
+        "passed": true,
+        "policy": "adaptive-reviewer",
+        "requests": [
+          {
+            "index": 1,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 2,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 3,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "expected": "high"
+          },
+          {
+            "index": 10,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1371ece9ffeoAUzKH1DtkJlWx",
+            "expected": "medium"
+          },
+          {
+            "index": 11,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1371ece9ffeoAUzKH1DtkJlWx",
+            "expected": "medium"
+          },
+          {
+            "index": 12,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1371ece9ffeoAUzKH1DtkJlWx",
+            "expected": "medium"
+          },
+          {
+            "index": 13,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 14,
+            "role": "other",
+            "effort": "high"
+          }
+        ],
+        "jobs": [
+          {
+            "id": "ses_f13741b27ffe70ElT0CNgGzPu2",
+            "taskID": "log-cli",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p8qgy39xrj293rmgw3nbnf/log-cli#1",
+            "requests": [
+              2,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ]
+          },
+          {
+            "id": "ses_f1371ece9ffeoAUzKH1DtkJlWx",
+            "taskID": "log-cli",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p8qgy39xrj293rmgw3nbnf/log-cli#2",
+            "requests": [
+              10,
+              11,
+              12
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "root": "D:/stodex-tests/general-reviewer-a1-1790675233063",
+      "label": "reviewer-a1",
+      "policy": "baseline",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "3f81b34b9dd546c7bac3c995fdc206fa141a9ff2cbeb4de4f5d1e7d0c537275e"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "d53e290a0f3bc169a560e3cedb0c8ac9e81a08e6086d1b70dfdb72f6eae9f899"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+          "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "dbed611d9bd6b4da7787288f6f88ece1a08f500efbedad386b95b6a5702ec840"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "afee96f64cbc32f4f717053f1bc59575f202639640aa97870772c0adbb549ab7"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "5e7464042c99917a18743f917b3a00f0c56e63fe8ce643ab1d6a2ed97e37e081"
+        }
+      ],
+      "acceptedMs": 275793,
+      "tokens": 209794,
+      "inputTokens": 199569,
+      "outputTokens": 10225,
+      "cachedInputSubset": 141824,
+      "uncachedInput": 57745,
+      "providerRequests": 17,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 7,
+          "recordedTokens": 91686,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12332,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 6,
+          "recordedTokens": 104966,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f1370376cffe1X2rK273fvrh0q",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 139501
+        },
+        {
+          "id": "ses_f136e12cbffeDuf5NzX7llnCvX",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 104257
+        }
+      ],
+      "auxiliaryTokens": 810,
+      "verdicts": [
+        "PASS"
+      ],
+      "effortAudit": {
+        "passed": true,
+        "policy": "baseline",
+        "requests": [
+          {
+            "index": 1,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 2,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 3,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f1370376cffe1X2rK273fvrh0q",
+            "expected": "high"
+          },
+          {
+            "index": 10,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "expected": "high"
+          },
+          {
+            "index": 11,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "expected": "high"
+          },
+          {
+            "index": 12,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "expected": "high"
+          },
+          {
+            "index": 13,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "expected": "high"
+          },
+          {
+            "index": 14,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "expected": "high"
+          },
+          {
+            "index": 15,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "expected": "high"
+          },
+          {
+            "index": 16,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 17,
+            "role": "other",
+            "effort": "high"
+          }
+        ],
+        "jobs": [
+          {
+            "id": "ses_f1370376cffe1X2rK273fvrh0q",
+            "taskID": "log-cli",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p8zacymzh34q87a06t5qdh/log-cli#1",
+            "requests": [
+              2,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ]
+          },
+          {
+            "id": "ses_f136e12cbffeDuf5NzX7llnCvX",
+            "taskID": "log-cli",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p8zacymzh34q87a06t5qdh/log-cli#2",
+            "requests": [
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "root": "D:/stodex-tests/general-reviewer-a2-1790675537800",
+      "label": "reviewer-a2",
+      "policy": "baseline",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "3f81b34b9dd546c7bac3c995fdc206fa141a9ff2cbeb4de4f5d1e7d0c537275e"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "d53e290a0f3bc169a560e3cedb0c8ac9e81a08e6086d1b70dfdb72f6eae9f899"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+          "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "dbed611d9bd6b4da7787288f6f88ece1a08f500efbedad386b95b6a5702ec840"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "afee96f64cbc32f4f717053f1bc59575f202639640aa97870772c0adbb549ab7"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "5e7464042c99917a18743f917b3a00f0c56e63fe8ce643ab1d6a2ed97e37e081"
+        }
+      ],
+      "acceptedMs": 306367,
+      "tokens": 277899,
+      "inputTokens": 266277,
+      "outputTokens": 11622,
+      "cachedInputSubset": 173056,
+      "uncachedInput": 93221,
+      "providerRequests": 21,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 10,
+          "recordedTokens": 145168,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12419,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 7,
+          "recordedTokens": 119498,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f136b922effe3xevH22mSbKGVD",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 179654
+        },
+        {
+          "id": "ses_f1368d048ffelFPcXM5QOOhIkd",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 96823
+        }
+      ],
+      "auxiliaryTokens": 814,
+      "verdicts": [
+        "PASS"
+      ],
+      "effortAudit": {
+        "passed": true,
+        "policy": "baseline",
+        "requests": [
+          {
+            "index": 1,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 2,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 3,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 10,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 11,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 12,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f136b922effe3xevH22mSbKGVD",
+            "expected": "high"
+          },
+          {
+            "index": 13,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 14,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 15,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 16,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 17,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 18,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 19,
+            "role": "reviewer",
+            "effort": "high",
+            "jobID": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "expected": "high"
+          },
+          {
+            "index": 20,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 21,
+            "role": "other",
+            "effort": "high"
+          }
+        ],
+        "jobs": [
+          {
+            "id": "ses_f136b922effe3xevH22mSbKGVD",
+            "taskID": "log-cli",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p98m1a2geammc2nensh0gy/log-cli#1",
+            "requests": [
+              2,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12
+            ]
+          },
+          {
+            "id": "ses_f1368d048ffelFPcXM5QOOhIkd",
+            "taskID": "log-cli",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p98m1a2geammc2nensh0gy/log-cli#2",
+            "requests": [
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "root": "D:/stodex-tests/general-reviewer-b2-1790675870149",
+      "label": "reviewer-b2",
+      "policy": "adaptive-reviewer",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "3f81b34b9dd546c7bac3c995fdc206fa141a9ff2cbeb4de4f5d1e7d0c537275e"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "d53e290a0f3bc169a560e3cedb0c8ac9e81a08e6086d1b70dfdb72f6eae9f899"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+          "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "dbed611d9bd6b4da7787288f6f88ece1a08f500efbedad386b95b6a5702ec840"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "afee96f64cbc32f4f717053f1bc59575f202639640aa97870772c0adbb549ab7"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "5e7464042c99917a18743f917b3a00f0c56e63fe8ce643ab1d6a2ed97e37e081"
+        }
+      ],
+      "acceptedMs": 260980,
+      "tokens": 178116,
+      "inputTokens": 169481,
+      "outputTokens": 8635,
+      "cachedInputSubset": 108544,
+      "uncachedInput": 60937,
+      "providerRequests": 16,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 7,
+          "recordedTokens": 87904,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12103,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 5,
+          "recordedTokens": 77283,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 171199
+        },
+        {
+          "id": "ses_f1363e008ffea6rofNXI0ncoAR",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 55307
+        }
+      ],
+      "auxiliaryTokens": 826,
+      "verdicts": [
+        "PASS"
+      ],
+      "effortAudit": {
+        "passed": true,
+        "policy": "adaptive-reviewer",
+        "requests": [
+          {
+            "index": 1,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 2,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 3,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "effort": "high",
+            "jobID": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "expected": "high"
+          },
+          {
+            "index": 10,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1363e008ffea6rofNXI0ncoAR",
+            "expected": "medium"
+          },
+          {
+            "index": 11,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1363e008ffea6rofNXI0ncoAR",
+            "expected": "medium"
+          },
+          {
+            "index": 12,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1363e008ffea6rofNXI0ncoAR",
+            "expected": "medium"
+          },
+          {
+            "index": 13,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1363e008ffea6rofNXI0ncoAR",
+            "expected": "medium"
+          },
+          {
+            "index": 14,
+            "role": "reviewer",
+            "effort": "medium",
+            "jobID": "ses_f1363e008ffea6rofNXI0ncoAR",
+            "expected": "medium"
+          },
+          {
+            "index": 15,
+            "role": "other",
+            "effort": "high"
+          },
+          {
+            "index": 16,
+            "role": "other",
+            "effort": "high"
+          }
+        ],
+        "jobs": [
+          {
+            "id": "ses_f13667fe4ffe6s3pgvnVZVyECO",
+            "taskID": "log-cli",
+            "role": "worker",
+            "dispatchKey": "exe_01m3p9jrhzw3jxcgk9d267gdqd/log-cli#1",
+            "requests": [
+              2,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9
+            ]
+          },
+          {
+            "id": "ses_f1363e008ffea6rofNXI0ncoAR",
+            "taskID": "log-cli",
+            "role": "reviewer",
+            "dispatchKey": "exe_01m3p9jrhzw3jxcgk9d267gdqd/log-cli#2",
+            "requests": [
+              10,
+              11,
+              12,
+              13,
+              14
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "averages": [
+    {
+      "policy": "baseline",
+      "runs": 2,
+      "acceptedMs": 291080,
+      "tokens": 243846.5,
+      "roles": [
+        {
+          "role": "worker",
+          "elapsedMs": 159577.5,
+          "tokens": 118427
+        },
+        {
+          "role": "reviewer",
+          "elapsedMs": 100540,
+          "tokens": 112232
+        }
+      ]
+    },
+    {
+      "policy": "adaptive-reviewer",
+      "runs": 2,
+      "acceptedMs": 240869,
+      "tokens": 160807,
+      "roles": [
+        {
+          "role": "worker",
+          "elapsedMs": 156651,
+          "tokens": 88274.5
+        },
+        {
+          "role": "reviewer",
+          "elapsedMs": 52416,
+          "tokens": 59522
+        }
+      ]
+    }
+  ],
+  "timeChangePercent": -17.249896935550368,
+  "tokenChangePercent": -34.054005286112364,
+  "totalTokens": 809307,
+  "interpretation": "Two paired full CLI deliveries with independent full review and external acceptance. Same frozen runtime, scaffold, contract and acceptance. Fixed graph excludes planning. All initial reviews passed; real defect repair and defect recall remain unproven for this policy. Four runs do not establish statistical generality or global optimality. Cache counts are input subsets, not extra tokens or measured currency savings. This is an effort comparison, not a language experiment.",
+  "decision": "Advance to preregistered quality controls. Keep the policy default-off and do not adopt from these normal-delivery results.",
+  "validation": {
+    "testsPassed": 14,
+    "assertions": 117,
+    "packageTypecheckExit": 0,
+    "preflight": "D:/stodex-tests/general-reviewer-preflight-1790674879335",
+    "preflightProviderRequests": 0,
+    "hostsRemaining": 0,
+    "productionChanged": false
+  },
+  "remaining": [
+    "Blind seeded defects and clean controls",
+    "Real FAIL followed by a fresh Worker repair and fresh high Reviewer re-review",
+    "Cross-domain API/UI evaluation",
+    "Complete planning-to-delivery validation",
+    "Pinned public benchmark evidence"
+  ]
+}

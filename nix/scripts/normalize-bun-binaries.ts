@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, rm, symlink } from "fs/promises"
+import { lstat, mkdir, readdir, rm, stat, symlink } from "fs/promises"
 import { join, relative } from "path"
 
 type PackageManifest = {
@@ -114,7 +114,7 @@ async function exists(path: string) {
 
 async function isDirectory(path: string) {
   try {
-    const info = await lstat(path)
+    const info = await stat(path)
     return info.isDirectory()
   } catch {
     return false

@@ -1,6 +1,6 @@
 import { Billing } from "@opencode-ai/console-core/billing.js"
 import { createAsync, query, useParams } from "@solidjs/router"
-import { createMemo, For, Show, Switch, Match, createEffect, createSignal } from "solid-js"
+import { createMemo, For, Show, Switch, Match, createEffect, createSignal, on, onCleanup } from "solid-js"
 import { formatDateUTC, formatDateForTable } from "../../common"
 import { withActor } from "~/context/auth.withActor"
 import { IconChevronLeft, IconChevronRight, IconBreakdown } from "~/component/icon"
@@ -22,13 +22,23 @@ const queryUsageInfo = query(getUsageInfo, "usage.list")
 export function UsageSection() {
   const params = useParams()
   const i18n = useI18n()
-  const usage = createAsync(() => queryUsageInfo(params.id!, 0))
-  const [store, setStore] = createStore({ page: 0, usage: [] as Awaited<ReturnType<typeof getUsageInfo>> })
+  const [store, setStore] = createStore({ workspaceID: params.id, page: 0 })
+  const page = createMemo(() => (store.workspaceID === params.id ? store.page : 0))
+  const result = createAsync(async () => {
+    const workspaceID = params.id!
+    const currentPage = page()
+    return { workspaceID, page: currentPage, rows: await queryUsageInfo(workspaceID, currentPage) }
+  })
+  const usage = createMemo(() => (result()?.workspaceID === params.id ? result()?.rows : undefined))
+  const pending = createMemo(() => result()?.workspaceID !== params.id || result()?.page !== page())
   const [openBreakdownId, setOpenBreakdownId] = createSignal<string | null>(null)
 
-  createEffect(() => {
-    setStore({ usage: usage() })
-  }, [usage])
+  createEffect(
+    on(
+      () => [params.id, page()],
+      () => setOpenBreakdownId(null),
+    ),
+  )
 
   createEffect(() => {
     if (!openBreakdownId()) return
@@ -41,12 +51,12 @@ export function UsageSection() {
     }
 
     document.addEventListener("click", handleClickOutside)
-    return () => document.removeEventListener("click", handleClickOutside)
+    onCleanup(() => document.removeEventListener("click", handleClickOutside))
   })
 
-  const hasResults = createMemo(() => store.usage && store.usage.length > 0)
-  const canGoPrev = createMemo(() => store.page > 0)
-  const canGoNext = createMemo(() => store.usage && store.usage.length === PAGE_SIZE)
+  const hasResults = createMemo(() => (usage()?.length ?? 0) > 0)
+  const canGoPrev = createMemo(() => page() > 0)
+  const canGoNext = createMemo(() => usage()?.length === PAGE_SIZE)
 
   const calculateTotalInputTokens = (u: Awaited<ReturnType<typeof getUsageInfo>>[0]) => {
     return u.inputTokens + (u.cacheReadTokens ?? 0) + (u.cacheWrite5mTokens ?? 0) + (u.cacheWrite1hTokens ?? 0)
@@ -56,19 +66,13 @@ export function UsageSection() {
     return u.outputTokens
   }
 
-  const goPrev = async () => {
-    const usage = await getUsageInfo(params.id!, store.page - 1)
-    setStore({
-      page: store.page - 1,
-      usage,
-    })
+  const goPrev = () => {
+    if (pending() || !canGoPrev()) return
+    setStore({ workspaceID: params.id, page: page() - 1 })
   }
-  const goNext = async () => {
-    const usage = await getUsageInfo(params.id!, store.page + 1)
-    setStore({
-      page: store.page + 1,
-      usage,
-    })
+  const goNext = () => {
+    if (pending() || !canGoNext()) return
+    setStore({ workspaceID: params.id, page: page() + 1 })
   }
 
   return (
@@ -98,7 +102,7 @@ export function UsageSection() {
               </tr>
             </thead>
             <tbody>
-              <For each={store.usage}>
+              <For each={usage()}>
                 {(usage, index) => {
                   const date = createMemo(() => new Date(usage.timeCreated))
                   const totalInputTokens = createMemo(() => calculateTotalInputTokens(usage))
@@ -202,10 +206,10 @@ export function UsageSection() {
           </table>
           <Show when={canGoPrev() || canGoNext()}>
             <div data-slot="pagination">
-              <button disabled={!canGoPrev()} onClick={goPrev}>
+              <button disabled={pending() || !canGoPrev()} onClick={goPrev}>
                 <IconChevronLeft />
               </button>
-              <button disabled={!canGoNext()} onClick={goNext}>
+              <button disabled={pending() || !canGoNext()} onClick={goNext}>
                 <IconChevronRight />
               </button>
             </div>

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect } from "bun:test"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import path from "path"
 import { Effect, FileSystem, Layer } from "effect"
@@ -113,6 +113,25 @@ function loaded(filepath: string): SessionV1.WithParts[] {
 }
 
 describe("Instruction.resolve", () => {
+  it.live("does not attach instructions from a sibling with the same path prefix", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpWithFiles({
+        "project/src/file.ts": "inside",
+        "project-other/STODEX.md": "unrelated project instructions",
+        "project-other/file.ts": "outside",
+      })
+      const results = yield* Effect.gen(function* () {
+        const instruction = yield* Instruction.Service
+        return yield* instruction.resolve(
+          [],
+          path.join(dir, "project-other", "file.ts"),
+          MessageID.make("msg_sibling_instructions"),
+        )
+      }).pipe(provideInstruction({ home: dir, config: dir }), provideInstance(path.join(dir, "project")))
+      expect(results).toEqual([])
+    }),
+  )
+
   it.live("returns empty when STODEX.md is at project root (already in systemPaths)", () =>
     withFiles({ "STODEX.md": "# Root Instructions", "src/file.ts": "const x = 1" }, (dir) =>
       Effect.gen(function* () {
@@ -235,7 +254,42 @@ describe("Instruction.resolve", () => {
     ),
   )
 
-  test.todo("fetches remote instructions from config URLs via HttpClient", () => {})
+  it.live("fetches remote instructions and bounds time spent receiving their bodies", () =>
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const server = Bun.serve({
+          port: 0,
+          fetch(request) {
+            if (new URL(request.url).pathname === "/valid") return new Response("Remote instructions")
+            if (new URL(request.url).pathname === "/missing") return new Response("Not found", { status: 404 })
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode("Incomplete instructions"))
+                },
+              }),
+            )
+          },
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(() => server.stop(true)))
+        const urls = ["valid", "missing", "incomplete"].map((route) => new URL(route, server.url).href)
+        const result = yield* Effect.gen(function* () {
+          const instruction = yield* Instruction.Service
+          return yield* instruction.system()
+        }).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(Instruction.node, [
+              [Config.node, TestConfig.layer({ get: () => Effect.succeed({ instructions: urls }) })],
+              [Global.node, Global.layerWith({ home: dir, config: dir })],
+              [RuntimeFlags.node, RuntimeFlags.layer({})],
+            ]),
+          ),
+          Effect.timeout("7 seconds"),
+        )
+        expect(result).toEqual([`Instructions from: ${urls[0]}\nRemote instructions`])
+      }),
+    ),
+  )
 })
 
 describe("Instruction.system", () => {

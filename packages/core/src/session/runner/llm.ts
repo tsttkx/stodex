@@ -20,6 +20,7 @@ import {
   Cause,
   Context,
   DateTime,
+  Deferred,
   Effect,
   Fiber,
   FiberSet,
@@ -390,6 +391,7 @@ const layer = Layer.effect(
     const titleInitializedSessions = new Set<SessionSchema.ID>()
     const titleEligibleSessions = new Set<SessionSchema.ID>()
     const titleGenerationSessions = new Set<SessionSchema.ID>()
+    const titlePendingPrompts = new Map<SessionSchema.ID, string>()
     const instructionsLoadedSessions = new Set<SessionSchema.ID>()
     const instructionsLoadedReasons = new Map<SessionSchema.ID, "session_start" | "compact">()
     const memoryMaintenance = MemoryMaintenance.make({
@@ -565,6 +567,8 @@ const layer = Layer.effect(
         model: session.model ? `${session.model.providerID}/${session.model.id}` : undefined,
         onAsyncComplete: publishAsync,
       })
+      if (result.watchPaths.length > 0)
+        yield* watcher.initialize({ sessionID, cwd: location.directory, watchPaths: result.watchPaths })
       for (const execution of result.executions) {
         yield* publishHookExecution(sessionID, "SessionStart", execution)
         if (execution.outcome !== "success" || !execution.modelVisibleOutput) continue
@@ -580,19 +584,6 @@ const layer = Layer.effect(
         )
       if (result.initialUserMessage)
         yield* publishVisible(result.initialUserMessage, { event: "SessionStart", source, initialUserMessage: true })
-      const setup = hooks.setup
-        ? yield* hooks.setup({
-            sessionID,
-            trigger: "init",
-            transcriptPath: yield* transcripts.path(sessionID),
-            agentType: session.agent,
-          })
-        : undefined
-      if (setup?.additionalContexts.length)
-        yield* publishVisible(
-          `<system-reminder>\nSetup hook additional context: ${setup.additionalContexts.join("\n")}\n</system-reminder>`,
-          { event: "Setup", trigger: "init", additionalContext: true },
-        )
       initializedSessions.add(sessionID)
     })
     const replacementState = Effect.fn("SessionRunner.replacementState")(function* (
@@ -1136,6 +1127,8 @@ const layer = Layer.effect(
       )
       let needsContinuation = false
       let sessionTurnBoundary = false
+      let toolHookStopReason: string | undefined
+      const toolHookStop = yield* Deferred.make<void>()
       let currentStep = step
       const contextBeforePromotion = promotion ? yield* getContext(sessionID) : []
       const cutoff = promotion ? yield* EventV2.latestSequence(db, sessionID) : 0
@@ -1357,6 +1350,7 @@ const layer = Layer.effect(
                   }
                 }))
               : cacheSafeParams
+            const inheritedModel = SessionRunnerModel.reference(request.model)
             return yield* ordinaryTasks.start({
               sourceAgents: source.agents,
               sourceSkills: source.skills,
@@ -1369,10 +1363,9 @@ const layer = Layer.effect(
                 ? {
                     ...spawn,
                     model: spawn.model ?? {
-                      id: ModelV2.ID.make(request.model.id),
-                      providerID: ProviderV2.ID.make(request.model.provider),
-                      ...(session.model?.variant !== undefined && String(session.model.id) === String(request.model.id) &&
-                      String(session.model.providerID) === String(request.model.provider)
+                      ...inheritedModel,
+                      ...(session.model?.variant !== undefined && session.model.id === inheritedModel.id &&
+                      session.model.providerID === inheritedModel.providerID
                         ? { variant: session.model.variant }
                         : {}),
                     },
@@ -1576,17 +1569,30 @@ const layer = Layer.effect(
       }
       const lastUserIndex = entries.findLastIndex((entry) => entry.message.type === "user")
       const lastUser = lastUserIndex < 0 ? undefined : entries[lastUserIndex]?.message
-      const subtask = lastUser?.type === "user" ? lastUser.subtask : undefined
+      // Only trusted admission provenance enables this single-response boundary.
+      // Workflow agents retain their execution tools and question permissions.
+      const workflowNotification = querySource === "repl_main_thread" && !session.parentID &&
+        lastUser?.type === "user" && lastUser.metadata?.workflowNotification === true &&
+        lastUser.metadata.taskNotification === true &&
+        Schema.is(Schema.Struct({ kind: Schema.Literal("task-notification") }))(lastUser.metadata.origin)
+      const previousAssistant = entries.slice(lastUserIndex + 1).findLast(entry => entry.message.type === "assistant")?.message
+      const workflowProgressResponse = querySource === "repl_main_thread" && !session.parentID &&
+        previousAssistant?.type === "assistant" && previousAssistant.content.some(part =>
+          part.type === "tool" && part.name === "TaskOutput" && part.provider?.executed !== true &&
+          part.state.status === "completed" &&
+          Schema.is(Schema.Struct({ sessionResponseBoundary: Schema.Literal(true) }))(part.state.structured.metadata))
+      const singleResponse = workflowNotification || workflowProgressResponse
+      const subtask = lastUser?.type === "user" && !singleResponse ? lastUser.subtask : undefined
       const commandCallID = lastUser ? `command_${lastUser.id}` : undefined
       const pendingSubtask = subtask && !entries.slice(lastUserIndex + 1).some((entry) =>
         entry.message.type === "assistant" && entry.message.content.some((part) => part.type === "tool" && part.id === commandCallID))
         ? subtask : undefined
       const toolOverrides = lastUser?.type === "user" ? lastUser.tools : undefined
-      const unfilteredToolMaterialization = cacheSafeParams.toolUseContext.toolMaterialization
+      const unfilteredToolMaterialization = singleResponse ? undefined : cacheSafeParams.toolUseContext.toolMaterialization
       const filtersTools = Object.values(toolOverrides ?? {}).includes(false)
       const filteredDefinitions = filtersTools
         ? unfilteredToolMaterialization?.definitions.filter((definition) => {
-            const override = toolOverrides?.[definition.name]
+            const override = toolOverrides && Object.hasOwn(toolOverrides, definition.name) ? toolOverrides[definition.name] : undefined
             if (override !== undefined) return override
             if (toolOverrides?.["*"] === false && definition.isMcp !== true) return false
             return true
@@ -1599,7 +1605,7 @@ const layer = Layer.effect(
               settle: (input) => unfilteredToolMaterialization.settle({ ...input, definitions: filteredDefinitions }),
             }
           : unfilteredToolMaterialization
-      const format = lastUser?.type === "user" ? lastUser.format : undefined
+      const format = lastUser?.type === "user" && !singleResponse ? lastUser.format : undefined
       const structuredFormat = format?.type === "json_schema" ? format : undefined
       const structuredResult = structuredFormat ? StructuredOutput.create(structuredFormat.schema) : undefined
       if (structuredResult && "error" in structuredResult) {
@@ -1978,6 +1984,12 @@ const layer = Layer.effect(
               session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
               ? [SystemPart.make(TaskNotification.reportingGuidance)] : []),
             SystemPart.make(`You are powered by the model ${model.provider}/${model.id}.`),
+            ...(workflowNotification ? [SystemPart.make(
+              "This turn reports a trusted background workflow notification. Give one concise response summarizing only the supplied milestone, warning, blocker, or final result, then stop. If user input is needed, accurately relay the question. Do not poll, inspect status, launch or retry tasks, or resume execution; the workflow coordinator owns that work. Do not claim completion beyond the notification's evidence.",
+            )] : []),
+            ...(workflowProgressResponse ? [SystemPart.make(
+              "TaskOutput returned a snapshot of a background task or workflow. Answer the user's progress question now, in the conversation's language, then stop. Summarize the current phase, verified completed work, ongoing work, blockers and any unknowns using only this snapshot. Distinguish a finished child task from the overall workflow state. Do not poll again, wait, launch or retry tasks, or claim results that the snapshot does not establish. The workflow coordinator owns execution independently.",
+            )] : []),
           ],
           messages: todoReminder
             ? [...messagesWithMCPInstructions, Message.make({ role: "user", content: todoReminder })]
@@ -2287,7 +2299,7 @@ const layer = Layer.effect(
       const providerStream = turnStream.pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
-              if (overflowFailure || fallbackFailure || publisher.hasProviderError()) return
+              if (toolHookStopReason !== undefined || overflowFailure || fallbackFailure || publisher.hasProviderError()) return
               if (LLMEvent.is.providerError(event)) {
                 if (isContextOverflowFailure(event) && !publisher.hasAssistantStarted()) {
                   overflowFailure = event
@@ -2302,7 +2314,9 @@ const layer = Layer.effect(
               yield* publish(event)
               if (event.type !== "tool-call" || event.providerExecuted) return
               if (!toolMaterialization) {
-                yield* withPublication(publisher.failUnsettledTools("Tools are disabled after the maximum agent steps"))
+                yield* withPublication(publisher.failUnsettledTools(singleResponse
+                  ? "Workflow summary responses cannot execute tools"
+                  : "Tools are disabled after the maximum agent steps"))
                 return
               }
             needsContinuation = true
@@ -2360,6 +2374,8 @@ const layer = Layer.effect(
                 toolUseID: event.id,
               }
                     const preTool = yield* callHooks.preToolUse(hookInput)
+              if (preTool.preventContinuation)
+                toolHookStopReason ??= preTool.stopReason ?? "Execution stopped by PreToolUse hook"
               yield* publishToolHookResult("PreToolUse", preTool, false)
               if (preTool.preventContinuation) {
                 needsContinuation = false
@@ -2373,6 +2389,7 @@ const layer = Layer.effect(
                     },
                   }),
                 )
+                yield* Deferred.succeed(toolHookStop, undefined)
                 return
               }
               if (preTool.permissionDecision === "deny" || preTool.blockingErrors.length > 0) {
@@ -2509,35 +2526,36 @@ const layer = Layer.effect(
                       ).pipe(
                         Effect.flatMap((settlement) =>
                           Effect.gen(function* () {
+                            // Hook cancellation must retain work the tool already completed.
+                            const publishSettlement = publish(
+                              LLMEvent.toolResult({ id: event.id, name: event.name, result: settlement.result, output: settlement.output }),
+                              settlement.outputPaths ?? [],
+                            )
                             if (settlement.result.type === "error") {
-                              const postFailure = yield* callHooks.postToolUseFailure({
+                              const postFailure = yield* restore(callHooks.postToolUseFailure({
                           ...hookInput,
                           onProgress: (progress) => publishHookProgress(session.id, "PostToolUseFailure", progress, event.id),
                           onAsyncComplete: onToolHookAsyncComplete("PostToolUseFailure"),
                           toolInput: settledInput,
                           error: String(settlement.result.value),
-                        })
-                        yield* publish(
-                          LLMEvent.toolResult({
-                            id: event.id,
-                            name: event.name,
-                            result: settlement.result,
-                            output: settlement.output,
-                          }),
-                          settlement.outputPaths ?? [],
-                        )
+                        })).pipe(Effect.onInterrupt(() => publishSettlement))
+                        if (postFailure.preventContinuation)
+                          toolHookStopReason ??= postFailure.stopReason ?? "Execution stopped by PostToolUseFailure hook"
+                        yield* publishSettlement
                         yield* publishToolHookResult("PostToolUseFailure", postFailure, true)
-                        if (postFailure.preventContinuation) needsContinuation = false
+                        if (postFailure.preventContinuation) yield* Deferred.succeed(toolHookStop, undefined)
                               return
                             }
                       autoMode.recordSuccess(session.id)
-                            const postTool = yield* callHooks.postToolUse({
+                            const postTool = yield* restore(callHooks.postToolUse({
                         ...hookInput,
                         onProgress: (progress) => publishHookProgress(session.id, "PostToolUse", progress, event.id),
                         onAsyncComplete: onToolHookAsyncComplete("PostToolUse"),
                         toolInput: settledInput,
                         toolResponse: settlement.output?.structured ?? settlement.result.value,
-                      })
+                      })).pipe(Effect.onInterrupt(() => publishSettlement))
+                      if (postTool.preventContinuation)
+                        toolHookStopReason ??= postTool.stopReason ?? "Execution stopped by PostToolUse hook"
                       const output =
                         tool?.isMcp === true && postTool.updatedMCPToolOutput !== undefined
                           ? ToolOutput.make(postTool.updatedMCPToolOutput)
@@ -2553,11 +2571,13 @@ const layer = Layer.effect(
                       )
                       yield* publishToolHookResult("PostToolUse", postTool, true)
                       const structured = output?.structured
-                      if (event.name === "workflow" && structured && typeof structured === "object" && "metadata" in structured &&
+                      // Static planning and Dynamic Workflow both hand ownership
+                      // to background work. Do not issue another provider turn to wait.
+                      if (["workflow", "task", "coordinator_planning", "taskoutput", "bash"].includes(event.name.toLowerCase()) && structured && typeof structured === "object" && "metadata" in structured &&
                         structured.metadata && typeof structured.metadata === "object" &&
                         "sessionTurnBoundary" in structured.metadata && structured.metadata.sessionTurnBoundary === true)
                         sessionTurnBoundary = true
-                      if (postTool.preventContinuation) needsContinuation = false
+                      if (postTool.preventContinuation) yield* Deferred.succeed(toolHookStop, undefined)
                           }),
                         ),
                       ),
@@ -2584,7 +2604,12 @@ const layer = Layer.effect(
 
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const stream = yield* restore(providerStream).pipe(Effect.exit)
+          // Keep the provider owned through race cancellation and wait for its cleanup.
+          const provider = yield* restore(providerStream).pipe(Effect.forkScoped)
+          const stream = yield* restore(Effect.raceFirst(Fiber.join(provider), Deferred.await(toolHookStop))).pipe(
+            Effect.exit,
+            Effect.ensuring(Fiber.interrupt(provider)),
+          )
           const failure =
             stream._tag === "Failure" ? Option.getOrUndefined(Cause.findErrorOption(stream.cause)) : undefined
           const llmFailure = failure instanceof LLMError ? failure : undefined
@@ -2650,7 +2675,12 @@ const layer = Layer.effect(
             yield* withPublication(publisher.failAssistant(llmFailure.reason.message))
           }
           if (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) yield* FiberSet.clear(toolFibers)
-          const settled = yield* restore(awaitToolFibers(toolFibers)).pipe(Effect.exit)
+          const settled = yield* restore(Effect.raceFirst(awaitToolFibers(toolFibers), Deferred.await(toolHookStop))).pipe(Effect.exit)
+          if (toolHookStopReason !== undefined) {
+            yield* FiberSet.clear(toolFibers)
+            yield* withPublication(publisher.failUnsettledTools(toolHookStopReason))
+            if (publisher.hasActiveAssistant()) yield* withPublication(publisher.failAssistant(toolHookStopReason))
+          }
           const interrupted =
             (stream._tag === "Failure" && Cause.hasInterrupts(stream.cause)) ||
             (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
@@ -2737,7 +2767,9 @@ const layer = Layer.effect(
           if (settled._tag === "Failure" && Cause.hasInterrupts(settled.cause))
             return yield* Effect.failCause(settled.cause)
           return {
-            needsContinuation: !sessionTurnBoundary && !publisher.hasProviderError() && needsContinuation,
+            needsContinuation: toolHookStopReason === undefined && !singleResponse && !sessionTurnBoundary && !publisher.hasProviderError() && needsContinuation,
+            blocked: toolHookStopReason !== undefined,
+            sessionTurnBoundary: singleResponse || sessionTurnBoundary,
             finish: structuredFailure || publisher.hasProviderError() ? undefined : stepSettlement?.finish,
             promoted: promoted > 0,
             step: currentStep,
@@ -3047,29 +3079,38 @@ const layer = Layer.effect(
         : hasQueue
           ? yield* SessionInput.nextPending(db, input.sessionID, "queue")
           : undefined
-        if (
-          pending &&
-        titleEligibleSessions.has(input.sessionID) &&
-        !titleGenerationSessions.has(input.sessionID) &&
-        isSessionTitlePrompt(pending.prompt.text)
-        ) {
-        titleGenerationSessions.add(input.sessionID)
-          yield* generateSessionTitle({
-          sessionID: input.sessionID,
-          text: pending.prompt.text,
-          llm,
-          models,
-          store,
-          events,
-        }).pipe(
-            Effect.tap(() => Effect.sync(() => titleEligibleSessions.delete(input.sessionID))),
-            Effect.catchCause((cause) =>
-            Effect.logWarning("session title generation failed", { sessionID: input.sessionID, cause }),
-          ),
+      if (pending && titleEligibleSessions.has(input.sessionID) && isSessionTitlePrompt(pending.prompt.text)) {
+        titlePendingPrompts.set(input.sessionID, pending.prompt.text)
+        if (!titleGenerationSessions.has(input.sessionID)) {
+          titleGenerationSessions.add(input.sessionID)
+          yield* Effect.gen(function* () {
+            while (titlePendingPrompts.has(input.sessionID)) {
+              const text = titlePendingPrompts.get(input.sessionID)!
+              titlePendingPrompts.delete(input.sessionID)
+              const done = yield* generateSessionTitle({
+                sessionID: input.sessionID,
+                text,
+                llm,
+                models,
+                store,
+                events,
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("session title generation failed", { sessionID: input.sessionID, cause }).pipe(Effect.as(false)),
+                ),
+              )
+              if (done) {
+                titleEligibleSessions.delete(input.sessionID)
+                titlePendingPrompts.delete(input.sessionID)
+                return
+              }
+            }
+          }).pipe(
             Effect.ensuring(Effect.sync(() => titleGenerationSessions.delete(input.sessionID))),
             forkMaintenance(input.sessionID),
           )
         }
+      }
       const validateFallbackModel = Effect.fn("SessionRunner.validateFallbackModel")(function* (
         fallbackModel: ModelV2.Ref | undefined,
       ) {
@@ -3187,7 +3228,7 @@ const layer = Layer.effect(
               Effect.provideService(AgentSources, source),
             )
           taskBudget = result.taskBudget
-          completedNormally = result.finish === "stop"
+          completedNormally = !result.sessionTurnBoundary && result.finish === "stop"
           result.inputIDs.forEach((id) => inputIDs.add(id))
           assistantMessageID = result.assistantMessageID
           reason = result.failed ? "failed"
@@ -3204,6 +3245,11 @@ const layer = Layer.effect(
               emittedMessageIDs.add(message.id)
               yield* input.onMessage(message)
             }
+          }
+          if (result.blocked) {
+            completedNormally = false
+            yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
+            return yield* outcome()
           }
             if (result.finish !== undefined && input.querySource === "repl_main_thread") {
               yield* refreshCacheSafeParams(input.sessionID, forkPrefix)
@@ -3224,6 +3270,7 @@ const layer = Layer.effect(
             return yield* outcome()
           }
           const recoverMaxOutputTokens =
+            !result.sessionTurnBoundary &&
             !result.needsContinuation &&
             result.finish === "length" &&
             maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
@@ -3265,7 +3312,7 @@ const layer = Layer.effect(
           }
           if (!agentMaxTurnsReached && !needsContinuation)
             needsContinuation = yield* SessionInput.hasPending(db, input.sessionID, "steer")
-          if (!agentMaxTurnsReached && !needsContinuation && result.finish !== undefined) {
+          if (!result.sessionTurnBoundary && !agentMaxTurnsReached && !needsContinuation && result.finish !== undefined) {
             const continuation = input.onStop?.()
             if (continuation) {
               yield* events.publish(SessionEvent.Synthetic, {
@@ -3324,6 +3371,7 @@ const layer = Layer.effect(
             !inputMaxTurnsExhausted &&
             !needsContinuation &&
             result.finish !== undefined &&
+            !result.sessionTurnBoundary &&
             input.runStopHooks !== false &&
             hooks.hasStop
             ) {
@@ -3622,7 +3670,7 @@ const layer = Layer.effect(
           session &&
           !session.parentID &&
           isDefaultSessionTitle(session.title) &&
-          !context.some((message) => message.type === "user")
+          session.metadata?.manualTitle !== session.title
         ) {
           titleEligibleSessions.add(input.sessionID)
         }

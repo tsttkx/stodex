@@ -61,6 +61,7 @@ import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/
 import { SessionContextUsage } from "@/components/session-context-usage"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
+import { useI18n } from "@opencode-ai/ui/context/i18n"
 import { useSessionKey } from "@/pages/session/session-layout"
 import { useServerSDK } from "@/context/server-sdk"
 import { usePlatform } from "@/context/platform"
@@ -141,7 +142,7 @@ function TimelineThinkingRow(props: { reasoningHeading?: string; showReasoningSu
 }
 
 function TimelineDiffSummaryRow(props: { diffs: SummaryDiff[] }) {
-  const language = useLanguage()
+  const i18n = useI18n()
   const maxFiles = 10
   const [state, setState] = createStore({
     showAll: false,
@@ -160,15 +161,12 @@ function TimelineDiffSummaryRow(props: { diffs: SummaryDiff[] }) {
     >
       <div data-slot="session-turn-diffs-header">
         <span data-slot="session-turn-diffs-label">
-          {language.t(
-            props.diffs.length === 1 ? "ui.sessionTurn.diffs.changed.one" : "ui.sessionTurn.diffs.changed.other",
-            { count: String(props.diffs.length) },
-          )}
+          {i18n.plural("ui.sessionTurn.diffs.changed", props.diffs.length)}
         </span>
         <DiffChanges changes={props.diffs} />
         <Show when={overflow() > 0}>
           <span data-slot="session-turn-diffs-toggle" onClick={() => setState("showAll", !showAll())}>
-            {showAll() ? language.t("ui.sessionTurn.diffs.showLess") : language.t("ui.sessionTurn.diffs.showAll")}
+            {showAll() ? i18n.t("ui.sessionTurn.diffs.showLess") : i18n.t("ui.sessionTurn.diffs.showAll")}
           </span>
         </Show>
       </div>
@@ -217,7 +215,7 @@ function TimelineDiffSummaryRow(props: { diffs: SummaryDiff[] }) {
         </Accordion>
         <Show when={!showAll() && overflow() > 0}>
           <div data-slot="session-turn-diffs-more" onClick={() => setState("showAll", true)}>
-            {language.t("ui.sessionTurn.diffs.more", { count: String(overflow()) })}
+            {i18n.plural("ui.sessionTurn.diffs.more", overflow())}
           </div>
         </Show>
       </div>
@@ -661,16 +659,15 @@ export function MessageTimeline(props: {
   }))
 
   const titleMutation = useMutation(() => ({
-    mutationFn: (input: { id: string; title: string }) =>
-      sdk().client.session.update({ sessionID: input.id, title: input.title }),
-    onSuccess: (_, input) => {
-      sync().set(
-        produce((draft) => {
-          const index = draft.session.findIndex((s) => s.id === input.id)
-          if (index !== -1) draft.session[index].title = input.title
-        }),
-      )
-      setTitle("editing", false)
+    mutationFn: async (input: { id: string; title: string }) => {
+      const current = sync()
+      await sdk().client.session.update({ sessionID: input.id, title: input.title })
+      return current
+    },
+    onSuccess: (current, input) => {
+      const session = current.session.get(input.id)
+      if (session) current.session.remember({ ...session, title: input.title })
+      if (sync() === current && sessionID() === input.id) setTitle("editing", false)
     },
     onError: (err) => {
       showToast({
@@ -1452,6 +1449,7 @@ export function MessageTimeline(props: {
                         onInput={(event) => setTitle("draft", event.currentTarget.value)}
                         onKeyDown={(event) => {
                           event.stopPropagation()
+                          if (event.isComposing) return
                           if (event.key === "Enter") {
                             event.preventDefault()
                             void saveTitleEditor()

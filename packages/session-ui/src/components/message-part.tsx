@@ -541,7 +541,7 @@ export function getToolInfo(
         icon: "code-lines",
         title: i18n.t("ui.tool.patch"),
         subtitle: input.files?.length
-          ? `${input.files.length} ${i18n.t(input.files.length > 1 ? "ui.common.file.other" : "ui.common.file.one")}`
+          ? `${input.files.length} ${i18n.plural("ui.common.file", input.files.length)}`
           : undefined,
       }
     case "todowrite":
@@ -1108,18 +1108,21 @@ export function ContextToolGroup(props: {
                     count: summary().read,
                     one: i18n.t("ui.messagePart.context.read.one"),
                     other: i18n.t("ui.messagePart.context.read.other"),
+                    template: i18n.plural("ui.messagePart.context.read", summary().read, { count: "{{count}}" }),
                   },
                   {
                     key: "search",
                     count: summary().search,
                     one: i18n.t("ui.messagePart.context.search.one"),
                     other: i18n.t("ui.messagePart.context.search.other"),
+                    template: i18n.plural("ui.messagePart.context.search", summary().search, { count: "{{count}}" }),
                   },
                   {
                     key: "list",
                     count: summary().list,
                     one: i18n.t("ui.messagePart.context.list.one"),
                     other: i18n.t("ui.messagePart.context.list.other"),
+                    template: i18n.plural("ui.messagePart.context.list", summary().list, { count: "{{count}}" }),
                   },
                 ]}
                 fallback=""
@@ -2289,7 +2292,7 @@ ToolRegistry.register({
     const subtitle = createMemo(() => {
       const count = files().length
       if (count === 0) return ""
-      return `${count} ${i18n.t(count > 1 ? "ui.common.file.other" : "ui.common.file.one")}`
+      return `${count} ${i18n.plural("ui.common.file", count)}`
     })
 
     return (
@@ -2529,8 +2532,8 @@ ToolRegistry.register({
     const subtitle = createMemo(() => {
       const count = questions().length
       if (count === 0) return ""
-      if (completed()) return i18n.t("ui.question.subtitle.answered", { count })
-      return `${count} ${i18n.t(count > 1 ? "ui.common.question.other" : "ui.common.question.one")}`
+      if (completed()) return i18n.plural("ui.question.subtitle.answered", count)
+      return `${count} ${i18n.plural("ui.common.question", count)}`
     })
 
     return (

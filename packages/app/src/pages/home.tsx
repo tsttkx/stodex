@@ -1210,7 +1210,7 @@ function HomeSessionSearch(props: {
   const scrollActiveIntoView = () => {
     const key = store.active
     if (!key || !listRef) return
-    const element = listRef.querySelector<HTMLElement>(`[data-key="${key}"]`)
+    const element = listRef.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
     element?.scrollIntoView({ block: "nearest" })
   }
 
@@ -1315,6 +1315,7 @@ function HomeSessionSearch(props: {
             onFocus={() => props.onFocus()}
             onInput={(event) => props.onInput(event.currentTarget.value)}
             onKeyDown={(event) => {
+              if (event.isComposing) return
               if (event.key === "Escape") {
                 event.preventDefault()
                 props.onClose()
@@ -1333,7 +1334,7 @@ function HomeSessionSearch(props: {
                 moveActive(-1)
                 return
               }
-              if (event.key === "Enter" && !event.isComposing) {
+              if (event.key === "Enter") {
                 event.preventDefault()
                 selectActive()
               }

@@ -61,6 +61,33 @@ describe("McpOAuthProvider.clientMetadata", () => {
   })
 })
 
+describe("McpOAuthProvider.discoveryState", () => {
+  test("retries a failed configured discovery and shares successful requests", async () => {
+    let calls = 0
+    using server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        calls++
+        if (calls === 1) return new Response("Unavailable", { status: 503 })
+        const origin = new URL(request.url).origin
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          response_types_supported: ["code"],
+        })
+      },
+    })
+    const provider = makeProvider({ authServerMetadataUrl: new URL("/metadata", server.url).href })
+    await expect(provider.discoveryState()).rejects.toThrow("HTTP 503")
+    const results = await Promise.all([provider.discoveryState(), provider.discoveryState()])
+    expect(results[0]?.authorizationServerUrl).toBe(server.url.origin)
+    expect(results[1]).toEqual(results[0])
+    expect(await provider.discoveryState()).toEqual(results[0])
+    expect(calls).toBe(2)
+  })
+})
+
 describe("MCP OAuth scope selection", () => {
   test("adds offline_access when the authorization server and client support refresh tokens", () => {
     expect(

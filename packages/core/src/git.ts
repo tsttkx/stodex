@@ -205,15 +205,20 @@ const layer = Layer.effect(
 
       const cwd = path.dirname(dotgit)
       const git = run(cwd, proc)
-      const topLevel = yield* git(["rev-parse", "--show-toplevel"])
-      const gitDir = yield* git(["rev-parse", "--git-dir"])
-      const commonDir = yield* git(["rev-parse", "--git-common-dir"])
-      if (gitDir.exitCode !== 0 || commonDir.exitCode !== 0) return undefined
+      const paths = yield* Effect.all(
+        {
+          topLevel: git(["rev-parse", "--show-toplevel"]),
+          gitDir: git(["rev-parse", "--git-dir"]),
+          commonDir: git(["rev-parse", "--git-common-dir"]),
+        },
+        { concurrency: "unbounded" },
+      )
+      if (paths.gitDir.exitCode !== 0 || paths.commonDir.exitCode !== 0) return undefined
 
       return new Repository({
-        worktree: AbsolutePath.make(topLevel.exitCode === 0 ? resolvePath(cwd, topLevel.text) : cwd),
-        gitDirectory: AbsolutePath.make(resolvePath(cwd, gitDir.text)),
-        commonDirectory: AbsolutePath.make(resolvePath(cwd, commonDir.text)),
+        worktree: AbsolutePath.make(paths.topLevel.exitCode === 0 ? resolvePath(cwd, paths.topLevel.text) : cwd),
+        gitDirectory: AbsolutePath.make(resolvePath(cwd, paths.gitDir.text)),
+        commonDirectory: AbsolutePath.make(resolvePath(cwd, paths.commonDir.text)),
       })
     })
 

@@ -27,6 +27,29 @@ function required<T>(value: T | undefined): T {
   return value
 }
 
+// Bun 1.3.14 can retain proxy state after another test restores HTTP_PROXY.
+// Node's HTTP client exercises the real callback without that shared cache.
+const callbackStatus = Effect.fn(function* (url: string) {
+  const child = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.spawn(
+        [
+          "node",
+          "-e",
+          "require('node:http').get(process.argv[1], response => { response.resume(); response.on('end', () => console.log(response.statusCode)) }).on('error', error => { console.error(error); process.exitCode = 1 })",
+          url,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      ),
+    ),
+    (child) => Effect.sync(() => child.kill()),
+  )
+  const status = yield* Effect.promise(() => new Response(child.stdout).text())
+  const errors = yield* Effect.promise(() => new Response(child.stderr).text())
+  expect(yield* Effect.promise(() => child.exited), errors).toBe(0)
+  return Number(status.trim())
+})
+
 function fakeSelectorSdk(calls: string[]) {
   const make = (method: string) => (id: string) => {
     calls.push(`${method}:${id}`)
@@ -41,6 +64,31 @@ function fakeSelectorSdk(calls: string[]) {
 }
 
 describe("OpenAIPlugin", () => {
+  it.live("ignores unrelated OAuth callbacks without cancelling the pending authorization", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const integrations = yield* Integration.Service
+      const attempt = yield* integrations.connection.oauth({
+        integrationID: Integration.ID.make("openai"),
+        methodID: Integration.MethodID.make("chatgpt-browser"),
+        inputs: {},
+      })
+      const authorization = new URL(attempt.url)
+      const callback = required(authorization.searchParams.get("redirect_uri") ?? undefined)
+      const state = required(authorization.searchParams.get("state") ?? undefined)
+      for (const query of [
+        "error=access_denied&state=unrelated",
+        "code=unrelated&state=unrelated",
+        "error=access_denied",
+      ]) {
+        expect(yield* callbackStatus(`${callback}?${query}`)).toBe(400)
+        expect((yield* integrations.attempt.status(attempt.attemptID)).status).toBe("pending")
+      }
+      expect(yield* callbackStatus(`${callback}?${new URLSearchParams({ state, error: "access_denied" })}`)).toBe(400)
+      expect((yield* integrations.attempt.status(attempt.attemptID)).status).toBe("failed")
+    }),
+  )
+
   it.effect("registers browser and headless ChatGPT OAuth methods", () =>
     Effect.gen(function* () {
       yield* addPlugin()

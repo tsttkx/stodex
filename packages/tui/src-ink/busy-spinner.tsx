@@ -80,9 +80,14 @@ export function BusySpinner({
   const retry = compaction ? compaction.retry : live?.retry
   const retryDeadline = retry ? retry.startedAt + retry.delayMs : undefined
   useEffect(() => {
-    if (!Number.isFinite(retryDeadline)) return
+    if (retryDeadline === undefined || !Number.isFinite(retryDeadline)) return
     setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 250)
+    if (retryDeadline <= Date.now()) return
+    const timer = setInterval(() => {
+      const timestamp = Date.now()
+      setNow(timestamp)
+      if (timestamp >= retryDeadline) clearInterval(timer)
+    }, 250)
     return () => clearInterval(timer)
   }, [retryDeadline])
   const retrySeconds = retryDeadline !== undefined && Number.isFinite(retryDeadline)
@@ -92,7 +97,7 @@ export function BusySpinner({
     ? `Running ${compaction.phase} hooks…`
     : completion ? "Conversation compacted"
     : retry
-    ? `${retrySeconds === undefined ? "Retrying…" : `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}…`} (attempt ${retry.attempt}/${retry.maxRetries})`
+    ? `${retrySeconds === undefined || retrySeconds === 0 ? "Retrying…" : `Retrying in ${retrySeconds} ${retrySeconds === 1 ? "second" : "seconds"}…`} (attempt ${retry.attempt}/${retry.maxRetries})`
     : compaction ? "Compacting conversation…"
     : live?.mode === "tool-input"
     ? `Preparing ${live.latestTool?.trim() || "tool call"}…`
@@ -107,15 +112,21 @@ export function BusySpinner({
   const leaderTokenCount = Math.round((leaderLive?.responseLengthRef.current ?? selectResponseLength(leaderMessages)) / 4)
   const [thinkingStatus, setThinkingStatus] = useState<"thinking" | number | null>(null)
   const thinkingStartRef = useRef<number | null>(null)
+  const thinking = mode === "thinking"
+
+  useEffect(() => {
+    thinkingStartRef.current = null
+    setThinkingStatus(null)
+  }, [target])
 
   useEffect(() => {
     let showDurationTimer: ReturnType<typeof setTimeout> | undefined
     let clearStatusTimer: ReturnType<typeof setTimeout> | undefined
-    if (mode === "thinking" && thinkingStartRef.current === null) {
+    if (thinking && thinkingStartRef.current === null) {
       thinkingStartRef.current = Date.now()
       setThinkingStatus("thinking")
     }
-    if (mode !== "thinking" && thinkingStartRef.current !== null) {
+    if (!thinking && thinkingStartRef.current !== null) {
       const duration = Date.now() - thinkingStartRef.current
       thinkingStartRef.current = null
       const showDuration = () => {
@@ -130,7 +141,7 @@ export function BusySpinner({
       if (showDurationTimer) clearTimeout(showDurationTimer)
       if (clearStatusTimer) clearTimeout(clearStatusTimer)
     }
-  }, [mode])
+  }, [thinking, target])
 
   // A slow post-summary history refresh must not restart the compact animation.
   if (!completion && completed && compaction?.phase === "compact" && compaction.messageID === completed.messageID) return null

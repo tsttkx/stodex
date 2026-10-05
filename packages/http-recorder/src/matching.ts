@@ -76,7 +76,7 @@ export const requestDiff = (expected: RequestSnapshot, received: RequestSnapshot
     lines.push("method:", `  expected ${expected.method}, received ${received.method}`)
   }
   if (expected.url !== received.url) {
-    lines.push("url:", `  expected ${expected.url}`, `  received ${received.url}`)
+    lines.push("url:", `  expected ${safeText(expected.url)}`, `  received ${safeText(received.url)}`)
   }
   const headers = headerDiffs(expected.headers, received.headers)
   if (headers.length > 0) lines.push("headers:", ...headers.slice(0, 8))

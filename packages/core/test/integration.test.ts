@@ -14,46 +14,150 @@ const it = testEffect(
 )
 
 describe("Integration", () => {
+  for (const operation of ["key", "oauth", "complete"] as const) {
+    it.effect(`unknown OAuth or key ${operation} input returns the declared authorization error`, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const integrationID = Integration.ID.make("missing-integration")
+        const request =
+          operation === "key"
+            ? integrations.connection.key({ integrationID, key: "fixture" })
+            : operation === "oauth"
+              ? integrations.connection.oauth({
+                  integrationID,
+                  methodID: Integration.MethodID.make("missing-method"),
+                  inputs: {},
+                })
+              : integrations.attempt.complete({ attemptID: Integration.AttemptID.make("con_missing"), code: "fixture" })
+        expect(yield* request.pipe(Effect.flip)).toBeInstanceOf(Integration.AuthorizationError)
+      }),
+    )
+  }
+
+  for (const phase of ["code", "auto", "pending-code", "status"] as const) {
+    it.effect(`${phase} OAuth rejects completion after expiry between cleanup ticks`, () =>
+      Effect.gen(function* () {
+        const mode = phase === "auto" ? "auto" : "code"
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        const integrationID = Integration.ID.make("expiry-between-ticks")
+        const methodID = Integration.MethodID.make("fixture")
+        const ready = yield* Deferred.make<void>()
+        const closed = yield* Deferred.make<void>()
+        const called: true[] = []
+        const callback = Effect.sync(() => called.push(true)).pipe(
+          Effect.andThen(Deferred.await(ready)),
+          Effect.as(
+            Credential.OAuth.make({
+              type: "oauth",
+              methodID,
+              access: "expired-access",
+              refresh: "expired-refresh",
+              expires: 3_600_000,
+            }),
+          ),
+        )
+        yield* integrations.transform((editor) =>
+          editor.method.update({
+            integrationID,
+            method: { id: methodID, type: "oauth", label: "Fixture" },
+            authorize: () =>
+              Effect.addFinalizer(() => Deferred.succeed(closed, undefined)).pipe(
+                Effect.as({
+                  url: "https://fixture.test",
+                  instructions: "Fixture",
+                  ...(mode === "code" ? { mode, callback: () => callback } : { mode, callback }),
+                }),
+              ),
+          }),
+        )
+        // Offset the attempt from the service's 30-second cleanup schedule.
+        yield* TestClock.adjust("5 seconds")
+        const attempt = yield* integrations.connection.oauth({ integrationID, methodID, inputs: {} })
+        const completing =
+          phase === "pending-code"
+            ? yield* integrations.attempt
+                .complete({ attemptID: attempt.attemptID, code: "fixture" })
+                .pipe(Effect.forkChild({ startImmediately: true }))
+            : undefined
+        yield* TestClock.adjust("601 seconds")
+        if (phase === "status") expect((yield* integrations.attempt.status(attempt.attemptID)).status).toBe("expired")
+        yield* Deferred.succeed(ready, undefined)
+        if (phase === "code") yield* integrations.attempt.complete({ attemptID: attempt.attemptID, code: "fixture" })
+        if (completing) yield* Fiber.join(completing)
+        yield* Deferred.await(closed)
+        expect(yield* credentials.list(integrationID)).toEqual([])
+        expect((yield* integrations.attempt.status(attempt.attemptID)).status).toBe("expired")
+        expect(called).toHaveLength(phase === "auto" || phase === "pending-code" ? 1 : 0)
+      }),
+    )
+  }
+
   for (const outcome of ["failed", "cancelled"] as const) {
-    it.live(`OAuth refresh releases the credential lock when ${outcome}`, () => Effect.gen(function* () {
-      const integrations = yield* Integration.Service
-      const credentials = yield* Credential.Service
-      const integrationID = Integration.ID.make("refresh-release")
-      const methodID = Integration.MethodID.make("fixture")
-      const started = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      const calls = { count: 0 }
-      const refreshed = Credential.OAuth.make({ type: "oauth", methodID, access: "new-access", refresh: "new-refresh", expires: Date.now() + 3_600_000 })
-      yield* integrations.transform((editor) => editor.method.update({
-        integrationID,
-        method: { id: methodID, type: "oauth", label: "Fixture" },
-        authorize: () => Effect.die("No authorization is needed"),
-        refresh: () => Effect.gen(function* () {
-          calls.count++
-          if (calls.count > 1) return refreshed
-          yield* Deferred.succeed(started, undefined)
-          yield* Deferred.await(release)
-          return yield* Effect.fail(new Error("Fixture refresh failure"))
-        }),
-      }))
-      const saved = yield* credentials.create({ integrationID, value: Credential.OAuth.make({
-        type: "oauth", methodID, access: "old-access", refresh: "old-refresh", expires: 1,
-      }) })
-      const connection = { type: "credential" as const, id: saved.id, label: saved.label }
-      const first = yield* integrations.connection.resolve(connection).pipe(Effect.exit, Effect.forkChild)
-      yield* Deferred.await(started)
-      const second = yield* integrations.connection.resolve(connection).pipe(Effect.forkChild)
-      const other = yield* credentials.create({ integrationID: Integration.ID.make("independent-key"), value: Credential.Key.make({ type: "key", key: "fixture-key" }) })
-      expect(yield* integrations.connection.resolve({ type: "credential", id: other.id, label: other.label }).pipe(Effect.timeout("1 second"))).toEqual(other.value)
-      if (outcome === "cancelled") yield* Fiber.interrupt(first)
-      if (outcome === "failed") {
-        yield* Deferred.succeed(release, undefined)
-        expect(Exit.isFailure(yield* Fiber.join(first))).toBe(true)
-      }
-      expect(yield* Fiber.join(second).pipe(Effect.timeout("1 second"))).toEqual(refreshed)
-      expect(calls.count).toBe(2)
-      expect((yield* credentials.get(saved.id))?.value).toEqual(refreshed)
-    }))
+    it.live(`OAuth refresh releases the credential lock when ${outcome}`, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        const integrationID = Integration.ID.make("refresh-release")
+        const methodID = Integration.MethodID.make("fixture")
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const calls = { count: 0 }
+        const refreshed = Credential.OAuth.make({
+          type: "oauth",
+          methodID,
+          access: "new-access",
+          refresh: "new-refresh",
+          expires: Date.now() + 3_600_000,
+        })
+        yield* integrations.transform((editor) =>
+          editor.method.update({
+            integrationID,
+            method: { id: methodID, type: "oauth", label: "Fixture" },
+            authorize: () => Effect.die("No authorization is needed"),
+            refresh: () =>
+              Effect.gen(function* () {
+                calls.count++
+                if (calls.count > 1) return refreshed
+                yield* Deferred.succeed(started, undefined)
+                yield* Deferred.await(release)
+                return yield* Effect.fail(new Error("Fixture refresh failure"))
+              }),
+          }),
+        )
+        const saved = yield* credentials.create({
+          integrationID,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: "old-access",
+            refresh: "old-refresh",
+            expires: 1,
+          }),
+        })
+        const connection = { type: "credential" as const, id: saved.id, label: saved.label }
+        const first = yield* integrations.connection.resolve(connection).pipe(Effect.exit, Effect.forkChild)
+        yield* Deferred.await(started)
+        const second = yield* integrations.connection.resolve(connection).pipe(Effect.forkChild)
+        const other = yield* credentials.create({
+          integrationID: Integration.ID.make("independent-key"),
+          value: Credential.Key.make({ type: "key", key: "fixture-key" }),
+        })
+        expect(
+          yield* integrations.connection
+            .resolve({ type: "credential", id: other.id, label: other.label })
+            .pipe(Effect.timeout("1 second")),
+        ).toEqual(other.value)
+        if (outcome === "cancelled") yield* Fiber.interrupt(first)
+        if (outcome === "failed") {
+          yield* Deferred.succeed(release, undefined)
+          expect(Exit.isFailure(yield* Fiber.join(first))).toBe(true)
+        }
+        expect(yield* Fiber.join(second).pipe(Effect.timeout("1 second"))).toEqual(refreshed)
+        expect(calls.count).toBe(2)
+        expect((yield* credentials.get(saved.id))?.value).toEqual(refreshed)
+      }),
+    )
   }
 
   it.live("concurrent OAuth resolution consumes a rotating refresh token once", () =>
@@ -61,36 +165,64 @@ describe("Integration", () => {
       const integrations = yield* Integration.Service
       const credentials = yield* Credential.Service
       const events = yield* EventV2.Service
-      const services = yield* Layer.build(AppNodeBuilder.build(Integration.node, [
-        [Credential.node, Layer.succeed(Credential.Service, credentials)],
-        [EventV2.node, Layer.succeed(EventV2.Service, events)],
-      ]).pipe(Layer.fresh))
+      const services = yield* Layer.build(
+        AppNodeBuilder.build(Integration.node, [
+          [Credential.node, Layer.succeed(Credential.Service, credentials)],
+          [EventV2.node, Layer.succeed(EventV2.Service, events)],
+        ]).pipe(Layer.fresh),
+      )
       const instances = [integrations, Context.get(services, Integration.Service)]
       expect(instances[0]).not.toBe(instances[1])
       const integrationID = Integration.ID.make("rotating-refresh")
       const methodID = Integration.MethodID.make("fixture")
       const calls: string[] = []
-      const refreshed = Credential.OAuth.make({ type: "oauth", methodID, access: "new-access", refresh: "new-refresh", expires: Date.now() + 3_600_000 })
-      for (const instance of instances) yield* instance.transform((editor) => editor.method.update({
+      const refreshed = Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "new-access",
+        refresh: "new-refresh",
+        expires: Date.now() + 3_600_000,
+      })
+      for (const instance of instances)
+        yield* instance.transform((editor) =>
+          editor.method.update({
+            integrationID,
+            method: { id: methodID, type: "oauth", label: "Fixture" },
+            authorize: () => Effect.die("No authorization is needed"),
+            refresh: (value) =>
+              Effect.gen(function* () {
+                calls.push(value.refresh)
+                if (calls.length > 1) return yield* Effect.fail(new Error("Refresh token was already consumed"))
+                yield* Effect.sleep("25 millis")
+                return refreshed
+              }),
+          }),
+        )
+      const saved = yield* credentials.create({
         integrationID,
-        method: { id: methodID, type: "oauth", label: "Fixture" },
-        authorize: () => Effect.die("No authorization is needed"),
-        refresh: (value) => Effect.gen(function* () {
-          calls.push(value.refresh)
-          if (calls.length > 1) return yield* Effect.fail(new Error("Refresh token was already consumed"))
-          yield* Effect.sleep("25 millis")
-          return refreshed
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID,
+          access: "old-access",
+          refresh: "old-refresh",
+          expires: 1,
         }),
-      }))
-      const saved = yield* credentials.create({ integrationID, value: Credential.OAuth.make({
-        type: "oauth", methodID, access: "old-access", refresh: "old-refresh", expires: 1,
-      }) })
-      const results = yield* Effect.all(Array.from({ length: 8 }, (_, index) =>
-        instances[index % instances.length]!.connection.resolve({ type: "credential", id: saved.id, label: saved.label }).pipe(Effect.exit),
-      ), { concurrency: "unbounded" })
+      })
+      const results = yield* Effect.all(
+        Array.from({ length: 8 }, (_, index) =>
+          instances[index % instances.length]!.connection.resolve({
+            type: "credential",
+            id: saved.id,
+            label: saved.label,
+          }).pipe(Effect.exit),
+        ),
+        { concurrency: "unbounded" },
+      )
       expect(results.every(Exit.isSuccess)).toBe(true)
       expect(calls).toEqual(["old-refresh"])
-      expect(results.flatMap((result) => Exit.isSuccess(result) ? [result.value] : [])).toEqual(Array.from({ length: 8 }, () => refreshed))
+      expect(results.flatMap((result) => (Exit.isSuccess(result) ? [result.value] : []))).toEqual(
+        Array.from({ length: 8 }, () => refreshed),
+      )
       expect((yield* credentials.get(saved.id))?.value).toEqual(refreshed)
     }),
   )
@@ -180,6 +312,9 @@ describe("Integration", () => {
         .complete({ attemptID: attempt.attemptID, code: "fixture" })
         .pipe(Effect.forkScoped)
       yield* Deferred.await(started)
+      expect(
+        yield* integrations.attempt.complete({ attemptID: attempt.attemptID, code: "duplicate" }).pipe(Effect.flip),
+      ).toBeInstanceOf(Integration.AuthorizationError)
       yield* integrations.attempt.cancel(attempt.attemptID)
       expect(yield* Deferred.isDone(stopped)).toBe(true)
       yield* Fiber.interrupt(completing)

@@ -250,11 +250,26 @@ export default {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`session_share_delete\` (
+          \`id\` text PRIMARY KEY,
+          \`session_id\` text NOT NULL,
+          \`share_id\` text NOT NULL,
+          \`secret\` text NOT NULL,
+          \`url\` text NOT NULL,
+          \`destination\` text,
+          \`project_id\` text NOT NULL,
+          \`directory\` text NOT NULL,
+          \`workspace_id\` text,
+          \`time_created\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_share\` (
           \`session_id\` text PRIMARY KEY,
           \`id\` text NOT NULL,
           \`secret\` text NOT NULL,
           \`url\` text NOT NULL,
+          \`destination\` text,
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL,
           CONSTRAINT \`fk_session_share_session_id_session_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
@@ -304,7 +319,14 @@ export default {
       yield* tx.run(`CREATE INDEX \`session_project_idx\` ON \`session\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_workspace_idx\` ON \`session\` (\`workspace_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_parent_idx\` ON \`session\` (\`parent_id\`);`)
+      yield* tx.run(
+        `CREATE INDEX \`session_task_isolation_directory_idx\` ON \`session\` (\`directory\`) WHERE json_type("session"."metadata", '$.taskIsolation') = 'object' AND json_type("session"."metadata", '$.staticWorkflow') IS NULL;`,
+      )
       yield* tx.run(`CREATE INDEX \`todo_session_idx\` ON \`todo\` (\`session_id\`);`)
+      yield* tx.run(`CREATE INDEX \`session_share_delete_session_idx\` ON \`session_share_delete\` (\`session_id\`);`)
+      yield* tx.run(
+        `CREATE INDEX \`session_share_delete_placement_idx\` ON \`session_share_delete\` (\`project_id\`,\`directory\`,\`workspace_id\`);`,
+      )
     })
   },
 } satisfies Omit<DatabaseMigration.Migration, "id">

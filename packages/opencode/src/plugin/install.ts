@@ -355,19 +355,20 @@ async function patchOne(dir: string, target: Target, spec: string, force: boolea
     break
   }
 
-  const src = await dep.readText(cfg).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return "{}"
-    return err
-  })
-  if (src instanceof Error) {
+  const src = await dep.readText(cfg).then(
+    (item) => ({ ok: true as const, item }),
+    (error: unknown) =>
+      isRecord(error) && error.code === "ENOENT" ? { ok: true as const, item: "{}" } : { ok: false as const, error },
+  )
+  if (!src.ok) {
     return {
       ok: false,
       code: "patch_failed",
       kind: target.kind,
-      error: src,
+      error: src.error,
     }
   }
-  const text = src.trim() ? src : "{}"
+  const text = src.item.trim() ? src.item : "{}"
 
   const errs: JsoncParseError[] = []
   const data = parseJsonc(text, errs, { allowTrailingComma: true })
@@ -385,6 +386,15 @@ async function patchOne(dir: string, target: Target, spec: string, force: boolea
     }
   }
 
+  if (!isRecord(data) || (data.plugin !== undefined && !Array.isArray(data.plugin))) {
+    return {
+      ok: false,
+      code: "patch_failed",
+      kind: target.kind,
+      error: new Error(`Invalid config in ${cfg}: expected an object with an optional plugin array.`),
+    }
+  }
+
   const list = pluginList(data)
   const item = target.opts ? ([spec, target.opts] as const) : spec
   const out = patchPluginList(text, list, spec, item, force)
@@ -399,13 +409,16 @@ async function patchOne(dir: string, target: Target, spec: string, force: boolea
     }
   }
 
-  const write = await dep.write(cfg, out.text).catch((error: unknown) => error)
-  if (write instanceof Error) {
+  const write = await dep.write(cfg, out.text).then(
+    () => ({ ok: true as const }),
+    (error: unknown) => ({ ok: false as const, error }),
+  )
+  if (!write.ok) {
     return {
       ok: false,
       code: "patch_failed",
       kind: target.kind,
-      error: write,
+      error: write.error,
     }
   }
 

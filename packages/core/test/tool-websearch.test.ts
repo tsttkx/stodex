@@ -51,6 +51,25 @@ describe("WebSearchTool provider selection", () => {
 })
 
 describe("WebSearchTool MCP response parser", () => {
+  test("parses a UTF-8 BOM before the first SSE data field", async () => {
+    expect(await Effect.runPromise(WebSearchTool.parseResponse(`\uFEFFdata:${payload("search results")}\n\n`)))
+      .toBe("search results")
+  })
+
+  test.each(["\n", "\r\n", "\r"])("parses standard SSE frames with line ending %#", async (newline) => {
+    const frames = [
+      ": keepalive", "retry:1000", "", "event:message",
+      'data:{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}', "",
+      "event:message", 'data:{"jsonrpc":"2.0","id":1,',
+      'data:"result":{"content":[{"type":"text","text":"search results"}]}}', "", "",
+    ].join(newline)
+    expect(await Effect.runPromise(WebSearchTool.parseResponse(frames))).toBe("search results")
+  })
+
+  test("ignores MCP progress notifications before the final SSE response", async () => {
+    const body = `data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\ndata: ${payload("search results")}\n\n`
+    expect(await Effect.runPromise(WebSearchTool.parseResponse(body))).toBe("search results")
+  })
   test("parses plain JSON-RPC responses", async () => {
     expect(await Effect.runPromise(WebSearchTool.parseResponse(payload("search results")))).toBe("search results")
   })
@@ -58,7 +77,7 @@ describe("WebSearchTool MCP response parser", () => {
   test("parses SSE JSON-RPC responses and ignores non-JSON frames", async () => {
     expect(
       await Effect.runPromise(
-        WebSearchTool.parseResponse(`data: [DONE]\nevent: message\ndata: ${payload("search results")}\n\n`),
+        WebSearchTool.parseResponse(`data: [DONE]\n\nevent: message\ndata: ${payload("search results")}\n\n`),
       ),
     ).toBe("search results")
   })
@@ -139,6 +158,18 @@ const it = testEffect(
 )
 
 describe("WebSearchTool registration", () => {
+  it.effect("settles an MCP SSE result after progress and multiline data", () => Effect.gen(function* () {
+    config = { provider: "exa", enableExa: false, enableParallel: false }
+    responseBody = 'data:{"jsonrpc":"2.0","method":"notifications/progress","params":{}}\r\n\r\n' +
+      "event:message\r\ndata:" + JSON.stringify(JSON.parse(payload(results("SSE result"))), null, 2).split("\n").join("\r\ndata:") + "\r\n\r\n"
+    const registry = yield* ToolRegistry.Service
+    const result = yield* settleTool(registry, {
+      sessionID, ...toolIdentity,
+      call: { type: "tool-call", id: "sse-result", name: "websearch", input: { query: "SSE result" } },
+    })
+    expect(result.result).toEqual({ type: "text", value: modelText("SSE result", "SSE result") })
+  }))
+
   for (const provider of ["exa", "parallel"] as const) {
     it.effect(`returns only titles and complete URLs from ${provider} long result excerpts`, () =>
       Effect.gen(function* () {

@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Deferred, Effect, Schema } from "effect"
 import { CommandV2 } from "@opencode-ai/core/command"
 import { Config } from "@opencode-ai/core/config"
 import { ConfigCommandPlugin } from "@opencode-ai/core/config/plugin/command"
@@ -19,6 +19,42 @@ const it = testEffect(AppNodeBuilder.build(LayerNode.group([CommandV2.node, FSUt
 const decode = Schema.decodeUnknownSync(Config.Info)
 
 describe("ConfigCommandPlugin.Plugin", () => {
+  it.live("parallel directory reads preserve configuration priority when the earlier file finishes last", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((tmp) => Effect.gen(function* () {
+      const directories = ["earlier", "later"].map((name) => path.join(tmp.path, name))
+      yield* Effect.promise(() => Promise.all(directories.map(async (directory, index) => {
+        await fs.mkdir(path.join(directory, "commands"), { recursive: true })
+        await fs.writeFile(path.join(directory, "commands", "review.md"), index ? "Higher priority" : "Lower priority")
+      })))
+      const files = yield* FSUtil.Service
+      const command = yield* CommandV2.Service
+      const laterRead = yield* Deferred.make<void>()
+      const completed: string[] = []
+      yield* ConfigCommandPlugin.Plugin.effect(host({ command: { ...command, reload: command.reload } })).pipe(
+        Effect.provideService(Config.Service, Config.Service.of({
+          entries: () => Effect.succeed(directories.map((directory) =>
+            new Config.Directory({ type: "directory", path: AbsolutePath.make(directory) }))),
+        })),
+        Effect.provideService(FSUtil.Service, FSUtil.Service.of({
+          ...files,
+          readFileStringSafe: (file) => Effect.gen(function* () {
+            const later = file === path.join(directories[1]!, "commands", "review.md")
+            if (!later) yield* Deferred.await(laterRead)
+            const content = yield* files.readFileStringSafe(file)
+            completed.push(later ? "later" : "earlier")
+            if (later) yield* Deferred.succeed(laterRead, undefined)
+            return content
+          }),
+        })),
+      )
+      expect(completed).toEqual(["later", "earlier"])
+      expect(yield* command.list()).toEqual([CommandV2.Info.make({ name: "review", template: "Higher priority" })])
+    }))),
+  )
+
   it.live("loads inline and file-based commands in config order", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

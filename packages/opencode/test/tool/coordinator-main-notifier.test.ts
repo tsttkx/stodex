@@ -10,7 +10,11 @@ import { SessionStore } from "@opencode-ai/core/session/store"
 import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Database } from "@opencode-ai/core/database/database"
 import { SessionInputTable } from "@opencode-ai/core/session/sql"
-import { Effect } from "effect"
+import { SessionInput } from "@opencode-ai/core/session/input"
+import { EventV2 } from "@opencode-ai/core/event"
+import { Hook } from "@opencode-ai/core/hook"
+import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { eq } from "drizzle-orm"
 import { CoordinatorMainNotifier } from "../../src/tool/coordinator-main-notifier"
 import { Session } from "../../src/session/session"
@@ -30,14 +34,16 @@ describe("coordinator Main notifier integration", () => {
         MessageV2.node,
         SessionStore.node,
         Database.node,
+        EventV2.node,
+        LocationServiceMap.node,
       ]),
     ),
   )
 
-  for (const status of ["completed", "failed", "blocked", "paused", "cancelled"] as const)
+  for (const status of ["running", "completed", "failed", "blocked", "paused", "cancelled", "warning"] as const)
     for (const legacyFirst of [false, true])
       it.instance(
-        `${legacyFirst ? "backfills legacy" : "persists"} ${status} without admitting or starting a Main turn`,
+        `${legacyFirst ? "preserves legacy" : "durably queues"} ${status} exactly once without awaiting a Main turn`,
         () =>
           Effect.gen(function* () {
             const sessions = yield* Session.Service
@@ -45,6 +51,7 @@ describe("coordinator Main notifier integration", () => {
             const database = yield* Database.Service
             const notifier = yield* CoordinatorMainNotifier.Service
             const prompts = yield* SessionPrompt.Service
+            const events = yield* EventV2.Service
             const session = yield* sessions.create({
               title: "Main",
               agent: "general",
@@ -80,32 +87,182 @@ describe("coordinator Main notifier integration", () => {
               concurrency: "unbounded",
             })
             yield* notifier.notify(notification)
-            const legacy = yield* sessions.messages({ sessionID: session.id })
-            expect(legacy).toHaveLength(1)
-            expect(legacy[0]?.info).toMatchObject({ id: messageID, role: "user" })
-            const messages = yield* current.context(session.id)
-            expect(messages).toHaveLength(1)
-            expect(messages[0]).toMatchObject({
-              id: messageID,
-              type: "synthetic",
-              text,
-              metadata: { modelVisible: true, taskNotification: true, displayRole: "user" },
-            })
-            const context = toLLMMessages(
-              messages,
-              Model.make({ id: "model", provider: "test", route: OpenAIChat.route }),
-            )
-            expect(context).toHaveLength(1)
-            expect(context[0]).toMatchObject({ role: "user", content: [{ type: "text", text }] })
-            expect(yield* current.message(SessionMessage.ID.make(messageID))).toMatchObject({ message: { text } })
             const inputs = yield* database.db
               .select()
               .from(SessionInputTable)
               .where(eq(SessionInputTable.session_id, session.id))
               .all()
               .pipe(Effect.orDie)
-            expect(inputs).toHaveLength(0)
+            expect(inputs).toHaveLength(legacyFirst ? 0 : 1)
+            const projectedID = legacyFirst ? messageID : `msg_workflow_notification_${messageID}`
+            if (!legacyFirst) {
+              expect(inputs[0]).toMatchObject({ id: projectedID, delivery: "queue", promoted_seq: null })
+              expect(inputs[0]?.prompt.system).toContain(status === "completed" || status === "failed"
+                ? "Write a delivery report, not just a status acknowledgment"
+                : "Briefly report this event")
+              expect(yield* current.message(SessionMessage.ID.make(projectedID))).toBeUndefined()
+              yield* SessionInput.promoteNextQueuedInput(database.db, events, session.id)
+              expect(yield* SessionInput.promoteNextQueuedInput(database.db, events, session.id)).toBeUndefined()
+            }
+            const legacy = yield* sessions.messages({ sessionID: session.id })
+            expect(legacy).toHaveLength(legacyFirst ? 1 : 0)
+            if (legacyFirst) expect(legacy[0]?.info).toMatchObject({ id: projectedID, role: "user" })
+            const messages = yield* current.context(session.id)
+            expect(messages).toHaveLength(1)
+            expect(messages[0]).toMatchObject({
+              id: projectedID,
+              type: legacyFirst ? "synthetic" : "user",
+              text,
+              metadata: legacyFirst
+                ? { modelVisible: true, taskNotification: true, displayRole: "user" }
+                : { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
+            })
+            const context = toLLMMessages(
+              messages,
+              Model.make({ id: "model", provider: "test", route: OpenAIChat.route }),
+            )
+            expect(context).toHaveLength(1)
+            expect(context[0]).toMatchObject({ role: "user", content: [{ type: "text", text: expect.stringContaining(text) }] })
+            expect(yield* current.message(SessionMessage.ID.make(projectedID))).toMatchObject({ message: { text } })
+            yield* notifier.notify(notification)
+            expect(yield* current.context(session.id)).toHaveLength(1)
           }),
         30_000,
       )
+
+  it.instance("startup progress stays in the panel without admitting a response", () => Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const database = yield* Database.Service
+    const notifier = yield* CoordinatorMainNotifier.Service
+    const session = yield* sessions.create({ title: "Main", agent: "general" })
+    yield* notifier.notify({
+      notification_id: "exe_panel:planning:started",
+      message_id: "msg_startup",
+      session_id: session.id,
+      status: "running",
+      text: "Workflow started in the background",
+    })
+    expect(yield* sessions.messages({ sessionID: session.id })).toHaveLength(0)
+    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, session.id)).all().pipe(Effect.orDie)).toHaveLength(0)
+  }))
+
+  for (const failure of ["hanging", "defect", "interrupted"] as const) {
+    it.instance(`interaction notification ${failure} hook cannot strand records or other hosts`, () => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const current = yield* SessionStore.Service
+      const database = yield* Database.Service
+      const locations = yield* LocationServiceMap.Service
+      const host = yield* sessions.create({ title: "Question host", agent: "general" })
+      const other = yield* sessions.create({ title: "Other host", agent: "general" })
+      const entered = yield* Deferred.make<void>()
+      const notifier = yield* CoordinatorMainNotifier.Service.pipe(
+        Effect.provide(Layer.fresh(CoordinatorMainNotifier.layer)),
+        Effect.provideService(LocationServiceMap.Service, {
+          ...locations,
+          get: (ref) => Layer.unwrap(Layer.build(locations.get(ref)).pipe(Effect.map((context) => Layer.succeedContext(Context.add(context, Hook.Service, {
+            ...Context.get(context, Hook.Service),
+            notification: (input) => input.sessionID !== host.id
+              ? Effect.succeed({ executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: ["OTHER_HOST_CONTEXT"] })
+              : Deferred.succeed(entered, undefined).pipe(Effect.andThen(failure === "defect"
+                ? Effect.die(new Error("Broken Notification hook")) : Effect.never)),
+          }))))),
+        }),
+      )
+      const requested = {
+        notification_id: `question:${failure}:requested`, message_id: `msg_question_${failure}_requested`,
+        session_id: host.id, status: "blocked" as const, text: "Background question requested; event-time progress only",
+        interaction: { kind: "question" as const, event: "requested" as const, requestID: `request-${failure}`,
+          sourceSessionID: host.id, text: "Approve the existing plan?" },
+      }
+      const run = yield* notifier.notify(requested).pipe(Effect.forkScoped)
+      yield* Deferred.await(entered).pipe(Effect.timeout("5 seconds"))
+      if (failure === "interrupted") {
+        yield* Fiber.interrupt(run)
+        const interrupted = yield* Fiber.await(run)
+        expect(Exit.isFailure(interrupted)).toBe(true)
+        if (Exit.isFailure(interrupted)) expect(Cause.hasInterrupts(interrupted.cause)).toBe(true)
+      }
+      const answered = yield* notifier.notify({ ...requested, notification_id: `question:${failure}:answered`,
+        message_id: `msg_question_${failure}_answered`, recordOnly: true,
+        interaction: { ...requested.interaction, event: "answered", text: "User answered: Yes" },
+      }).pipe(Effect.forkScoped)
+      const peer = yield* notifier.notify({ ...requested, notification_id: `question:${failure}:other`,
+        message_id: `msg_question_${failure}_other`, session_id: other.id,
+        interaction: { ...requested.interaction, sourceSessionID: other.id, requestID: `other-${failure}` },
+      }).pipe(Effect.forkScoped)
+      if (failure !== "interrupted") yield* Fiber.join(run).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(answered).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(peer).pipe(Effect.timeout("5 seconds"))
+      const records = (yield* current.context(host.id)).filter((message) => message.type === "synthetic")
+      expect(records.map((record) => record.text)).toEqual(["Approve the existing plan?", "User answered: Yes"])
+      const inputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)
+      expect(inputs).toHaveLength(failure === "interrupted" ? 0 : 1)
+      if (failure !== "interrupted") expect(inputs[0]?.prompt.text).toBe(requested.text)
+      const peerInputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, other.id)).all().pipe(Effect.orDie)
+      expect(peerInputs).toHaveLength(1)
+      expect(peerInputs[0]?.prompt.text).toContain("OTHER_HOST_CONTEXT")
+      if (failure === "defect") {
+        const ordinary = yield* notifier.notify({ notification_id: "ordinary-hook-defect", message_id: "msg_ordinary_hook_defect",
+          session_id: host.id, status: "running", text: "Ordinary notification" }).pipe(Effect.exit)
+        expect(Exit.isFailure(ordinary)).toBe(true)
+        expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)).toHaveLength(1)
+      }
+    }), 30_000)
+  }
+
+  it.instance("a slow ordinary hook cannot block interaction records or admission in either host", () => Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const current = yield* SessionStore.Service
+    const database = yield* Database.Service
+    const locations = yield* LocationServiceMap.Service
+    const host = yield* sessions.create({ title: "Slow notification host" })
+    const other = yield* sessions.create({ title: "Other host" })
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const calls = { slow: 0 }
+    const notifier = yield* CoordinatorMainNotifier.Service.pipe(
+      Effect.provide(Layer.fresh(CoordinatorMainNotifier.layer)),
+      Effect.provideService(LocationServiceMap.Service, {
+        ...locations,
+        get: (ref) => Layer.unwrap(Layer.build(locations.get(ref)).pipe(Effect.map((context) =>
+          Layer.succeedContext(Context.add(context, Hook.Service, {
+            ...Context.get(context, Hook.Service),
+            notification: (input) => Effect.gen(function* () {
+              if (input.message === "Slow notification") {
+                calls.slow++
+                yield* Deferred.succeed(entered, undefined)
+                yield* Deferred.await(release)
+              }
+              return { executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [] }
+            }),
+          }))))),
+      }),
+    )
+    const ordinary = { notification_id: "slow", message_id: "msg_slow", session_id: host.id,
+      status: "completed" as const, text: "Slow notification" }
+    const run = yield* Effect.all([notifier.notify(ordinary), notifier.notify(ordinary)], { concurrency: "unbounded" }).pipe(Effect.forkScoped)
+    yield* Deferred.await(entered).pipe(Effect.timeout("5 seconds"))
+    const requested = { notification_id: "requested", message_id: "msg_requested", session_id: host.id,
+      status: "blocked" as const, text: "Question requested",
+      interaction: { kind: "question" as const, event: "requested" as const, requestID: "request",
+        sourceSessionID: host.id, text: "Approve this plan?" } }
+    yield* Effect.all([notifier.notify(requested), notifier.notify(requested), notifier.notify(requested)], { concurrency: "unbounded" })
+      .pipe(Effect.timeout("5 seconds"))
+    const answered = { ...requested, notification_id: "answered", message_id: "msg_answered", recordOnly: true,
+      interaction: { ...requested.interaction, event: "answered" as const, text: "User answered: Yes" } }
+    yield* Effect.all([notifier.notify(answered), notifier.notify(answered), notifier.notify({ ...requested,
+      notification_id: "peer", message_id: "msg_peer", session_id: other.id,
+      interaction: { ...requested.interaction, sourceSessionID: other.id },
+    })], { concurrency: "unbounded" }).pipe(Effect.timeout("5 seconds"))
+    expect((yield* current.context(host.id)).map((message) => message.type === "synthetic" ? message.text : "")).toEqual([
+      "Approve this plan?", "User answered: Yes",
+    ])
+    expect(yield* current.context(other.id)).toHaveLength(1)
+    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)).toHaveLength(1)
+    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, other.id)).all().pipe(Effect.orDie)).toHaveLength(1)
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(run).pipe(Effect.timeout("5 seconds"))
+    expect(calls.slow).toBe(1)
+    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)).toHaveLength(2)
+  }), 30_000)
 })

@@ -33,6 +33,7 @@ import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
+import { createVcsRefresh, refreshesVcs } from "./global-sync/vcs"
 import { directoryKey } from "./global-sync/utils"
 import { PathKey } from "@/utils/path-key"
 import { createDirSyncContext } from "./directory-sync"
@@ -237,6 +238,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     onDispose: (directory) => {
       const key = directoryKey(directory)
       queue.clear(key)
+      vcs.clear(key)
       sessionMeta.delete(key)
       sdkCache.delete(key)
       clearProviderRev(serverSDK.scope, key)
@@ -245,6 +247,24 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     queryOptions: queryOptionsApi,
     global: {
       provider: globalStore.provider,
+    },
+  })
+
+  const vcs = createVcsRefresh({
+    read: (directory, signal) =>
+      sdkFor(directory)
+        .vcs.get(undefined, { signal })
+        .then((x) => x.data),
+    apply: (directory, value) => {
+      const key = directoryKey(directory)
+      const child = children.children[key]
+      const cache = children.vcsCache.get(key)
+      if (!child || !cache) return
+      const next = value ?? child[0].vcs
+      batch(() => {
+        child[1]("vcs", next)
+        if (next) cache.setStore("value", next)
+      })
     },
   })
 
@@ -353,7 +373,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         sdk,
         store: child[0],
         setStore: child[1],
-        vcsCache: cache,
+        loadVcs: () => vcs.load(directory),
         loadSessions,
         translate: language.t,
         queryClient,
@@ -400,6 +420,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     if (!existing) return
     children.mark(key)
     const [store, setStore] = existing
+    if (refreshesVcs(event)) vcs.push(directory)
     applyDirectoryEvent({
       event,
       directory,
@@ -422,6 +443,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   onCleanup(unsub)
   onCleanup(() => {
     queue.dispose()
+    vcs.dispose()
   })
   onCleanup(() => {
     for (const directory of Object.keys(children.children)) {

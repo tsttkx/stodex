@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Global } from "@opencode-ai/core/global"
 import { Effect, Layer } from "effect"
 import path from "path"
 import { resetDatabase } from "../fixture/db"
@@ -11,7 +12,10 @@ import { httpApiLayer, request } from "./httpapi-layer"
 
 const testStateLayer = Layer.effectDiscard(
   Effect.acquireRelease(
-    Effect.promise(() => resetDatabase()),
+    Effect.promise(async () => {
+      await resetDatabase()
+      await markPluginDependenciesReady(Global.Path.config)
+    }),
     () => Effect.promise(() => resetDatabase()),
   ),
 )

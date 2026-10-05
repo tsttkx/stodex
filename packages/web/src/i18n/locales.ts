@@ -14,7 +14,6 @@ export const docsLocale = [
   "ru",
   "th",
   "tr",
-  "uk",
   "zh-cn",
   "zh-tw",
 ] as const
@@ -47,7 +46,7 @@ export const localeAlias = {
   ru: "ru",
   th: "th",
   tr: "tr",
-  uk: "uk",
+  uk: "root",
   zh: "zh-cn",
   "zh-cn": "zh-cn",
   zht: "zh-tw",
@@ -65,7 +64,7 @@ const starts = [
   ["ja", "ja"],
   ["pl", "pl"],
   ["ru", "ru"],
-  ["uk", "uk"],
+  ["uk", "root"],
   ["ar", "ar"],
   ["th", "th"],
   ["tr", "tr"],
@@ -88,7 +87,7 @@ function parse(input: string) {
 export function exactLocale(input: string) {
   const value = parse(input)
   if (!value) return null
-  if (value in localeAlias) {
+  if (Object.hasOwn(localeAlias, value)) {
     return localeAlias[value as keyof typeof localeAlias]
   }
 
@@ -98,20 +97,18 @@ export function exactLocale(input: string) {
 export function matchLocale(input: string) {
   const value = parse(input)
   if (!value) return null
+  if (Object.hasOwn(localeAlias, value)) return localeAlias[value as keyof typeof localeAlias]
+  const [language, ...subtags] = value.split("-")
 
-  if (value.startsWith("zh")) {
-    if (value.includes("hant") || value.includes("-tw") || value.includes("-hk") || value.includes("-mo")) {
+  if (language === "zh") {
+    if (subtags.some((tag) => tag === "hant" || tag === "tw" || tag === "hk" || tag === "mo")) {
       return "zh-tw"
     }
     return "zh-cn"
   }
 
-  if (value in localeAlias) {
-    return localeAlias[value as keyof typeof localeAlias]
-  }
+  if (language === "pt") return "pt-br"
+  if (language === "no" || language === "nb" || language === "nn") return "nb"
 
-  if (value.startsWith("pt")) return "pt-br"
-  if (value.startsWith("no") || value.startsWith("nb") || value.startsWith("nn")) return "nb"
-
-  return starts.find((item) => value.startsWith(item[0]))?.[1] ?? null
+  return starts.find((item) => language === item[0])?.[1] ?? null
 }

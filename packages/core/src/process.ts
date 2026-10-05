@@ -139,20 +139,25 @@ export const collectStream = (
           ),
         )
       : stream,
-    () => ({ chunks: [] as Uint8Array[], bytes: 0, truncated: false }),
+    () => outputBuffer(maxOutputBytes),
     (acc, chunk) => {
-      if (maxOutputBytes === undefined) {
-        acc.chunks.push(chunk)
-        acc.bytes += chunk.length
-        return acc
-      }
-      const remaining = maxOutputBytes - acc.bytes
-      if (remaining > 0) acc.chunks.push(remaining >= chunk.length ? chunk : chunk.slice(0, remaining))
-      acc.bytes += chunk.length
-      acc.truncated = acc.truncated || acc.bytes > maxOutputBytes
+      acc.append(chunk)
       return acc
     },
-  ).pipe(Effect.map((x) => ({ buffer: Buffer.concat(x.chunks), truncated: x.truncated })))
+  ).pipe(Effect.map((output) => output.result()))
+
+function outputBuffer(limit: number | undefined) {
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  return {
+    append(chunk: Uint8Array) {
+      const remaining = limit === undefined ? chunk.length : Math.max(0, limit - bytes)
+      if (remaining > 0) chunks.push(remaining >= chunk.length ? chunk : chunk.slice(0, remaining))
+      bytes += chunk.length
+    },
+    result: () => ({ buffer: Buffer.concat(chunks), truncated: limit !== undefined && bytes > limit }),
+  }
+}
 
 const layer = Layer.effect(
   Service,
@@ -239,10 +244,11 @@ const layer = Layer.effect(
       const built: Stream.Stream<string, AppProcessError | PlatformError> = Stream.unwrap(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(command)
-          const stderrFiber = yield* Effect.forkScoped(
-            collectStream(handle.stderr, options?.maxErrorBytes).pipe(Effect.map((x) => decodeProcessOutput(x.buffer))),
-          )
-          const source = options?.includeStderr === true ? handle.all : handle.stdout
+          const errors = outputBuffer(options?.maxErrorBytes)
+          const stderr = handle.stderr.pipe(Stream.tap((chunk) => Effect.sync(() => errors.append(chunk))))
+          const stderrFiber =
+            options?.includeStderr === true ? undefined : yield* Effect.forkScoped(Stream.runDrain(stderr))
+          const source = options?.includeStderr === true ? Stream.merge(handle.stdout, stderr) : handle.stdout
           const lines = source.pipe(
             Stream.decodeText,
             Stream.splitLines,
@@ -252,8 +258,14 @@ const layer = Layer.effect(
             Effect.gen(function* () {
               const code = yield* handle.exitCode
               if (okExitCodes && okExitCodes.length > 0 && !okExitCodes.includes(code)) {
-                const stderr = yield* Fiber.join(stderrFiber)
-                return Stream.fail(new AppProcessError({ command: description, exitCode: code, stderr }))
+                if (stderrFiber) yield* Fiber.join(stderrFiber)
+                return Stream.fail(
+                  new AppProcessError({
+                    command: description,
+                    exitCode: code,
+                    stderr: decodeProcessOutput(errors.result().buffer),
+                  }),
+                )
               }
               return Stream.empty
             }),

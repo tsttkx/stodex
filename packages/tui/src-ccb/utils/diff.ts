@@ -26,20 +26,6 @@ export function adjustHunkLineNumbers(
   }))
 }
 
-// For some reason, & confuses the diff library, so we replace it with a token,
-// then substitute it back in after the diff is computed.
-const AMPERSAND_TOKEN = '<<:AMPERSAND_TOKEN:>>'
-
-const DOLLAR_TOKEN = '<<:DOLLAR_TOKEN:>>'
-
-function escapeForDiff(s: string): string {
-  return s.replaceAll('&', AMPERSAND_TOKEN).replaceAll('$', DOLLAR_TOKEN)
-}
-
-function unescapeFromDiff(s: string): string {
-  return s.replaceAll(AMPERSAND_TOKEN, '&').replaceAll(DOLLAR_TOKEN, '$')
-}
-
 /**
  * Count lines added and removed in a patch and update the total
  * For new files, pass the content string as the second parameter
@@ -94,8 +80,8 @@ export function getPatchFromContents({
   const result = structuredPatch(
     filePath,
     filePath,
-    escapeForDiff(oldContent),
-    escapeForDiff(newContent),
+    oldContent,
+    newContent,
     undefined,
     undefined,
     {
@@ -104,13 +90,7 @@ export function getPatchFromContents({
       timeout: DIFF_TIMEOUT_MS,
     },
   )
-  if (!result) {
-    return []
-  }
-  return result.hunks.map(_ => ({
-    ..._,
-    lines: _.lines.map(unescapeFromDiff),
-  }))
+  return result?.hunks ?? []
 }
 
 /**
@@ -136,9 +116,7 @@ export function getPatchForDisplay({
   edits: FileEdit[]
   ignoreWhitespace?: boolean
 }): StructuredPatchHunk[] {
-  const preparedFileContents = escapeForDiff(
-    convertLeadingTabsToSpaces(fileContents),
-  )
+  const preparedFileContents = convertLeadingTabsToSpaces(fileContents)
   const result = structuredPatch(
     filePath,
     filePath,
@@ -146,17 +124,13 @@ export function getPatchForDisplay({
     edits.reduce((p, edit) => {
       const { old_string, new_string } = edit
       const replace_all = 'replace_all' in edit ? edit.replace_all : false
-      const escapedOldString = escapeForDiff(
-        convertLeadingTabsToSpaces(old_string),
-      )
-      const escapedNewString = escapeForDiff(
-        convertLeadingTabsToSpaces(new_string),
-      )
+      const oldString = convertLeadingTabsToSpaces(old_string)
+      const newString = convertLeadingTabsToSpaces(new_string)
 
       if (replace_all) {
-        return p.replaceAll(escapedOldString, () => escapedNewString)
+        return p.replaceAll(oldString, () => newString)
       } else {
-        return p.replace(escapedOldString, () => escapedNewString)
+        return p.replace(oldString, () => newString)
       }
     }, preparedFileContents),
     undefined,
@@ -167,11 +141,5 @@ export function getPatchForDisplay({
       timeout: DIFF_TIMEOUT_MS,
     },
   )
-  if (!result) {
-    return []
-  }
-  return result.hunks.map(_ => ({
-    ..._,
-    lines: _.lines.map(unescapeFromDiff),
-  }))
+  return result?.hunks ?? []
 }

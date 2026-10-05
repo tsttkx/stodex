@@ -122,11 +122,13 @@ const layer = (input: { readonly worktree: Worktree.Interface }) =>
                     metadata,
                   })
                   .pipe(
-                    Effect.catchCause((cause) =>
-                      worktree.remove({ directory: info.directory }).pipe(
-                        Effect.ignore,
-                        Effect.flatMap(() => Effect.failCause(cause)),
-                      ),
+                    Effect.onError(() =>
+                      Effect.gen(function* () {
+                        // Publication may be interrupted after committing the session's new location.
+                        const current = yield* sessions.get(context.sessionID)
+                        if (current?.location.directory === AbsolutePath.make(info.directory)) return
+                        yield* worktree.remove({ directory: info.directory }).pipe(Effect.ignore)
+                      }),
                     ),
                   )
 
@@ -191,12 +193,6 @@ const layer = (input: { readonly worktree: Worktree.Interface }) =>
                   })
                 }
 
-                if (input.action === "remove") {
-                  yield* worktree
-                    .remove({ directory: state.worktreeDirectory })
-                    .pipe(Effect.mapError((error) => new Tool.Failure({ message: error.message })))
-                }
-
                 const metadata = withoutState(session.metadata)
                 yield* moveSession
                   .moveSession({
@@ -210,6 +206,18 @@ const layer = (input: { readonly worktree: Worktree.Interface }) =>
                     metadata,
                   })
                   .pipe(Effect.mapError((error) => new Tool.Failure({ message: String(error) })))
+
+                // A failed move must leave the current session's working directory intact.
+                if (input.action === "remove") {
+                  yield* worktree.remove({ directory: state.worktreeDirectory }).pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new Tool.Failure({
+                          message: `Session returned to ${state.originalDirectory}, but worktree cleanup failed: ${error.message}`,
+                        }),
+                    ),
+                  )
+                }
 
                 const discarded = input.action === "remove" ? counts : undefined
                 return {

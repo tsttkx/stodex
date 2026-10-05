@@ -848,7 +848,24 @@ ${input.question}`,
               )
             )
               return false
-            yield* updateMetadata(database, events, sessionID, (metadata) => ({ ...metadata, interactive: false }))
+            yield* updateMetadata(database, events, sessionID, (metadata) => ({
+              ...metadata,
+              interactive: false,
+              agentViewCommandEpoch: typeof metadata.agentViewCommandEpoch === "number" ? metadata.agentViewCommandEpoch + 1 : 1,
+            }))
+            // Command expansion precedes the Session runner, but belongs to the
+            // same runtime. Stop it even when the runtime has a Team owner.
+            yield* Effect.forEach(
+              (yield* background.list()).filter(job =>
+                job.status === "running" && job.metadata?.agentViewCommand === true &&
+                job.metadata.sessionID === sessionID,
+              ),
+              job => background.cancel(job.id, "user"),
+              { concurrency: "unbounded", discard: true },
+            )
+            // Admission is atomic and can finish while command cancellation waits.
+            yield* updateMetadata(database, events, sessionID, metadata => ({ ...metadata, interactive: false }))
+            yield* SessionInput.cancelPendingInteractive(database.db, events, sessionID)
             yield* crossSession.close(sessionID)
             if (!team) {
               yield* result.interrupt(sessionID)

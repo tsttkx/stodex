@@ -1,6 +1,7 @@
 import { getRequestEvent } from "solid-js/web"
 import { and, Database, eq, inArray, isNull, sql } from "@opencode-ai/console-core/drizzle/index.js"
 import { UserTable } from "@opencode-ai/console-core/schema/user.sql.js"
+import { WorkspaceTable } from "@opencode-ai/console-core/schema/workspace.sql.js"
 import { redirect } from "@solidjs/router"
 import { Actor } from "@opencode-ai/console-core/actor.js"
 
@@ -31,8 +32,21 @@ export function useAuthSession() {
     name: "auth",
     maxAge: 60 * 60 * 24 * 365,
     cookie: {
-      secure: false,
+      secure: getRequestEvent()?.request?.url.startsWith("https:") ?? false,
       httpOnly: true,
+    },
+  })
+}
+
+export function useAuthChallenge() {
+  return useSession<{ state?: string; verifier?: string; redirectURI?: string }>({
+    password: Resource.ZEN_SESSION_SECRET.value,
+    name: "auth-challenge",
+    maxAge: 600,
+    cookie: {
+      secure: getRequestEvent()?.request?.url.startsWith("https:") ?? false,
+      httpOnly: true,
+      sameSite: "lax",
     },
   })
 }
@@ -84,18 +98,20 @@ export const getActor = async (workspace?: string): Promise<Actor.Info> => {
     if (accounts.length) {
       const user = await Database.use((tx) =>
         tx
-          .select()
+          .select({ user: UserTable })
           .from(UserTable)
+          .innerJoin(WorkspaceTable, eq(WorkspaceTable.id, UserTable.workspaceID))
           .where(
             and(
               eq(UserTable.workspaceID, workspace),
               isNull(UserTable.timeDeleted),
+              isNull(WorkspaceTable.timeDeleted),
               inArray(UserTable.accountID, accounts),
             ),
           )
           .limit(1)
           .execute()
-          .then((x) => x[0]),
+          .then((x) => x[0]?.user),
       )
       if (user?.accountID) {
         await Database.use((tx) =>

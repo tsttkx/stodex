@@ -16,6 +16,7 @@ import {
   observeTaskDispatch,
   pauseCoordinatorExecution,
   publishTaskGraph,
+  readTaskGraphSnapshot,
   readTaskRuntime,
   registerCoordinatorJob,
   resumeCoordinatorExecution,
@@ -138,11 +139,80 @@ describe("coordinator execution control", () => {
     const published = publishTaskGraph(execution, graphOf(["t-001"]), 0, "user")
     expect(published.revision).toBe(1)
     expect(listCoordinatorDispatchActions(execution)).toHaveLength(0)
+    expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("paused")
+    const notifications = listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0]?.payload).toMatchObject({
+      status: "running",
+      interaction: { kind: "blueprint", event: "published" },
+    })
+    expect(JSON.stringify(notifications[0]?.payload)).toContain("执行状态：paused")
 
     // 用户确认 → resume 才启动
     const resumed = resumeCoordinatorExecution(execution)
     expect(resumed.ok).toBe(true)
     expect(resumed.status).toBe("active")
+  })
+
+  test("blueprint publications notify the owning main session once per changed explicit revision", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "blueprint-host",
+      mode: "ensure",
+      label: "blueprint-test",
+      start_paused: true,
+    })
+    const graph: TaskGraph = {
+      phases: [{ id: 1, name: "Planning" }, { id: 2, name: "Implementation" }],
+      tasks: graphOf(["plan", "build"]).tasks.map((task, index) => ({ ...task, phase: index + 1 })),
+    }
+    expect(publishTaskGraph(execution, graph, 0, "user").revision).toBe(1)
+    const first = listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")
+    expect(first).toHaveLength(1)
+    expect(first[0]?.payload).toMatchObject({
+      notification_id: `${execution.id}:blueprint:published:1`,
+      session_id: "blueprint-host",
+      status: "running",
+      interaction: {
+        kind: "blueprint", event: "published", requestID: `${execution.id}:graph:1`,
+        sourceSessionID: "blueprint-host", executionID: execution.id,
+      },
+    })
+    expect(JSON.stringify(first[0]?.payload)).toContain("Planning")
+    expect(JSON.stringify(first[0]?.payload)).toContain("Implementation")
+    expect(JSON.stringify(first[0]?.payload)).toContain("Task build")
+    expect(publishTaskGraph(execution, graph, 1, "user").revision).toBe(1)
+    expect(listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")).toEqual(first)
+    const normalized = { ...graph, architect_dispatch_total: 1 }
+    expect(publishTaskGraph(execution, normalized, 1, "system").revision).toBe(2)
+    expect(listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")).toEqual(first)
+    const revised = { ...normalized, tasks: normalized.tasks.map((task) => ({ ...task, title: `${task.title} revised` })) }
+    expect(publishTaskGraph(execution, revised, 2, "user").revision).toBe(3)
+    const notifications = listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")
+    expect(notifications).toHaveLength(2)
+    expect(notifications[1]?.payload).toMatchObject({ notification_id: `${execution.id}:blueprint:published:3` })
+    expect(listCoordinatorDispatchActions(execution)).toHaveLength(0)
+    expect(getCoordinatorExecution(directory.path, execution.id)?.status).toBe("paused")
+  })
+
+  test("blueprint graph and notification publication commit atomically", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({
+      project_directory: directory.path,
+      session_id: "blueprint-atomic",
+      mode: "ensure",
+      start_paused: true,
+    })
+    using database = rawDatabase(directory.path)
+    database.exec("CREATE TRIGGER reject_blueprint_notification BEFORE INSERT ON coordinator_outbox WHEN NEW.kind = 'notify_main' BEGIN SELECT RAISE(ABORT, 'notification storage failed'); END")
+    expect(() => publishTaskGraph(execution, graphOf(["t-001"]), 0, "user")).toThrow("notification storage failed")
+    expect(readTaskGraphSnapshot(execution)).toBeNull()
+    expect(getCoordinatorExecution(directory.path, execution.id)?.graph_revision).toBe(0)
+    expect(listCoordinatorOutbox(execution)).toHaveLength(0)
+    database.exec("DROP TRIGGER reject_blueprint_notification")
+    expect(publishTaskGraph(execution, graphOf(["t-001"]), 0, "user").revision).toBe(1)
+    expect(listCoordinatorOutbox(execution).filter((item) => item.kind === "notify_main")).toHaveLength(1)
   })
 
   test("resume requires a newer graph revision unless unchanged execution is explicitly justified", async () => {

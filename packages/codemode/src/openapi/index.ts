@@ -48,9 +48,14 @@ export const fromSpec = (options: Options): Result => {
   const tools = Object.create(null) as Tools
 
   for (const [path, pathValue] of Object.entries(paths)) {
-    if (!isRecord(pathValue)) continue
+    if (path.startsWith("x-") || !isRecord(pathValue)) continue
     for (const [method, operationValue] of Object.entries(pathValue)) {
       if (!methods.has(method) || !isRecord(operationValue)) continue
+      // Appending an invalid path directly to a server authority could retarget authenticated requests.
+      if (!path.startsWith("/")) {
+        skipped.push({ method: method.toUpperCase(), path, reason: "operation path must start with '/'" })
+        continue
+      }
       const segments = operationPath(method, path, operationValue, used, namespaces)
       const operation: Operation = {
         operationId: nonEmptyString(operationValue.operationId),

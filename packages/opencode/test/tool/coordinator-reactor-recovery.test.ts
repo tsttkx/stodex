@@ -1,8 +1,10 @@
 import { describe, expect, setSystemTime } from "bun:test"
+import path from "node:path"
 import { Effect, Layer, Queue } from "effect"
 import { TestClock } from "effect/testing"
 import { make } from "@opencode-ai/core/background-job"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
 import { Event } from "@opencode-ai/schema/event"
 import { BackgroundJob } from "../../src/background/job"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
@@ -11,6 +13,7 @@ import { CoordinatorReactor } from "../../src/tool/coordinator-reactor"
 import { CoordinatorSubagentDispatcher } from "../../src/tool/coordinator-dispatcher"
 import { CoordinatorTickEngine } from "../../src/tool/coordinator-tick-engine"
 import { CoordinatorMainNotifier } from "../../src/tool/coordinator-main-notifier"
+import { openCoordinatorDatabase } from "#coordinator-database"
 import { runCoordinatorTick } from "../../src/tool/coordinator"
 import {
   cancelCoordinatorExecution,
@@ -43,7 +46,7 @@ import { testEffect } from "../lib/effect"
 
 const it = testEffect(Layer.empty)
 
-const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (launch = true) {
+const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (launch = true, notificationDelay = 0) {
   const now = Date.now()
   setSystemTime(now)
   yield* Effect.addFinalizer(() => Effect.sync(() => setSystemTime()))
@@ -67,7 +70,7 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
   const preparationFailures: Error[] = []
   const dispatched: CoordinatorDispatchAction[] = []
   const run = () => runCoordinatorTick(execution, {}, background, coordinatorReactorLeaseOwner(execution.id))
-  const layer = LayerNode.compile(CoordinatorReactor.node, [
+  const layer = AppNodeBuilderV1.build(CoordinatorReactor.node, [
     [
       BackgroundJob.node,
       Layer.succeed(BackgroundJob.Service, {
@@ -147,7 +150,9 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
           }),
       }),
     ],
-    [CoordinatorMainNotifier.node, Layer.mock(CoordinatorMainNotifier.Service, { notify: () => Effect.void })],
+    [CoordinatorMainNotifier.node, Layer.mock(CoordinatorMainNotifier.Service, {
+      notify: () => notificationDelay > 0 ? Effect.sleep(notificationDelay) : Effect.void,
+    })],
     [
       EventV2Bridge.node,
       Layer.mock(EventV2Bridge.Service, {
@@ -156,6 +161,10 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
     ],
   ])
 
+  const advance = (millis: number) => Effect.gen(function* () {
+    setSystemTime(Date.now() + millis)
+    yield* TestClock.adjust(millis)
+  })
   return {
     execution,
     graph,
@@ -171,15 +180,47 @@ const fixture = Effect.fn("coordinator reactor recovery fixture")(function* (lau
       yield* Layer.build(layer)
       yield* Queue.take(cycles)
     }),
-    advance: (millis: number) =>
-      Effect.gen(function* () {
-        setSystemTime(Date.now() + millis)
-        yield* TestClock.adjust(millis)
-      }),
+    advance,
+    settleNotifications: Effect.scoped(Effect.gen(function* () {
+      const database = yield* Effect.acquireRelease(
+        Effect.sync(() => openCoordinatorDatabase(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"), { readonly: true })),
+        (database) => Effect.sync(() => database.close()),
+      )
+      const idle = yield* advance(1_000).pipe(Effect.andThen(() => Effect.sync(() => database.statement(
+        "SELECT NOT EXISTS(SELECT 1 FROM coordinator_outbox WHERE execution_id = ? AND completed_at IS NULL) " +
+        "AND NOT EXISTS(SELECT 1 FROM coordinator_reactor_wake WHERE execution_id = ? AND completed_at IS NULL) AS idle",
+      ).get<{ idle: number }>(execution.id, execution.id)?.idle === 1)), Effect.repeat({ until: (idle) => idle, times: 30 }))
+      expect(idle).toBe(true)
+    })),
   }
 })
 
 describe("coordinator reactor deadline recovery", () => {
+  it.effect("a durable cancellation also stops planning jobs without coordinator_job rows", () =>
+    Effect.gen(function* () {
+      const test = yield* fixture(false)
+      const coordinator = yield* test.background.start({
+        id: "planning-coordinator", type: "task",
+        metadata: { coordinator_execution: test.execution.id }, run: Effect.never,
+      })
+      const intake = yield* test.background.start({
+        id: "planning-intake", type: "task",
+        metadata: { coordinator_execution: test.execution.id }, run: Effect.never,
+      })
+      const unrelated = yield* test.background.start({
+        id: "unrelated", type: "task", metadata: { coordinator_execution: "another" }, run: Effect.never,
+      })
+      expect(listCoordinatorJobs(test.execution)).toEqual([])
+      cancelCoordinatorExecution(test.execution)
+      yield* test.start
+      expect((yield* test.background.get(coordinator.id))?.status).toBe("cancelled")
+      expect((yield* test.background.get(intake.id))?.status).toBe("cancelled")
+      expect((yield* test.background.get(unrelated.id))?.status).toBe("running")
+      expect(test.ticks).toEqual([])
+      expect(test.dispatched).toEqual([])
+    }),
+  )
+
   it.effect("isolates recovery from other projects already registered in this process", () =>
     Effect.gen(function* () {
       const other = yield* fixture()
@@ -425,7 +466,7 @@ describe("coordinator reactor deadline recovery", () => {
 
   it.effect("keeps a live registered job through maintenance after its dispatch grace", () =>
     Effect.gen(function* () {
-      const test = yield* fixture()
+      const test = yield* fixture(true, 10_000)
       yield* test.run()
       const action = listCoordinatorDispatchActions(test.execution)[0]!
       expect(
@@ -446,7 +487,9 @@ describe("coordinator reactor deadline recovery", () => {
         run: Effect.never,
       })
       yield* test.start
-      yield* test.advance(5_000)
+      // Notification completion legitimately wakes the reactor. Count idle
+      // maintenance ticks only after that startup work has actually settled.
+      yield* test.settleNotifications
       const settled = test.ticks.length
       yield* test.advance(600_000)
       expect(test.ticks).toHaveLength(settled)

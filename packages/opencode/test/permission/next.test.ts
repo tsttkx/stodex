@@ -13,6 +13,7 @@ import { testEffect } from "../lib/effect"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { rejectBenchmarkOutsidePermissions, type BenchmarkBoundaryReply } from "../../script/fixtures/workflow-benchmark/headless-environment"
 
 const noopBootstrap = Layer.succeed(InstanceBootstrap.Service, InstanceBootstrap.Service.of({ run: Effect.void }))
 const env = AppNodeBuilder.build(
@@ -80,6 +81,36 @@ const list = () =>
     const permission = yield* Permission.Service
     return yield* permission.list()
   })
+
+it.instance("benchmark boundary feedback uses actual rejection and never grants directory access", () =>
+  Effect.gen(function* () {
+    const permission = yield* Permission.Service
+    const context = yield* Effect.context()
+    const input = {
+      sessionID: SessionID.make("ses_boundary_probe"), permission: "external_directory",
+      patterns: ["outside/*"], always: ["outside/*"], metadata: {}, ruleset: [],
+    }
+    const first = yield* permission.ask({...input, id: PermissionV1.ID.make("per_boundary_1")}).pipe(Effect.exit, Effect.forkScoped)
+    const second = yield* permission.ask({...input, id: PermissionV1.ID.make("per_boundary_2")}).pipe(Effect.exit, Effect.forkScoped)
+    const pending = yield* waitForPending(2)
+    const replies: BenchmarkBoundaryReply[] = []
+    yield* Effect.promise(() => rejectBenchmarkOutsidePermissions(async (route, body) => {
+      expect(route).toBe("/permission/per_boundary_1/reply")
+      const parsed = Schema.decodeUnknownSync(Schema.Struct({reply: Schema.Literal("reject"), message: Schema.String}))(body)
+      await Effect.runPromiseWith(context)(permission.reply({requestID: PermissionV1.ID.make("per_boundary_1"), ...parsed}))
+      return true
+    }, [{route: "/permission", requests: [...pending]}], replies))
+    const firstExit = yield* Fiber.join(first)
+    const secondExit = yield* Fiber.join(second)
+    expect(Exit.isFailure(firstExit)).toBe(true)
+    expect(Exit.isFailure(secondExit)).toBe(true)
+    if (Exit.isFailure(firstExit)) expect(Cause.squash(firstExit.cause)).toBeInstanceOf(PermissionV1.CorrectedError)
+    if (Exit.isFailure(secondExit)) expect(Cause.squash(secondExit.cause)).toBeInstanceOf(PermissionV1.RejectedError)
+    expect(replies).toHaveLength(1)
+    expect(replies[0]?.requests).toHaveLength(2)
+    expect(yield* permission.list()).toEqual([])
+    expect(yield* permission.check(input)).toBe("ask")
+  }), {git: true}, 30_000)
 
 // fromConfig tests
 
@@ -456,6 +487,16 @@ test("evaluate - merges multiple rulesets", () => {
 
 // disabled tests
 
+test("question permission applies to both question tool names and preserves later explicit grants", () => {
+  const tools = ["question", "AskUserQuestion", "bash"]
+  const denied = Permission.fromConfig({ "*": "allow", question: "deny" })
+  expect(Permission.disabled(tools, denied)).toEqual(new Set(["question", "AskUserQuestion"]))
+  expect(Permission.disabled(tools, Permission.merge(denied, Permission.fromConfig({ question: "allow" })))).toEqual(
+    new Set(),
+  )
+  expect(Permission.disabled(tools, Permission.fromConfig({ "*": "allow", question: "ask" }))).toEqual(new Set())
+})
+
 test("disabled - returns empty set when all tools allowed", () => {
   const result = Permission.disabled(["bash", "edit", "read"], [{ permission: "*", pattern: "*", action: "allow" }])
   expect(result.size).toBe(0)
@@ -576,12 +617,8 @@ it.instance(
       }
       expect(yield* check(input)).toBe("ask")
       expect(yield* list()).toEqual([])
-      expect(yield* check({ ...input, ruleset: [{ permission: "bash", pattern: "*", action: "allow" }] })).toBe(
-        "allow",
-      )
-      expect(yield* check({ ...input, ruleset: [{ permission: "bash", pattern: "*", action: "deny" }] })).toBe(
-        "deny",
-      )
+      expect(yield* check({ ...input, ruleset: [{ permission: "bash", pattern: "*", action: "allow" }] })).toBe("allow")
+      expect(yield* check({ ...input, ruleset: [{ permission: "bash", pattern: "*", action: "deny" }] })).toBe("deny")
     }),
   { git: true },
 )
@@ -999,10 +1036,12 @@ it.instance("interrupting permission withdraws only its request and never saves 
     const permission = yield* Permission.Service
     const events = yield* EventV2Bridge.Service
     const replies: EventV2.Data<typeof Permission.Event.Replied>[] = []
-    const unsubscribe = yield* events.listen((event) => Effect.sync(() => {
-      if (event.type === Permission.Event.Replied.type)
-        replies.push(Schema.decodeUnknownSync(Permission.Event.Replied.data)(event.data))
-    }))
+    const unsubscribe = yield* events.listen((event) =>
+      Effect.sync(() => {
+        if (event.type === Permission.Event.Replied.type)
+          replies.push(Schema.decodeUnknownSync(Permission.Event.Replied.data)(event.data))
+      }),
+    )
     yield* Effect.addFinalizer(() => unsubscribe)
     const input = {
       sessionID: SessionID.make("ses_interrupted_permission"),
@@ -1022,8 +1061,9 @@ it.instance("interrupting permission withdraws only its request and never saves 
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
     expect((yield* permission.list()).map((request) => request.id)).toEqual([otherID])
     expect(replies).toEqual([{ sessionID: input.sessionID, requestID: id, reply: "reject" }])
-    expect(yield* permission.reply({ requestID: id, reply: "always" }).pipe(Effect.flip))
-      .toBeInstanceOf(PermissionV1.NotFoundError)
+    expect(yield* permission.reply({ requestID: id, reply: "always" }).pipe(Effect.flip)).toBeInstanceOf(
+      PermissionV1.NotFoundError,
+    )
     expect(yield* permission.check(input)).toBe("ask")
     yield* permission.reply({ requestID: otherID, reply: "once" })
     yield* Fiber.join(other)

@@ -24,10 +24,12 @@ type HistoryEntry = {
 export function ClaudeStatsPanel({ loadHistory, onDone }: Props) {
   const loadStats = useMemo<StatsLoader>(() => {
     const history = loadHistory().then((data) =>
-      Promise.all(data.sessions.map(async (session) => ({
-        session,
-        messages: await data.loadMessages(session),
-      }))),
+      Promise.all(
+        data.sessions.map(async (session) => ({
+          session,
+          messages: await data.loadMessages(session),
+        })),
+      ),
     )
     return async (range) => aggregateStats(await history, range)
   }, [loadHistory])
@@ -40,13 +42,14 @@ export function aggregateStats(
   range: StatsDateRange,
   now = Date.now(),
 ): ClaudeCodeStats {
-  const fromDate = range === "all"
-    ? undefined
-    : (() => {
-        const date = new Date(now)
-        date.setDate(date.getDate() - (range === "7d" ? 7 : 30) + 1)
-        return toDateString(date)
-      })()
+  const fromDate =
+    range === "all"
+      ? undefined
+      : (() => {
+          const date = new Date(now)
+          date.setDate(date.getDate() - (range === "7d" ? 7 : 30) + 1)
+          return toDateString(date)
+        })()
   const sessions = history.flatMap((entry) => {
     const messages = entry.messages
       .filter((message) => !fromDate || toDateString(new Date(message.info.time.created)) >= fromDate)
@@ -55,24 +58,23 @@ export function aggregateStats(
     const last = messages.at(-1)
     if (!first || !last) return []
     const date = toDateString(new Date(first.info.time.created))
-    return [{
-      ...entry,
-      messages,
-      date,
-      duration: Math.max(0, last.info.time.created - first.info.time.created),
-      hour: new Date(first.info.time.created).getHours(),
-    }]
+    return [
+      {
+        ...entry,
+        messages,
+        date,
+        duration: Math.max(0, last.info.time.created - first.info.time.created),
+        hour: new Date(first.info.time.created).getHours(),
+      },
+    ]
   })
   const dailyActivity = new Map<string, ClaudeCodeStats["dailyActivity"][number]>()
-  const dailyModelTokens = new Map<string, Record<string, number>>()
-  const modelUsage: ClaudeCodeStats["modelUsage"] = {}
+  const dailyModelTokens = new Map<string, Map<string, number>>()
+  const modelUsage = new Map<string, ClaudeCodeStats["modelUsage"][string]>()
   const hourCounts = new Map<number, number>()
 
   sessions.forEach((entry) => {
-    const messagesByDate = Map.groupBy(
-      entry.messages,
-      (message) => toDateString(new Date(message.info.time.created)),
-    )
+    const messagesByDate = Map.groupBy(entry.messages, (message) => toDateString(new Date(message.info.time.created)))
     messagesByDate.forEach((messages, date) => {
       const activity = dailyActivity.get(date) ?? {
         date,
@@ -84,10 +86,9 @@ export function aggregateStats(
         ...activity,
         messageCount: activity.messageCount + messages.length,
         sessionCount: activity.sessionCount + 1,
-        toolCallCount: activity.toolCallCount + messages.reduce(
-          (total, message) => total + message.parts.filter((part) => part.type === "tool").length,
-          0,
-        ),
+        toolCallCount:
+          activity.toolCallCount +
+          messages.reduce((total, message) => total + message.parts.filter((part) => part.type === "tool").length, 0),
       })
     })
     hourCounts.set(entry.hour, (hourCounts.get(entry.hour) ?? 0) + 1)
@@ -95,7 +96,7 @@ export function aggregateStats(
     entry.messages.forEach((message) => {
       if (message.info.role !== "assistant") return
       const model = message.info.modelID
-      const usage = modelUsage[model] ?? {
+      const usage = modelUsage.get(model) ?? {
         inputTokens: 0,
         outputTokens: 0,
         cacheReadInputTokens: 0,
@@ -107,17 +108,20 @@ export function aggregateStats(
       }
       const usageKnown = !("usageKnown" in message.info) || message.info.usageKnown !== false
       const costKnown = !("costKnown" in message.info) || message.info.costKnown !== false
-      modelUsage[model] = {
+      modelUsage.set(model, {
         ...usage,
         inputTokens: usage.inputTokens + (usageKnown ? message.info.tokens.input : 0),
         outputTokens: usage.outputTokens + (usageKnown ? message.info.tokens.output : 0),
         cacheReadInputTokens: usage.cacheReadInputTokens + (usageKnown ? message.info.tokens.cache.read : 0),
         cacheCreationInputTokens: usage.cacheCreationInputTokens + (usageKnown ? message.info.tokens.cache.write : 0),
         costUSD: usage.costUSD + (costKnown ? message.info.cost : 0),
-      }
+      })
       const date = toDateString(new Date(message.info.time.created))
-      const tokens = dailyModelTokens.get(date) ?? {}
-      tokens[model] = (tokens[model] ?? 0) + (usageKnown ? message.info.tokens.input + message.info.tokens.output : 0)
+      const tokens = dailyModelTokens.get(date) ?? new Map<string, number>()
+      tokens.set(
+        model,
+        (tokens.get(model) ?? 0) + (usageKnown ? message.info.tokens.input + message.info.tokens.output : 0),
+      )
       dailyModelTokens.set(date, tokens)
     })
   })
@@ -130,50 +134,47 @@ export function aggregateStats(
     timestamp: entry.date,
   }))
   const firstSessionDate = sessionStats.reduce<string | null>(
-    (first, session) => !first || session.timestamp < first ? session.timestamp : first,
+    (first, session) => (!first || session.timestamp < first ? session.timestamp : first),
     null,
   )
-  const lastSessionDate = sessionStats.reduce<string | null>(
-    (last, session) => !last || session.timestamp > last ? session.timestamp : last,
-    null,
-  )
+  const lastSessionDate = activity.at(-1)?.date ?? null
   const longestSession = sessionStats.reduce<ClaudeCodeStats["longestSession"]>(
-    (longest, session) => !longest || session.duration > longest.duration ? session : longest,
+    (longest, session) => (!longest || session.duration > longest.duration ? session : longest),
     null,
   )
-  const peakActivityHour = [...hourCounts.entries()].reduce<[number, number] | undefined>(
-    (peak, entry) => !peak || entry[1] > peak[1] ? entry : peak,
-    undefined,
-  )?.[0] ?? null
+  const peakActivityHour =
+    [...hourCounts.entries()].reduce<[number, number] | undefined>(
+      (peak, entry) => (!peak || entry[1] > peak[1] ? entry : peak),
+      undefined,
+    )?.[0] ?? null
 
   return {
     totalSessions: sessionStats.length,
     totalMessages: sessionStats.reduce((total, session) => total + session.messageCount, 0),
-    totalDays: firstSessionDate && lastSessionDate
-      ? Math.ceil((new Date(lastSessionDate).getTime() - new Date(firstSessionDate).getTime()) / 86_400_000) + 1
-      : 0,
+    totalDays:
+      firstSessionDate && lastSessionDate
+        ? Math.ceil((new Date(lastSessionDate).getTime() - new Date(firstSessionDate).getTime()) / 86_400_000) + 1
+        : 0,
     activeDays: activity.length,
     streaks: calculateStreaks(activity, now),
     dailyActivity: activity,
     dailyModelTokens: [...dailyModelTokens.entries()]
-      .map(([date, tokensByModel]) => ({ date, tokensByModel }))
+      .map(([date, tokensByModel]) => ({ date, tokensByModel: Object.fromEntries(tokensByModel) }))
       .toSorted((left, right) => left.date.localeCompare(right.date)),
     longestSession,
-    modelUsage,
+    modelUsage: Object.fromEntries(modelUsage),
     firstSessionDate,
     lastSessionDate,
-    peakActivityDay: activity.length > 0
-      ? activity.reduce((peak, day) => day.messageCount > peak.messageCount ? day : peak).date
-      : null,
+    peakActivityDay:
+      activity.length > 0
+        ? activity.reduce((peak, day) => (day.messageCount > peak.messageCount ? day : peak)).date
+        : null,
     peakActivityHour,
     totalSpeculationTimeSavedMs: 0,
   }
 }
 
-function calculateStreaks(
-  activity: ClaudeCodeStats["dailyActivity"],
-  now: number,
-): ClaudeCodeStats["streaks"] {
+function calculateStreaks(activity: ClaudeCodeStats["dailyActivity"], now: number): ClaudeCodeStats["streaks"] {
   if (activity.length === 0) {
     return {
       currentStreak: 0,
@@ -192,18 +193,17 @@ function calculateStreaks(
     currentDates.push(toDateString(checkDate))
     checkDate.setDate(checkDate.getDate() - 1)
   }
-  const streaks = [...activeDates].toSorted().reduce<Array<{ start: string; end: string; length: number }>>(
-    (result, date) => {
+  const streaks = [...activeDates]
+    .toSorted()
+    .reduce<Array<{ start: string; end: string; length: number }>>((result, date) => {
       const previous = result.at(-1)
       if (!previous || dayDifference(previous.end, date) !== 1) {
         return [...result, { start: date, end: date, length: 1 }]
       }
       return [...result.slice(0, -1), { ...previous, end: date, length: previous.length + 1 }]
-    },
-    [],
-  )
+    }, [])
   const longest = streaks.reduce<(typeof streaks)[number] | undefined>(
-    (result, streak) => !result || streak.length > result.length ? streak : result,
+    (result, streak) => (!result || streak.length > result.length ? streak : result),
     undefined,
   )
   return {

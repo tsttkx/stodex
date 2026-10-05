@@ -53,6 +53,41 @@ export function didLayoutShift(): boolean {
   return layoutShifted
 }
 
+// Previous-frame pixels contain the composited overlays, not the content
+// underneath them. Detect moved/resized overlays before any earlier sibling
+// blits those pixels. A dirty transparent overlay also needs its background
+// repainted: its children may uncover pixels inside unchanged outer bounds.
+// Fixed-size opaque spinner updates keep the clean-subtree blit path.
+export function hasAbsoluteOverlayChanged(
+  node: DOMElement,
+  offsetX = 0,
+  offsetY = 0,
+): boolean {
+  const yoga = node.yogaNode
+  if (!yoga) return false
+  const cached = nodeCache.get(node)
+  const x = offsetX + yoga.getComputedLeft()
+  const top = offsetY + yoga.getComputedTop()
+  const y = node.style.position === 'absolute' ? Math.max(0, top) : top
+  const changed = cached !== undefined && (
+    cached.x !== x || cached.y !== y ||
+    cached.width !== yoga.getComputedWidth() ||
+    cached.height !== yoga.getComputedHeight() ||
+    yoga.getDisplay() === LayoutDisplay.None
+  )
+  // Hiding drops the cache but leaves dirty descendants; they no longer have
+  // old paint to invalidate on later frames.
+  if (node.style.position === 'absolute' && (
+    changed || (cached && node.dirty && !node.style.opaque && node.style.backgroundColor === undefined)
+  )) return true
+  if (!node.dirty && !changed) return false
+  const scrollTop = (node.style.overflowY ?? node.style.overflow) === 'scroll'
+    ? node.scrollTop ?? 0
+    : 0
+  return node.childNodes.some(child => child.nodeName !== '#text' &&
+    hasAbsoluteOverlayChanged(child, x, y - scrollTop))
+}
+
 // DECSTBM scroll optimization hint. When a ScrollBox's scrollTop changes
 // between frames (and nothing else moved), log-update.ts can emit a
 // hardware scroll (DECSTBM + SU/SD) instead of rewriting the whole

@@ -23,6 +23,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const session = yield* SessionV2.Service
 
     return handlers
+      .handle("session.backgroundTasks", Effect.fn(function* (ctx) {
+        return { data: yield* BackgroundShell.backgroundTasks(ctx.params.sessionID) }
+      }))
       .handle("session.shells", Effect.fn(function* (ctx) {
         return { data: yield* BackgroundShell.list(ctx.params.sessionID) }
       }))

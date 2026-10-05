@@ -324,39 +324,67 @@ export const locationLayer = Layer.effect(
       return error instanceof Error ? error.message : String(error)
     }
 
+    const expire = Effect.fnUntraced(function* (attemptID: AttemptID) {
+      const expired = yield* SynchronizedRef.modifyEffect(attempts, (current) =>
+        Effect.gen(function* () {
+          const attempt = current.get(attemptID)
+          const now = yield* Clock.currentTimeMillis
+          if (!attempt || attempt.status !== "pending" || attempt.time.expires > now)
+            return [undefined, current] as const
+          return [
+            attempt.scope,
+            new Map(current).set(attemptID, {
+              status: "expired",
+              time: attempt.time,
+              removeAt: now + terminalRetention,
+            }),
+          ] as const
+        }),
+      )
+      if (expired) yield* close(expired)
+    }, Effect.uninterruptible)
+
     const settle = Effect.fnUntraced(function* (attemptID: AttemptID, exit: Exit.Exit<Credential.OAuth, unknown>) {
-      const now = yield* Clock.currentTimeMillis
       const result = yield* SynchronizedRef.modifyEffect(attempts, (current) =>
         Effect.gen(function* () {
           const attempt = current.get(attemptID)
           if (!attempt || attempt.status !== "pending") return [undefined, current] as const
+          const now = yield* Clock.currentTimeMillis
+          // A callback can finish between scrub ticks, or wait for this lock past its deadline.
           // Serialize persistence with cancellation; success is visible only after the write commits.
-          const persisted = Exit.isSuccess(exit)
-            ? yield* Effect.gen(function* () {
-                const implementation = state
-                  .get()
-                  .integrations.get(attempt.integrationID)
-                  ?.implementations.get(attempt.methodID)
-                yield* credentials.create({
-                  integrationID: attempt.integrationID,
-                  label: attempt.label ?? implementation?.label?.(exit.value),
-                  value: exit.value,
-                })
-              }).pipe(Effect.exit)
-            : exit
-          const terminal: TerminalAttempt = Exit.isSuccess(persisted)
-            ? { status: "complete", time: attempt.time, removeAt: now + terminalRetention }
-            : {
-                status: "failed",
-                message: message(persisted.cause),
-                time: attempt.time,
-                removeAt: now + terminalRetention,
-              }
+          const persisted =
+            attempt.time.expires <= now
+              ? undefined
+              : Exit.isSuccess(exit)
+                ? yield* Effect.gen(function* () {
+                    const implementation = state
+                      .get()
+                      .integrations.get(attempt.integrationID)
+                      ?.implementations.get(attempt.methodID)
+                    yield* credentials.create({
+                      integrationID: attempt.integrationID,
+                      label: attempt.label ?? implementation?.label?.(exit.value),
+                      value: exit.value,
+                    })
+                  }).pipe(Effect.exit)
+                : exit
+          const terminal: TerminalAttempt =
+            persisted === undefined
+              ? { status: "expired", time: attempt.time, removeAt: now + terminalRetention }
+              : Exit.isSuccess(persisted)
+                ? { status: "complete", time: attempt.time, removeAt: now + terminalRetention }
+                : {
+                    status: "failed",
+                    message: message(persisted.cause),
+                    time: attempt.time,
+                    removeAt: now + terminalRetention,
+                  }
           return [{ attempt, persisted }, new Map(current).set(attemptID, terminal)] as const
         }),
       )
       if (!result) return
       yield* Effect.gen(function* () {
+        if (!result.persisted) return
         if (Exit.isFailure(result.persisted)) {
           if (Exit.isSuccess(exit))
             return yield* new AuthorizationError({ cause: Cause.squash(result.persisted.cause) })
@@ -411,28 +439,31 @@ export const locationLayer = Layer.effect(
             const key = process.env[connection.name]
             return key ? Credential.Key.make({ type: "key", key }) : undefined
           }
-          return yield* refreshLocks.withLock(connection.id)(Effect.gen(function* () {
-            const credential = yield* credentials.get(connection.id)
-            if (!credential) return undefined
-            if (credential.value.type === "key") return credential.value
-            const implementation = state
-              .get()
-              .integrations.get(credential.integrationID)
-              ?.implementations.get(credential.value.methodID)
-            if (!implementation?.refresh) return credential.value
-            const now = yield* Clock.currentTimeMillis
-            if (credential.value.expires > now + Duration.toMillis(Duration.minutes(5))) return credential.value
-            const value = yield* authorize(implementation.refresh(credential.value))
-            yield* credentials.update(credential.id, { value })
-            return value
-          }))
+          return yield* refreshLocks.withLock(connection.id)(
+            Effect.gen(function* () {
+              const credential = yield* credentials.get(connection.id)
+              if (!credential) return undefined
+              if (credential.value.type === "key") return credential.value
+              const implementation = state
+                .get()
+                .integrations.get(credential.integrationID)
+                ?.implementations.get(credential.value.methodID)
+              if (!implementation?.refresh) return credential.value
+              const now = yield* Clock.currentTimeMillis
+              if (credential.value.expires > now + Duration.toMillis(Duration.minutes(5))) return credential.value
+              const value = yield* authorize(implementation.refresh(credential.value))
+              yield* credentials.update(credential.id, { value })
+              return value
+            }),
+          )
         }),
         key: Effect.fn("Integration.connection.key")(function* (input) {
           const method = state
             .get()
             .integrations.get(input.integrationID)
             ?.methods.some((method) => method.type === "key")
-          if (!method) return yield* Effect.die(`Key method not found: ${input.integrationID}`)
+          if (!method)
+            return yield* new AuthorizationError({ cause: new Error(`Key method not found: ${input.integrationID}`) })
           yield* credentials.create({
             integrationID: input.integrationID,
             label: input.label,
@@ -444,7 +475,9 @@ export const locationLayer = Layer.effect(
         oauth: Effect.fn("Integration.connection.oauth")(function* (input) {
           const method = state.get().integrations.get(input.integrationID)?.implementations.get(input.methodID)
           if (!method) {
-            return yield* Effect.die(`OAuth method not found: ${input.integrationID}/${input.methodID}`)
+            return yield* new AuthorizationError({
+              cause: new Error(`OAuth method not found: ${input.integrationID}/${input.methodID}`),
+            })
           }
           const attemptScope = yield* Scope.fork(scope)
           const authorization = yield* authorize(method.authorize(input.inputs)).pipe(
@@ -500,6 +533,7 @@ export const locationLayer = Layer.effect(
       },
       attempt: {
         status: Effect.fn("Integration.attempt.status")(function* (attemptID) {
+          yield* expire(attemptID)
           const attempt = (yield* SynchronizedRef.get(attempts)).get(attemptID)
           if (!attempt) return yield* Effect.die(`OAuth attempt not found: ${attemptID}`)
           if (attempt.status === "failed") {
@@ -508,18 +542,23 @@ export const locationLayer = Layer.effect(
           return { status: attempt.status, time: attempt.time }
         }),
         complete: Effect.fn("Integration.attempt.complete")(function* (input) {
+          yield* expire(input.attemptID)
           const attempt = yield* SynchronizedRef.modify(attempts, (current) => {
             const match = current.get(input.attemptID)
             if (!match || match.status !== "pending" || match.completing) return [match, current]
             if (match.authorization.mode === "code" && input.code === undefined) return [match, current]
             return [match, new Map(current).set(input.attemptID, { ...match, completing: true })]
           })
-          if (!attempt) return yield* Effect.die(`OAuth attempt not found: ${input.attemptID}`)
+          if (!attempt)
+            return yield* new AuthorizationError({ cause: new Error(`OAuth attempt not found: ${input.attemptID}`) })
           if (attempt.status !== "pending") return
           if (attempt.authorization.mode === "code" && input.code === undefined) {
             return yield* new CodeRequiredError({ attemptID: input.attemptID })
           }
-          if (attempt.completing) return yield* Effect.die(`OAuth attempt already completing: ${input.attemptID}`)
+          if (attempt.completing)
+            return yield* new AuthorizationError({
+              cause: new Error(`OAuth attempt already completing: ${input.attemptID}`),
+            })
           const callback =
             attempt.authorization.mode === "auto"
               ? attempt.authorization.callback

@@ -118,7 +118,6 @@ export class SyncAbortedError extends Schema.TaggedErrorClass<SyncAbortedError>(
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-type CreateError = Auth.AuthError
 type SessionWarpError =
   | WorkspaceNotFoundError
   | SessionEventsNotFoundError
@@ -129,7 +128,7 @@ type WaitForSyncError = SyncTimeoutError | SyncAbortedError
 type SyncLoopError = SyncHttpError | HttpClientError.HttpClientError
 
 export interface Interface {
-  readonly create: (input: CreateInput) => Effect.Effect<Info, CreateError>
+  readonly create: (input: CreateInput) => Effect.Effect<Info, unknown>
   readonly sessionWarp: (input: SessionWarpInput) => Effect.Effect<void, SessionWarpError>
   readonly list: (project: Project.Info) => Effect.Effect<Info[]>
   readonly syncList: (project: Project.Info) => Effect.Effect<void>
@@ -832,7 +831,7 @@ const layer = Layer.effect(
       if (yield* synced(db, state)) return
 
       yield* Effect.catch(
-        waitUntilSynced({ db, workspaceID, state, signal, timeout }),
+        waitUntilSynced({ db, workspaceID, state, signal, timeout }).pipe(Effect.timeout(timeout)),
         (): Effect.Effect<never, WaitForSyncError> =>
           signal?.aborted
             ? Effect.fail(

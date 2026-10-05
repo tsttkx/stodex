@@ -235,12 +235,61 @@ describe("tool.read external_directory permission", () => {
   it.live("asks for external_directory permission when reading relative path outside project", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped({ git: true })
+      const outer = yield* tmpdirScoped()
+      yield* put(path.join(outer, "outside.txt"), "external content")
 
       const { items, next } = asks()
 
-      yield* fail(dir, { filePath: "../outside.txt" }, next)
+      yield* exec(dir, { filePath: path.relative(dir, path.join(outer, "outside.txt")) }, next)
       const ext = items.find((item) => item.permission === "external_directory")
       expect(ext).toBeDefined()
+    }),
+  )
+
+  for (const relative of [false, true]) {
+    it.live(`returns missing external path before permission without listing siblings (relative=${relative})`, () =>
+      Effect.gen(function* () {
+        const dir = yield* tmpdirScoped({ git: true })
+        const outer = yield* tmpdirScoped()
+        yield* put(path.join(outer, "missing-private-name.txt"), "must not be exposed")
+        const target = path.join(outer, "missing")
+        const { items, next } = asks()
+        const error = yield* fail(dir, { filePath: relative ? path.relative(dir, target) : target }, next)
+        expect(error.message).toBe(`File not found: ${full(target)}`)
+        expect(items).toEqual([])
+        expect(error.message).not.toContain("missing-private-name")
+      }),
+    )
+  }
+
+  it.live("keeps missing internal file suggestions behind read permission", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      yield* put(path.join(dir, "config.ts"), "export const value = 1")
+      const { items, next } = asks()
+      const error = yield* fail(dir, { filePath: path.join(dir, "config.t") }, next)
+      expect(error.message).toContain("Did you mean")
+      expect(error.message).toContain("config.ts")
+      expect(items.map((item) => item.permission)).toEqual(["read"])
+    }),
+  )
+
+  it.live("still refuses existing external content when permission is denied", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const outer = yield* tmpdirScoped()
+      yield* put(path.join(outer, "secret.txt"), "private content")
+      const items: string[] = []
+      const error = yield* fail(dir, { filePath: path.join(outer, "secret.txt") }, {
+        ...ctx,
+        ask: (request) => Effect.gen(function* () {
+          items.push(request.permission)
+          return yield* Effect.die(new Error("External access denied"))
+        }),
+      })
+      expect(error.message).toContain("External access denied")
+      expect(error.message).not.toContain("private content")
+      expect(items).toEqual(["external_directory"])
     }),
   )
 
@@ -523,6 +572,34 @@ describe("tool.read truncation", () => {
       expect(result.attachments?.[0]).not.toHaveProperty("id")
       expect(result.attachments?.[0]).not.toHaveProperty("sessionID")
       expect(result.attachments?.[0]).not.toHaveProperty("messageID")
+    }),
+  )
+
+  it.live("rejects HTML and empty downloads named PDF before attaching them", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      for (const content of ["<!DOCTYPE html><html>" + "Download failed. ".repeat(1200) + "</html>", ""]) {
+        yield* put(path.join(dir, "download.pdf"), content)
+        const error = yield* fail(dir, { filePath: path.join(dir, "download.pdf") })
+        expect(error.message).toContain("Invalid PDF file:")
+        expect(error.message).toContain("download.pdf")
+        expect(error.message).toContain("%PDF- header")
+      }
+    }),
+  )
+
+  it.live("recognizes PDF bytes independently of the file extension", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const pdf = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+      for (const filename of ["document.pdf", "document.bin"]) {
+        yield* put(path.join(dir, filename), pdf)
+        const result = yield* exec(dir, { filePath: path.join(dir, filename) })
+        expect(result.output).toBe("PDF read successfully")
+        expect(result.attachments).toEqual([
+          { type: "file", mime: "application/pdf", url: `data:application/pdf;base64,${Buffer.from(pdf).toString("base64")}` },
+        ])
+      }
     }),
   )
 

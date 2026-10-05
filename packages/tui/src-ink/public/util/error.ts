@@ -3,8 +3,14 @@ import { isRecord } from "./record"
 type ConfigIssue = { message: string; path: string[] }
 
 export function cliErrorMessage(input: unknown): string | undefined {
+  return formatCliError(input, new Set())
+}
+
+function formatCliError(input: unknown, seen: Set<unknown>): string | undefined {
+  if (seen.has(input)) return undefined
+  seen.add(input)
   if (input instanceof Error && isRecord(input.cause) && "body" in input.cause) {
-    const formatted = cliErrorMessage(input.cause.body)
+    const formatted = formatCliError(input.cause.body, seen)
     if (formatted) return formatted
   }
 
@@ -102,6 +108,7 @@ export function errorFormat(error: unknown): string {
   if (typeof error === "object" && error !== null) {
     try {
       const json = JSON.stringify(error, null, 2)
+      if (json === undefined) return "Unexpected error (unserializable)"
       // Plain objects whose own properties are all non-enumerable (or empty)
       // serialize to "{}", which prints as a useless bare `{}` on stderr.
       // Fall back to a custom toString first, then to ctor name + own prop names.
@@ -136,7 +143,7 @@ export function errorMessage(error: unknown): string {
     return error.data.message
   }
 
-  const text = String(error)
+  const text = errorString(error)
   if (text && text !== "[object Object]") return text
 
   const formatted = errorFormat(error)
@@ -171,7 +178,7 @@ export function errorData(error: unknown) {
       return acc
     }
     // oxlint-disable-next-line no-base-to-string -- intentional coercion of arbitrary error properties
-    acc[key] = value instanceof Error ? value.message : String(value)
+    acc[key] = value instanceof Error ? value.message : errorString(value)
     return acc
   }, {})
 
@@ -179,4 +186,12 @@ export function errorData(error: unknown) {
   if (typeof data.type !== "string") data.type = error.constructor?.name
   data.formatted = errorFormat(error)
   return data
+}
+
+function errorString(value: unknown) {
+  try {
+    return String(value)
+  } catch {
+    return errorFormat(value)
+  }
 }

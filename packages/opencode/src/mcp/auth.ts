@@ -32,6 +32,8 @@ export const Entry = Schema.Struct({
 export type Entry = Schema.Schema.Type<typeof Entry>
 
 const decodeAuthData = Schema.decodeUnknownOption(Schema.Record(Schema.String, Entry))
+const decodeAuthEntries = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeAuthEntry = Schema.decodeUnknownOption(Entry)
 type AuthData = Record<string, Entry>
 
 const filepath = path.join(Global.Path.data, "mcp-auth.json")
@@ -62,10 +64,26 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const flock = yield* EffectFlock.Service
 
-    const read = Effect.fn("McpAuth.read")(function* () {
-      return yield* fs.readJson(filepath).pipe(
-        Effect.map((data): AuthData => Option.getOrElse(decodeAuthData(data), () => ({}) as AuthData) as AuthData),
-        Effect.catch(() => Effect.succeed({} as AuthData)),
+    const read = Effect.fn("McpAuth.read")(function* (strict = false) {
+      const raw = yield* fs
+        .readJson(filepath)
+        .pipe(
+          Effect.catch((error) =>
+            strict && !(error._tag === "PlatformError" && error.reason._tag === "NotFound")
+              ? Effect.fail(error)
+              : Effect.succeed({}),
+          ),
+        )
+      const decoded = decodeAuthData(raw)
+      if (Option.isSome(decoded)) return decoded.value
+      if (strict)
+        return yield* new FSUtil.FileSystemError({ method: "readJson", cause: new Error("Invalid MCP auth data") })
+      // A damaged server entry must not hide independent credentials; mutations still reject the whole file.
+      return Object.fromEntries(
+        Object.entries(Option.getOrElse(decodeAuthEntries(raw), () => ({}))).flatMap(([name, value]) => {
+          const entry = decodeAuthEntry(value)
+          return Option.isSome(entry) ? [[name, entry.value] as const] : []
+        }),
       )
     })
 
@@ -75,7 +93,7 @@ const layer = Layer.effect(
 
     const mutate = Effect.fn("McpAuth.mutate")(function* (update: (data: AuthData) => AuthData | undefined) {
       yield* Effect.gen(function* () {
-        const next = update(yield* read())
+        const next = update(yield* read(true))
         if (!next) return
         yield* fs.writeJson(filepath, next, 0o600).pipe(Effect.orDie)
       }).pipe(flock.withLock(lockKey), Effect.orDie)
@@ -83,7 +101,7 @@ const layer = Layer.effect(
 
     const get = Effect.fn("McpAuth.get")(function* (mcpName: string) {
       const data = yield* all()
-      return data[mcpName]
+      return Object.hasOwn(data, mcpName) ? data[mcpName] : undefined
     })
 
     const getForUrl = Effect.fn("McpAuth.getForUrl")(function* (mcpName: string, serverUrl: string) {
@@ -112,7 +130,8 @@ const layer = Layer.effect(
     const updateField = <K extends keyof Entry>(field: K, spanName: string) =>
       Effect.fn(`McpAuth.${spanName}`)(function* (mcpName: string, value: NonNullable<Entry[K]>, serverUrl?: string) {
         yield* mutate((data) => {
-          const entry = data[mcpName] ?? {}
+          const entry =
+            Object.hasOwn(data, mcpName) && (!serverUrl || data[mcpName]!.serverUrl === serverUrl) ? data[mcpName]! : {}
           entry[field] = value
           if (serverUrl) entry.serverUrl = serverUrl
           return { ...data, [mcpName]: entry }
@@ -122,7 +141,7 @@ const layer = Layer.effect(
     const clearField = (field: keyof Entry, spanName: string) =>
       Effect.fn(`McpAuth.${spanName}`)(function* (mcpName: string) {
         yield* mutate((data) => {
-          const entry = data[mcpName]
+          const entry = Object.hasOwn(data, mcpName) ? data[mcpName] : undefined
           if (!entry) return undefined
           delete entry[field]
           return { ...data, [mcpName]: entry }

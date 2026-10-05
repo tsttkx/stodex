@@ -22,6 +22,7 @@ import { toolIdentity, executeTool, settleTool, toolDefinitions } from "./lib/to
 const sessionID = SessionV2.ID.make("ses_apply_patch_tool_test")
 const assertions: PermissionV2.AssertInput[] = []
 let denyAction: string | undefined
+let denyError: PermissionV2.Error | undefined
 let failRemoveTarget: string | undefined
 let readsBeforeEditApproval = 0
 let editApproved = false
@@ -40,7 +41,7 @@ const permission = Layer.succeed(
       }).pipe(
         Effect.andThen(input.action === "edit" ? Effect.suspend(afterEditApproval) : Effect.void),
         Effect.andThen(
-          input.action === denyAction ? Effect.fail(new PermissionV2.BlockedError({ rules: [] })) : Effect.void,
+          input.action === denyAction ? Effect.fail(denyError ?? new PermissionV2.BlockedError({ rules: [] })) : Effect.void,
         ),
       ),
     ask: () => Effect.die("unused"),
@@ -54,6 +55,7 @@ const permission = Layer.succeed(
 const reset = () => {
   assertions.length = 0
   denyAction = undefined
+  denyError = undefined
   failRemoveTarget = undefined
   readsBeforeEditApproval = 0
   editApproved = false
@@ -130,6 +132,33 @@ const exists = (target: string) =>
 const it = testEffect(Layer.empty)
 
 describe("ApplyPatchTool", () => {
+  for (const action of ["edit", "external_directory"]) {
+    it.live(`preserves policy denial, user rejection and feedback before patch writes: ${action}`, () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => Effect.gen(function* () {
+          const active = path.join(tmp.path, "active")
+          const target = path.join(action === "edit" ? active : tmp.path, "target.txt")
+          yield* Effect.promise(() => fs.mkdir(active))
+          yield* Effect.promise(() => fs.writeFile(target, "unchanged\n"))
+          for (const error of [new PermissionV2.BlockedError({ rules: [] }), new PermissionV2.DeclinedError({}), new PermissionV2.CorrectedError({ feedback: "Leave this file alone" })]) {
+            reset()
+            denyAction = action
+            denyError = error
+            yield* withTool(active, (registry) => Effect.gen(function* () {
+              const result = yield* settleTool(registry, call(`*** Begin Patch\n*** Update File: ${target}\n@@\n-unchanged\n+changed\n*** End Patch`))
+              expect(result.output?.structured).toMatchObject({ kind: "permission_denied", source: error instanceof PermissionV2.BlockedError ? "policy" : "user" })
+              if (error instanceof PermissionV2.CorrectedError) expect(result.result).toMatchObject({ value: expect.stringContaining("Leave this file alone") })
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("unchanged\n")
+              expect(readsBeforeEditApproval).toBe(0)
+            }))
+          }
+        }),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+    )
+  }
+
   it.live("registers and sequentially applies add, update, and delete hunks", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),

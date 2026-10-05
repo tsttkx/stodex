@@ -8,6 +8,7 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2 } from "@opencode-ai/core/event"
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Git } from "@opencode-ai/core/git"
 import { Watcher } from "@opencode-ai/core/filesystem/watcher"
 import { Location } from "@opencode-ai/core/location"
 import { AbsolutePath } from "@opencode-ai/core/schema"
@@ -19,7 +20,7 @@ const describeWatcher = Watcher.hasNativeBinding() && !process.env.CI ? describe
 
 type WatcherEvent = { file: string; event: "add" | "change" | "unlink" }
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node, EventV2.node])))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node, EventV2.node, Git.node])))
 
 const configLayer = Layer.succeed(
   Config.Service,
@@ -35,7 +36,7 @@ const flagsLayer = ConfigProvider.layer(
   }),
 )
 
-function provide(directory: string, vcs?: Location.Interface["vcs"]) {
+function provide(directory: string, vcs?: Location.Interface["vcs"], git?: Git.Interface) {
   const locationLayer = Layer.succeed(
     Location.Service,
     Location.Service.of(location({ directory: AbsolutePath.make(directory) }, { vcs })),
@@ -44,6 +45,7 @@ function provide(directory: string, vcs?: Location.Interface["vcs"]) {
     AppNodeBuilder.build(Watcher.node, [
       [Config.node, configLayer],
       [Location.node, locationLayer],
+      ...(git ? [[Git.node, Layer.succeed(Git.Service, git)] as const] : []),
     ]).pipe(Layer.provide(flagsLayer)),
   )
 }
@@ -144,6 +146,64 @@ function ready(directory: string) {
 }
 
 describeWatcher("Watcher", () => {
+  for (const cancelled of [false, true]) {
+    it.live(cancelled
+      ? "closing the watcher scope cancels pending Git discovery without a late subscription"
+      : "delayed Git discovery leaves the watcher available and subscribes to HEAD when ready", () =>
+      Effect.gen(function* () {
+        const tmp = yield* Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+        )
+        yield* Effect.promise(() => $`git init`.cwd(tmp.path).quiet())
+        const git = yield* Git.Service
+        const fs = yield* FSUtil.Service
+        const started = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        const resumed = yield* Deferred.make<void>()
+        const settled = yield* Deferred.make<void>()
+        const head = path.join(tmp.path, ".git", "HEAD")
+        const delayed: Git.Interface = {
+          ...git,
+          repo: {
+            ...git.repo,
+            discover: (input) => Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(gate)
+              yield* Deferred.succeed(resumed, undefined)
+              return yield* git.repo.discover(input)
+            }).pipe(Effect.ensuring(Deferred.succeed(settled, undefined))),
+          },
+        }
+        yield* Effect.gen(function* () {
+          yield* Watcher.Service
+          yield* Deferred.await(started)
+          expect(yield* Deferred.isDone(gate)).toBe(false)
+          // Root events work while Git discovery is still blocked.
+          yield* ready(tmp.path)
+          if (cancelled) return
+          yield* Deferred.succeed(gate, undefined)
+          expect(yield* eventuallyUpdate(
+            (event) => event.file === head,
+            () => fs.writeFileString(head, `ref: refs/heads/ready-${Math.random().toString(36).slice(2)}\n`),
+          )).toMatchObject({ file: head, event: "change" })
+        }).pipe(
+          provide(tmp.path, { type: "git", store: AbsolutePath.make(path.dirname(head)) }, delayed),
+          Effect.scoped,
+          Effect.timeout("8 seconds"),
+        )
+        expect(yield* Deferred.isDone(settled)).toBe(true)
+        expect(yield* Deferred.isDone(resumed)).toBe(!cancelled)
+        yield* Deferred.succeed(gate, undefined)
+        yield* noUpdate(
+          (event) => event.file === head,
+          fs.writeFileString(head, "ref: refs/heads/after-dispose\n"),
+        )
+        expect(yield* Deferred.isDone(resumed)).toBe(!cancelled)
+      }), 15_000,
+    )
+  }
+
   it.live("publishes root create, update, and delete events", () =>
     withTmp(
       (directory) =>
@@ -225,7 +285,7 @@ describeWatcher("Watcher", () => {
           yield* ready(directory)
           yield* Effect.promise(() => $`git branch ${branch}`.cwd(directory).quiet())
           expect(
-            yield* nextUpdate((event) => event.file === head, fs.writeFileString(head, `ref: refs/heads/${branch}\n`)),
+            yield* eventuallyUpdate((event) => event.file === head, () => fs.writeFileString(head, `ref: refs/heads/${branch}\n`)),
           ).toMatchObject({ file: head })
         }),
       { git: true },
@@ -246,9 +306,9 @@ describeWatcher("Watcher", () => {
             const branch = `watch-${Math.random().toString(36).slice(2)}`
             yield* Effect.promise(() => $`git branch ${branch}`.cwd(directory).quiet())
             expect(
-              yield* nextUpdate(
+              yield* eventuallyUpdate(
                 (event) => event.file === path.join(actual, "HEAD"),
-                afs.writeFileString(head, `ref: refs/heads/${branch}\n`),
+                () => afs.writeFileString(head, `ref: refs/heads/${branch}\n`),
               ),
             ).toEqual({ file: path.join(actual, "HEAD"), event: "change" })
           }),

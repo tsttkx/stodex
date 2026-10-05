@@ -1,5 +1,6 @@
 ARG REGISTRY=ghcr.io/anomalyco
-FROM ${REGISTRY}/build/rust:24.04
+ARG TAG=24.04
+FROM ${REGISTRY}/build/rust:${TAG}
 
 ARG DEBIAN_FRONTEND=noninteractive
 

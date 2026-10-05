@@ -570,16 +570,18 @@ export function chooseIconName(path: string, type: "directory" | "file", expande
 
   if (type === "directory") {
     for (const cand of folderNameVariants(baseLower)) {
+      if (!Object.hasOwn(ICON_MAPS.folderNames, cand)) continue
       const icon = ICON_MAPS.folderNames[cand]
       if (icon) return expanded ? toOpenVariant(icon) : icon
     }
     return expanded ? ICON_MAPS.defaults.folderOpen : ICON_MAPS.defaults.folder
   }
 
-  const byName = ICON_MAPS.fileNames[baseLower]
+  const byName = Object.hasOwn(ICON_MAPS.fileNames, baseLower) ? ICON_MAPS.fileNames[baseLower] : undefined
   if (byName) return byName
 
   for (const ext of dottedSuffixesDesc(baseLower)) {
+    if (!Object.hasOwn(ICON_MAPS.fileExtensions, ext)) continue
     const icon = ICON_MAPS.fileExtensions[ext]
     if (icon) return icon
   }

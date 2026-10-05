@@ -142,10 +142,12 @@ export function toClaudePermissionContext({
     alwaysAllowRules: rules("allow"),
     alwaysAskRules: rules("ask"),
     alwaysDenyRules: rules("deny"),
-    additionalWorkingDirectories: new Map(directories.map((rule) => [
-      workspaceDirectory(rule.value.ruleContent ?? ""),
-      { path: workspaceDirectory(rule.value.ruleContent ?? ""), source: rule.source },
-    ])),
+    additionalWorkingDirectories: new Map(
+      directories.map((rule) => [
+        workspaceDirectory(rule.value.ruleContent ?? ""),
+        { path: workspaceDirectory(rule.value.ruleContent ?? ""), source: rule.source },
+      ]),
+    ),
   }
 }
 
@@ -166,22 +168,18 @@ export function applyStodexPermissionUpdate(
       config,
     )
   }
-  const cleared = update.type === "replaceRules"
-    ? removePermissionBehavior(config, update.behavior)
-    : config
+  const cleared = update.type === "replaceRules" ? removePermissionBehavior(config, update.behavior) : config
   if (update.type === "removeRules") {
-    return update.rules.reduce((current, rule) => removePermissionRule(
-      current,
-      toStodexPermissionName(rule.toolName),
-      rule.ruleContent ?? "*",
-    ), cleared)
+    return update.rules.reduce(
+      (current, rule) => removePermissionRule(current, toStodexPermissionName(rule.toolName), rule.ruleContent ?? "*"),
+      cleared,
+    )
   }
-  return update.rules.reduce((current, rule) => setPermissionRule(
-    current,
-    toStodexPermissionName(rule.toolName),
-    rule.ruleContent ?? "*",
-    update.behavior,
-  ), cleared)
+  return update.rules.reduce(
+    (current, rule) =>
+      setPermissionRule(current, toStodexPermissionName(rule.toolName), rule.ruleContent ?? "*", update.behavior),
+    cleared,
+  )
 }
 
 function readPermissionRules(config: Record<string, unknown>) {
@@ -196,9 +194,9 @@ function readPermissionRules(config: Record<string, unknown>) {
       return [{ behavior: value, value: toClaudePermissionRuleValue(name, "*") }]
     }
     if (!isRecord(value)) return []
-    return Object.entries(value).flatMap(([pattern, behavior]) => isPermissionBehavior(behavior)
-      ? [{ behavior, value: toClaudePermissionRuleValue(name, pattern) }]
-      : [])
+    return Object.entries(value).flatMap(([pattern, behavior]) =>
+      isPermissionBehavior(behavior) ? [{ behavior, value: toClaudePermissionRuleValue(name, pattern) }] : [],
+    )
   })
 }
 
@@ -215,8 +213,9 @@ function setPermissionRule(
   behavior: PermissionBehavior,
 ) {
   const permission = permissionRecord(readPermission(config))
-  if (pattern === "*") return { ...config, permission: { ...permission, [name]: behavior } }
-  const current = isRecord(permission[name]) ? permission[name] : {}
+  const value = Object.hasOwn(permission, name) ? permission[name] : undefined
+  if (pattern === "*" && !isRecord(value)) return { ...config, permission: { ...permission, [name]: behavior } }
+  const current = isRecord(value) ? value : isPermissionBehavior(value) ? { "*": value } : {}
   return {
     ...config,
     permission: {
@@ -228,17 +227,18 @@ function setPermissionRule(
 
 function removePermissionRule(config: Record<string, unknown>, name: string, pattern: string) {
   const permission = permissionRecord(readPermission(config))
-  if (pattern === "*") {
+  const value = Object.hasOwn(permission, name) ? permission[name] : undefined
+  if (pattern === "*" && !isRecord(value)) {
     const next = { ...permission }
     delete next[name]
     return { ...config, permission: next }
   }
-  if (!isRecord(permission[name])) return config
-  const nested = { ...permission[name] }
+  if (!isRecord(value)) return config
+  const nested = { ...value }
   delete nested[pattern]
+  if (Object.keys(nested).length > 0) return { ...config, permission: { ...permission, [name]: nested } }
   const next = { ...permission }
-  if (Object.keys(nested).length === 0) delete next[name]
-  else next[name] = nested
+  delete next[name]
   return { ...config, permission: next }
 }
 
@@ -266,7 +266,7 @@ function toClaudePermissionRuleValue(name: string, pattern: string): PermissionR
 }
 
 function toClaudePermissionName(name: string) {
-  return ({
+  const names: Record<string, string> = {
     task: "Agent",
     question: "AskUserQuestion",
     bash: "Bash",
@@ -282,11 +282,12 @@ function toClaudePermissionName(name: string) {
     webfetch: "WebFetch",
     websearch: "WebSearch",
     write: "Write",
-  } as Record<string, string>)[name] ?? name
+  }
+  return Object.hasOwn(names, name) ? names[name] : name
 }
 
 function toStodexPermissionName(name: string) {
-  return ({
+  const names: Record<string, string> = {
     Agent: "task",
     AskUserQuestion: "question",
     Bash: "bash",
@@ -302,7 +303,8 @@ function toStodexPermissionName(name: string) {
     WebFetch: "webfetch",
     WebSearch: "websearch",
     Write: "write",
-  } as Record<string, string>)[name] ?? name
+  }
+  return Object.hasOwn(names, name) ? names[name] : name
 }
 
 function permissionScope(source: PermissionUpdate["destination"] | PermissionRule["source"]) {

@@ -48,6 +48,23 @@ test("configured compaction threshold uses current context and respects global a
   }
 })
 
+for (const [input, reserved, threshold] of [
+  [undefined, 0, 200_000],
+  [undefined, 10_000, 190_000],
+  [undefined, 300_000, 0],
+  [undefined, undefined, 168_000],
+  [120_000, 10_000, 110_000],
+  [120_000, 0, 120_000],
+] as const) {
+  test(`configured reserve ${reserved} applies with input limit ${input}`, () => {
+    const model = createModel({ context: 200_000, input, output: 32_000 })
+    for (const count of [Math.max(0, threshold - 1), threshold, threshold + 1]) {
+      const tokens = { input: count, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+      expect(isOverflow({ cfg: { compaction: { reserved } }, model, tokens })).toBe(count >= threshold)
+    }
+  })
+}
+
 const summary = Layer.succeed(
   SessionSummary.Service,
   SessionSummary.Service.of({

@@ -71,13 +71,14 @@ export const Plugin = define({
                 Effect.map((content) => (content ? decode(file, content) : undefined)),
                 Effect.catch(() => Effect.succeed(undefined)),
               ),
+              { concurrency: 4 },
             ).pipe(
               Effect.map((documents) =>
                 documents.filter((document): document is Config.Document => document !== undefined),
               ),
             )
           })
-        }).pipe(Effect.map((documents) => documents.flat()))
+        }, { concurrency: 4 }).pipe(Effect.map((documents) => documents.flat()))
         const definitions = new Map(
           documents
             .filter((document) => document.path?.endsWith(".md"))
@@ -219,6 +220,7 @@ function discover(fs: FSUtil.Interface, directory: string) {
       .pipe(
         Effect.map((files) => files.toSorted().map((filepath) => ({ directory, filepath, primary: source.primary }))),
       ),
+    { concurrency: 4 },
   ).pipe(
     Effect.map((files) => files.flat()),
     Effect.catch(() => Effect.succeed([])),

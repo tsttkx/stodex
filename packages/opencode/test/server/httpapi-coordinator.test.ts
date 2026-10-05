@@ -23,6 +23,47 @@ import { CoordinatorState } from "../../src/server/routes/instance/httpapi/group
 import { tmpdir } from "../fixture/fixture"
 
 describe("coordinator HTTP snapshot", () => {
+  test("keeps a cancelling parallel workflow active until its last job has finished", async () => {
+    await using directory = await tmpdir()
+    const sessionID = "cancelling-visible"
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: sessionID, mode: "ensure" })
+    const taskGraph = graph("task", "Finish current work")
+    writeTaskGraph(execution, taskGraph)
+    const runtime = readTaskRuntime(execution, taskGraph)
+    const key = issueTaskDispatch(execution.id, "task", runtime.tasks.task!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, key, "worker", "stopping-job").ok).toBe(true)
+    const ownership = registerCoordinatorJob({ execution, id: "stopping-job", dispatch_key: key, task_id: "task", role: "worker" })
+    expect(confirmCoordinatorDispatch(directory.path, key, "stopping-job")).toBe(true)
+    startCoordinatorJob(execution, "stopping-job", ownership.owner_epoch)
+    const other = createCoordinatorExecution({ project_directory: directory.path, session_id: sessionID, mode: "new", allow_parallel: true })
+    expect(cancelCoordinatorExecution(execution).status).toBe("cancelling")
+    const stopping = readCoordinatorSnapshot(directory.path, sessionID)
+    expect(stopping.execution?.id).toBe(other.id)
+    expect(stopping.executions.map((run) => run.execution.id)).toContain(execution.id)
+    expect(stopping.executions.find((run) => run.execution.id === execution.id)?.jobs[0]?.status).toBe("running")
+    expect(readCoordinatorSnapshot(directory.path, sessionID, execution.id).executions[0]?.execution.status).toBe("cancelling")
+    expect(readCoordinatorSnapshot(directory.path, "another-session").executions).toEqual([])
+    expect(finishCoordinatorJob(execution, "stopping-job", "cancelled", undefined, ownership.owner_epoch)).toBe(true)
+    expect(cancelCoordinatorExecution(execution).status).toBe("cancelled")
+    expect(readCoordinatorSnapshot(directory.path, sessionID).executions.map((run) => run.execution.id)).toEqual([other.id])
+    const history = readCoordinatorSnapshot(directory.path, sessionID, undefined, "include")
+    expect(history.executions.find((run) => run.execution.id === execution.id)?.execution.status).toBe("cancelled")
+  })
+
+  test("planning-only cancellation retains its durable finish time across later reads", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "planning-stop", mode: "ensure" })
+    const before = Date.now()
+    cancelCoordinatorExecution(execution)
+    const first = readCoordinatorSnapshot(directory.path, "planning-stop")
+    expect(first.execution?.status).toBe("cancelled")
+    expect(first.execution?.finishedAt).toBeGreaterThanOrEqual(before)
+    expect(first.jobs).toEqual([])
+    cancelCoordinatorExecution(execution)
+    const second = readCoordinatorSnapshot(directory.path, "planning-stop")
+    expect(second.execution?.finishedAt).toBe(first.execution?.finishedAt)
+  })
   test.each(["orphaned", "error"] as const)(
     "keeps a protected live job running until its durable %s transition",
     async (terminal) => {

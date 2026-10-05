@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/solid-query"
 import type { Config, OpencodeClient, Project, Session } from "@opencode-ai/sdk/v2/client"
 import type { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
 import { bootstrapDirectory, loadPathQuery, loadProvidersQuery } from "./bootstrap"
-import type { State, VcsCache } from "./types"
+import type { State } from "./types"
 import { createServerSession } from "../server-session"
 import { ServerScope } from "@/utils/server-scope"
 
@@ -50,20 +50,36 @@ describe("bootstrapDirectory", () => {
   test("marks a loading directory partial during bootstrap and complete after success", async () => {
     const mcpReads: string[] = []
     const [store, setStore] = directoryState()
+    const config = Promise.withResolvers<{ data: Config }>()
+    const started = Promise.withResolvers<void>()
+    const state = { settled: false, sessionLoads: 0 }
 
-    await bootstrapDirectory({
+    const loading = bootstrapDirectory({
       directory: "/project",
       scope: ServerScope.local,
       mcp: false,
       global: {
         config: {} satisfies Config,
-        path: { state: "", config: "", data: "", plans: "", worktree: "/project", directory: "/project", home: "/home" },
+        path: {
+          state: "",
+          config: "",
+          data: "",
+          plans: "",
+          worktree: "/project",
+          directory: "/project",
+          home: "/home",
+        },
         project: [{ id: "project", worktree: "/project" } as Project],
         provider,
       },
       sdk: {
         app: { agents: async () => ({ data: [{ name: "build", mode: "primary" }] }) },
-        config: { get: async () => ({ data: {} }) },
+        config: {
+          get: () => {
+            started.resolve()
+            return config.promise
+          },
+        },
         session: { status: async () => ({ data: {} }) },
         vcs: { get: async () => ({ data: undefined }) },
         command: {
@@ -85,23 +101,30 @@ describe("bootstrapDirectory", () => {
       } as unknown as OpencodeClient,
       store,
       setStore,
-      vcsCache: { setStore() {} } as unknown as VcsCache,
-      loadSessions() {},
+      loadVcs: async () => {},
+      loadSessions() {
+        state.sessionLoads++
+      },
       translate: (key) => key,
       queryClient: new QueryClient(),
+    }).then(() => {
+      state.settled = true
     })
 
     expect(store.status).toBe("partial")
-
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    await started.promise
+    config.resolve({ data: {} })
+    expect(state.settled).toBe(false)
+    await loading
 
     expect(store.status).toBe("complete")
+    expect(state.sessionLoads).toBe(1)
     expect(mcpReads).toEqual([])
   })
 
   test("seeds session status even while warming session info stalls", async () => {
     const [store, setStore] = directoryState()
-    const stalled = Promise.withResolvers<never>()
+    const stalled = Promise.withResolvers<{ data: Session }>()
     const client = {
       app: { agents: async () => ({ data: [{ name: "build", mode: "primary" }] }) },
       config: { get: async () => ({ data: {} }) },
@@ -130,20 +153,28 @@ describe("bootstrapDirectory", () => {
     session.remember(stale)
     session.set("session_status", stale.id, { type: "busy" })
 
-    await bootstrapDirectory({
+    const loading = bootstrapDirectory({
       directory: "/project",
       scope: ServerScope.local,
       mcp: false,
       global: {
         config: {} satisfies Config,
-        path: { state: "", config: "", data: "", plans: "", worktree: "/project", directory: "/project", home: "/home" },
+        path: {
+          state: "",
+          config: "",
+          data: "",
+          plans: "",
+          worktree: "/project",
+          directory: "/project",
+          home: "/home",
+        },
         project: [{ id: "project", worktree: "/project" } as Project],
         provider,
       },
       sdk: client,
       store,
       setStore,
-      vcsCache: { setStore() {} } as unknown as VcsCache,
+      loadVcs: async () => {},
       loadSessions() {},
       translate: (key) => key,
       queryClient: new QueryClient(),
@@ -157,6 +188,9 @@ describe("bootstrapDirectory", () => {
 
     expect(session.data.session_status["ses_busy"]?.type).toBe("busy")
     expect(session.data.session_status[stale.id]).toBeUndefined()
+    stalled.resolve({ data: { ...stale, id: "ses_busy" } })
+    await loading
+    expect(store.status).toBe("complete")
   })
 })
 

@@ -211,6 +211,9 @@ const AgentCreateCommand = effectCmd({
       // Write file
       const content = matter.stringify(generated.systemPrompt, frontmatter)
       const filePath = path.join(targetPath, `${generated.identifier}.md`)
+      if (!Filesystem.contains(targetPath, filePath)) {
+        throw new Error("Generated agent path must stay inside the agents directory")
+      }
 
       await fs.mkdir(targetPath, { recursive: true })
 

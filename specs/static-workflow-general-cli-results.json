@@ -1,0 +1,274 @@
+{
+  "status": "rejected-not-adopted",
+  "scope": "Real Luna complete CLI task, independent full review and external behavioral acceptance; A/B/B/A order; fixed graph excludes planning. Four passes do not prove universal quality or defect-repair behavior.",
+  "rows": [
+    {
+      "root": "D:/stodex-tests/general-cli-baseline-1-1790664834453",
+      "policy": "baseline",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effort": "high",
+      "hostSHA256": "1f4956989abeaa3f94a972693ace779e084f1cf9255f00b54a41be0619b2bcec",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "e1786c63f129924c9cc983a1c7517647c850bc79139e962bbc974258a70dacc3"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "7a77e25307669497d8f9e7d0a5ffae28e588709a4cf6e5df306402a0eab836fd"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "deliveryMs": 298204,
+      "acceptedMs": 299708,
+      "calls": 16,
+      "tokens": 183285,
+      "workerMs": 161717,
+      "reviewerMs": 103944,
+      "usageComplete": true,
+      "roleUsage": [
+        {
+          "role": "worker",
+          "turns": 6,
+          "recordedTokens": 73228,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12328,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 6,
+          "recordedTokens": 96896,
+          "unknownTurns": 0
+        }
+      ],
+      "auxiliaryTokens": 833
+    },
+    {
+      "root": "D:/stodex-tests/general-cli-candidate-1-1790665161035",
+      "policy": "inline-contract",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effort": "high",
+      "hostSHA256": "1f4956989abeaa3f94a972693ace779e084f1cf9255f00b54a41be0619b2bcec",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "e1786c63f129924c9cc983a1c7517647c850bc79139e962bbc974258a70dacc3"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "7a77e25307669497d8f9e7d0a5ffae28e588709a4cf6e5df306402a0eab836fd"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "deliveryMs": 319761,
+      "acceptedMs": 320917,
+      "calls": 18,
+      "tokens": 206918,
+      "workerMs": 204965,
+      "reviewerMs": 83003,
+      "usageComplete": true,
+      "roleUsage": [
+        {
+          "role": "worker",
+          "turns": 10,
+          "recordedTokens": 136375,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12251,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 4,
+          "recordedTokens": 57467,
+          "unknownTurns": 0
+        }
+      ],
+      "auxiliaryTokens": 825
+    },
+    {
+      "root": "D:/stodex-tests/general-cli-candidate-2-1790665545156",
+      "policy": "inline-contract",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effort": "high",
+      "hostSHA256": "1f4956989abeaa3f94a972693ace779e084f1cf9255f00b54a41be0619b2bcec",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "e1786c63f129924c9cc983a1c7517647c850bc79139e962bbc974258a70dacc3"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "7a77e25307669497d8f9e7d0a5ffae28e588709a4cf6e5df306402a0eab836fd"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "deliveryMs": 371744,
+      "acceptedMs": 373254,
+      "calls": 23,
+      "tokens": 282243,
+      "workerMs": 252296,
+      "reviewerMs": 85735,
+      "usageComplete": true,
+      "roleUsage": [
+        {
+          "role": "worker",
+          "turns": 15,
+          "recordedTokens": 209623,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12272,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 4,
+          "recordedTokens": 59543,
+          "unknownTurns": 0
+        }
+      ],
+      "auxiliaryTokens": 805
+    },
+    {
+      "root": "D:/stodex-tests/general-cli-baseline-2-1790665962931",
+      "policy": "baseline",
+      "model": "tiaohe/gpt-5.6-luna",
+      "effort": "high",
+      "hostSHA256": "1f4956989abeaa3f94a972693ace779e084f1cf9255f00b54a41be0619b2bcec",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "e1786c63f129924c9cc983a1c7517647c850bc79139e962bbc974258a70dacc3"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "7a77e25307669497d8f9e7d0a5ffae28e588709a4cf6e5df306402a0eab836fd"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "passed": true,
+      "deliveryMs": 224277,
+      "acceptedMs": 225319,
+      "calls": 16,
+      "tokens": 182584,
+      "workerMs": 126064,
+      "reviewerMs": 73769,
+      "usageComplete": true,
+      "roleUsage": [
+        {
+          "role": "worker",
+          "turns": 7,
+          "recordedTokens": 84897,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12160,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 5,
+          "recordedTokens": 84718,
+          "unknownTurns": 0
+        }
+      ],
+      "auxiliaryTokens": 809
+    }
+  ],
+  "means": [
+    {
+      "policy": "baseline",
+      "acceptedMs": 262513.5,
+      "tokens": 182934.5
+    },
+    {
+      "policy": "inline-contract",
+      "acceptedMs": 347085.5,
+      "tokens": 244580.5
+    }
+  ],
+  "timeChangePercent": 32.216247926297115,
+  "tokenChangePercent": 33.69840024708297,
+  "totalTokens": 855030,
+  "conclusion": "Replacing truncated task previews with bounded full contracts removed forced contract-file reads but did not reduce whole-task time or total tokens in this screen. Do not enable this policy in production. Stop expanding this candidate; cross-domain and real reviewer-fail repair requirements remain unfulfilled for the overall goal."
+}

@@ -1,6 +1,6 @@
 import { afterEach, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Cause, Effect, Exit, Fiber, Layer, Queue } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Queue, Schema } from "effect"
 import { Question } from "../../src/question"
 import { InstanceRef } from "../../src/effect/instance-ref"
 import { InstanceStore } from "../../src/project/instance-store"
@@ -64,6 +64,26 @@ const waitForPending = Effect.fn("QuestionTest.waitForPending")(function* (count
     yield* Queue.take(asked).pipe(Effect.timeout("2 seconds"))
   }
 })
+
+it.instance("interrupting a pending question publishes one rejection and removes the request", () =>
+  Effect.gen(function* () {
+    const question = yield* Question.Service
+    const events = yield* EventV2Bridge.Service
+    const rejected: string[] = []
+    const off = yield* events.listen(event => {
+      if (Schema.is(Question.Event.Rejected)(event)) rejected.push(event.data.requestID)
+      return Effect.void
+    })
+    yield* Effect.addFinalizer(() => off)
+    const fiber = yield* question.askDetailed({ sessionID: SessionID.make("ses_interrupted_question"),
+      questions: [{ question: "Continue?", header: "Action", options: [{ label: "Yes", description: "Continue" }] }],
+    }).pipe(Effect.forkScoped)
+    const request = (yield* waitForPending(1))[0]!
+    yield* Fiber.interrupt(fiber)
+    expect(yield* question.list()).toEqual([])
+    expect(rejected).toEqual([request.id])
+  }),
+)
 
 it.instance(
   "ask - remains pending until answered",

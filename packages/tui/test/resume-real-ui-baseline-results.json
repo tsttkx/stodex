@@ -1,0 +1,630 @@
+{
+  "date": "2026-09-22T05:39:54.025Z",
+  "launchMode": "native-cache",
+  "executable": "session-host-entry.exe",
+  "boundary": "Actual Enter in /resume through real isolated host ensure, HTTP bootstrap/history, and TuiRoot/Ink historical text frame.",
+  "limitations": [
+    "Single sample per real history; no before/after claim.",
+    "Original DB opened read-only for backup; only private copy mutated.",
+    "Private directories/config/env, only a dummy provider whose loopback server rejects every model request; plugins/MCP/memory disabled, inbox admissions removed; original user configuration and live background work are not reproduced.",
+    "Historical markers are read from actual history API before timing; database and filesystem caches are warm.",
+    "A forwarding measurement proxy adds overhead; source host is warm, destination host starts cold in an OS with warmed executable pages.",
+    "Original message content is retained; display titles and directory/project placement are changed only in the copy.",
+    "Only initial launchCommand selection was checked. Per-target process executable verification was added to the harness after this baseline, and is required for subsequent measurements.",
+    "Private teams directory starts empty; original team files are not copied.",
+    "Source-session display is empty, source host is already warm, real target histories are unchanged in the private DB."
+  ],
+  "results": [
+    {
+      "scenario": "real-small",
+      "counts": {
+        "projected": 39,
+        "legacy": 0,
+        "children": 15
+      },
+      "enterToHistoricalTextFrameMs": 11289.8586,
+      "hostEnsureMs": 3757.839500000002,
+      "hostReadyAfterEnterMs": 3763.2168999999994,
+      "requests": [
+        {
+          "session": "source",
+          "path": "/session/:session/message",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 35.52170000000115,
+          "startedAfterEnterMs": 16.767399999996996,
+          "finishedAfterEnterMs": 52.327299999997194
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/message",
+          "method": "GET",
+          "bytes": 1100877,
+          "elapsedMs": 92.46559999999954,
+          "startedAfterEnterMs": 17.010699999998906,
+          "finishedAfterEnterMs": 109.5235999999968
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/message",
+          "method": "GET",
+          "bytes": 50,
+          "elapsedMs": 345.8075000000026,
+          "startedAfterEnterMs": 149.8900999999969,
+          "finishedAfterEnterMs": 495.7107999999971
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 36.61510000000271,
+          "startedAfterEnterMs": 575.3377999999975,
+          "finishedAfterEnterMs": 612.0667999999969
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 51.07999999999811,
+          "startedAfterEnterMs": 625.5038999999997,
+          "finishedAfterEnterMs": 676.6587
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 65.6984999999986,
+          "startedAfterEnterMs": 1669.5131000000001,
+          "finishedAfterEnterMs": 1735.2582000000002
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 40.27720000000045,
+          "startedAfterEnterMs": 2629.935099999999,
+          "finishedAfterEnterMs": 2670.272299999997
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 63.821600000002945,
+          "startedAfterEnterMs": 2670.572699999997,
+          "finishedAfterEnterMs": 2734.464499999998
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 26.792300000000978,
+          "startedAfterEnterMs": 3672.840799999998,
+          "finishedAfterEnterMs": 3699.6705
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 47.6900999999998,
+          "startedAfterEnterMs": 4675.1374,
+          "finishedAfterEnterMs": 4722.886699999999
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 48.29099999999744,
+          "startedAfterEnterMs": 4723.2261,
+          "finishedAfterEnterMs": 4771.559399999998
+        },
+        {
+          "session": "target",
+          "path": "/session/:session",
+          "method": "GET",
+          "bytes": 1134,
+          "elapsedMs": 1332.405999999999,
+          "startedAfterEnterMs": 3986.953699999998,
+          "finishedAfterEnterMs": 5319.3724
+        },
+        {
+          "session": "target",
+          "path": "/session/:session/children",
+          "method": "GET",
+          "bytes": 10702,
+          "elapsedMs": 217.45809999999983,
+          "startedAfterEnterMs": 5347.1250999999975,
+          "finishedAfterEnterMs": 5564.6057
+        },
+        {
+          "session": "target",
+          "path": "/permission",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 252.71770000000106,
+          "startedAfterEnterMs": 5348.823799999998,
+          "finishedAfterEnterMs": 5601.598199999997
+        },
+        {
+          "session": "target",
+          "path": "/question",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 252.90230000000156,
+          "startedAfterEnterMs": 5348.870199999998,
+          "finishedAfterEnterMs": 5601.7730999999985
+        },
+        {
+          "session": "target",
+          "path": "/config/permission-source/userSettings",
+          "method": "GET",
+          "bytes": 27,
+          "elapsedMs": 299.3678,
+          "startedAfterEnterMs": 5347.4594,
+          "finishedAfterEnterMs": 5646.869199999997
+        },
+        {
+          "session": "target",
+          "path": "/config/permission-source/projectSettings",
+          "method": "GET",
+          "bytes": 17,
+          "elapsedMs": 299.32090000000244,
+          "startedAfterEnterMs": 5347.753999999997,
+          "finishedAfterEnterMs": 5647.0759
+        },
+        {
+          "session": "target",
+          "path": "/config/permission-source/localSettings",
+          "method": "GET",
+          "bytes": 17,
+          "elapsedMs": 298.9484999999986,
+          "startedAfterEnterMs": 5348.187399999999,
+          "finishedAfterEnterMs": 5647.136299999998
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 51.94129999999859,
+          "startedAfterEnterMs": 5721.335299999999,
+          "finishedAfterEnterMs": 5773.305899999999
+        },
+        {
+          "session": "target",
+          "path": "/agent",
+          "method": "GET",
+          "bytes": 78082,
+          "elapsedMs": 440.8287999999993,
+          "startedAfterEnterMs": 5348.686099999999,
+          "finishedAfterEnterMs": 5789.548699999999
+        },
+        {
+          "session": "target",
+          "path": "/session/status",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 329.38700000000244,
+          "startedAfterEnterMs": 5566.848299999998,
+          "finishedAfterEnterMs": 5896.315599999998
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 11.123599999998987,
+          "startedAfterEnterMs": 6688.331699999999,
+          "finishedAfterEnterMs": 6699.465099999998
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 27.16610000000219,
+          "startedAfterEnterMs": 6744.479799999997,
+          "finishedAfterEnterMs": 6771.665299999997
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 26.39219999999841,
+          "startedAfterEnterMs": 7758.7202,
+          "finishedAfterEnterMs": 7785.136399999999
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 187.51380000000063,
+          "startedAfterEnterMs": 8749.936099999999,
+          "finishedAfterEnterMs": 8937.498
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 104.22509999999966,
+          "startedAfterEnterMs": 8833.484499999999,
+          "finishedAfterEnterMs": 8937.711299999999
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 89.5012999999999,
+          "startedAfterEnterMs": 9762.358199999999,
+          "finishedAfterEnterMs": 9851.8907
+        },
+        {
+          "session": "target",
+          "path": "/config/providers",
+          "method": "GET",
+          "bytes": 735,
+          "elapsedMs": 5426.907899999998,
+          "startedAfterEnterMs": 5348.354599999999,
+          "finishedAfterEnterMs": 10775.3069
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 76.33650000000125,
+          "startedAfterEnterMs": 10747.325999999997,
+          "finishedAfterEnterMs": 10823.677
+        },
+        {
+          "session": "target",
+          "path": "/api/session/:session/runtime/open",
+          "method": "POST",
+          "bytes": 14,
+          "elapsedMs": 5477.747500000001,
+          "startedAfterEnterMs": 5346.5639999999985,
+          "finishedAfterEnterMs": 10824.329299999998
+        }
+      ],
+      "markerMatched": true,
+      "timelineMs": {
+        "hostReady": 3763.2168999999994,
+        "sessionGET": {
+          "start": 3986.953699999998,
+          "end": 5319.3724
+        },
+        "history": {
+          "start": 16.767399999996996,
+          "end": 495.7107999999971
+        },
+        "providers": {
+          "start": 5348.354599999999,
+          "end": 10775.3069
+        },
+        "runtimeOpen": {
+          "start": 5346.5639999999985,
+          "end": 10824.329299999998
+        },
+        "firstHistoricalTextFrame": 11289.8586
+      },
+      "timelineNote": "History uses the warm source host and overlaps target startup; providers and runtimeOpen overlap. Request durations must not be added together."
+    },
+    {
+      "scenario": "real-long",
+      "counts": {
+        "projected": 286,
+        "legacy": 0,
+        "children": 74
+      },
+      "enterToHistoricalTextFrameMs": 10207.633000000002,
+      "hostEnsureMs": 3092.395199999999,
+      "hostReadyAfterEnterMs": 3094.2481000000043,
+      "requests": [
+        {
+          "session": "source",
+          "path": "/session/:session/message",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 38.39009999999689,
+          "startedAfterEnterMs": 9.661100000004808,
+          "finishedAfterEnterMs": 48.09970000000612
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/message",
+          "method": "GET",
+          "bytes": 1784757,
+          "elapsedMs": 428.27449999999953,
+          "startedAfterEnterMs": 9.83480000000418,
+          "finishedAfterEnterMs": 438.12710000000516
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 15.397899999996298,
+          "startedAfterEnterMs": 495.6145000000033,
+          "finishedAfterEnterMs": 511.04410000000644
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/message",
+          "method": "GET",
+          "bytes": 595188,
+          "elapsedMs": 79.69159999999829,
+          "startedAfterEnterMs": 495.7869000000064,
+          "finishedAfterEnterMs": 575.5083000000013
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/message",
+          "method": "GET",
+          "bytes": 50,
+          "elapsedMs": 23.723799999999756,
+          "startedAfterEnterMs": 614.9647000000041,
+          "finishedAfterEnterMs": 638.7323000000033
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 62.919999999998254,
+          "startedAfterEnterMs": 1372.5896000000066,
+          "finishedAfterEnterMs": 1435.5457999999999
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 38.691500000000815,
+          "startedAfterEnterMs": 1470.228200000005,
+          "finishedAfterEnterMs": 1509.011900000005
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 36.12840000000142,
+          "startedAfterEnterMs": 2476.3120000000054,
+          "finishedAfterEnterMs": 2512.4811000000045
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 81.05890000000363,
+          "startedAfterEnterMs": 3402.205900000001,
+          "finishedAfterEnterMs": 3483.3133000000016
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 61.012399999999616,
+          "startedAfterEnterMs": 3505.2762000000002,
+          "finishedAfterEnterMs": 3566.318600000006
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 43.18510000000242,
+          "startedAfterEnterMs": 4540.205300000001,
+          "finishedAfterEnterMs": 4583.414900000003
+        },
+        {
+          "session": "target",
+          "path": "/session/:session",
+          "method": "GET",
+          "bytes": 1140,
+          "elapsedMs": 1587.980300000003,
+          "startedAfterEnterMs": 3263.7021999999997,
+          "finishedAfterEnterMs": 4851.741700000006
+        },
+        {
+          "session": "target",
+          "path": "/session/:session/children",
+          "method": "GET",
+          "bytes": 53703,
+          "elapsedMs": 346.90750000000116,
+          "startedAfterEnterMs": 4916.126700000001,
+          "finishedAfterEnterMs": 5263.056900000003
+        },
+        {
+          "session": "target",
+          "path": "/permission",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 397.20969999999943,
+          "startedAfterEnterMs": 4916.684500000003,
+          "finishedAfterEnterMs": 5313.933300000004
+        },
+        {
+          "session": "target",
+          "path": "/question",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 397.4027999999962,
+          "startedAfterEnterMs": 4916.721800000007,
+          "finishedAfterEnterMs": 5314.125100000005
+        },
+        {
+          "session": "target",
+          "path": "/config/permission-source/userSettings",
+          "method": "GET",
+          "bytes": 27,
+          "elapsedMs": 437.12340000000404,
+          "startedAfterEnterMs": 4916.428200000002,
+          "finishedAfterEnterMs": 5353.594400000002
+        },
+        {
+          "session": "target",
+          "path": "/config/permission-source/projectSettings",
+          "method": "GET",
+          "bytes": 17,
+          "elapsedMs": 454.56470000000263,
+          "startedAfterEnterMs": 4916.511400000003,
+          "finishedAfterEnterMs": 5371.107000000004
+        },
+        {
+          "session": "target",
+          "path": "/config/permission-source/localSettings",
+          "method": "GET",
+          "bytes": 17,
+          "elapsedMs": 454.7103000000061,
+          "startedAfterEnterMs": 4916.5573,
+          "finishedAfterEnterMs": 5371.268000000004
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 20.161400000004505,
+          "startedAfterEnterMs": 5393.627800000002,
+          "finishedAfterEnterMs": 5413.815600000002
+        },
+        {
+          "session": "target",
+          "path": "/agent",
+          "method": "GET",
+          "bytes": 78082,
+          "elapsedMs": 608.8024000000005,
+          "startedAfterEnterMs": 4916.632400000002,
+          "finishedAfterEnterMs": 5525.515500000001
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 109.35130000000208,
+          "startedAfterEnterMs": 5540.2284,
+          "finishedAfterEnterMs": 5649.624400000001
+        },
+        {
+          "session": "target",
+          "path": "/session/status",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 358.51800000000367,
+          "startedAfterEnterMs": 5291.398000000001,
+          "finishedAfterEnterMs": 5649.930400000005
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 44.932400000005146,
+          "startedAfterEnterMs": 6550.4784,
+          "finishedAfterEnterMs": 6595.443100000004
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 49.72739999999612,
+          "startedAfterEnterMs": 7413.849100000007,
+          "finishedAfterEnterMs": 7463.609800000006
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 32.42640000000392,
+          "startedAfterEnterMs": 7566.082900000001,
+          "finishedAfterEnterMs": 7598.5602
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 39.468400000005204,
+          "startedAfterEnterMs": 8587.5331,
+          "finishedAfterEnterMs": 8627.0377
+        },
+        {
+          "session": "source",
+          "path": "/teams",
+          "method": "GET",
+          "bytes": 2,
+          "elapsedMs": 58.54970000000321,
+          "startedAfterEnterMs": 9419.147400000002,
+          "finishedAfterEnterMs": 9477.744000000006
+        },
+        {
+          "session": "target",
+          "path": "/config/providers",
+          "method": "GET",
+          "bytes": 735,
+          "elapsedMs": 4674.841999999997,
+          "startedAfterEnterMs": 4916.5945000000065,
+          "finishedAfterEnterMs": 9591.479400000004
+        },
+        {
+          "session": "source",
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "bytes": 11,
+          "elapsedMs": 4.561700000005658,
+          "startedAfterEnterMs": 9591.756300000001,
+          "finishedAfterEnterMs": 9596.326100000006
+        },
+        {
+          "session": "target",
+          "path": "/api/session/:session/runtime/open",
+          "method": "POST",
+          "bytes": 14,
+          "elapsedMs": 4763.9467,
+          "startedAfterEnterMs": 4889.042600000001,
+          "finishedAfterEnterMs": 9653.022600000004
+        }
+      ],
+      "markerMatched": true,
+      "timelineMs": {
+        "hostReady": 3094.2481000000043,
+        "sessionGET": {
+          "start": 3263.7021999999997,
+          "end": 4851.741700000006
+        },
+        "history": {
+          "start": 9.661100000004808,
+          "end": 638.7323000000033
+        },
+        "providers": {
+          "start": 4916.5945000000065,
+          "end": 9591.479400000004
+        },
+        "runtimeOpen": {
+          "start": 4889.042600000001,
+          "end": 9653.022600000004
+        },
+        "firstHistoricalTextFrame": 10207.633000000002
+      },
+      "timelineNote": "History uses the warm source host and overlaps target startup; providers and runtimeOpen overlap. Request durations must not be added together."
+    }
+  ],
+  "measurementStatus": "Successful real UI functional baseline. Not a controlled native-only performance comparison: source edits and private profiling may have overlapped; per-target actual executable was not captured in this run."
+}

@@ -1,4 +1,5 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import type { AuthOAuthResult, Hooks } from "@opencode-ai/plugin"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Auth } from "@/auth"
@@ -6,7 +7,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { optional } from "@opencode-ai/core/schema"
 import { Plugin } from "../plugin"
 import { ProviderV2 } from "@opencode-ai/core/provider"
-import { Array as Arr, Effect, Layer, Record, Result, Context, Schema } from "effect"
+import { Array as Arr, Effect, Exit, Layer, Record, Result, Context, Schema } from "effect"
 
 const When = Schema.Struct({
   key: Schema.String,
@@ -85,8 +86,6 @@ export class ValidationFailed extends Schema.TaggedErrorClass<ValidationFailed>(
 
 export type Error = Auth.AuthError | OauthMissing | OauthCodeMissing | OauthCallbackFailed | ValidationFailed
 
-type Hook = NonNullable<Hooks["auth"]>
-
 export interface Interface {
   readonly methods: () => Effect.Effect<Methods>
   readonly authorize: (
@@ -97,9 +96,16 @@ export interface Interface {
   readonly callback: (input: { providerID: ProviderV2.ID } & CallbackInput) => Effect.Effect<void, Error>
 }
 
+interface Attempt {
+  method: number
+  plugins: Hooks[]
+  result?: AuthOAuthResult
+  running: boolean
+}
+
 interface State {
-  hooks: Record<ProviderV2.ID, Hook>
-  pending: Map<ProviderV2.ID, AuthOAuthResult>
+  pending: Map<ProviderV2.ID, Attempt>
+  mutations: KeyedMutex.KeyedMutex<ProviderV2.ID>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ProviderAuth") {}
@@ -113,23 +119,18 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
     const plugin = yield* Plugin.Service
     const state = yield* InstanceState.make<State>(
       Effect.fn("ProviderAuth.state")(function* () {
-        const plugins = yield* plugin.list()
+        const pending = new Map<ProviderV2.ID, Attempt>()
+        yield* Effect.addFinalizer(() => Effect.sync(() => pending.clear()))
         return {
-          hooks: Record.fromEntries(
-            Arr.filterMap(plugins, (x) =>
-              x.auth?.provider !== undefined
-                ? Result.succeed([ProviderV2.ID.make(x.auth.provider), x.auth] as const)
-                : Result.failVoid,
-            ),
-          ),
-          pending: new Map<ProviderV2.ID, AuthOAuthResult>(),
+          pending,
+          mutations: KeyedMutex.makeUnsafe<ProviderV2.ID>(),
         }
       }),
     )
 
     const decode = Schema.decodeUnknownSync(Methods)
     const methods = Effect.fn("ProviderAuth.methods")(function* () {
-      const hooks = (yield* InstanceState.get(state)).hooks
+      const hooks = authHooks(yield* plugin.list())
       return decode(
         Record.map(hooks, (item) =>
           item.methods.map((method) => ({
@@ -163,14 +164,22 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
     const authorize = Effect.fn("ProviderAuth.authorize")(function* (
       input: { providerID: ProviderV2.ID } & AuthorizeInput,
     ) {
-      const { hooks, pending } = yield* InstanceState.get(state)
+      const current = yield* InstanceState.get(state)
+      const plugins = yield* plugin.list()
+      const hooks = authHooks(plugins)
       const hook = Object.hasOwn(hooks, input.providerID) ? hooks[input.providerID] : undefined
       if (!hook)
         return yield* new ValidationFailed({ field: "providerID", message: "Provider has no authentication methods" })
       const method = Number.isInteger(input.method) && input.method >= 0 ? hook.methods[input.method] : undefined
-      if (!method)
-        return yield* new ValidationFailed({ field: "method", message: "Unknown authentication method" })
-      if (method.type !== "oauth") return
+      if (!method) return yield* new ValidationFailed({ field: "method", message: "Unknown authentication method" })
+      if (method.type !== "oauth") {
+        yield* Effect.gen(function* () {
+          if ((yield* plugin.list()) !== plugins)
+            yield* new ValidationFailed({ field: "method", message: "Authentication methods changed" })
+          current.pending.delete(input.providerID)
+        }).pipe(current.mutations.withLock(input.providerID))
+        return
+      }
 
       if (method.prompts && input.inputs) {
         for (const prompt of method.prompts) {
@@ -181,57 +190,116 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
         }
       }
 
-      const result = yield* Effect.tryPromise({
-        try: () => method.authorize(input.inputs),
-        catch: () => new ValidationFailed({ field: "method", message: "Authentication authorization failed" }),
-      })
-      pending.set(input.providerID, result)
-      return {
-        url: result.url,
-        method: result.method,
-        instructions: result.instructions,
-      }
+      const attempt: Attempt = { method: input.method, plugins, running: false }
+      return yield* Effect.gen(function* () {
+        // Register before the asynchronous plugin call so older responses cannot replace this attempt.
+        yield* Effect.gen(function* () {
+          if ((yield* plugin.list()) !== plugins)
+            yield* new ValidationFailed({ field: "method", message: "Authentication methods changed" })
+          current.pending.set(input.providerID, attempt)
+        }).pipe(current.mutations.withLock(input.providerID))
+        const result = yield* Effect.tryPromise({
+          try: () => method.authorize(input.inputs),
+          catch: () => new ValidationFailed({ field: "method", message: "Authentication authorization failed" }),
+        })
+        const latest = yield* plugin.list()
+        if (latest !== plugins || current.pending.get(input.providerID) !== attempt)
+          return yield* new ValidationFailed({
+            field: "method",
+            message: "Authentication authorization was superseded",
+          })
+        attempt.result = result
+        return { url: result.url, method: result.method, instructions: result.instructions }
+      }).pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (Exit.isFailure(exit) && current.pending.get(input.providerID) === attempt)
+              current.pending.delete(input.providerID)
+          }).pipe(current.mutations.withLock(input.providerID)),
+        ),
+      )
     })
 
     const callback = Effect.fn("ProviderAuth.callback")(function* (
       input: { providerID: ProviderV2.ID } & CallbackInput,
     ) {
-      const pending = (yield* InstanceState.get(state)).pending
-      const match = pending.get(input.providerID)
-      if (!match) return yield* new OauthMissing({ providerID: input.providerID })
+      const current = yield* InstanceState.get(state)
+      const attempt = current.pending.get(input.providerID)
+      const match = attempt?.result
+      if (!attempt || !match) return yield* new OauthMissing({ providerID: input.providerID })
+      const plugins = yield* plugin.list()
+      if (plugins !== attempt.plugins || current.pending.get(input.providerID) !== attempt) {
+        yield* Effect.sync(() => {
+          if (current.pending.get(input.providerID) === attempt) current.pending.delete(input.providerID)
+        }).pipe(current.mutations.withLock(input.providerID))
+        return yield* new OauthMissing({ providerID: input.providerID })
+      }
+      if (input.method !== attempt.method)
+        return yield* new ValidationFailed({
+          field: "method",
+          message: "Authentication method does not match authorization",
+        })
       if (match.method === "code" && !input.code) {
         return yield* new OauthCodeMissing({ providerID: input.providerID })
       }
 
-      const result = yield* Effect.tryPromise({
-        try: () => match.method === "code" ? match.callback(input.code!) : match.callback(),
-        catch: () => new OauthCallbackFailed({}),
-      })
-      if (!result || result.type !== "success") return yield* new OauthCallbackFailed({})
+      return yield* Effect.acquireUseRelease(
+        Effect.gen(function* () {
+          if (attempt.running) return yield* new OauthCallbackFailed({})
+          attempt.running = true
+        }),
+        () =>
+          Effect.gen(function* () {
+            const result = yield* Effect.tryPromise({
+              try: (signal) => (match.method === "code" ? match.callback(input.code!) : match.callback(signal)),
+              catch: () => new OauthCallbackFailed({}),
+            })
+            if (!result || result.type !== "success") return yield* new OauthCallbackFailed({})
 
-      if ("key" in result) {
-        yield* auth.set(input.providerID, {
-          type: "api",
-          key: result.key,
-          ...(result.metadata ? { metadata: result.metadata } : {}),
-        })
-      }
-
-      if ("refresh" in result) {
-        const { type: _, provider: __, refresh, access, expires, ...extra } = result
-        yield* auth.set(input.providerID, {
-          type: "oauth",
-          access,
-          refresh,
-          expires,
-          ...extra,
-        })
-      }
+            // Keep ownership validation and credential persistence atomic with respect to reauthorization.
+            yield* Effect.gen(function* () {
+              // Reload replaces this array even when a plugin reuses its hook object.
+              const latest = yield* plugin.list()
+              if (latest !== attempt.plugins || current.pending.get(input.providerID) !== attempt) {
+                if (current.pending.get(input.providerID) === attempt) current.pending.delete(input.providerID)
+                return yield* new OauthMissing({ providerID: input.providerID })
+              }
+              if ("key" in result) {
+                yield* auth.set(input.providerID, {
+                  type: "api",
+                  key: result.key,
+                  ...(result.metadata ? { metadata: result.metadata } : {}),
+                })
+              }
+              if ("refresh" in result) {
+                const { type: _, provider: __, refresh, access, expires, ...extra } = result
+                yield* auth.set(input.providerID, { type: "oauth", access, refresh, expires, ...extra })
+              }
+              current.pending.delete(input.providerID)
+            }).pipe(current.mutations.withLock(input.providerID))
+          }),
+        (_, exit) =>
+          Effect.sync(() => {
+            attempt.running = false
+            if (Exit.hasInterrupts(exit) && current.pending.get(input.providerID) === attempt)
+              current.pending.delete(input.providerID)
+          }).pipe(current.mutations.withLock(input.providerID)),
+      )
     })
 
     return Service.of({ methods, authorize, callback })
   }),
 )
+
+function authHooks(plugins: Hooks[]) {
+  return Record.fromEntries(
+    Arr.filterMap(plugins, (item) =>
+      item.auth?.provider !== undefined
+        ? Result.succeed([ProviderV2.ID.make(item.auth.provider), item.auth] as const)
+        : Result.failVoid,
+    ),
+  )
+}
 
 export const node = LayerNode.make({ service: Service, layer: layer, deps: [Auth.node, Plugin.node] })
 

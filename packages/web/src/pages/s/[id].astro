@@ -1,7 +1,7 @@
 ---
 import { Base64 } from "js-base64"
 import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro"
-import type { Session } from "@opencode-ai/sdk/v2"
+import { isRecord, isShareSession } from "../../components/share/validation"
 import config from "../../../config.mjs"
 import Share from "../../components/Share.tsx"
 
@@ -69,25 +69,37 @@ const messages = {
   debug_key: tx("share.debug_key"),
 }
 
-const id = Astro.params.id || ""
-const res = await fetch(`${apiUrl}/share_data?id=${id}`)
-const data = (await res.json()) as {
-  info?: Session
-  messages: Record<string, { role?: string; modelID?: string }>
+let id: string
+try {
+  id = decodeURIComponent(Astro.url.pathname.split("/").filter(Boolean).at(-1) ?? "")
+} catch {
+  return new Response(tx("share.error_id_not_found"), { status: 400 })
 }
+const endpoint = URL.parse(apiUrl)
+if (!endpoint || !["http:", "https:"].includes(endpoint.protocol)) {
+  return new Response(tx("share.error_api_url_not_found"), { status: 503 })
+}
+endpoint.pathname = `${endpoint.pathname.replace(/\/$/, "")}/share_data`
+endpoint.search = new URLSearchParams({ id }).toString()
+endpoint.hash = ""
+const res = await fetch(endpoint).catch(() => undefined)
+if (res?.status === 404) return new Response(tx("share.not_found"), { status: 404 })
+if (!res?.ok) return new Response(tx("share.error_connection_failed"), { status: 502 })
+const data: unknown = await res.json().catch(() => undefined)
+if (!isRecord(data)) return new Response(tx("share.error_connection_failed"), { status: 502 })
 
 if (!data.info) {
-  return new Response(null, {
-    status: 404,
-    statusText: tx("share.not_found"),
-  })
+  return new Response(tx("share.not_found"), { status: 404 })
+}
+if (!isShareSession(data.info) || !isRecord(data.messages)) {
+  return new Response(tx("share.error_connection_failed"), { status: 502 })
 }
 
 const models: Set<string> = new Set()
 const version = data.info.version ? `v${data.info.version}` : "v0.0.1"
 
 for (const d of Object.values(data.messages)) {
-  if (d.role === "assistant" && d.modelID) {
+  if (isRecord(d) && d.role === "assistant" && typeof d.modelID === "string" && d.modelID) {
     models.add(d.modelID)
   }
 }
@@ -100,13 +112,15 @@ const encodedTitle = encodeURIComponent(
 
 const modelsArray = Array.from(models)
 const modelParam =
-  modelsArray.length === 1
+  modelsArray.length === 0
+    ? ""
+    : modelsArray.length === 1
     ? modelsArray[0]
     : modelsArray.length === 2
-      ? encodeURIComponent(`${modelsArray[0]} & ${modelsArray[1]}`)
-      : encodeURIComponent(`${modelsArray[0]} & ${modelsArray.length - 1} others`)
+      ? `${modelsArray[0]} & ${modelsArray[1]}`
+      : `${modelsArray[0]} & ${modelsArray.length - 1} others`
 
-const ogImage = `${config.socialCard}/opencode-share/${encodedTitle}.png?model=${modelParam}&version=${version}&id=${id}`
+const ogImage = `${config.socialCard}/opencode-share/${encodedTitle}.png?${new URLSearchParams({ model: modelParam, version, id })}`
 ---
 <StarlightPage
   hasSidebar={false}

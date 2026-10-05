@@ -23,14 +23,22 @@ function common(one: string, other: string) {
   }
 }
 
-export function AnimatedCountLabel(props: { count: number; one: string; other: string; class?: string }) {
+export function AnimatedCountLabel(props: {
+  count: number
+  one: string
+  other: string
+  template?: string
+  class?: string
+}) {
   const one = createMemo(() => split(props.one))
   const other = createMemo(() => split(props.other))
-  const singular = createMemo(() => Math.round(props.count) === 1)
-  const active = createMemo(() => (singular() ? one() : other()))
+  const template = createMemo(() => props.template ?? (Math.round(props.count) === 1 ? props.one : props.other))
+  const singular = createMemo(() => template() === props.one)
+  const active = createMemo(() => split(template()))
   const suffix = createMemo(() => common(one().after, other().after))
   const splitSuffix = createMemo(
     () =>
+      (template() === props.one || template() === props.other) &&
       one().before === other().before &&
       (one().after.startsWith(other().after) || other().after.startsWith(one().after)),
   )

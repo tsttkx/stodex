@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-async function sendToPostHog(event: string, properties: Record<string, any>) {
+async function sendToPostHog(event: string, properties: Record<string, unknown>) {
   const key = process.env["POSTHOG_KEY"]
 
   if (!key) {
@@ -50,21 +50,26 @@ interface NpmDownloadsRange {
 }
 
 async function fetchNpmDownloads(packageName: string): Promise<number> {
-  try {
-    // Use a range from 2020 to current year + 5 years to ensure it works forever
-    const currentYear = new Date().getFullYear()
-    const endYear = currentYear + 5
-    const response = await fetch(`https://api.npmjs.org/downloads/range/2020-01-01:${endYear}-12-31/${packageName}`)
+  const lastDay = new Date(Date.now() - 86_400_000)
+  let total = 0
+  // npm caps range requests at 18 months and publishes completed UTC days.
+  for (let year = 2020; year <= lastDay.getUTCFullYear(); year++) {
+    const end = year === lastDay.getUTCFullYear() ? lastDay.toISOString().slice(0, 10) : `${year}-12-31`
+    const response = await fetch(`https://api.npmjs.org/downloads/range/${year}-01-01:${end}/${packageName}`)
     if (!response.ok) {
-      console.warn(`Failed to fetch npm downloads for ${packageName}: ${response.status}`)
-      return 0
+      throw new Error(`Failed to fetch npm downloads for ${packageName}: ${response.status}`)
     }
     const data: NpmDownloadsRange = await response.json()
-    return data.downloads.reduce((total, day) => total + day.downloads, 0)
-  } catch (error) {
-    console.warn(`Error fetching npm downloads for ${packageName}:`, error)
-    return 0
+    if (
+      !Array.isArray(data?.downloads) ||
+      data.downloads.some((day) => !day || !Number.isSafeInteger(day.downloads) || day.downloads < 0)
+    ) {
+      throw new Error(`Invalid npm download counts for ${packageName}`)
+    }
+    total += data.downloads.reduce((sum, day) => sum + day.downloads, 0)
+    if (!Number.isSafeInteger(total)) throw new Error(`Invalid npm download total for ${packageName}`)
   }
+  return total
 }
 
 async function fetchReleases(): Promise<Release[]> {

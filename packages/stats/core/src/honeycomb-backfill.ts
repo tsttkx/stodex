@@ -792,6 +792,7 @@ function csvRecords(text: string) {
     field += char
   }
 
+  if (quoted) fail("Unterminated quoted CSV field")
   row.push(field)
   rows.push(row)
   return rows

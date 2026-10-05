@@ -30,6 +30,7 @@ export class RestoreError extends Schema.TaggedErrorClass<RestoreError>()("Snaps
 const prune = "7.days"
 const limit = 2 * 1024 * 1024
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
+const literal = [...core, "--literal-pathspecs"]
 const cfg = ["-c", "core.autocrlf=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
 interface GitResult {
@@ -150,14 +151,14 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
         })
 
         const stage = Effect.fnUntraced(function* (files: string[]) {
-          if (!files.length) return
+          if (!files.length) return true
           const addPaths = (paths: string[]) =>
             git([...cfg, ...args(["add", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"])], {
               cwd: state.worktree,
               stdin: encodeTopLevelLiteralPathspecs(paths),
             })
           const result = yield* addPaths(files)
-          if (result.code === 0) return
+          if (result.code === 0) return true
 
           const failure = yield* Effect.gen(function* () {
             if (!/fatal: pathspec [\s\S]* did not match any files/.test(result.stderr)) return result
@@ -178,11 +179,12 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
             if (!remaining.length) return undefined
             return yield* addPaths(remaining)
           })
-          if (!failure || failure.code === 0) return
+          if (!failure || failure.code === 0) return true
           yield* Effect.logWarning("failed to add snapshot files", {
             exitCode: failure.code,
             stderr: failure.stderr,
           })
+          return false
         })
 
         const exists = (file: string) => fs.exists(file).pipe(Effect.orDie)
@@ -342,8 +344,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
           const block = new Set(untracked.filter((item) => large.has(item)))
           yield* sync(Array.from(block))
           // Stage only the allowed candidate paths so snapshot updates stay scoped.
-          yield* stage(allow.filter((item) => !block.has(item)))
-          return true
+          return yield* stage(allow.filter((item) => !block.has(item)))
         })
 
         const cleanup = Effect.fnUntraced(function* () {
@@ -389,6 +390,13 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
               if (!(yield* add())) return
               const result = yield* git(args(["write-tree"]), { cwd: state.directory })
               const hash = result.text.trim()
+              if (result.code !== 0 || !hash) {
+                yield* Effect.logWarning("failed to write snapshot tree", {
+                  exitCode: result.code,
+                  stderr: result.stderr,
+                })
+                return
+              }
               yield* Effect.logInfo("tracking", { hash, cwd: state.directory, git: state.gitdir })
               return hash
             }),
@@ -407,6 +415,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                     "--cached",
                     "--no-ext-diff",
                     "--name-only",
+                    "-z",
                     hash,
                     "--",
                     ...SnapshotFiles.sourcePathspecs,
@@ -420,11 +429,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                 yield* Effect.logWarning("failed to get diff", { hash, exitCode: result.code })
                 return { hash, files: [] }
               }
-              const files = result.text
-                .trim()
-                .split("\n")
-                .map((x) => x.trim())
-                .filter(Boolean)
+              const files = result.text.split("\0").filter(Boolean)
 
               // Hide ignored-file removals from the user-facing patch output.
               const ignored = yield* ignore(files)
@@ -488,6 +493,10 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                 for (const file of item.files) {
                   if (seen.has(file)) continue
                   const rel = path.relative(state.worktree, file)
+                  if (!rel || path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`)) {
+                    yield* Effect.logWarning("skipping snapshot path outside its worktree", { file })
+                    continue
+                  }
                   if (SnapshotFiles.isRuntimeFile(rel)) continue
                   seen.add(file)
                   ops.push({
@@ -500,14 +509,22 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
 
               const single = Effect.fnUntraced(function* (op: (typeof ops)[number]) {
                 yield* Effect.logInfo("reverting", { file: op.file, hash: op.hash })
-                const result = yield* git([...core, ...args(["checkout", op.hash, "--", op.file])], {
+                const result = yield* git([...literal, ...args(["checkout", op.hash, "--", op.file])], {
                   cwd: state.worktree,
                 })
                 if (result.code === 0) return
-                const tree = yield* git([...core, ...args(["ls-tree", op.hash, "--", op.rel])], {
+                const tree = yield* git([...literal, ...args(["ls-tree", op.hash, "--", op.rel])], {
                   cwd: state.worktree,
                 })
-                if (tree.code === 0 && tree.text.trim()) {
+                if (tree.code !== 0) {
+                  yield* Effect.logWarning("failed to inspect snapshot tree, keeping file", {
+                    file: op.file,
+                    hash: op.hash,
+                    stderr: tree.stderr,
+                  })
+                  return
+                }
+                if (tree.text.trim()) {
                   yield* Effect.logInfo("file existed in snapshot but checkout failed, keeping", {
                     file: op.file,
                     hash: op.hash,
@@ -540,7 +557,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                 }
 
                 const tree = yield* git(
-                  [...core, ...args(["ls-tree", "--name-only", first.hash, "--", ...run.map((item) => item.rel)])],
+                  [...literal, ...args(["ls-tree", "--name-only", "-z", first.hash, "--", ...run.map((item) => item.rel)])],
                   {
                     cwd: state.worktree,
                   },
@@ -558,18 +575,12 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
                   continue
                 }
 
-                const have = new Set(
-                  tree.text
-                    .trim()
-                    .split("\n")
-                    .map((item) => item.trim())
-                    .filter(Boolean),
-                )
+                const have = new Set(tree.text.split("\0").filter(Boolean))
                 const list = run.filter((item) => have.has(item.rel))
                 if (list.length) {
                   yield* Effect.logInfo("reverting", { hash: first.hash, files: list.length })
                   const result = yield* git(
-                    [...core, ...args(["checkout", first.hash, "--", ...list.map((item) => item.file)])],
+                    [...literal, ...args(["checkout", first.hash, "--", ...list.map((item) => item.file)])],
                     {
                       cwd: state.worktree,
                     },

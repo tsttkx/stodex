@@ -5,7 +5,9 @@ import { Config } from "@opencode-ai/core/config"
 import { ConfigHook } from "@opencode-ai/core/config/hook"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { EventV2 } from "@opencode-ai/core/event"
+import { Global } from "@opencode-ai/core/global"
 import { Hook } from "@opencode-ai/core/hook"
+import { HookHttp } from "@opencode-ai/core/hook/http"
 import { isBlockedAddress, ssrfGuardedLookup } from "@opencode-ai/core/hook/ssrf-guard"
 import { Location } from "@opencode-ai/core/location"
 import { AppProcess } from "@opencode-ai/core/process"
@@ -393,6 +395,455 @@ const it = testEffect(Layer.empty).effect
 const live = testEffect(Layer.empty).live
 
 describe.serial("Claude tool hooks", () => {
+  for (const type of ["prompt", "agent", "callback", "function"] as const) {
+    live(`interrupting a ${type} hook aborts its evaluator signal`, () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>()
+        const stopped = yield* Deferred.make<void>()
+        const signals: AbortSignal[] = []
+        const pending = Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+        )
+        const capture = (signal: AbortSignal | undefined) => {
+          if (!signal) throw new Error("Hook evaluator did not receive a cancellation signal")
+          signals.push(signal)
+        }
+        yield* withHooks(
+          type === "prompt"
+            ? [new ConfigHook.Matcher({ hooks: [prompt("pending")] })]
+            : type === "agent"
+              ? [new ConfigHook.Matcher({ hooks: [agent("pending")] })]
+              : [],
+          Effect.gen(function* () {
+            const hooks = yield* Hook.Service
+            if (type === "callback")
+              yield* hooks.register({
+                hooks: [
+                  {
+                    type: "callback",
+                    callback: (_input, _id, signal) => {
+                      capture(signal)
+                      return pending
+                    },
+                  },
+                ],
+              })
+            if (type === "function")
+              yield* hooks.addFunction({
+                sessionID,
+                callback: (_messages, signal) => {
+                  capture(signal)
+                  return pending
+                },
+                errorMessage: "pending",
+              })
+            const worker = yield* stop({
+              messages: [],
+              evaluatePrompt: (input) => Effect.sync(() => capture(input.signal)).pipe(Effect.andThen(pending)),
+              evaluateAgent: (input) => Effect.sync(() => capture(input.signal)).pipe(Effect.andThen(pending)),
+            }).pipe(Effect.forkScoped)
+            yield* Deferred.await(entered).pipe(Effect.timeout("3 seconds"))
+            yield* Fiber.interrupt(worker)
+            expect(signals).toHaveLength(1)
+            expect(signals[0]?.aborted).toBeTrue()
+            expect((yield* Deferred.await(stopped).pipe(Effect.timeoutOption("1 second")))._tag).toBe("Some")
+          }),
+        )
+      }),
+    )
+  }
+
+  live("interrupting an HTTP hook closes its pending network request", () =>
+    Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.spawn(
+            [
+              "node",
+              "-e",
+              [
+                "const server = require('node:http').createServer((request, response) => {",
+                "  request.resume();",
+                "  response.once('close', () => console.log('closed'));",
+                "  console.log('entered');",
+                "});",
+                "server.listen(0, '127.0.0.1', () => console.log(server.address().port));",
+              ].join("\n"),
+            ],
+            { stdout: "pipe", stderr: "pipe" },
+          ),
+        ),
+        (server) =>
+          Effect.promise(async () => {
+            server.kill()
+            await server.exited
+          }),
+      )
+      const reader = server.stdout.getReader()
+      const decoder = new TextDecoder()
+      let buffered = ""
+      const line = async () => {
+        while (!buffered.includes("\n")) {
+          const chunk = await reader.read()
+          if (chunk.done) throw new Error("Local HTTP server closed before reporting an event")
+          buffered += decoder.decode(chunk.value, { stream: true })
+        }
+        const end = buffered.indexOf("\n")
+        const value = buffered.slice(0, end).trim()
+        buffered = buffered.slice(end + 1)
+        return value
+      }
+      const port = yield* Effect.promise(line).pipe(Effect.timeout("3 seconds"))
+      yield* withHooks(
+        [new ConfigHook.Matcher({ hooks: [http(`http://127.0.0.1:${port}/pending`)] })],
+        Effect.gen(function* () {
+          const worker = yield* stop().pipe(Effect.forkScoped)
+          expect(yield* Effect.promise(line).pipe(Effect.timeout("3 seconds"))).toBe("entered")
+          yield* Fiber.interrupt(worker)
+          const closure = yield* Effect.promise(line).pipe(Effect.timeoutOption("1 second"))
+          expect(closure).toMatchObject({ _tag: "Some", value: "closed" })
+        }),
+      )
+    }),
+  )
+
+  for (const [condition, input, expected] of [
+    ["Bash(git *)", "FOO=bar git push", true],
+    ["Bash(git *)", "npm test && git push", true],
+    ["Bash(git:*)", "git", true],
+    ["Bash(git:*)", "github status", false],
+    ["Bash(rm *)", "echo $(rm -rf /)", true],
+    ["Bash(rm *)", "echo $(date)", false],
+    ["Bash(rm *)", "echo `date`", false],
+    ["Bash(rm *)", "echo `rm -rf /`", true],
+    ["Bash(rm *)", "echo $(date); eval 'rm file'", true],
+    ["Bash(rm *)", "echo $(date); $COMMAND", true],
+    ["Bash(git push *)", "echo $(date)", true],
+    ["Bash(rm *)", "echo 'rm -rf /'", false],
+    ["Bash(GIT *)", "git status", false],
+    ["Bash(echo \\\\*)", "echo '*'", true],
+    ["Bash(echo \\\\*)", "echo anything", false],
+    ["Bash(echo \\(ok\\))", "echo '(ok)'", true],
+    ["Bash()", "pwd", true],
+    ["Bash(*)", "pwd", true],
+    ["Bash(git *) trailing", "git status", false],
+    ["Bash(* run *)", "npm run", false],
+    ["Bash(echo ?)", "echo '?'", true],
+    ["Bash(echo ?)", "echo a", false],
+    ["Read", "git status", false],
+  ] as const) {
+    it(`filters hook if ${condition} for ${input}`, () =>
+      withHooks(
+        [new ConfigHook.Matcher({ matcher: "Bash", hooks: [command("conditional-command", { if: condition })] })],
+        preToolUse({ toolName: "bash", toolInput: { command: input } }).pipe(
+          Effect.tap((value) =>
+            Effect.sync(() => {
+              expect(value.executions).toHaveLength(expected ? 1 : 0)
+            }),
+          ),
+        ),
+        [{}],
+        "PreToolUse",
+      ))
+  }
+
+  for (const [condition, file, expected] of [
+    ["Edit(*.ts)", "src/entry.ts", true],
+    ["Edit(src/**)", "src/entry.ts", true],
+    ["Edit(src/**)", "nested/src/entry.ts", false],
+    ["Edit(**/src/**)", "nested/src/entry.ts", true],
+    ["Edit(src/**)", "src-old/entry.ts", false],
+    ["Edit(*.ts)", "src/entry.js", false],
+  ] as const) {
+    it(`filters hook file condition ${condition} for ${file}`, () =>
+      withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("conditional-file", { if: condition })] })],
+        preToolUse({ toolName: "edit", toolInput: { path: path.resolve(file) } }).pipe(
+          Effect.tap((value) =>
+            Effect.sync(() => {
+              expect(value.executions).toHaveLength(expected ? 1 : 0)
+            }),
+          ),
+        ),
+        [{}],
+        "PreToolUse",
+      ))
+  }
+
+  for (const event of [
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "PermissionDenied",
+  ] as const) {
+    it(`evaluates hook if on ${event}`, () =>
+      withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("tool-event-condition", { if: "Bash(pwd)" })] })],
+        Effect.gen(function* () {
+          const hooks = yield* Hook.Service
+          const input = { sessionID, toolName: "Bash", toolInput: { command: "pwd" }, toolUseID: "condition-call" }
+          const value =
+            event === "PreToolUse"
+              ? yield* hooks.preToolUse(input)
+              : event === "PostToolUse"
+                ? yield* hooks.postToolUse({ ...input, toolResponse: {} })
+                : event === "PostToolUseFailure"
+                  ? yield* hooks.postToolUseFailure({ ...input, error: "failed" })
+                  : event === "PermissionRequest"
+                    ? yield* hooks.permissionRequest(input)
+                    : yield* hooks.permissionDenied({ ...input, reason: "denied" })
+          expect(value.executions).toHaveLength(1)
+        }),
+        [{}],
+        event,
+      ))
+  }
+
+  it("keeps registered and session hook conditions separate during deduplication", () =>
+    withHooks(
+      [],
+      Effect.gen(function* () {
+        const hooks = yield* Hook.Service
+        yield* hooks.register({
+          event: "PreToolUse",
+          hooks: [command("same-conditional", { if: "Bash(git *)", statusMessage: "git" })],
+        })
+        yield* hooks.addSession({
+          sessionID,
+          event: "PreToolUse",
+          hook: command("same-conditional", { if: "Bash(npm *)", statusMessage: "npm" }),
+        })
+        const value = yield* preToolUse({ toolInput: { command: "npm test" } })
+        expect(value.executions).toMatchObject([{ command: "same-conditional", statusMessage: "npm" }])
+        const both = yield* preToolUse({ toolInput: { command: "git status && npm test" } })
+        expect(both.executions).toHaveLength(2)
+      }),
+    ))
+
+  it("uses current cwd and Claude file_path for conditional file hooks", () =>
+    withHooks(
+      [new ConfigHook.Matcher({ hooks: [command("cwd-condition", { if: "Read(src/**)" })] })],
+      Effect.gen(function* () {
+        const matching = yield* preToolUse({ toolName: "read", toolInput: { file_path: "src/读取.ts" } })
+        expect(matching.executions).toHaveLength(1)
+        const sibling = yield* preToolUse({ toolName: "read", toolInput: { file_path: "../src/读取.ts" } })
+        expect(sibling.executions).toHaveLength(0)
+      }),
+      [{}],
+      "PreToolUse",
+      path.join(process.cwd(), "nested"),
+    ))
+
+  for (const tool of ["Glob", "Grep"]) {
+    it(`matches ${tool} conditions against the search pattern`, () =>
+      withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("search-condition", { if: `${tool}(*secret*)` })] })],
+        Effect.gen(function* () {
+          expect(
+            (yield* preToolUse({ toolName: tool.toLowerCase(), toolInput: { pattern: "**/secret*" } })).executions,
+          ).toHaveLength(1)
+          expect(
+            (yield* preToolUse({ toolName: tool.toLowerCase(), toolInput: { pattern: "public" } })).executions,
+          ).toHaveLength(0)
+        }),
+        [{}],
+        "PreToolUse",
+      ))
+  }
+
+  live("applies if consistently to command, prompt, agent, and real HTTP hooks", () =>
+    Effect.gen(function* () {
+      const requests: string[] = []
+      const evaluated: string[] = []
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            async fetch(request) {
+              requests.push(await request.text())
+              return Response.json({})
+            },
+          }),
+        ),
+        (server) => Effect.sync(() => server.stop(true)),
+      )
+      yield* withHooks(
+        [
+          new ConfigHook.Matcher({
+            hooks: [
+              command("all-types", { if: "Bash(git *)" }),
+              prompt("all-types", { if: "Bash(git *)" }),
+              agent("all-types", { if: "Bash(git *)" }),
+              http(`http://127.0.0.1:${server.port}/hook`, { if: "Bash(git *)" }),
+            ],
+          }),
+        ],
+        Effect.gen(function* () {
+          const evaluatePrompt = () =>
+            Effect.sync(() => {
+              evaluated.push("prompt")
+              return '{"ok":true}'
+            })
+          const evaluateAgent = () =>
+            Effect.sync(() => {
+              evaluated.push("agent")
+              return { ok: true }
+            })
+          expect(
+            (yield* preToolUse({ toolInput: { command: "pwd" }, evaluatePrompt, evaluateAgent })).executions,
+          ).toHaveLength(0)
+          expect(requests).toHaveLength(0)
+          expect(evaluated).toHaveLength(0)
+          const result = yield* preToolUse({ toolInput: { command: "git status" }, evaluatePrompt, evaluateAgent })
+          expect(result.executions).toHaveLength(4)
+          expect(result.executions.every((execution) => execution.outcome === "success")).toBeTrue()
+          expect(requests).toHaveLength(1)
+          expect(evaluated.toSorted()).toEqual(["agent", "prompt"])
+        }),
+        [{}],
+        "PreToolUse",
+      )
+    }),
+  )
+
+  for (const settings of [[true], [false, true], [true, false]]) {
+    it(`respects disableAllHooks precedence ${settings.join(" then ")}`, () => {
+      const observed: string[] = []
+      commands.set("disabled-config", () =>
+        Effect.sync(() => {
+          observed.push("command")
+          return result()
+        }),
+      )
+      return withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("disabled-config")] })],
+        Effect.gen(function* () {
+          const hooks = yield* Hook.Service
+          yield* hooks.register({
+            hooks: [
+              {
+                type: "callback",
+                callback: () => {
+                  observed.push("callback")
+                  return {}
+                },
+              },
+            ],
+          })
+          yield* hooks.addSession({
+            sessionID,
+            hook: {
+              type: "callback",
+              callback: () => {
+                observed.push("session")
+                return {}
+              },
+            },
+          })
+          const value = yield* stop()
+          expect(value.executions).toHaveLength(settings.at(-1) ? 0 : 3)
+          expect(observed.toSorted()).toEqual(settings.at(-1) ? [] : ["callback", "command", "session"])
+          expect(hooks.hasStop).toBe(!settings.at(-1))
+        }),
+        settings.map((disableAllHooks) => ({ disableAllHooks })),
+      )
+    })
+  }
+
+  for (const [name, stdout] of [
+    ["empty JSON", "{}"],
+    [
+      "allow JSON",
+      JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }),
+    ],
+    ["invalid schema", JSON.stringify({ continue: "yes" })],
+    [
+      "wrong event",
+      JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "wrong" } }),
+    ],
+  ]) {
+    it(`exit 2 still blocks PreToolUse with ${name}`, () => {
+      commands.set("exit-two", () => Effect.succeed(result({ exitCode: 2, stdout, stderr: "policy rejected" })))
+      return withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("exit-two")] })],
+        preToolUse().pipe(
+          Effect.tap((value) =>
+            Effect.sync(() => {
+              expect(value.permissionDecision).toBe("deny")
+              expect(value.blockingErrors).toEqual(["[exit-two]: policy rejected"])
+              expect(value.executions).toMatchObject([{ exitCode: 2, outcome: "blocking" }])
+            }),
+          ),
+        ),
+        [{}],
+        "PreToolUse",
+      )
+    })
+  }
+
+  it("keeps valid exit-2 JSON context and prefers its blocking reason", () => {
+    commands.set("exit-two-fields", () =>
+      Effect.succeed(
+        result({
+          exitCode: 2,
+          stderr: "fallback reason",
+          stdout: JSON.stringify({
+            systemMessage: "review notice",
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: "JSON policy rejected",
+              additionalContext: "specific context",
+            },
+          }),
+        }),
+      ),
+    )
+    return withHooks(
+      [new ConfigHook.Matcher({ hooks: [command("exit-two-fields")] })],
+      preToolUse().pipe(
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            expect(value.permissionDecision).toBe("deny")
+            expect(value.blockingErrors).toEqual(["JSON policy rejected"])
+            expect(value.additionalContexts).toEqual(["specific context"])
+            expect(value.executions[0]?.systemMessage).toBe("review notice")
+          }),
+        ),
+      ),
+      [{}],
+      "PreToolUse",
+    )
+  })
+
+  it("honors valid allow JSON on other nonzero exits", () => {
+    commands.set("exit-seven", () =>
+      Effect.succeed(
+        result({
+          exitCode: 7,
+          stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }),
+        }),
+      ),
+    )
+    return withHooks(
+      [new ConfigHook.Matcher({ hooks: [command("exit-seven")] })],
+      preToolUse().pipe(
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            expect(value.permissionDecision).toBe("allow")
+            expect(value.blockingErrors).toEqual([])
+            expect(value.executions[0]?.outcome).toBe("success")
+          }),
+        ),
+      ),
+      [{}],
+      "PreToolUse",
+    )
+  })
+
   it("applies PreToolUse input changes, context, and deny-over-allow precedence", () => {
     commands.set("allow", () =>
       Effect.succeed(
@@ -596,6 +1047,32 @@ describe.serial("Claude tool hooks", () => {
     })
   })
 
+  for (const [event, invoke] of [
+    ["Setup", setup],
+    ["SessionStart", sessionStart],
+    ["CwdChanged", cwdChanged],
+    ["FileChanged", fileChanged],
+  ] as const) {
+    it(`invalidates ${event} environment after an asynchronous command completes`, () =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>()
+        const completed = yield* Deferred.make<Hook.AsyncCompletion>()
+        commands.set("environment-async", () => Deferred.await(release).pipe(Effect.as(result())))
+        yield* withHooks(
+          [new ConfigHook.Matcher({ hooks: [command("environment-async", { async: true })] })],
+          Effect.gen(function* () {
+            yield* invoke({ onAsyncComplete: (completion) => Deferred.succeed(completed, completion) })
+            expect(sessionEnvironmentInvalidations).toEqual([])
+            yield* Deferred.succeed(release, undefined)
+            yield* Deferred.await(completed)
+            expect(sessionEnvironmentInvalidations).toEqual([sessionID])
+          }),
+          [{}],
+          event,
+        )
+      }))
+  }
+
   it("runs Setup hooks with the Claude init trigger", () => {
     commands.set("setup", () =>
       Effect.succeed(
@@ -702,12 +1179,7 @@ describe.serial("Claude tool hooks", () => {
     commands.set("cwd-changed", () => Effect.succeed(result()))
     commands.set("file-changed", () => Effect.succeed(result()))
     return Effect.gen(function* () {
-      yield* withHooks(
-        [new ConfigHook.Matcher({ hooks: [command("cwd-changed")] })],
-        cwdChanged(),
-        [{}],
-        "CwdChanged",
-      )
+      yield* withHooks([new ConfigHook.Matcher({ hooks: [command("cwd-changed")] })], cwdChanged(), [{}], "CwdChanged")
       expect(JSON.parse(String(calls.find((call) => call.options?.stdin)?.options?.stdin).trim())).toMatchObject({
         hook_event_name: "CwdChanged",
         old_cwd: "/repo/old",
@@ -747,9 +1219,7 @@ describe.serial("Claude tool hooks", () => {
     return Effect.gen(function* () {
       yield* withHooks(
         [new ConfigHook.Matcher({ hooks: [command("cwd-session")] })],
-        Hook.Service.use((hooks) =>
-          hooks.cwdChanged!({ sessionID, oldCwd: process.cwd(), newCwd: expected }),
-        ),
+        Hook.Service.use((hooks) => hooks.cwdChanged!({ sessionID, oldCwd: process.cwd(), newCwd: expected })),
         [{}],
         "CwdChanged",
         expected,
@@ -815,11 +1285,32 @@ describe.serial("Claude tool hooks", () => {
     })
   })
 
+  it("preserves TeammateIdle continue:false and its reason for the execution owner", () => {
+    commands.set("teammate-stop", () =>
+      Effect.succeed(
+        result({
+          stdout: JSON.stringify({ continue: false, stopReason: "Stop this teammate" }),
+        }),
+      ),
+    )
+    return Effect.gen(function* () {
+      const output = yield* withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("teammate-stop")] })],
+        teammateIdle(),
+        [{}],
+        "TeammateIdle",
+      )
+      expect(output.executions).toMatchObject([{ preventContinuation: true, stopReason: "Stop this teammate" }])
+    })
+  })
+
   it("runs WorktreeCreate and WorktreeRemove hooks with Claude worktree payloads", () => {
     commands.set("worktree-create", () =>
       Effect.succeed(
         result({
-          stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "WorktreeCreate", worktreePath: "/tmp/custom" } }),
+          stdout: JSON.stringify({
+            hookSpecificOutput: { hookEventName: "WorktreeCreate", worktreePath: "/tmp/custom" },
+          }),
         }),
       ),
     )
@@ -847,6 +1338,62 @@ describe.serial("Claude tool hooks", () => {
         worktree_path: "/tmp/feature-a",
       })
     })
+  })
+
+  it("rejects WorktreeCreate JSON paths when a command exits nonzero", () => {
+    commands.set("worktree-nonzero", () =>
+      Effect.succeed(
+        result({
+          exitCode: 7,
+          stderr: "creation failed",
+          stdout: JSON.stringify({
+            hookSpecificOutput: { hookEventName: "WorktreeCreate", worktreePath: "/tmp/custom" },
+          }),
+        }),
+      ),
+    )
+    return withHooks(
+      [new ConfigHook.Matcher({ hooks: [command("worktree-nonzero")] })],
+      worktreeCreate().pipe(
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            expect(value.worktreePath).toBeUndefined()
+            expect(value.executions[0]?.outcome).not.toBe("success")
+          }),
+        ),
+      ),
+      [{}],
+      "WorktreeCreate",
+    )
+  })
+
+  it("ignores elicitation acceptance from exit-2 hooks while retaining universal JSON fields", () => {
+    commands.set("elicitation-exit-two", () =>
+      Effect.succeed(
+        result({
+          exitCode: 2,
+          stderr: "elicitation rejected",
+          stdout: JSON.stringify({
+            systemMessage: "notice",
+            hookSpecificOutput: { hookEventName: "Elicitation", action: "accept", content: { answer: "yes" } },
+          }),
+        }),
+      ),
+    )
+    return withHooks(
+      [new ConfigHook.Matcher({ hooks: [command("elicitation-exit-two")] })],
+      elicitation().pipe(
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            expect(value.response).toBeUndefined()
+            expect(value.blockingErrors).toEqual(["[elicitation-exit-two]: elicitation rejected"])
+            expect(value.executions[0]?.systemMessage).toBe("notice")
+          }),
+        ),
+      ),
+      [{}],
+      "Elicitation",
+    )
   })
 
   it("runs SubagentStart and SubagentStop hooks with child agent identity", () => {
@@ -924,7 +1471,7 @@ describe.serial("Claude Stop command hooks", () => {
             expect(value.preventContinuation).toBeTrue()
             expect(value.stopReason).toBe("done enough")
             expect(value.blockingErrors).toEqual([])
-            expect(value.executions.map((execution) => execution.outcome)).toEqual(["blocking", "success"])
+            expect(value.executions.map((execution) => execution.outcome)).toEqual(["blocking", "blocking"])
           }),
         ),
       ),
@@ -1188,6 +1735,29 @@ describe.serial("Claude Stop command hooks", () => {
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(fiber)
           lifecycleObserver = undefined
+        }),
+      )
+    }))
+
+  it("keeps background output inside its encoded session directory", () =>
+    Effect.gen(function* () {
+      const completed = yield* Deferred.make<Hook.AsyncCompletion>()
+      const id = SessionV2.ID.make(`ses_review_${crypto.randomUUID()}/../ses_output_${crypto.randomUUID()}.`)
+      commands.set("session-output", () => Effect.succeed(result({ stdout: "isolated output\n" })))
+      yield* withHooks(
+        [new ConfigHook.Matcher({ hooks: [command("session-output", { async: true })] })],
+        Effect.gen(function* () {
+          yield* stop({ sessionID: id, onAsyncComplete: (completion) => Deferred.succeed(completed, completion) })
+          const completion = yield* Deferred.await(completed)
+          const file = completion.execution.stdout.split("Full output saved to: ")[1]!
+          const relative = path.relative(path.join(Global.Path.tmp, "hook-output"), file)
+          expect(path.isAbsolute(relative) || relative.split(path.sep).includes("..")).toBeFalse()
+          const content = yield* Effect.promise(() => Bun.file(file).text())
+          yield* Effect.promise(() => Bun.file(file).delete())
+          expect(content).toBe("isolated output\n")
+          expect(path.dirname(file)).toBe(
+            path.join(Global.Path.tmp, "hook-output", encodeURIComponent(id).replace(/\./g, "%2E")),
+          )
         }),
       )
     }))
@@ -1575,6 +2145,7 @@ describe.serial("Claude Stop HTTP hooks", () => {
         "172.31.255.255",
         "192.168.1.1",
         "::",
+        "0:0:0:0:0:0:0:0",
         "fc00::1",
         "fd00::1",
         "fe80::1",
@@ -1590,10 +2161,35 @@ describe.serial("Claude Stop HTTP hooks", () => {
         "172.15.0.1",
         "172.32.0.1",
         "::1",
+        "0:0:0:0:0:0:0:1",
         "2001:4860:4860::8888",
       ])
         expect(isBlockedAddress(address)).toBeFalse()
     }))
+
+  live("checks normalized IP literals before handing an HTTP hook to the transport", () =>
+    Effect.gen(function* () {
+      // Cancellation prevents any network access in the broken implementation.
+      const controller = new AbortController()
+      controller.abort()
+      for (const url of [
+        "http://169.254.169.254/hook",
+        "http://0xa9fea9fe/hook",
+        "http://2852039166/hook",
+        "http://10.0.0.1/hook",
+        "http://[::ffff:a9fe:a9fe]/hook",
+        "http://[0:0:0:0:0:0:0:0]/hook",
+      ]) {
+        const value = yield* Effect.promise(() => HookHttp.execute(http(url), "{}", {}, controller.signal))
+        expect(value.error).toContain("HTTP hook blocked")
+        expect(value.aborted).toBeUndefined()
+      }
+      for (const url of ["http://127.0.0.1/hook", "http://[::1]/hook", "http://[::ffff:127.0.0.1]/hook"]) {
+        const value = yield* Effect.promise(() => HookHttp.execute(http(url), "{}", {}, controller.signal))
+        expect(value.aborted).toBeTrue()
+      }
+    }),
+  )
 
   live("rejects a blocked IP literal through the socket lookup callback", () =>
     Effect.promise(

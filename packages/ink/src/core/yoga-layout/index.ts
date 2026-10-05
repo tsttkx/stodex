@@ -209,8 +209,9 @@ function resolveEdge(
   // For margin/position we allow auto; for padding/border auto resolves to 0
   allowAuto = false,
 ): number {
-  // Precedence: specific edge > horizontal/vertical > all
-  let v = edges[physicalEdge]!
+  // Ink is LTR: logical Start/End override physical edges, then shorthands.
+  let v = physicalEdge === EDGE_LEFT ? edges[Edge.Start]! : physicalEdge === EDGE_RIGHT ? edges[Edge.End]! : UNDEFINED_VALUE
+  if (v.unit === Unit.Undefined) v = edges[physicalEdge]!
   if (v.unit === Unit.Undefined) {
     if (physicalEdge === EDGE_LEFT || physicalEdge === EDGE_RIGHT) {
       v = edges[Edge.Horizontal]!
@@ -221,18 +222,14 @@ function resolveEdge(
   if (v.unit === Unit.Undefined) {
     v = edges[Edge.All]!
   }
-  // Start/End map to Left/Right for LTR (Ink is always LTR)
-  if (v.unit === Unit.Undefined) {
-    if (physicalEdge === EDGE_LEFT) v = edges[Edge.Start]!
-    if (physicalEdge === EDGE_RIGHT) v = edges[Edge.End]!
-  }
   if (v.unit === Unit.Undefined) return 0
   if (v.unit === Unit.Auto) return allowAuto ? NaN : 0
   return resolveValue(v, ownerSize)
 }
 
 function resolveEdgeRaw(edges: Value[], physicalEdge: number): Value {
-  let v = edges[physicalEdge]!
+  let v = physicalEdge === EDGE_LEFT ? edges[Edge.Start]! : physicalEdge === EDGE_RIGHT ? edges[Edge.End]! : UNDEFINED_VALUE
+  if (v.unit === Unit.Undefined) v = edges[physicalEdge]!
   if (v.unit === Unit.Undefined) {
     if (physicalEdge === EDGE_LEFT || physicalEdge === EDGE_RIGHT) {
       v = edges[Edge.Horizontal]!
@@ -241,10 +238,6 @@ function resolveEdgeRaw(edges: Value[], physicalEdge: number): Value {
     }
   }
   if (v.unit === Unit.Undefined) v = edges[Edge.All]!
-  if (v.unit === Unit.Undefined) {
-    if (physicalEdge === EDGE_LEFT) v = edges[Edge.Start]!
-    if (physicalEdge === EDGE_RIGHT) v = edges[Edge.End]!
-  }
   return v
 }
 
@@ -280,11 +273,11 @@ function resolveEdges4Into(
   const eE = edges[5]! // Edge.End
   const pctDenom = isNaN(ownerSize) ? NaN : ownerSize / 100
 
-  // Left: edges[0] → Horizontal → All → Start
-  let v = edges[0]!
+  // Left: Start → edges[0] → Horizontal → All
+  let v = eS
+  if (v.unit === 0) v = edges[0]!
   if (v.unit === 0) v = eH
   if (v.unit === 0) v = eA
-  if (v.unit === 0) v = eS
   out[0] = v.unit === 1 ? v.value : v.unit === 2 ? v.value * pctDenom : 0
 
   // Top: edges[1] → Vertical → All
@@ -293,11 +286,11 @@ function resolveEdges4Into(
   if (v.unit === 0) v = eA
   out[1] = v.unit === 1 ? v.value : v.unit === 2 ? v.value * pctDenom : 0
 
-  // Right: edges[2] → Horizontal → All → End
-  v = edges[2]!
+  // Right: End → edges[2] → Horizontal → All
+  v = eE
+  if (v.unit === 0) v = edges[2]!
   if (v.unit === 0) v = eH
   if (v.unit === 0) v = eA
-  if (v.unit === 0) v = eE
   out[2] = v.unit === 1 ? v.value : v.unit === 2 ? v.value * pctDenom : 0
 
   // Bottom: edges[3] → Vertical → All
@@ -477,6 +470,7 @@ export class Node {
   _fbAvailMain = NaN
   _fbAvailCross = NaN
   _fbCrossMode: MeasureMode = 0
+  _fbAxis: FlexDirection = FlexDirection.Column
   // Generation at which _fbBasis was written. Dirty nodes from a PREVIOUS
   // generation have stale cache (subtree changed), but within the SAME
   // generation the cache is fresh — the dirty chain's measure→layout
@@ -2077,6 +2071,7 @@ function computeFlexBasis(
   const sameGen = child._fbGen === _generation
   if (
     (sameGen || !child.isDirty_) &&
+    child._fbAxis === mainAxis &&
     child._fbCrossMode === crossMode &&
     sameFloat(child._fbOwnerW, ownerWidth) &&
     sameFloat(child._fbOwnerH, ownerHeight) &&
@@ -2098,6 +2093,7 @@ function computeFlexBasis(
     child._fbAvailMain = availableMain
     child._fbAvailCross = availableCross
     child._fbCrossMode = crossMode
+    child._fbAxis = mainAxis
     child._fbGen = _generation
     return b
   }
@@ -2114,6 +2110,7 @@ function computeFlexBasis(
     child._fbAvailMain = availableMain
     child._fbAvailCross = availableCross
     child._fbCrossMode = crossMode
+    child._fbAxis = mainAxis
     child._fbGen = _generation
     return b
   }
@@ -2168,6 +2165,7 @@ function computeFlexBasis(
   child._fbAvailMain = availableMain
   child._fbAvailCross = availableCross
   child._fbCrossMode = crossMode
+  child._fbAxis = mainAxis
   child._fbGen = _generation
   return b
 }

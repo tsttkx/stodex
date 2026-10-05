@@ -97,7 +97,9 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                 }
                 if (input.spawn.followupTo) {
       const previous = yield* jobs.get(entry.taskID)
-                  if (previous?.status === "running" || previous?.settlement)
+                  // A terminal job has released its execution lease. Its pending
+                  // notification must not block a new explicit user continuation.
+                  if (previous?.status === "running")
                     return yield* new TaskExecutionError({
                       message: "Team task still has an existing owner or unsettled result",
                     })

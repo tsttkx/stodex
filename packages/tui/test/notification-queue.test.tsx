@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
-import { renderSync, ThemeProvider } from "@anthropic/ink"
+import { Box, Text, instances, renderSync, ThemeProvider } from "@anthropic/ink"
+import type { Frame } from "../../ink/src/core/frame"
+import { cellAt } from "../../ink/src/core/screen"
 import React from "react"
 import stripAnsi from "strip-ansi"
 import {
@@ -11,6 +13,107 @@ import {
 import { AppStoreContext } from "../src-ink/state"
 import type { AppState } from "../src-ink/state"
 import { createStore } from "../src-ink/store"
+import { PromptModelStatus, StatusLine } from "../src-ink/app"
+
+test.each([40, 100])("model header yields to copy and restores the latest model and effort at %s columns", async columns => {
+  const store = createStore({
+    sessionID: "session", sessions: [{ id: "session" }], agents: [], providers: [],
+    permissionMode: "default", messages: {}, pendingInputs: {}, variant: "high",
+    notifications: { current: null, queue: [] },
+    models: ["Luna", "Next model"].map(name => ({
+      providerID: "test", modelID: name, model: { name, variants: { high: {}, low: {} }, limit: { context: 1000 } },
+    })),
+  } as unknown as AppState)
+  const stdout = Object.assign(new PassThrough(), { columns, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin })
+  stdout.resume()
+  let notifications: ReturnType<typeof useNotifications> | undefined
+  function Harness() {
+    notifications = useNotifications()
+    return <Box width={columns} flexDirection="column">
+      <PromptModelStatus />
+      <Text>{"─".repeat(columns)}</Text>
+      <Text>INPUT</Text>
+      <StatusLine />
+      <PromptInputNotifications />
+    </Box>
+  }
+  const instance = renderSync(<ThemeProvider initialState="dark"><AppStoreContext.Provider value={store}>
+    <Harness />
+  </AppStoreContext.Provider></ThemeProvider>, {
+    stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false,
+  })
+  const lines = () => {
+    const screen = (instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame }).frontFrame.screen
+    return Array.from({ length: screen.height }, (_, y) =>
+      Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""))
+  }
+  try {
+    const initial = lines()
+    expect(initial[0]?.trim()).toBe("Luna · high")
+    expect(initial[0]?.indexOf("Luna")).toBe(columns - "Luna · high".length - 2)
+    expect(initial.join("\n").split("Luna")).toHaveLength(2)
+    const inputRow = initial.findIndex(line => line.includes("INPUT"))
+    expect(initial[inputRow + 1]).toContain("manual mode on")
+    expect(initial[inputRow + 1]?.trimEnd().endsWith("0%")).toBe(true)
+    expect(initial.slice(inputRow + 2).every(line => !line.trim())).toBe(true)
+    notifications!.addNotification({ key: "selection-copied", text: "copied 10 chars to clipboard", priority: "immediate", timeoutMs: 1000 })
+    await waitFor(() => lines()[0]?.includes("copied 10") === true, 500)
+    expect(lines().join("\n")).not.toContain("Luna")
+    expect(lines().findIndex(line => line.includes("INPUT"))).toBe(inputRow)
+    store.setState(current => ({ ...current, modelID: "test/Next model", variant: "low" }))
+    notifications!.addNotification({ key: "selection-copied", text: "copied 20 chars to clipboard", priority: "immediate", timeoutMs: 150 })
+    await waitFor(() => lines()[0]?.includes("copied 20") === true, 500)
+    expect(lines().join("\n")).not.toContain("Next model")
+    expect(lines()[0]?.indexOf("copied")).toBe(columns - "copied 20 chars to clipboard".length - 2)
+    await waitFor(() => lines()[0]?.includes("Next model · low") === true, 1000)
+    expect(lines().findIndex(line => line.includes("INPUT"))).toBe(inputRow)
+    expect(lines().join("\n")).not.toContain("copied")
+    expect(lines().join("\n").split("Next model")).toHaveLength(2)
+    notifications!.addNotification({ key: "other", text: "Saved", priority: "immediate", timeoutMs: 1000 })
+    await waitFor(() => lines().some(line => line.includes("Saved")), 500)
+    expect(lines()[0]?.trim()).toBe("Next model · low")
+    expect(lines().findIndex(line => line.includes("Saved"))).toBeGreaterThan(inputRow)
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+test.each([60, 100])("selection copy notification sits above input, right aligned, at %s columns", (columns) => {
+  const store = createStore({ notifications: {
+    current: { key: "selection-copied", text: "copied 599 chars to clipboard", color: "suggestion", priority: "immediate" }, queue: [],
+  } } as unknown as AppState)
+  const stdout = Object.assign(new PassThrough(), { columns, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin })
+  const chunks: string[] = []
+  stdout.on("data", (chunk) => chunks.push(chunk.toString()))
+  const instance = renderSync(
+    <ThemeProvider initialState="dark"><AppStoreContext.Provider value={store}>
+      <Box width={columns} flexDirection="column">
+        <PromptInputNotifications position="above-input" />
+        <Text>{"─".repeat(columns)}</Text>
+        <Text>INPUT</Text>
+        <PromptInputNotifications />
+      </Box>
+    </AppStoreContext.Provider></ThemeProvider>,
+    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false },
+  )
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)
+    const screen = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
+    const output = Array.from({ length: screen.height }, (_, y) =>
+      Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""),
+    ).join("\n")
+    const message = "copied 599 chars to clipboard"
+    expect(output.split(message)).toHaveLength(2)
+    expect(output.indexOf(message)).toBeLessThan(output.indexOf("INPUT"))
+    expect(output).toContain(" ".repeat(columns - message.length - 2) + message)
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
 
 test("notification timers are independent across app stores", async () => {
   const first = renderNotifications()

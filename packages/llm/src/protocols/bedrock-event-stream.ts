@@ -32,8 +32,15 @@ const appendChunk = (state: FrameBufferState, chunk: Uint8Array): FrameBufferSta
   return { buffer: next, offset: 0 }
 }
 
-const consumeFrames = (route: string) => (state: FrameBufferState, chunk: Uint8Array) =>
+const consumeFrames = (route: string) => (state: FrameBufferState, chunk: Uint8Array | undefined) =>
   Effect.gen(function* () {
+    // The sentinel is appended only after normal EOF, so an incomplete frame
+    // cannot silently complete a response whose messageStop already arrived.
+    if (chunk === undefined) {
+      if (state.buffer.length !== state.offset)
+        return yield* ProviderShared.eventError(route, "Incomplete Bedrock Converse event-stream frame")
+      return [state, []] as const
+    }
     let cursor = appendChunk(state, chunk)
     const out: object[] = []
     while (cursor.buffer.length - cursor.offset >= 4) {
@@ -53,8 +60,14 @@ const consumeFrames = (route: string) => (state: FrameBufferState, chunk: Uint8A
       })
       cursor = { buffer: cursor.buffer, offset: cursor.offset + totalLength }
 
-      if (decoded.headers[":message-type"]?.value !== "event") continue
-      const eventType = decoded.headers[":event-type"]?.value
+      const messageType = decoded.headers[":message-type"]?.value
+      if (messageType === "error")
+        return yield* ProviderShared.eventError(
+          route,
+          `${decoded.headers[":error-code"]?.value ?? "Bedrock stream error"}: ${decoded.headers[":error-message"]?.value ?? "Unknown error"}`,
+        )
+      if (messageType !== "event" && messageType !== "exception") continue
+      const eventType = decoded.headers[messageType === "exception" ? ":exception-type" : ":event-type"]?.value
       if (typeof eventType !== "string") continue
       const payload = utf8.decode(decoded.body)
       if (!payload) continue
@@ -81,7 +94,11 @@ const consumeFrames = (route: string) => (state: FrameBufferState, chunk: Uint8A
  */
 export const framing = (route: string): Framing<object> => ({
   id: "aws-event-stream",
-  frame: (bytes) => bytes.pipe(Stream.mapAccumEffect(() => initialFrameBuffer, consumeFrames(route))),
+  frame: (bytes) =>
+    bytes.pipe(
+      Stream.concat(Stream.make(undefined)),
+      Stream.mapAccumEffect(() => initialFrameBuffer, consumeFrames(route)),
+    ),
 })
 
 export * as BedrockEventStream from "./bedrock-event-stream"

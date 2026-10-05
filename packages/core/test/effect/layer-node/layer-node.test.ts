@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Effect, Layer } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 
 class Value extends Context.Service<Value, { readonly value: string }>()("test/LayerNodeValue") {}
@@ -23,6 +23,83 @@ const value = make({ service: Value, layer: valueLayer, deps: [] })
 const greeting = make({ service: Greeting, layer: greetingLayer, deps: [value] })
 
 describe("layer node", () => {
+  test("shared diamonds bound dependency traversal while acquiring and releasing each node once", async () => {
+    const counts = { builds: 0, acquired: 0, released: 0 }
+    const node = (name: string, deps: readonly LayerNode.Node<never>[]) => {
+      const implementation = Layer.effectDiscard(Effect.gen(function* () {
+        counts.acquired++
+        yield* Effect.addFinalizer(() => Effect.sync(() => { counts.released++ }))
+      }))
+      return LayerNode.make({
+        name,
+        deps: [LayerNode.group(deps)],
+        layer: implementation.pipe(Layer.tap(() => Effect.sync(() => { counts.builds++ }))),
+      })
+    }
+    let previous = [node("base", [])]
+    const nodes = [...previous]
+    for (let depth = 0; depth < 10; depth++) {
+      previous = [node(`left-${depth}`, previous), node(`right-${depth}`, previous)]
+      nodes.push(...previous)
+    }
+    await Effect.runPromise(Effect.void.pipe(Effect.provide(LayerNode.compile(LayerNode.group(nodes)))))
+    expect(counts.acquired).toBe(nodes.length)
+    expect(counts.released).toBe(nodes.length)
+    expect(counts.builds).toBeLessThanOrEqual(nodes.length + 2)
+  })
+
+  test("memoized dependency nodes preserve root side-effect order", async () => {
+    const order: string[] = []
+    const shared = LayerNode.make({ name: "shared", deps: [], layer: Layer.effectDiscard(Effect.sync(() => { order.push("shared") })) })
+    const roots = ["first", "second", "third"].map((name) => LayerNode.make({
+      name, deps: [shared], layer: Layer.effectDiscard(Effect.sync(() => { order.push(name) })),
+    }))
+    await Effect.runPromise(Effect.void.pipe(Effect.provide(LayerNode.compile(LayerNode.group(roots)))))
+    expect(order).toEqual(["shared", "first", "second", "third"])
+  })
+
+  test("a failed build releases dependencies and a new scope retries the same compiled graph", async () => {
+    const counts = { attempts: 0, acquired: 0, released: 0 }
+    const dependency = LayerNode.make({ name: "resource", deps: [], layer: Layer.effectDiscard(Effect.gen(function* () {
+      counts.acquired++
+      yield* Effect.addFinalizer(() => Effect.sync(() => { counts.released++ }))
+    })) })
+    const root = LayerNode.make({ service: Value, deps: [dependency], layer: Layer.effect(Value, Effect.gen(function* () {
+      counts.attempts++
+      if (counts.attempts === 1) return yield* Effect.fail("initial build failed")
+      return Value.of({ value: "recovered" })
+    })) })
+    const layer = LayerNode.compile(root)
+    const failed = await Effect.runPromise(Value.pipe(Effect.provide(layer), Effect.result))
+    expect(failed).toMatchObject({ _tag: "Failure", failure: "initial build failed" })
+    expect(counts).toEqual({ attempts: 1, acquired: 1, released: 1 })
+    expect(await Effect.runPromise(Value.pipe(Effect.provide(layer)))).toEqual({ value: "recovered" })
+    expect(counts).toEqual({ attempts: 2, acquired: 2, released: 2 })
+  })
+
+  test("interrupting a pending dependency graph releases acquired resources", async () => {
+    let released = 0
+    await Effect.runPromise(Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>()
+      const dependency = LayerNode.make({ name: "resource", deps: [], layer: Layer.effectDiscard(Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => { released++ }))
+        yield* Deferred.succeed(ready, undefined)
+      })) })
+      const root = LayerNode.make({ name: "pending", deps: [dependency], layer: Layer.effectDiscard(Effect.never) })
+      const fiber = yield* Effect.void.pipe(Effect.provide(LayerNode.compile(root)), Effect.forkScoped)
+      yield* Deferred.await(ready)
+      yield* Fiber.interrupt(fiber)
+    }).pipe(Effect.scoped))
+    expect(released).toBe(1)
+  })
+
+  test("allowed unbound dependencies still use the enclosing provided context", async () => {
+    const unbound = LayerNode.unbound(Value, tags.values.app)
+    const root = make({ service: Greeting, layer: greetingLayer, deps: [unbound] })
+    const layer = LayerNode.compile(root, undefined, { allowUnbound: true }).pipe(Layer.provide(valueLayer))
+    expect(await Effect.runPromise(Greeting.pipe(Effect.provide(layer)))).toEqual({ value: "hello production" })
+  })
+
   test("builds an untagged graph", async () => {
     const value = LayerNode.make({ service: Value, layer: valueLayer, deps: [] })
     const greeting = LayerNode.make({ service: Greeting, layer: greetingLayer, deps: [value] })

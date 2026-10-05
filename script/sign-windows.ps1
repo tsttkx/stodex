@@ -20,9 +20,25 @@ $vars = @{
   profile = $env:AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE
 }
 
-if ($vars.Values | Where-Object { -not $_ }) {
+if ($vars.Values.Where({ [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
   Write-Host "Skipping Windows signing because Azure Artifact Signing is not configured"
   exit 0
+}
+
+$files = @($Path | ForEach-Object {
+  if (Test-Path -LiteralPath $_) {
+    Resolve-Path -LiteralPath $_ -ErrorAction Stop
+    return
+  }
+  $resolvedPaths = @(Resolve-Path -Path $_ -ErrorAction Stop)
+  if ($resolvedPaths.Count -eq 0) {
+    throw "No files matched the requested path: $_"
+  }
+  $resolvedPaths
+} | Select-Object -ExpandProperty Path -Unique)
+
+if (-not $files -or $files.Count -eq 0) {
+  throw "No files matched the requested paths"
 }
 
 $moduleVersion = "0.5.8"
@@ -40,12 +56,6 @@ if (-not $module) {
 }
 
 Import-Module TrustedSigning -RequiredVersion $moduleVersion -Force
-
-$files = @($Path | ForEach-Object { Resolve-Path $_ -ErrorAction SilentlyContinue } | Select-Object -ExpandProperty Path -Unique)
-
-if (-not $files -or $files.Count -eq 0) {
-  throw "No files matched the requested paths"
-}
 
 $params = @{
   Endpoint                         = $vars.endpoint

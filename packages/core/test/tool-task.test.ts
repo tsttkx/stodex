@@ -329,6 +329,37 @@ describe("Claude Task tools", () => {
     )
   })
 
+  test("Static coordinator TaskOutput yields instead of blocking its parent", async () => {
+    const layer = AppNodeBuilder.build(LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node]), [
+      [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+    ])
+    await Effect.runPromise(Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const registry = yield* ToolRegistry.Service
+      const done = yield* Deferred.make<void>()
+      const job = yield* jobs.start({ type: "task", title: "Static planning",
+        metadata: { parentSessionId: sessionID, coordinator_manages_planning: true, background: true },
+        run: Deferred.await(done).pipe(Effect.as("Planning finished")),
+      })
+      const progress: unknown[] = []
+      const result = yield* settleTool(registry, { sessionID, ...toolIdentity,
+        onProgress: update => Effect.sync(() => progress.push(update)),
+        call: { type: "tool-call", id: "read-static", name: "TaskOutput", input: { task_id: job.id, block: true, timeout: 600000 } },
+      }).pipe(Effect.timeout("2 seconds"))
+      expect(result.output?.structured).toMatchObject({ retrieval_status: "not_ready", metadata: { sessionResponseBoundary: true }, task: { status: "running" } })
+      expect(result.output?.structured).not.toHaveProperty("metadata.sessionTurnBoundary")
+      expect(progress).toEqual([])
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      yield* Deferred.succeed(done, undefined)
+      yield* jobs.wait({ id: job.id })
+      const completed = yield* settleTool(registry, { sessionID, ...toolIdentity,
+        call: { type: "tool-call", id: "read-static-completed", name: "TaskOutput", input: { task_id: job.id, block: true } },
+      })
+      expect(completed.output?.structured).toMatchObject({ retrieval_status: "success", task: { result: "Planning finished" } })
+      expect(completed.output?.structured).not.toHaveProperty("metadata")
+    }).pipe(Effect.provide(layer)))
+  })
+
   test("Monitor TaskOutput retains shell status and TaskStop returns the actual script", async () => {
     const layer = AppNodeBuilder.build(
       LayerNode.group([BackgroundJob.node, ToolRegistry.node, TaskOutputTool.node, TaskStopTool.node]),

@@ -19,6 +19,7 @@ import {
 import { InstancePaths, VcsDiffQuery } from "../../src/server/routes/instance/httpapi/groups/instance"
 import { WorkspacePaths } from "../../src/server/routes/instance/httpapi/groups/workspace"
 import {
+  ChildrenQuery,
   ListQuery as SessionListQuery,
   MessagesQuery,
   SessionPaths,
@@ -47,6 +48,7 @@ type OpenApiOperation = { readonly parameters?: readonly OpenApiParameter[] }
 
 const openApiDriftRoutes = [
   { method: "get", path: SessionPaths.list, query: SessionListQuery },
+  { method: "get", path: SessionPaths.children, query: ChildrenQuery },
   { method: "get", path: SessionPaths.messages, query: MessagesQuery },
   { method: "get", path: FilePaths.findFile, query: FindFileQuery },
   { method: "get", path: FilePaths.findText, query: FindTextQuery },
@@ -205,6 +207,12 @@ describe("httpapi query schema drift", () => {
           queryParameter(spec.paths[openApiPath(expected.path)]?.[expected.method], expected.name)?.schema,
           `${expected.method.toUpperCase()} ${expected.path} ${expected.name}`,
         ).toEqual(QueryBooleanOpenApi)
+      }
+      // These newer flags use the encoded string schema; unlike roots they
+      // have no historical boolean SDK compatibility override in PublicApi.
+      for (const path of [SessionPaths.list, SessionPaths.children]) {
+        expect(queryParameter(spec.paths[openApiPath(path)]?.get, "includeForkTranscript")?.schema)
+          .toEqual({ type: "string", enum: ["true", "false"] })
       }
       for (const expected of queryParamPatterns) {
         expect(

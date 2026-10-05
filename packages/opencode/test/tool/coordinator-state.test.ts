@@ -574,6 +574,9 @@ describe("coordinator task state", () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(execution.directory, "manifest.json"), "utf-8"))
 
     expect(execution.legacy).toBe(true)
+    expect(execution.graph_revision).toBe(1)
+    using imported = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    expect(imported.query("SELECT revision FROM coordinator_task_graph WHERE execution_id = ?").get(execution.id)).toEqual({ revision: 1 })
     expect(readTaskGraph(execution)?.tasks[0]?.id).toBe("legacy-task")
     expect(fs.readFileSync(path.join(execution.directory, "artifacts", "legacy-task", "deliverable.md"), "utf-8")).toBe(
       "legacy artifact",
@@ -1052,6 +1055,111 @@ describe("coordinator task state", () => {
       graph_hash: published.graph_hash,
     })
     expect(fs.readdirSync(path.dirname(projection)).filter((name) => name.endsWith(".tmp"))).toEqual([])
+  })
+
+  test("graph inspection never publishes an unvalidated draft or changes its file", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "draft-inspection", mode: "ensure" })
+    const file = path.join(execution.directory, "plan", "task-graph.json")
+    const draft: TaskGraph = { tasks: [{ id: "draft", type: "code", title: "Draft", outputs: [], verification_mode: "executable_check" }] }
+    const text = JSON.stringify(draft, null, 4)
+    fs.writeFileSync(file, text)
+    using observer = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    const version = observer.query("PRAGMA data_version").get()
+    for (let index = 0; index < 3; index++) expect(readTaskGraphSnapshot(execution)).toBeNull()
+    expect(observer.query("SELECT COUNT(*) AS count FROM coordinator_task_graph").get()).toEqual({ count: 0 })
+    expect(observer.query("PRAGMA data_version").get()).toEqual(version)
+    expect(execution.graph_revision).toBe(0)
+    expect(fs.readFileSync(file, "utf8")).toBe(text)
+    expect(() => publishTaskGraph(execution, draft, 0, "user")).toThrow("constraints.verifiers")
+  })
+
+  test.each(["edited", "partial", "missing"])("graph inspection preserves %s canonical files and reads only the published revision", async state => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "published-inspection", mode: "ensure" })
+    const graph: TaskGraph = { tasks: [{ id: "task", type: "lesson", title: "Published", outputs: [] }] }
+    const published = publishTaskGraph(execution, graph, 0, "user")
+    const file = path.join(execution.directory, "plan", "task-graph.json")
+    const text = state === "partial" ? '{"tasks": [' : JSON.stringify({ tasks: [{ ...graph.tasks[0], title: "Unpublished edit" }] }, null, 4)
+    if (state === "missing") fs.rmSync(file)
+    else fs.writeFileSync(file, text)
+    using observer = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    const version = observer.query("PRAGMA data_version").get()
+    for (let index = 0; index < 3; index++) expect(readTaskGraphSnapshot(execution)).toEqual(published)
+    expect(observer.query("PRAGMA data_version").get()).toEqual(version)
+    expect(state === "missing" ? fs.existsSync(file) : fs.readFileSync(file, "utf8")).toBe(state === "missing" ? false : text)
+  })
+
+  test("system graph updates preserve unpublished canonical edits while advancing durable state", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "system-draft", mode: "ensure" })
+    const graph: TaskGraph = { tasks: [{ id: "task", type: "lesson", title: "Published", outputs: [] }] }
+    publishTaskGraph(execution, graph, 0, "user")
+    const file = path.join(execution.directory, "plan", "task-graph.json")
+    const draft = JSON.stringify({ tasks: [{ ...graph.tasks[0], title: "Editing now" }] }, null, 4)
+    fs.writeFileSync(file, draft)
+    const next = publishTaskGraph(execution, { ...graph, architect_dispatch_total: 1 }, 1)
+    expect(next.revision).toBe(2)
+    expect(readTaskGraphSnapshot(execution)).toEqual(next)
+    expect(fs.readFileSync(file, "utf8")).toBe(draft)
+    expect(() => publishTaskGraph(execution, JSON.parse(draft), 1, "user")).toThrow("revision conflict")
+    expect(fs.readFileSync(file, "utf8")).toBe(draft)
+    expect(publishTaskGraph(execution, JSON.parse(draft), 2, "user").revision).toBe(3)
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).tasks[0].title).toBe("Editing now")
+  })
+
+  test("system graph updates still project unchanged published files and missing files", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "system-projection", mode: "ensure" })
+    const graph: TaskGraph = { tasks: [{ id: "task", type: "lesson", title: "Published", outputs: [] }] }
+    publishTaskGraph(execution, graph, 0, "user")
+    const file = path.join(execution.directory, "plan", "task-graph.json")
+    const updated = { ...graph, architect_dispatch_total: 1 }
+    expect(publishTaskGraph(execution, updated, 1).revision).toBe(2)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(updated)
+    fs.rmSync(file)
+    expect(publishTaskGraph(execution, updated, 2).revision).toBe(2)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(updated)
+  })
+
+  test("old explicit legacy imports remain readable without publishing during inspection", async () => {
+    await using directory = await tmpdir()
+    const legacyPlan = path.join(directory.path, ".stodex", "shared", "plan")
+    fs.mkdirSync(legacyPlan, { recursive: true })
+    fs.writeFileSync(path.join(legacyPlan, "task-graph.json"), JSON.stringify({ tasks: [{ id: "legacy", type: "lesson", title: "Legacy" }] }))
+    const execution = importLegacyCoordinatorExecution({ project_directory: directory.path, session_id: "legacy-read" })
+    using observer = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    observer.query("DELETE FROM coordinator_task_graph WHERE execution_id = ?").run(execution.id)
+    observer.query("UPDATE coordinator_execution SET graph_revision = 0, graph_hash = NULL WHERE id = ?").run(execution.id)
+    const old = getCoordinatorExecution(directory.path, execution.id)!
+    const version = observer.query("PRAGMA data_version").get()
+    const file = path.join(old.directory, "plan", "task-graph.json")
+    const text = fs.readFileSync(file, "utf8")
+    expect(readTaskGraphSnapshot(old)).toMatchObject({ revision: 0, graph: { tasks: [{ id: "legacy", outputs: [] }] } })
+    expect(observer.query("SELECT COUNT(*) AS count FROM coordinator_task_graph").get()).toEqual({ count: 0 })
+    expect(observer.query("PRAGMA data_version").get()).toEqual(version)
+    expect(fs.readFileSync(file, "utf8")).toBe(text)
+    writeTaskGraph(old, { tasks: [{ id: "legacy", type: "lesson", title: "Normalized legacy", outputs: [] }] })
+    expect(old.graph_revision).toBe(1)
+    expect(readTaskGraph(old)?.tasks[0]?.title).toBe("Normalized legacy")
+  })
+
+  test("only executions predating durable graph storage can recover graph-only histories", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "pre-v4-graph", mode: "ensure" })
+    const file = path.join(execution.directory, "plan", "task-graph.json")
+    const graph: TaskGraph = { tasks: [{ id: "old", type: "lesson", title: "Historical graph", outputs: [] }] }
+    fs.writeFileSync(file, JSON.stringify(graph))
+    expect(readTaskGraphSnapshot(execution)).toBeNull()
+    using observer = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    const migration = observer.query("SELECT applied_at FROM coordinator_schema WHERE version = 4").get() as { applied_at: number }
+    observer.query("UPDATE coordinator_execution SET created_at = ? WHERE id = ?").run(migration.applied_at - 1, execution.id)
+    const historical = getCoordinatorExecution(directory.path, execution.id)!
+    const version = observer.query("PRAGMA data_version").get()
+    expect(historical.legacy).toBe(false)
+    expect(readTaskGraphSnapshot(historical)).toMatchObject({ revision: 0, graph })
+    expect(observer.query("SELECT COUNT(*) AS count FROM coordinator_task_graph").get()).toEqual({ count: 0 })
+    expect(observer.query("PRAGMA data_version").get()).toEqual(version)
   })
 
   test("binds every schema 2 task output to the planning manifest deliverables", async () => {

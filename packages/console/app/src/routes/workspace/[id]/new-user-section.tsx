@@ -1,5 +1,5 @@
 import { query, useParams, createAsync } from "@solidjs/router"
-import { createMemo, createSignal, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 import { IconCopy, IconCheck } from "~/component/icon"
 import { Key } from "@opencode-ai/console-core/key.js"
 import { Billing } from "@opencode-ai/console-core/billing.js"
@@ -38,6 +38,14 @@ export function NewUserSection() {
       masked: key.slice(0, 8) + "*".repeat(key.length - 12) + key.slice(-4),
     }
   })
+  const copySource = createMemo(() => ({ workspaceID: params.id, key: defaultKey()?.actual }))
+  let copyTimer: ReturnType<typeof setTimeout> | undefined
+  createEffect(
+    on(copySource, () => {
+      setCopiedKey(false)
+      onCleanup(() => clearTimeout(copyTimer))
+    }),
+  )
 
   return (
     <Show when={isNew()}>
@@ -65,10 +73,18 @@ export function NewUserSection() {
                 <button
                   data-color="primary"
                   disabled={copiedKey()}
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(defaultKey()?.actual ?? "")
+                  onClick={async (event) => {
+                    const source = copySource()
+                    const button = event.currentTarget
+                    if (!source.key || !navigator.clipboard) return
+                    const copied = await navigator.clipboard.writeText(source.key).then(
+                      () => true,
+                      () => false,
+                    )
+                    if (!copied || source !== copySource() || !button.isConnected) return
+                    clearTimeout(copyTimer)
                     setCopiedKey(true)
-                    setTimeout(() => setCopiedKey(false), 2000)
+                    copyTimer = setTimeout(() => setCopiedKey(false), 2000)
                   }}
                   title={i18n.t("workspace.newUser.copyApiKey")}
                 >

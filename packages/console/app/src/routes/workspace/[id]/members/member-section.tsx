@@ -1,5 +1,5 @@
 import { json, query, action, useParams, createAsync, useSubmission } from "@solidjs/router"
-import { createEffect, For, Show } from "solid-js"
+import { createEffect, createMemo, For, on, Show } from "solid-js"
 import { withActor } from "~/context/auth.withActor"
 import { createStore } from "solid-js/store"
 import styles from "./member-section.module.css"
@@ -31,8 +31,9 @@ const inviteMember = action(async (form: FormData) => {
   const role = form.get("role") as (typeof UserRole)[number] | null
   if (!role) return { error: formError.roleRequired }
   const limit = form.get("limit") as string | null
-  const monthlyLimit = limit && limit.trim() !== "" ? parseInt(limit) : null
-  if (monthlyLimit !== null && monthlyLimit < 0) return { error: formError.monthlyLimitInvalid }
+  const monthlyLimit = limit && limit.trim() !== "" ? Number(limit) : null
+  if (monthlyLimit !== null && (!Number.isInteger(monthlyLimit) || monthlyLimit < 0 || monthlyLimit > 2147483647))
+    return { error: formError.monthlyLimitInvalid }
   return json(
     await withActor(
       () =>
@@ -73,8 +74,9 @@ const updateMember = action(async (form: FormData) => {
   const role = form.get("role") as (typeof UserRole)[number] | null
   if (!role) return { error: formError.roleRequired }
   const limit = form.get("limit") as string | null
-  const monthlyLimit = limit && limit.trim() !== "" ? parseInt(limit) : null
-  if (monthlyLimit !== null && monthlyLimit < 0) return { error: formError.monthlyLimitInvalid }
+  const monthlyLimit = limit && limit.trim() !== "" ? Number(limit) : null
+  if (monthlyLimit !== null && (!Number.isInteger(monthlyLimit) || monthlyLimit < 0 || monthlyLimit > 2147483647))
+    return { error: formError.monthlyLimitInvalid }
 
   return json(
     await withActor(
@@ -89,14 +91,23 @@ const updateMember = action(async (form: FormData) => {
 }, "member.update")
 
 function MemberRow(props: {
-  member: any
+  member: Awaited<ReturnType<typeof User.list>>[number]
   workspaceID: string
   actorID: string
   actorRole: string
   roleOptions: { value: string; label: string; description: string }[]
 }) {
   const i18n = useI18n()
-  const submission = useSubmission(updateMember)
+  const submission = useSubmission(
+    updateMember,
+    ([form]) => form.get("id") === props.member.id && form.get("workspaceID") === props.workspaceID,
+  )
+  const error = createMemo(() => submission.result?.error || submission.error?.message)
+  const removeSubmission = useSubmission(
+    removeMember,
+    (input) => input[0].get("id") === props.member.id && input[0].get("workspaceID") === props.workspaceID,
+  )
+  const removeError = createMemo(() => removeSubmission.result?.error || removeSubmission.error?.message)
   const isCurrentUser = () => props.actorID === props.member.id
   const isAdmin = () => props.actorRole === "admin"
   const [store, setStore] = createStore({
@@ -106,7 +117,7 @@ function MemberRow(props: {
   })
 
   createEffect(() => {
-    if (!submission.pending && submission.result && !submission.result.error) {
+    if (!submission.pending && submission.result && !error()) {
       setStore("editing", false)
     }
   })
@@ -114,7 +125,7 @@ function MemberRow(props: {
   function show() {
     while (true) {
       submission.clear()
-      if (!submission.result) break
+      if (!submission.result && !submission.error) break
     }
     setStore("editing", true)
     setStore("selectedRole", props.member.role)
@@ -189,7 +200,9 @@ function MemberRow(props: {
                   <form action={removeMember} method="post">
                     <input type="hidden" name="id" value={props.member.id} />
                     <input type="hidden" name="workspaceID" value={props.workspaceID} />
-                    <button data-color="ghost">{i18n.t("workspace.members.delete")}</button>
+                    <button data-color="ghost" disabled={removeSubmission.pending}>
+                      {i18n.t("workspace.members.delete")}
+                    </button>
                   </form>
                 </Show>
               </>
@@ -210,6 +223,20 @@ function MemberRow(props: {
               </Show>
             </form>
           </Show>
+          <Show when={error()}>
+            {(error) => (
+              <div data-slot="form-error" role="alert">
+                {localizeError(i18n.t, error())}
+              </div>
+            )}
+          </Show>
+          <Show when={removeError()}>
+            {(error) => (
+              <div data-slot="form-error" role="alert">
+                {localizeError(i18n.t, error())}
+              </div>
+            )}
+          </Show>
         </td>
       </Show>
     </tr>
@@ -221,7 +248,9 @@ export function MemberSection() {
   const i18n = useI18n()
   const language = useLanguage()
   const data = createAsync(() => listMembers(params.id!))
-  const submission = useSubmission(inviteMember)
+  const members = createMemo(() => new Map(data()?.members.map((member) => [member.id, member])))
+  const submission = useSubmission(inviteMember, (input) => input[0].get("workspaceID") === params.id)
+  const error = createMemo(() => submission.result?.error || submission.error?.message)
   const [store, setStore] = createStore({
     show: false,
     selectedRole: "member" as (typeof UserRole)[number],
@@ -229,6 +258,13 @@ export function MemberSection() {
   })
 
   let input: HTMLInputElement
+
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("show", false),
+    ),
+  )
 
   const roleOptions = [
     {
@@ -244,7 +280,7 @@ export function MemberSection() {
   ]
 
   createEffect(() => {
-    if (!submission.pending && submission.result && !submission.result.error) {
+    if (!submission.pending && submission.result && !error()) {
       setStore("show", false)
     }
   })
@@ -252,7 +288,7 @@ export function MemberSection() {
   function show() {
     while (true) {
       submission.clear()
-      if (!submission.result) break
+      if (!submission.result && !submission.error) break
     }
     setStore("show", true)
     setStore("selectedRole", "member")
@@ -318,8 +354,12 @@ export function MemberSection() {
               />
             </div>
           </div>
-          <Show when={submission.result && submission.result.error}>
-            {(err) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+          <Show when={error()}>
+            {(err) => (
+              <div role="alert" data-slot="form-error">
+                {localizeError(i18n.t, err())}
+              </div>
+            )}
           </Show>
           <input type="hidden" name="role" value={store.selectedRole} />
           <input type="hidden" name="workspaceID" value={params.id} />
@@ -348,10 +388,10 @@ export function MemberSection() {
           </thead>
           <tbody>
             <Show when={data() && data()!.members.length > 0}>
-              <For each={data()!.members}>
-                {(member) => (
+              <For each={Array.from(members().keys())}>
+                {(id) => (
                   <MemberRow
-                    member={member}
+                    member={members().get(id)!}
                     workspaceID={params.id!}
                     actorID={data()!.actorID}
                     actorRole={data()!.actorRole}

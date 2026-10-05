@@ -1,16 +1,20 @@
 import { Effect } from "effect"
 import { ModelV2 } from "../../model"
+import { Catalog } from "../../catalog"
 import { ProviderV2 } from "../../provider"
 import type { PluginContext } from "@opencode-ai/plugin/v2/effect"
 
 export const GithubCopilotPlugin = {
   id: "github-copilot",
   effect: Effect.fn(function* (ctx: PluginContext) {
-    yield* ctx.catalog.transform(
+    const catalog = yield* Catalog.Service
+    yield* catalog.transform(
       Effect.fn(function* (evt) {
         const item = evt.provider.get(ProviderV2.ID.githubCopilot)
-        if (!item || !item.models.has(ModelV2.ID.make("gpt-5-chat-latest"))) return
-        evt.model.update(item.provider.id, ModelV2.ID.make("gpt-5-chat-latest"), (model) => {
+        if (!item) return
+        evt.model.defer(item.provider.id, (models) => {
+          const model = models.get(ModelV2.ID.make("gpt-5-chat-latest"))
+          if (!model) return
           // This chat-only alias conflicts with the Copilot GPT-5 Responses route,
           // so hide it only for Copilot rather than for every provider catalog.
           model.enabled = false

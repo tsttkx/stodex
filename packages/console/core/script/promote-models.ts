@@ -20,7 +20,7 @@ const values = Array.from({ length: PARTS }, (_, i) => {
     ?.split("=")
     .slice(1)
     .join("=")
-  if (!value) throw new Error(`ZEN_MODELS${i + 1} not found`)
+  if (value === undefined) throw new Error(`ZEN_MODELS${i + 1} not found`)
   return value
 })
 

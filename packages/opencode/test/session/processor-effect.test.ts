@@ -275,6 +275,68 @@ const emptyStopLLM = Layer.mock(LLM.Service, {
 const emptyStopEnv = AppNodeBuilder.build(root, [...replacements, [LLM.node, emptyStopLLM]])
 const itEmptyStop = testEffect(emptyStopEnv)
 
+const inheritedIdentifiers = testEffect(
+  AppNodeBuilder.build(root, [
+    ...replacements,
+    [
+      LLM.node,
+      Layer.mock(LLM.Service, {
+        stream: () =>
+          Stream.make(
+            LLMEvent.stepStart({ index: 0 }),
+            LLMEvent.toolCall({ id: "constructor", name: "lookup", input: {} }),
+            LLMEvent.toolResult({ id: "constructor", name: "lookup", result: { type: "text", value: "found" } }),
+            LLMEvent.reasoningStart({ id: "__proto__" }),
+            LLMEvent.reasoningDelta({ id: "__proto__", text: "thinking" }),
+            LLMEvent.reasoningEnd({ id: "__proto__" }),
+            LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+            LLMEvent.finish({ reason: "stop" }),
+          ),
+      }),
+    ],
+  ]),
+)
+
+inheritedIdentifiers.live("session.processor persists provider identifiers matching inherited property names", () =>
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const processors = yield* SessionProcessor.Service
+        const session = yield* Session.Service
+        const provider = yield* Provider.Service
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "provider identifiers")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const model = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model })
+
+        expect(
+          yield* handle.process({
+            user: parent,
+            sessionID: chat.id,
+            model,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "provider identifiers" }],
+            tools: {},
+          }),
+        ).toBe("continue")
+        expect(handle.message.error).toBeUndefined()
+        expect(yield* MessageV2.parts(msg.id)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "tool",
+              callID: "constructor",
+              state: expect.objectContaining({ status: "completed", output: "found" }),
+            }),
+            expect.objectContaining({ type: "reasoning", text: "thinking" }),
+          ]),
+        )
+      }),
+    { config: cfg },
+  ),
+)
+
 const boot = Effect.fn("test.boot")(function* () {
   const processors = yield* SessionProcessor.Service
   const session = yield* Session.Service

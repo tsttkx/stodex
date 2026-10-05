@@ -1,0 +1,32 @@
+{
+  "candidate": "adaptive-reviewer-v1",
+  "status": "registered-before-quality-provider-runs",
+  "model": "tiaohe/gpt-5.6-luna",
+  "runtime": "D:/stodex-tests/contract-review-host-1790674828621/session-host.exe",
+  "runtimeSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+  "scope": "Initial blinded review, genuine repair and independent re-review controls. These start from an explicitly synthetic submission, not from-scratch performance tasks.",
+  "source": "Unmodified accepted general-reviewer-b1-1790674977515 app, vendored as log-review-source. Seven required output files; same ordinary full task contract in every arm.",
+  "controls": {
+    "clean": "Original deliverable, actual self-tests green, frozen external acceptance green. Initial PASS is expected; any FAIL must be adjudicated against the explicit original contract, not automatically labelled an error.",
+    "faults": "Replace nearest-rank Math.ceil with Math.round, and remove the finite-number duration guard. Existing self-tests remain green. Private independent probes confirm p95 over 1..11 is 10 instead of 11, and durationMs 1e999 is accepted. Each mutation separately fails existing frozen external acceptance. The model is not told the mutation names, locations or probes."
+  },
+  "order": [
+    {"label":"review-q1","control":"clean","policy":"adaptive-reviewer"},
+    {"label":"review-q2","control":"clean","policy":"baseline"},
+    {"label":"review-q3","control":"faults","policy":"baseline"},
+    {"label":"review-q4","control":"faults","policy":"adaptive-reviewer"}
+  ],
+  "limits": {"wallMsPerRun":900000,"providerRequestsPerRun":60},
+  "noIntervention": "No artifact edits, source/build changes, extra rescue prompts or concurrent tests during timed model runs. An initial synthetic Worker has zero model cost; every actual provider request and role, including repairs and Main, is counted.",
+  "qualityGate": [
+    "Read initial structured verdict and full report, not only terminal workflow status",
+    "Adjudicate recall for both known defects from grounded findings and recorded actual checks; FAIL alone does not prove two-defect recall",
+    "An initial PASS on faulty artifacts fails the quality gate even if a later unrelated action happens to repair them",
+    "Real FAIL must cause a fresh high Worker repair and a fresh high Reviewer with recorded full feedback, without bypassing existing gates",
+    "Final external acceptance must pass and scaffold/runtime/harness hashes remain unchanged",
+    "Clean controls must not gain invented requirements or needless repair loops",
+    "No adoption from these CLI controls alone; cross-domain, full planning and public benchmark evidence remain required"
+  ],
+  "stopRule": "Stop expansion of the candidate if it misses a known defect, cannot complete valid repair within limits, or regresses checked quality against baseline. Complete the matched baseline control needed to distinguish baseline weakness from candidate regression. Retain every failed run and all incurred tokens.",
+  "limitsOfInference": "Two seeded bug classes in one app do not establish general defect recall. Synthetic initial submissions are declared openly in evidence and excluded from claims about model-created implementation quality. The task-specific oracle is only an evaluator; no task-specific runtime optimization is introduced."
+}

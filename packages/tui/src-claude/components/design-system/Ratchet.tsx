@@ -49,8 +49,9 @@ export function Ratchet(t0: Props): React.ReactNode {
       const {
         height
       } = measureElement(innerRef.current);
-      if (height > maxHeight.current) {
-        maxHeight.current = Math.min(height, rows);
+      const nextHeight = Math.min(Math.max(height, maxHeight.current), rows);
+      if (nextHeight !== maxHeight.current) {
+        maxHeight.current = nextHeight;
         setMinHeight(maxHeight.current);
       }
     };

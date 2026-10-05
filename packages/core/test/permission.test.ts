@@ -4,9 +4,12 @@ import path from "node:path"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { Database } from "@opencode-ai/core/database/database"
 import { Config } from "@opencode-ai/core/config"
+import { ConfigAgentPlugin } from "@opencode-ai/core/config/plugin/agent"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2 } from "@opencode-ai/core/event"
+import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Global } from "@opencode-ai/core/global"
 import { Location } from "@opencode-ai/core/location"
 import { LocationMutation } from "@opencode-ai/core/location-mutation"
 import { PermissionV2 } from "@opencode-ai/core/permission"
@@ -28,11 +31,14 @@ import { Tool } from "@opencode-ai/core/tool/tool"
 import { eq } from "drizzle-orm"
 import { tempLocationLayer } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { agentHost, host } from "./plugin/host"
 
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
+      FSUtil.node,
+      Global.node,
       Config.node,
       EventV2.node,
       SessionStore.node,
@@ -124,6 +130,65 @@ function waitForRequest(input: Partial<PermissionV2.AssertInput> = {}) {
 }
 
 describe("PermissionV2", () => {
+  it.effect("always approval does not release a separate request requiring a fresh prompt", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "EnterWorktree", resource: "*", effect: "allow" }])
+      const first = yield* waitForRequest({ save: ["src/*"] })
+      const second = yield* waitForRequest({
+        id: PermissionV2.ID.create(), action: "EnterWorktree", resources: ["/outside"], forcePrompt: true,
+      })
+      yield* first.service.reply({ requestID: first.request.id, reply: "always" })
+      yield* Fiber.join(first.fiber)
+      expect(yield* first.service.get(second.request.id)).toEqual(second.request)
+      expect(second.fiber.pollUnsafe()).toBeUndefined()
+      yield* first.service.reply({ requestID: second.request.id, reply: "once" })
+      yield* Fiber.join(second.fiber)
+    }),
+  )
+
+  it.effect("ask keeps fresh prompts above allow rules and permission hooks while retaining denial", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "EnterWorktree", resource: "*", effect: "allow" }])
+      const service = yield* PermissionV2.Service
+      const input = assertion({ action: "EnterWorktree", forcePrompt: true,
+        source: { type: "tool", messageID: "msg_fresh", callID: "fresh" } })
+      const called = { count: 0 }
+      yield* service.setToolPermissionRequestHook!({ sessionID: input.sessionID, callID: "fresh",
+        run: () => Effect.sync(() => { called.count++; return { behavior: "allow" as const } }),
+      })
+      expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+      expect(called.count).toBe(0)
+      yield* service.reply({ requestID: input.id, reply: "once" })
+      yield* setRules([])
+      const unknown = { ...input, id: PermissionV2.ID.create() }
+      expect(yield* service.ask(unknown)).toMatchObject({ effect: "ask" })
+      expect(called.count).toBe(0)
+      yield* service.reply({ requestID: unknown.id, reply: "once" })
+      yield* setRules([{ action: "EnterWorktree", resource: "*", effect: "deny" }])
+      expect(yield* service.ask({ ...input, id: PermissionV2.ID.create() })).toMatchObject({ effect: "deny" })
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  for (const mode of ["default", "acceptEdits"] as const) for (const source of ["agent", "session"] as const) {
+    it.effect(`${mode} preserves explicit ${source} denial above generated mode rules`, () => Effect.gen(function* () {
+      const deny = { action: "edit", resource: "private/*", effect: "deny" as const }
+      yield* setup(source === "agent" ? [deny] : [{ action: "edit", resource: "*", effect: "allow" }])
+      const database = yield* Database.Service
+      const sessions = yield* SessionStore.Service
+      const service = yield* PermissionV2.Service
+      const input = assertion({ action: "edit", resources: ["private/key.txt"] })
+      yield* database.db.update(SessionTable).set({ metadata: { permissionMode: mode } })
+        .where(eq(SessionTable.id, input.sessionID)).run().pipe(Effect.orDie)
+      yield* sessions.setPermissions!(input.sessionID, [
+        ...(source === "session" ? [deny] : []),
+        { action: "edit", resource: "*", effect: mode === "acceptEdits" ? "allow" : "ask", origin: "mode" },
+      ])
+      expect(yield* service.ask(input)).toMatchObject({ effect: "deny" })
+      expect(yield* service.list()).toEqual([])
+    }))
+  }
+
   it.effect("interrupting an assertion withdraws only its request and never saves approval", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -505,6 +570,70 @@ describe("PermissionV2", () => {
       expect(yield* service.ask(assertion())).toMatchObject({ effect: "allow" })
     }),
   )
+
+  it.effect("enforces live ordinary plan mode and preserves the current plan file exception", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const database = yield* Database.Service
+      yield* database.db.update(SessionTable).set({
+        metadata: { permissionMode: "plan" },
+        permission: [
+          { permission: "bash", pattern: "*", action: "deny", origin: "mode" },
+          { permission: "external_directory", pattern: "*", action: "deny", origin: "mode" },
+          { permission: "edit", pattern: "*", action: "deny", origin: "mode" },
+        ],
+      }).where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+      const row = yield* database.db.select({ slug: SessionTable.slug, timeCreated: SessionTable.time_created })
+        .from(SessionTable).where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).get().pipe(Effect.orDie)
+      const mutation = yield* LocationMutation.Service
+      const target = yield* mutation.resolve({ path: SessionPlan.getPlanFilePath(row!), kind: "file" })
+      const service = yield* PermissionV2.Service
+      expect(yield* service.ask(assertion({ action: "edit", resources: [target.resource] })))
+        .toMatchObject({ effect: "allow" })
+      expect(target.externalDirectory).toBeDefined()
+      expect(yield* service.ask(assertion({ action: "external_directory", resources: [target.externalDirectory!.resource] })))
+        .toMatchObject({ effect: "allow" })
+      expect(yield* service.ask(assertion({ action: "edit", resources: ["src/file.ts"] })))
+        .toMatchObject({ effect: "deny" })
+      expect(yield* service.ask(assertion({ action: "bash", resources: ["echo changed > file.txt"] })))
+        .toMatchObject({ effect: "deny" })
+      yield* database.db.update(SessionTable).set({ permission: [
+        { permission: "edit", pattern: target.resource, action: "deny" },
+        { permission: "external_directory", pattern: target.externalDirectory!.resource, action: "deny" },
+      ] }).where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+      expect(yield* service.ask(assertion({ action: "edit", resources: [target.resource] })))
+        .toMatchObject({ effect: "deny" })
+      expect(yield* service.ask(assertion({ action: "external_directory", resources: [target.externalDirectory!.resource] })))
+        .toMatchObject({ effect: "deny" })
+    }),
+  )
+
+  it.effect("blocks mutations immediately after switching the ordinary session agent to plan", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const database = yield* Database.Service
+      yield* database.db.update(SessionTable).set({ agent: "plan" })
+        .where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+      const service = yield* PermissionV2.Service
+      for (const action of ["edit", "bash"]) {
+        expect(yield* service.ask(assertion({ agent: AgentV2.ID.make("test"), action, resources: ["unsafe"] })))
+          .toMatchObject({ effect: "deny" })
+      }
+    }),
+  )
+
+  for (const workflow of ["staticWorkflow", "dynamicWorkflow"])
+    it.effect(`keeps the existing ${workflow} policy separate from ordinary plan mode`, () =>
+      Effect.gen(function* () {
+        yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+        const database = yield* Database.Service
+        yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "plan", [workflow]: {} } })
+          .where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run().pipe(Effect.orDie)
+        const service = yield* PermissionV2.Service
+        for (const action of ["edit", "bash"])
+          expect(yield* service.ask(assertion({ action, resources: ["unsafe"] }))).toMatchObject({ effect: "allow" })
+      }),
+    )
 
   it.effect("allows only the current Session Plan file and keeps Session rules last", () =>
     Effect.gen(function* () {
@@ -949,6 +1078,99 @@ describe("PermissionV2", () => {
           }),
         ),
       ).toMatchObject({ effect: "allow" })
+    }),
+  )
+
+  for (const source of ["projectSettings", "localSettings"] as const) {
+    for (const effect of ["deny", "ask"] as const) {
+      it.effect(`refreshes cached permission updates after ${source} changes to ${effect}`, () =>
+        Effect.gen(function* () {
+          yield* setup()
+          const config = yield* Config.Service
+          const agents = yield* AgentV2.Service
+          const permission = yield* PermissionV2.Service
+          yield* config.updatePermissionSource!({ source, settings: { permission: { read: "ask" } } })
+          yield* config.reload!()
+          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
+          expect(PermissionV2.evaluate("read", "src/index.ts", (yield* agents.get(AgentV2.ID.make("test")))!.permissions).effect).toBe("ask")
+          const callID = "call-permission-source-refresh"
+          yield* permission.setToolPermissionRequestHook!({
+            sessionID: SessionV2.ID.make("ses_test"), callID, availableTools: ["read"],
+            run: () => Effect.succeed({
+              behavior: "allow",
+              updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Read", ruleContent: "src/**" }], behavior: "allow", destination: source }],
+            } as const),
+          })
+          expect(yield* permission.ask(assertion({
+            source: { type: "tool", messageID: SessionMessage.ID.make("msg_permission_source_refresh"), callID },
+          }))).toMatchObject({ effect: "allow" })
+          yield* config.updatePermissionSource!({ source, settings: { permission: { read: effect } } })
+          yield* config.reload!()
+          yield* agents.reload()
+          yield* permission.reload!()
+          expect(PermissionV2.evaluate("read", "src/index.ts", (yield* agents.get(AgentV2.ID.make("test")))!.permissions).effect).toBe(effect)
+          expect(yield* permission.ask(assertion({ id: PermissionV2.ID.create() }))).toMatchObject({ effect })
+        }),
+      )
+    }
+  }
+
+  for (const destination of ["session", "cliArg"] as const) {
+    it.effect(`permission reload retains ${destination} grants and mode`, () =>
+      Effect.gen(function* () {
+        yield* setup()
+        const permission = yield* PermissionV2.Service
+        const config = yield* Config.Service
+        const sessions = yield* SessionStore.Service
+        yield* sessions.setPermissions!(SessionV2.ID.make("ses_test"), [{ action: "glob", resource: "*", effect: "allow", origin: "mode" }])
+        const callID = "call-transient-permission"
+        yield* permission.setToolPermissionRequestHook!({
+          sessionID: SessionV2.ID.make("ses_test"), callID, availableTools: ["read"],
+          run: () => Effect.succeed({ behavior: "allow", updatedPermissions: [
+            { type: "addRules", rules: [{ toolName: "Read", ruleContent: "src/**" }], behavior: "allow", destination },
+            { type: "setMode", mode: "acceptEdits", destination },
+          ] } as const),
+        })
+        expect(yield* permission.ask(assertion({ source: { type: "tool", messageID: SessionMessage.ID.make("msg_transient"), callID } })))
+          .toMatchObject({ effect: "allow" })
+        yield* config.updatePermissionSource!({ source: "projectSettings", settings: { permission: { bash: "deny" } } })
+        yield* config.reload!()
+        yield* permission.reload!()
+        for (const [action, expected] of [["read", "allow"], ["edit", "allow"], ["glob", "allow"], ["bash", "deny"]] as const) {
+          expect(yield* permission.ask(assertion({ id: PermissionV2.ID.create(), action }))).toMatchObject({ effect: expected })
+        }
+        const durable = yield* sessions.permissions(SessionV2.ID.make("ses_test"))
+        expect(durable.some((rule) => rule.origin === "mode" && rule.action === "glob")).toBe(true)
+        expect(durable.some((rule) => rule.action === "read")).toBe(destination === "session")
+        expect(durable.some((rule) => rule.action === "bash" || rule.action === "edit")).toBe(false)
+      }),
+    )
+  }
+
+  it.effect("serializes permission reload with concurrent session grants", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const permission = yield* PermissionV2.Service
+      const sessions = yield* SessionStore.Service
+      const paths = Array.from({ length: 8 }, (_, index) => `src/file-${index}.ts`)
+      for (const file of paths) {
+        yield* permission.setToolPermissionRequestHook!({
+          sessionID: SessionV2.ID.make("ses_test"), callID: file, availableTools: ["read"],
+          run: () => Effect.succeed({ behavior: "allow", updatedPermissions: [
+            { type: "addRules", rules: [{ toolName: "Read", ruleContent: file }], behavior: "allow", destination: "session" },
+          ] } as const),
+        })
+      }
+      const request = (file: string) => permission.ask(assertion({
+        id: PermissionV2.ID.create(), resources: [file],
+        source: { type: "tool", messageID: SessionMessage.ID.make("msg_concurrent_permissions"), callID: file },
+      })).pipe(Effect.tap((result) => Effect.sync(() => expect(result.effect).toBe("allow"))))
+      yield* request(paths[0]!)
+      yield* Effect.all([permission.reload!(), ...paths.slice(1).map(request)], { concurrency: "unbounded" })
+      expect((yield* sessions.permissions(SessionV2.ID.make("ses_test"))).map((rule) => rule.resource).sort()).toEqual(paths)
+      for (const file of paths) {
+        expect(yield* permission.ask(assertion({ id: PermissionV2.ID.create(), resources: [file] }))).toMatchObject({ effect: "allow" })
+      }
     }),
   )
 

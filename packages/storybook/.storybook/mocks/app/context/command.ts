@@ -20,7 +20,10 @@ export function useCommand() {
     },
     trigger() {},
     keybind(id: string) {
-      return keybinds[id]
+      return Object.hasOwn(keybinds, id) ? keybinds[id] : ""
+    },
+    keybindParts(id: string) {
+      return Object.hasOwn(keybinds, id) ? keybinds[id].split("+") : []
     },
   }
 }

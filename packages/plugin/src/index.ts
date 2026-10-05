@@ -165,7 +165,7 @@ export type AuthHook = {
 export type AuthOAuthResult = { url: string; instructions: string } & (
   | {
       method: "auto"
-      callback(): Promise<
+      callback(signal?: AbortSignal): Promise<
         | ({
             type: "success"
             provider?: string

@@ -85,6 +85,7 @@ async function* rootFiles(options: Parameters<typeof Filesystem.up>[0]) {
   }
   let current = options.start
   while (true) {
+    if (options.stop && !Filesystem.contains(options.stop, current)) return
     for (const target of options.targets) {
       if (target.includes("*")) {
         const matches = await Glob.scan(target, { cwd: current, absolute: true, include: "all", dot: true })

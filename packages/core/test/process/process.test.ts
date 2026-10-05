@@ -70,12 +70,28 @@ describe("AppProcess", () => {
       "captures stdout and stderr in emission order",
       Effect.gen(function* () {
         const svc = yield* AppProcess.Service
+        const directory = yield* Effect.acquireRelease(
+          Effect.promise(() => fs.mkdtemp(path.join(tmpdir(), "process-output-order-"))),
+          (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
+        )
         const script = [
+          `const directory = ${JSON.stringify(directory)}`,
           'process.stdout.write("out 1\\n")',
-          'setTimeout(() => process.stderr.write("err 1\\n"), 10)',
-          'setTimeout(() => process.stdout.write("out 2\\n"), 20)',
+          'while (!(await Bun.file(directory + "/stdout-observed").exists())) await Bun.sleep(5)',
+          'process.stderr.write("err 1\\n")',
+          'while (!(await Bun.file(directory + "/stderr-observed").exists())) await Bun.sleep(5)',
+          'process.stdout.write("out 2\\n")',
         ].join(";")
-        const result = yield* svc.run(cmd("-e", script), { combineOutput: true })
+        const chunks: Uint8Array[] = []
+        const result = yield* svc.run(cmd("-e", script), {
+          combineOutput: true,
+          onStdout: async (chunk) => {
+            chunks.push(chunk)
+            const observed = Buffer.concat(chunks).toString("utf8")
+            if (observed.includes("out 1\n")) await fs.writeFile(path.join(directory, "stdout-observed"), "")
+            if (observed.includes("err 1\n")) await fs.writeFile(path.join(directory, "stderr-observed"), "")
+          },
+        })
         expect(result.output?.toString("utf8")).toBe("out 1\nerr 1\nout 2\n")
         expect(result.stdout.toString("utf8")).toBe("")
         expect(result.stderr.toString("utf8")).toBe("")
@@ -319,6 +335,27 @@ describe("AppProcess", () => {
   })
 
   describe("runStream", () => {
+    it.live("includes every stderr line exactly once when streams are combined", Effect.gen(function* () {
+      const svc = yield* AppProcess.Service
+      const lines = yield* svc.runStream(cmd("-e", "for (let i = 0; i < 200; i++) { console.log('out-' + i); console.error('err-' + i) }"), {
+        includeStderr: true,
+      }).pipe(Stream.runCollect)
+      expect(Array.from(lines).toSorted()).toEqual(
+        Array.from({ length: 200 }, (_, i) => [`out-${i}`, `err-${i}`]).flat().toSorted(),
+      )
+    }))
+
+    it.live("retains bounded failure details while also emitting stderr", Effect.gen(function* () {
+      const svc = yield* AppProcess.Service
+      const lines: string[] = []
+      const error = yield* svc.runStream(cmd("-e", "console.error('diagnostic details'); process.exitCode = 2"), {
+        includeStderr: true, okExitCodes: [0], maxErrorBytes: 10,
+      }).pipe(Stream.tap((line) => Effect.sync(() => { lines.push(line) })), Stream.runDrain, Effect.flip)
+      expect(lines).toEqual(["diagnostic details"])
+      expect(error.exitCode).toBe(2)
+      expect(error.stderr).toBe("diagnostic")
+    }))
+
     it.live(
       "emits lines incrementally and ends cleanly on exit 0",
       Effect.gen(function* () {

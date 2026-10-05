@@ -1,0 +1,24 @@
+{
+  "status": "registered-before-provider-run",
+  "model": "tiaohe/gpt-5.6-luna",
+  "purpose": "Diagnose full API continuation and scope-boundary recovery using existing incomplete real artifacts. This is not a from-scratch performance comparison or an adoption gate.",
+  "seedWorkspace": "D:/stodex-tests/general-reviewer-api-local-a1-1790680453976/workspace",
+  "seedPolicy": "Copy the six declared app outputs unchanged into a fresh isolated workspace and preserve a separate hashed initial copy. The Worker may repair the new working copies. Do not reuse the cancelled Session or overwrite the original failed run.",
+  "runtime": {"path": "D:/stodex-tests/contract-review-host-1790674828621/session-host.exe", "sha256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812"},
+  "policy": "baseline",
+  "effort": "Worker, Reviewer and Main high; all experimental effort/context flags off",
+  "contract": "Same complete notes-api utf16-explicit-v2 task and frozen external acceptance, including actual HTTP concurrency, restart, rollback and Unicode boundaries",
+  "environment": "Project-local TEMP/TMP/TMPDIR and existing explicit PowerShell/approved-scratch tool instructions",
+  "interaction": {
+    "scope": "Optional benchmark-only --reject-outside behavior",
+    "decision": "For legacy external_directory requests, send the existing reject reply with the fixed English workspace/scratch correction. Never send once/always or change role rules. The real rejection API rejects all pending requests in that Session, which must be logged as one group.",
+    "limit": "At most two rejection replies per entire run. Unrecognized, mixed, V2 or further interactions stop the trial without an automatic response.",
+    "attribution": "Responses are scripted benchmark boundary decisions, not fresh human answers. They restate the already declared task scope and provide no task-specific solution. Include all subsequent calls, repairs and Main notifications in cost.",
+    "feedback": "This isolated task does not authorize directories outside the assigned workspace. Use the exact scratch directory stated in the Shell tool instructions or project-local temporary files. Correct the command without changing the task requirements."
+  },
+  "limits": {"wallMs": 900000, "providerRequests": 60, "runs": 1},
+  "stopRule": "Retain and report any timeout, quality, integrity or cleanup failure. Do not replace this diagnostic with favorable retries. A successful run with no directory request does not prove model recovery from rejection.",
+  "successEvidence": ["Actual tiaohe Luna requests and role effort", "Independent full review and all real repair/re-review costs", "Main final delivery and external acceptance", "Complete provider usage and explicit unknown Session projections", "Frozen runtime, harness, scaffold and initial seed hashes", "Scripted rejection records linked to actual failed tool calls when present", "Final provider drain and no remaining owned hosts"],
+  "preconditions": ["Real Permission service test confirms CorrectedError, same-Session grouped rejection and no granted directory access", "Read-only detection and reject-only protocol/budget controls pass", "Package typecheck passes", "Zero-call preflight with frozen seed succeeds"],
+  "limitsOfInference": "Do not count this continuation as evidence that adaptive Reviewer effort saves time or tokens. Original failed API attempts remain in cumulative accounting. No production activation, permission expansion, role merging, weakened review or substituted acceptance. General cross-domain optimization, complete planning and public benchmark validation remain outstanding."
+}

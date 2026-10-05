@@ -1,4 +1,5 @@
-import { OpenApi } from "effect/unstable/httpapi"
+import { SchemaAST, type Schema } from "effect"
+import { HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { OpenCodeHttpApi } from "./api"
 import { QueryBooleanOpenApi } from "./groups/query"
 
@@ -81,6 +82,27 @@ const LegacyComponentDescriptions: Record<string, string> = {
 
 function matchLegacyOpenApi(input: Record<string, unknown>) {
   const spec = input as OpenApiSpec
+  // OpenAPI cannot distinguish an undefined union arm from an explicit null.
+  // Consult the endpoint declarations before normalizing top-level bodies.
+  const undefinedRoots = new Set(
+    Object.values(OpenCodeHttpApi.groups).flatMap((group) =>
+      Object.values(group.endpoints).flatMap((endpoint) => {
+        const route = `${endpoint.method.toLowerCase()} ${endpoint.path.replace(/:(\w+)\??/g, "{$1}")}`
+        const payload =
+          endpoint.payload
+            .get("application/json")
+            ?.schemas.filter((schema: Schema.Top) => !HttpApiSchema.isNoContent(schema.ast)) ?? []
+        const responses = Map.groupBy(
+          [...endpoint.success],
+          (schema) => SchemaAST.resolveAt<number>("httpApiStatus")(schema.ast) ?? 200,
+        )
+        return [
+          ...(undefinedAsNull(payload) ? [`${route} body`] : []),
+          ...[...responses].flatMap(([status, schemas]) => (undefinedAsNull(schemas) ? [`${route} ${status}`] : [])),
+        ]
+      }),
+    ),
+  )
 
   // Effect's multi-document JSON Schema deduplicator can produce self-referencing
   // component schemas (e.g. `{"$ref":"#/components/schemas/X"}` as the definition
@@ -89,9 +111,8 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
   // actual schema from any parent union that references them.
   fixSelfReferencingComponents(spec)
 
-  // Effect's Schema.optional emits `anyOf: [T, {type:"null"}]` in OpenAPI,
-  // but the legacy SDK expected plain `T` for optional fields. Strip null
-  // from all component schemas so both request and response types match.
+  // Effect represents optional undefined values as null. Keep the legacy SDK's
+  // optional-field shape without removing explicit nulls from required values.
   for (const [name, schema] of Object.entries(spec.components?.schemas ?? {})) {
     spec.components!.schemas![name] = stripOptionalNull(structuredClone(schema))
   }
@@ -112,11 +133,10 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
         // Keep that SDK surface stable while the HttpApi spec is tightened.
         if (!isV2Api) delete operation.requestBody.required
         const body = operation.requestBody.content?.["application/json"]
-        if (body?.schema) body.schema = stripOptionalNull(structuredClone(body.schema))
+        if (body?.schema)
+          body.schema = stripOptionalNull(structuredClone(body.schema), undefinedRoots.has(`${method} ${path} body`))
         if (path === "/experimental/workspace" && method === "post") {
-          // Workspace creation fields `branch` and `extra` are Schema.NullOr —
-          // genuinely nullable, not just optional. Re-add the null that the
-          // component-level strip above removed.
+          // Workspace creation fields `branch` and `extra` are explicitly nullable.
           const ref = operation.requestBody.content?.["application/json"]?.schema?.$ref?.replace(
             "#/components/schemas/",
             "",
@@ -124,8 +144,8 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
           const properties = ref
             ? spec.components?.schemas?.[ref]?.properties
             : operation.requestBody.content?.["application/json"]?.schema?.properties
-          if (properties?.branch) properties.branch = { anyOf: [properties.branch, { type: "null" }] }
-          if (properties?.extra) properties.extra = { anyOf: [properties.extra, { type: "null" }] }
+          if (properties?.branch) properties.branch = nullable(properties.branch)
+          if (properties?.extra) properties.extra = nullable(properties.extra)
         }
         if (path === "/experimental/workspace/warp" && method === "post") {
           const ref = operation.requestBody.content?.["application/json"]?.schema?.$ref?.replace(
@@ -135,12 +155,16 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
           const properties = ref
             ? spec.components?.schemas?.[ref]?.properties
             : operation.requestBody.content?.["application/json"]?.schema?.properties
-          if (properties?.id) properties.id = { anyOf: [properties.id, { type: "null" }] }
+          if (properties?.id) properties.id = nullable(properties.id)
         }
       }
-      for (const response of Object.values(operation.responses ?? {})) {
+      for (const [status, response] of Object.entries(operation.responses ?? {})) {
         for (const content of Object.values(response.content ?? {})) {
-          if (content.schema) content.schema = stripOptionalNull(structuredClone(content.schema))
+          if (content.schema)
+            content.schema = stripOptionalNull(
+              structuredClone(content.schema),
+              undefinedRoots.has(`${method} ${path} ${status}`),
+            )
         }
       }
       if (!isV2Api) {
@@ -175,6 +199,16 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
   }
   deleteUnusedLegacyErrorComponents(spec)
   return input
+}
+
+function undefinedAsNull(schemas: ReadonlyArray<Schema.Top>) {
+  const members = schemas.flatMap((schema) => {
+    // Encoding each union member would turn undefined into null again.
+    let ast = schema.ast
+    while (ast.encoding) ast = ast.encoding[ast.encoding.length - 1].to
+    return ast._tag === "Union" ? ast.types : [ast]
+  })
+  return members.some((ast) => ast._tag === "Undefined") && !members.some((ast) => ast._tag === "Null")
 }
 
 function isV2ApiPath(path: string) {
@@ -223,7 +257,7 @@ function collapseDuplicateComponents(spec: OpenApiSpec) {
   for (const name of Object.keys(schemas)) {
     const base = name.replace(/\d+$/, "")
     if (base === name || !schemas[base]) continue
-    if (stableSchema(schemas[name], schemas) !== stableSchema(schemas[base], schemas)) continue
+    if (!sameSchema(schemas[name], schemas[base], schemas)) continue
     rewriteRefs(spec, name, base)
     delete schemas[name]
   }
@@ -236,7 +270,7 @@ function normalizeComponentNames(spec: OpenApiSpec) {
     const next = componentTypeName(name)
     if (next === name) continue
     if (schemas[next]) {
-      if (stableSchema(schemas[name], schemas) === stableSchema(schemas[next], schemas)) {
+      if (sameSchema(schemas[name], schemas[next], schemas)) {
         rewriteRefs(spec, name, next)
         delete schemas[name]
       }
@@ -308,21 +342,113 @@ function nullable(schema: OpenApiSchema): OpenApiSchema {
   return { anyOf: [schema, { type: "null" }] }
 }
 
-function stableSchema(input: unknown, schemas: Record<string, OpenApiSchema>): string {
-  return JSON.stringify(canonicalizeSchema(input, schemas))
+function sameSchema(
+  input: unknown,
+  other: unknown,
+  schemas: Record<string, OpenApiSchema>,
+  active = new Set<string>(),
+  context: "schema" | "mapping" | "data" = "schema",
+): boolean {
+  if (input === other) return true
+  if (Array.isArray(input) || Array.isArray(other)) {
+    return (
+      Array.isArray(input) &&
+      Array.isArray(other) &&
+      input.length === other.length &&
+      input.every((value, index) => sameSchema(value, other[index], schemas, active, context))
+    )
+  }
+  if (!input || !other || typeof input !== "object" || typeof other !== "object") return false
+  // Only schema documentation is cosmetic. A property or data key named
+  // description (or $ref) is part of the concrete contract.
+  const entries = Object.entries(input).filter(([key]) => context !== "schema" || key !== "description")
+  const fields = new Map<string, unknown>(
+    Object.entries(other).filter(([key]) => context !== "schema" || key !== "description"),
+  )
+  if (entries.length !== fields.size) return false
+  return entries.every(([key, value]) => {
+    if (!fields.has(key)) return false
+    const target = fields.get(key)
+    if (context === "schema" && key === "$ref" && typeof value === "string" && typeof target === "string") {
+      if (value === target) return true
+      const prefix = "#/components/schemas/"
+      if (!value.startsWith(prefix) || !target.startsWith(prefix)) return false
+      // Numeric names only identify merge candidates; their definitions must
+      // still match. The pair set belongs to this one top-level comparison.
+      if (canonicalRef(value, schemas) !== canonicalRef(target, schemas)) return false
+      const left = value.slice(prefix.length)
+      const right = target.slice(prefix.length)
+      if (!Object.hasOwn(schemas, left) || !Object.hasOwn(schemas, right)) return false
+      const pair = JSON.stringify([left, right])
+      if (active.has(pair)) return true
+      active.add(pair)
+      const equal = sameSchema(schemas[left], schemas[right], schemas, active)
+      active.delete(pair)
+      return equal
+    }
+    if (context === "schema" && key === "anyOf" && active.size > 0 && Array.isArray(value) && Array.isArray(target)) {
+      // Effect can repeat encoded non-finite-number string alternatives. Only
+      // compare their sets while proving reference targets equivalent; keep
+      // existing top-level component aliases and all constrained branches.
+      const left = stringEnumAlternatives(value)
+      const right = stringEnumAlternatives(target)
+      return (
+        left.strings.size === right.strings.size &&
+        [...left.strings].every((item) => right.strings.has(item)) &&
+        sameSchema(left.rest, right.rest, schemas, active)
+      )
+    }
+    const next =
+      context === "mapping"
+        ? "schema"
+        : context !== "schema"
+          ? "data"
+          : ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"].includes(key)
+            ? "mapping"
+            : [
+                  "allOf",
+                  "anyOf",
+                  "oneOf",
+                  "prefixItems",
+                  "items",
+                  "additionalProperties",
+                  "unevaluatedProperties",
+                  "unevaluatedItems",
+                  "contains",
+                  "propertyNames",
+                  "not",
+                  "if",
+                  "then",
+                  "else",
+                  "contentSchema",
+                ].includes(key)
+              ? "schema"
+              : "data"
+    return sameSchema(value, target, schemas, active, next)
+  })
 }
 
-function canonicalizeSchema(input: unknown, schemas: Record<string, OpenApiSchema>): unknown {
-  if (Array.isArray(input)) return input.map((item) => canonicalizeSchema(item, schemas))
-  if (!input || typeof input !== "object") return input
-  const schema = input as OpenApiSchema
-  if (schema.$ref) return { $ref: canonicalRef(schema.$ref, schemas) }
-  return Object.fromEntries(
-    Object.entries(input)
-      .filter(([key]) => key !== "description")
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, value]) => [key, canonicalizeSchema(value, schemas)]),
-  )
+function stringEnumAlternatives(options: unknown[]) {
+  const strings = new Set<string>()
+  const rest = options.filter((item) => {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      Object.keys(item).length !== 2 ||
+      !Object.hasOwn(item, "type") ||
+      !Object.hasOwn(item, "enum") ||
+      !("type" in item) ||
+      item.type !== "string" ||
+      !("enum" in item) ||
+      !Array.isArray(item.enum) ||
+      item.enum.length === 0 ||
+      !item.enum.every((value) => typeof value === "string")
+    )
+      return true
+    item.enum.forEach((value) => strings.add(value))
+    return false
+  })
+  return { strings, rest }
 }
 
 function canonicalRef(ref: string, schemas: Record<string, OpenApiSchema>) {
@@ -457,23 +583,23 @@ function fixSelfReferencingComponents(spec: OpenApiSpec) {
   }
 }
 
-/** Strip `{type:"null"}` arms that Effect's `Schema.optional` adds to OpenAPI unions. */
-function stripOptionalNull(schema: OpenApiSchema): OpenApiSchema {
+/** Strip undefined's null approximation only at optional property/parameter boundaries. */
+function stripOptionalNull(schema: OpenApiSchema, optional = false): OpenApiSchema {
   if (schema.allOf?.length === 1) {
     const [constraint] = schema.allOf
     delete schema.allOf
-    return stripOptionalNull({ ...schema, ...constraint })
+    return stripOptionalNull({ ...schema, ...constraint }, optional)
   }
   if (isEmptyObjectUnion(schema)) return { type: "object", properties: {} }
   const options = flattenOptions(schema.anyOf ?? schema.oneOf)
   if (options) {
-    const withoutNull = options.filter((item) => item.type !== "null")
-    if (withoutNull.length === 1) return stripOptionalNull(withoutNull[0])
-    if (schema.anyOf) schema.anyOf = withoutNull.map(stripOptionalNull)
-    if (schema.oneOf) schema.oneOf = withoutNull.map(stripOptionalNull)
+    const withoutNull = optional ? options.filter((item) => item.type !== "null") : options
+    if (withoutNull.length === 1) return stripOptionalNull(withoutNull[0], optional)
+    if (schema.anyOf) schema.anyOf = withoutNull.map((item) => stripOptionalNull(item, optional))
+    if (schema.oneOf) schema.oneOf = withoutNull.map((item) => stripOptionalNull(item, optional))
   }
   if (schema.allOf) {
-    const allOf = schema.allOf.map(stripOptionalNull)
+    const allOf = schema.allOf.map((item) => stripOptionalNull(item, optional))
     if (schema.type) {
       delete schema.allOf
       for (const item of allOf) Object.assign(schema, item)
@@ -485,7 +611,7 @@ function stripOptionalNull(schema: OpenApiSchema): OpenApiSchema {
   if (schema.items) schema.items = stripOptionalNull(schema.items)
   if (schema.properties) {
     for (const [key, value] of Object.entries(schema.properties)) {
-      schema.properties[key] = stripOptionalNull(value)
+      schema.properties[key] = stripOptionalNull(value, !schema.required?.includes(key))
     }
   }
   if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
@@ -524,7 +650,7 @@ function normalizeParameter(param: OpenApiParameter, route: string) {
       return
     }
   }
-  param.schema = stripOptionalNull(param.schema)
+  param.schema = stripOptionalNull(param.schema, !param.required)
 }
 
 export const PublicApi = OpenCodeHttpApi.annotateMerge(

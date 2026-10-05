@@ -1,4 +1,4 @@
-import { splitProps, type JSX } from "solid-js"
+import { onCleanup, splitProps, type JSX } from "solid-js"
 
 export interface ResizeHandleProps extends Omit<JSX.HTMLAttributes<HTMLDivElement>, "onResize"> {
   direction: "horizontal" | "vertical"
@@ -25,15 +25,25 @@ export function ResizeHandle(props: ResizeHandleProps) {
     "classList",
   ])
 
+  let cleanup: (() => void) | undefined
+  onCleanup(() => cleanup?.())
+
   const handleMouseDown = (e: MouseEvent) => {
     e.preventDefault()
+    cleanup?.()
     const edge = local.edge ?? (local.direction === "vertical" ? "start" : "end")
     const start = local.direction === "horizontal" ? e.clientX : e.clientY
     const startSize = local.size
     let current = startSize
 
-    document.body.style.userSelect = "none"
-    document.body.style.overflow = "hidden"
+    const style = document.body.style
+    const previous = ["user-select", "overflow"].map((name) => ({
+      name,
+      value: style.getPropertyValue(name),
+      priority: style.getPropertyPriority(name),
+    }))
+    style.userSelect = "none"
+    style.overflow = "hidden"
 
     const onMouseMove = (moveEvent: MouseEvent) => {
       const pos = local.direction === "horizontal" ? moveEvent.clientX : moveEvent.clientY
@@ -51,10 +61,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
     }
 
     const onMouseUp = () => {
-      document.body.style.userSelect = ""
-      document.body.style.overflow = ""
-      document.removeEventListener("mousemove", onMouseMove)
-      document.removeEventListener("mouseup", onMouseUp)
+      cleanup?.()
 
       const threshold = local.collapseThreshold ?? 0
       if (local.onCollapse && threshold > 0 && current < threshold) {
@@ -62,6 +69,12 @@ export function ResizeHandle(props: ResizeHandleProps) {
       }
     }
 
+    cleanup = () => {
+      previous.forEach((item) => style.setProperty(item.name, item.value, item.priority))
+      document.removeEventListener("mousemove", onMouseMove)
+      document.removeEventListener("mouseup", onMouseUp)
+      cleanup = undefined
+    }
     document.addEventListener("mousemove", onMouseMove)
     document.addEventListener("mouseup", onMouseUp)
   }

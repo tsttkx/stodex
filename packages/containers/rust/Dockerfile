@@ -1,5 +1,6 @@
 ARG REGISTRY=ghcr.io/anomalyco
-FROM ${REGISTRY}/build/bun-node:24.04
+ARG TAG=24.04
+FROM ${REGISTRY}/build/bun-node:${TAG}
 
 ARG RUST_TOOLCHAIN=stable
 

@@ -475,7 +475,18 @@ test.each([
           expect((yield* execution.active).has(childID)).toBe(true)
           expect(JSON.stringify(requests.at(-1)?.messages)).toContain("FOLLOWUP_resume")
           yield* execution.interrupt(childID)
-          yield* Deferred.await(interrupted).pipe(Effect.timeout("5 seconds"))
+          yield* Deferred.await(interrupted).pipe(
+            Effect.timeout("5 seconds"),
+            Effect.catchTag("TimeoutError", () => Effect.gen(function* () {
+              return yield* Effect.die({
+                phase: "interrupt-resumed-provider",
+                active: Array.from(yield* execution.active),
+                jobs: yield* jobs.list(),
+                requests: requests.map((request) => ({ source: request.querySource })),
+                child: yield* store.get(childID),
+              })
+            })),
+          )
           expect((yield* jobs.wait({ id: successor.id }).pipe(Effect.timeout("15 seconds"))).info?.status).toBe(
             "cancelled",
           )

@@ -4,30 +4,26 @@ import { createMemo, For, Show } from "solid-js"
 import { Database, desc } from "@opencode-ai/console-core/drizzle/index.js"
 import { BenchmarkTable } from "@opencode-ai/console-core/schema/benchmark.sql.js"
 import { useI18n } from "~/context/i18n"
-
-interface BenchmarkResult {
-  averageScore: number
-  tasks: { averageScore: number; task: { id: string } }[]
-}
+import { parseBenchmark } from "~/lib/benchmark"
 
 async function getBenchmarks() {
   "use server"
   const rows = await Database.use((tx) =>
     tx.select().from(BenchmarkTable).orderBy(desc(BenchmarkTable.timeCreated)).limit(100),
   )
-  return rows.map((row) => {
-    const parsed = JSON.parse(row.result) as BenchmarkResult
-    const taskScores: Record<string, number> = {}
-    for (const t of parsed.tasks) {
-      taskScores[t.task.id] = t.averageScore
-    }
-    return {
-      id: row.id,
-      agent: row.agent,
-      model: row.model,
-      averageScore: parsed.averageScore,
-      taskScores,
-    }
+  return rows.flatMap((row) => {
+    const parsed = parseBenchmark(row.result)
+    if (!parsed) return []
+    return [
+      {
+        id: row.id,
+        agent: row.agent,
+        model: row.model,
+        averageScore: parsed.averageScore,
+        // Keep task IDs as values across the server serialization boundary.
+        taskScores: parsed.tasks.map((task) => ({ id: task.task.id, score: task.averageScore })),
+      },
+    ]
   })
 }
 
@@ -40,8 +36,8 @@ export default function Bench() {
   const taskIds = createMemo(() => {
     const ids = new Set<string>()
     for (const row of benchmarks() ?? []) {
-      for (const id of Object.keys(row.taskScores)) {
-        ids.add(id)
+      for (const score of row.taskScores) {
+        ids.add(score.id)
       }
     }
     return [...ids].sort()
@@ -70,10 +66,12 @@ export default function Bench() {
                 <For each={taskIds()}>
                   {(id) => (
                     <td style={{ padding: "0.75rem" }}>
-                      <Show when={row.taskScores[id] !== undefined} fallback="">
-                        <A href={`/bench/${row.id}:${id}`} style={{ color: "#0066cc" }}>
-                          {row.taskScores[id]?.toFixed(3)}
-                        </A>
+                      <Show when={row.taskScores.find((score) => score.id === id)} fallback="">
+                        {(score) => (
+                          <A href={`/bench/${row.id}:${encodeURIComponent(id)}`} style={{ color: "#0066cc" }}>
+                            {score().score.toFixed(3)}
+                          </A>
+                        )}
                       </Show>
                     </td>
                   )}

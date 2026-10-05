@@ -1,7 +1,7 @@
 import { json, action, useParams, createAsync, useSubmission } from "@solidjs/router"
-import { createEffect, Show, createMemo } from "solid-js"
+import { createEffect, Show, createMemo, on } from "solid-js"
 import { createStore } from "solid-js/store"
-import { withActor } from "~/context/auth.withActor"
+import { withAdmin } from "~/context/auth.withActor"
 import { Billing } from "@opencode-ai/console-core/billing.js"
 import { Database, eq } from "@opencode-ai/console-core/drizzle/index.js"
 import { BillingTable } from "@opencode-ai/console-core/schema/billing.sql.js"
@@ -14,7 +14,7 @@ const reload = action(async (form: FormData) => {
   "use server"
   const workspaceID = form.get("workspaceID") as string | null
   if (!workspaceID) return { error: formError.workspaceRequired }
-  return json(await withActor(() => Billing.reload(), workspaceID), {
+  return json(await withAdmin(() => Billing.reload(), workspaceID), {
     revalidate: queryBillingInfo.key,
   })
 }, "billing.reload")
@@ -27,32 +27,42 @@ const setReload = action(async (form: FormData) => {
   const amountStr = form.get("reloadAmount") as string | null
   const triggerStr = form.get("reloadTrigger") as string | null
 
-  const reloadAmount = amountStr && amountStr.trim() !== "" ? parseInt(amountStr) : null
-  const reloadTrigger = triggerStr && triggerStr.trim() !== "" ? parseInt(triggerStr) : null
+  const reloadAmount = typeof amountStr === "string" && amountStr.trim() !== "" ? Number(amountStr) : null
+  const reloadTrigger = typeof triggerStr === "string" && triggerStr.trim() !== "" ? Number(triggerStr) : null
 
-  if (reloadValue) {
-    if (reloadAmount === null || reloadAmount < Billing.RELOAD_AMOUNT_MIN)
-      return { error: formErrorReloadAmountMin(Billing.RELOAD_AMOUNT_MIN) }
-    if (reloadTrigger === null || reloadTrigger < Billing.RELOAD_TRIGGER_MIN)
-      return { error: formErrorReloadTriggerMin(Billing.RELOAD_TRIGGER_MIN) }
-  }
+  if (
+    (reloadValue && reloadAmount === null) ||
+    (reloadAmount !== null &&
+      (!Number.isInteger(reloadAmount) || reloadAmount < Billing.RELOAD_AMOUNT_MIN || reloadAmount > 2147483647))
+  )
+    return { error: formErrorReloadAmountMin(Billing.RELOAD_AMOUNT_MIN) }
+  if (
+    (reloadValue && reloadTrigger === null) ||
+    (reloadTrigger !== null &&
+      (!Number.isInteger(reloadTrigger) || reloadTrigger < Billing.RELOAD_TRIGGER_MIN || reloadTrigger > 2147483647))
+  )
+    return { error: formErrorReloadTriggerMin(Billing.RELOAD_TRIGGER_MIN) }
 
   return json(
-    await Database.use((tx) =>
-      tx
-        .update(BillingTable)
-        .set({
-          reload: reloadValue,
-          ...(reloadAmount !== null ? { reloadAmount } : {}),
-          ...(reloadTrigger !== null ? { reloadTrigger } : {}),
-          ...(reloadValue
-            ? {
-                reloadError: null,
-                timeReloadError: null,
-              }
-            : {}),
-        })
-        .where(eq(BillingTable.workspaceID, workspaceID)),
+    await withAdmin(
+      () =>
+        Database.use((tx) =>
+          tx
+            .update(BillingTable)
+            .set({
+              reload: reloadValue,
+              ...(reloadAmount !== null ? { reloadAmount } : {}),
+              ...(reloadTrigger !== null ? { reloadTrigger } : {}),
+              ...(reloadValue
+                ? {
+                    reloadError: null,
+                    timeReloadError: null,
+                  }
+                : {}),
+            })
+            .where(eq(BillingTable.workspaceID, workspaceID)),
+        ),
+      workspaceID,
     ),
     { revalidate: queryBillingInfo.key },
   )
@@ -62,8 +72,16 @@ export function ReloadSection() {
   const params = useParams()
   const i18n = useI18n()
   const billingInfo = createAsync(() => queryBillingInfo(params.id!))
-  const setReloadSubmission = useSubmission(setReload)
-  const reloadSubmission = useSubmission(reload)
+  const setReloadSubmission = useSubmission(setReload, (input) => input[0].get("workspaceID") === params.id)
+  const reloadSubmission = useSubmission(reload, (input) => input[0].get("workspaceID") === params.id)
+  const setReloadError = createMemo(() => {
+    const result = setReloadSubmission.result
+    return (result && "error" in result ? result.error : undefined) || setReloadSubmission.error?.message
+  })
+  const reloadError = createMemo(() => {
+    const result = reloadSubmission.result
+    return (result && "error" in result ? result.error : undefined) || reloadSubmission.error?.message
+  })
   const [store, setStore] = createStore({
     show: false,
     reload: false,
@@ -77,18 +95,26 @@ export function ReloadSection() {
     return (((reloadAmount + 0.3) / 0.956) * 0.044 + 0.3).toFixed(2)
   })
 
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("show", false),
+    ),
+  )
+
   createEffect(() => {
-    if (!setReloadSubmission.pending && setReloadSubmission.result && !(setReloadSubmission.result as any).error) {
+    if (!setReloadSubmission.pending && setReloadSubmission.result && !setReloadError()) {
       setStore("show", false)
     }
   })
 
   function show() {
+    const info = billingInfo()
+    if (!info) return
     while (true) {
       setReloadSubmission.clear()
-      if (!setReloadSubmission.result) break
+      if (!setReloadSubmission.result && !setReloadSubmission.error) break
     }
-    const info = billingInfo()!
     setStore("show", true)
     setStore("reload", true)
     setStore("reloadAmount", String(info.reloadAmount))
@@ -120,7 +146,7 @@ export function ReloadSection() {
               <b>${billingInfo()?.reloadTrigger}</b>.
             </p>
           </Show>
-          <button data-color="primary" type="button" onClick={() => show()}>
+          <button data-color="primary" type="button" disabled={!billingInfo()} onClick={() => show()}>
             {billingInfo()?.reload ? i18n.t("workspace.reload.edit") : i18n.t("workspace.reload.enable")}
           </button>
         </div>
@@ -176,8 +202,12 @@ export function ReloadSection() {
             </div>
           </div>
 
-          <Show when={setReloadSubmission.result && (setReloadSubmission.result as any).error}>
-            {(err: any) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+          <Show when={setReloadError()}>
+            {(error) => (
+              <div data-slot="form-error" role="alert">
+                {localizeError(i18n.t, error())}
+              </div>
+            )}
           </Show>
           <input type="hidden" name="workspaceID" value={params.id} />
           <div data-slot="form-actions">
@@ -211,6 +241,13 @@ export function ReloadSection() {
               <button data-color="ghost" type="submit" disabled={reloadSubmission.pending}>
                 {reloadSubmission.pending ? i18n.t("workspace.reload.retrying") : i18n.t("workspace.reload.retry")}
               </button>
+              <Show when={reloadError()}>
+                {(error) => (
+                  <div data-slot="form-error" role="alert">
+                    {localizeError(i18n.t, error())}
+                  </div>
+                )}
+              </Show>
             </form>
           </div>
         </div>

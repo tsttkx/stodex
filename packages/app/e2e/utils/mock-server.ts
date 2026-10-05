@@ -42,6 +42,7 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
     "/project/current": config.project,
     "/agent": [{ name: "build", mode: "primary" }],
     "/vcs": { branch: "main", default_branch: "main" },
+    "/experimental/worktree/status": { changedFiles: 0, commits: 0 },
     "/session": config.sessions,
   }
 

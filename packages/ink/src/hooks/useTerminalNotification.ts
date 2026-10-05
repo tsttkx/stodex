@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo } from 'react'
+import { Buffer } from 'buffer'
 import {
   isProgressReportingAvailable,
   type Progress,
@@ -57,8 +58,17 @@ export function useTerminalNotification(): TerminalNotification {
       title: string
       id: number
     }) => {
-      writeRaw(wrapForMultiplexer(osc(OSC.KITTY, `i=${id}:d=0:p=title`, title)))
-      writeRaw(wrapForMultiplexer(osc(OSC.KITTY, `i=${id}:p=body`, message)))
+      // OSC 99 forbids control characters in unencoded text, including newlines.
+      writeRaw(wrapForMultiplexer(osc(
+        OSC.KITTY,
+        `i=${id}:d=0:e=1:p=title`,
+        Buffer.from(title, 'utf8').toString('base64'),
+      )))
+      writeRaw(wrapForMultiplexer(osc(
+        OSC.KITTY,
+        `i=${id}:e=1:p=body`,
+        Buffer.from(message, 'utf8').toString('base64'),
+      )))
       writeRaw(wrapForMultiplexer(osc(OSC.KITTY, `i=${id}:d=1:a=focus`, '')))
     },
     [writeRaw],

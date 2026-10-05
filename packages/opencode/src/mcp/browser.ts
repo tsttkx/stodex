@@ -17,16 +17,23 @@ const layer = Layer.succeed(
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       })
       yield* Effect.callback<void, Error>((resume) => {
-        const timer = setTimeout(() => resume(Effect.void), 500)
-        subprocess.on("error", (error) => {
+        const cleanup = () => {
           clearTimeout(timer)
-          resume(Effect.fail(error))
-        })
-        subprocess.on("exit", (code) => {
+          subprocess.off("error", finish)
+          subprocess.off("exit", onExit)
+        }
+        const finish = (error?: Error) => {
+          cleanup()
+          resume(error ? Effect.fail(error) : Effect.void)
+        }
+        const onExit = (code: number | null) => {
           if (code === null || code === 0) return
-          clearTimeout(timer)
-          resume(Effect.fail(new Error(`Browser open failed with exit code ${code}`)))
-        })
+          finish(new Error(`Browser open failed with exit code ${code}`))
+        }
+        const timer = setTimeout(finish, 500)
+        subprocess.on("error", finish)
+        subprocess.on("exit", onExit)
+        return Effect.sync(cleanup)
       })
     }),
   }),

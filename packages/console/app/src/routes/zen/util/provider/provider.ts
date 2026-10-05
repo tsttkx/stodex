@@ -1,25 +1,10 @@
 import { ZenData } from "@opencode-ai/console-core/model.js"
+import { createStreamConverter } from "./stream"
+import { fromAnthropicRequest, fromAnthropicResponse, toAnthropicRequest, toAnthropicResponse } from "./anthropic"
+import { fromOpenaiRequest, fromOpenaiResponse, toOpenaiRequest, toOpenaiResponse } from "./openai"
 import {
-  fromAnthropicChunk,
-  fromAnthropicRequest,
-  fromAnthropicResponse,
-  toAnthropicChunk,
-  toAnthropicRequest,
-  toAnthropicResponse,
-} from "./anthropic"
-import {
-  fromOpenaiChunk,
-  fromOpenaiRequest,
-  fromOpenaiResponse,
-  toOpenaiChunk,
-  toOpenaiRequest,
-  toOpenaiResponse,
-} from "./openai"
-import {
-  fromOaCompatibleChunk,
   fromOaCompatibleRequest,
   fromOaCompatibleResponse,
-  toOaCompatibleChunk,
   toOaCompatibleRequest,
   toOaCompatibleResponse,
 } from "./openai-compatible"
@@ -111,7 +96,7 @@ export interface CommonRequest {
   messages: CommonMessage[]
   stream?: boolean
   tools?: CommonTool[]
-  tool_choice?: "auto" | "required" | { type: "function"; function: { name: string } }
+  tool_choice?: "auto" | "required" | "none" | { type: "function"; function: { name: string } }
 }
 
 export interface CommonResponse {
@@ -132,7 +117,7 @@ export interface CommonResponse {
     prompt_tokens?: number
     completion_tokens?: number
     total_tokens?: number
-    prompt_tokens_details?: { cached_tokens?: number }
+    prompt_tokens_details?: { cached_tokens?: number; cache_creation_input_tokens?: number }
   }
 }
 
@@ -146,6 +131,7 @@ export interface CommonChunk {
     delta: {
       role?: "assistant"
       content?: string
+      refusal?: string
       tool_calls?: Array<{
         index: number
         id?: string
@@ -195,21 +181,7 @@ export function createBodyConverter(from: ZenData.Format, to: ZenData.Format) {
 }
 
 export function createStreamPartConverter(from: ZenData.Format, to: ZenData.Format) {
-  return (part: any): any => {
-    if (from === to) return part
-
-    let raw: CommonChunk | string
-    if (from === "anthropic") raw = fromAnthropicChunk(part)
-    else if (from === "openai") raw = fromOpenaiChunk(part)
-    else raw = fromOaCompatibleChunk(part)
-
-    // If result is a string (error case), pass it through
-    if (typeof raw === "string") return raw
-
-    if (to === "anthropic") return toAnthropicChunk(raw)
-    if (to === "openai") return toOpenaiChunk(raw)
-    if (to === "oa-compat") return toOaCompatibleChunk(raw)
-  }
+  return createStreamConverter(from, to)
 }
 
 export function createResponseConverter(from: ZenData.Format, to: ZenData.Format) {

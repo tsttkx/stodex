@@ -1,6 +1,7 @@
 import { Effect } from "effect"
-import { define } from "../internal"
+import { define } from "@opencode-ai/plugin/v2/effect/plugin"
 import { ProviderV2 } from "../../provider"
+import { transformSnowflakeResponse } from "./snowflake-cortex-response"
 
 type FetchLike = (url: string | URL | Request, init?: RequestInit) => Promise<Response>
 
@@ -18,49 +19,7 @@ export function cortexFetch(upstream: FetchLike = fetch) {
       } catch {}
     }
 
-    const response = await upstream(url, init)
-
-    // Cortex returns 400 "conversation complete" as a normal stop condition
-    if (!response.ok && response.status === 400) {
-      try {
-        const errorData = (await response.clone().json()) as Record<string, unknown>
-        if (
-          String(errorData.message || errorData.error || "")
-            .toLowerCase()
-            .includes("conversation complete")
-        ) {
-          return new Response(
-            JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "", role: "assistant" } }] }),
-            { status: 200, headers: new Headers({ "content-type": "application/json" }) },
-          )
-        }
-      } catch {}
-    }
-
-    // Cortex returns role:"" in streaming deltas; the AI SDK schema requires "assistant"
-    if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
-      const reader = response.body.getReader()
-      const encoder = new TextEncoder()
-      const decoder = new TextDecoder()
-      const stream = new ReadableStream({
-        async pull(ctrl) {
-          const { done, value } = await reader.read()
-          if (done) {
-            ctrl.close()
-            return
-          }
-          ctrl.enqueue(
-            encoder.encode(decoder.decode(value, { stream: true }).replace(/"role"\s*:\s*""/g, '"role":"assistant"')),
-          )
-        },
-        cancel() {
-          reader.cancel()
-        },
-      })
-      return new Response(stream, { headers: response.headers, status: response.status })
-    }
-
-    return response
+    return transformSnowflakeResponse(await upstream(url, init))
   }
 }
 

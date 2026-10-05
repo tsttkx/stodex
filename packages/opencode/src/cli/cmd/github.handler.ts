@@ -33,6 +33,7 @@ import { Process } from "@/util/process"
 import { parseGitHubRemote } from "@/util/repository"
 import { Effect } from "effect"
 import { extractResponseText, formatPromptTooLargeError } from "./github.shared"
+import { installGitCredentials } from "./github-git"
 
 type GitHubAuthor = {
   login: string
@@ -430,7 +431,7 @@ export const githubRun = Effect.fn("Cli.github.run")(function* (args: { event?: 
     let appToken: string
     let octoRest: Octokit
     let octoGraph: typeof graphql
-    let gitConfig: string
+    let restoreCredentials: (() => Promise<void>) | undefined
     let session: { id: SessionID; title: string; version: string }
     let shareId: string | undefined
     let exitCode = 0
@@ -645,8 +646,7 @@ export const githubRun = Effect.fn("Cli.github.run")(function* (args: { event?: 
       //core.setOutput("prepare_error", e.message);
     } finally {
       if (!useGithubToken) {
-        await restoreGitConfig()
-        await revokeAppToken()
+        await restoreGitConfig().finally(revokeAppToken)
       }
     }
     process.exit(exitCode)
@@ -1014,26 +1014,11 @@ export const githubRun = Effect.fn("Cli.github.run")(function* (args: { event?: 
       if (isMock) return
 
       console.log("Configuring git...")
-      const config = "http.https://github.com/.extraheader"
-      // actions/checkout@v6 no longer stores credentials in .git/config,
-      // so this may not exist - use nothrow() to handle gracefully
-      const ret = await gitStatus(["config", "--local", "--get", config])
-      if (ret.exitCode === 0) {
-        gitConfig = ret.stdout.toString().trim()
-        await gitRun(["config", "--local", "--unset-all", config])
-      }
-
-      const newCredentials = Buffer.from(`x-access-token:${appToken}`, "utf8").toString("base64")
-
-      await gitRun(["config", "--local", config, `AUTHORIZATION: basic ${newCredentials}`])
-      await gitRun(["config", "--global", "user.name", AGENT_USERNAME])
-      await gitRun(["config", "--global", "user.email", `${AGENT_USERNAME}@users.noreply.github.com`])
+      restoreCredentials = await installGitCredentials(gitStatus, appToken)
     }
 
     async function restoreGitConfig() {
-      if (gitConfig === undefined) return
-      const config = "http.https://github.com/.extraheader"
-      await gitRun(["config", "--local", config, gitConfig])
+      await restoreCredentials?.()
     }
 
     async function checkoutNewBranch(type: "issue" | "schedule" | "dispatch") {

@@ -171,8 +171,8 @@ export const SessionReview = (props: SessionReviewProps) => {
   const nodes = new Map<string, HTMLDivElement>()
   const [store, setStore] = createStore({
     open: [] as string[],
-    visible: {} as Record<string, boolean>,
-    force: {} as Record<string, boolean>,
+    visible: new Set<string>(),
+    force: new Set<string>(),
     selection: null as SessionReviewSelection | null,
     commenting: null as SessionReviewSelection | null,
     opened: null as SessionReviewFocus | null,
@@ -209,19 +209,17 @@ export const SessionReview = (props: SessionReviewProps) => {
     const top = root.top - REVIEW_MOUNT_MARGIN
     const bottom = root.bottom + REVIEW_MOUNT_MARGIN
     const openSet = new Set(open())
-    const next: Record<string, boolean> = {}
+    const next = new Set<string>()
 
     for (const [file, el] of nodes) {
       if (!openSet.has(file)) continue
       const rect = el.getBoundingClientRect()
       if (rect.bottom < top || rect.top > bottom) continue
-      next[file] = true
+      next.add(file)
     }
 
     const prev = untrack(() => store.visible)
-    const prevKeys = Object.keys(prev)
-    const nextKeys = Object.keys(next)
-    if (prevKeys.length === nextKeys.length && nextKeys.every((file) => prev[file])) return
+    if (prev.size === next.size && [...next].every((file) => prev.has(file))) return
     setStore("visible", next)
   }
 
@@ -396,8 +394,8 @@ export const SessionReview = (props: SessionReviewProps) => {
                     const diffCanRender = () => diff().additions !== 0 || diff().deletions !== 0
 
                     const expanded = createMemo(() => open().includes(file))
-                    const mounted = createMemo(() => expanded() && (!!store.visible[file] || pinned(file)))
-                    const force = () => !!store.force[file]
+                    const mounted = createMemo(() => expanded() && (store.visible.has(file) || pinned(file)))
+                    const force = () => store.force.has(file)
 
                     const comments = createMemo(() => grouped().get(file) ?? [])
                     const commentedLines = createMemo(() => comments().map((c) => c.selection))
@@ -602,7 +600,7 @@ export const SessionReview = (props: SessionReviewProps) => {
                                       <Button
                                         size="normal"
                                         variant="secondary"
-                                        onClick={() => setStore("force", file, true)}
+                                        onClick={() => setStore("force", (current) => new Set(current).add(file))}
                                       >
                                         {i18n.t("ui.sessionReview.largeDiff.renderAnyway")}
                                       </Button>

@@ -86,34 +86,19 @@ const layer = Layer.effectDiscard(
                 offset: input.offset,
                 limit: input.limit,
               })
-              if ("encoding" in content && content.encoding === "utf8") {
+              const page = "type" in content && content.type === "text-page" ? content : undefined
+              if (page || ("encoding" in content && content.encoding === "utf8")) {
                 const info = yield* fs.stat(target.canonical).pipe(Effect.catch(() => Effect.succeed(undefined)))
                 const timestamp = info ? Option.getOrElse(info.mtime, () => new Date(0)).getTime() : Date.now()
-                const page =
-                  "type" in content && content.type === "text-page"
-                    ? (content as unknown as ReadToolFileSystem.TextPage)
-                    : undefined
-                if (page) {
-                  yield* readState.set({
-                    sessionID: context.sessionID,
-                    agent: context.agent,
-                    path: target.canonical,
-                    content: page.content,
-                    timestamp,
-                    offset: page.offset,
-                    limit: input.limit,
-                    isPartialView: true,
-                  })
-                } else {
-                  yield* readState.set({
-                    sessionID: context.sessionID,
-                    agent: context.agent,
-                    path: target.canonical,
-                    content: content.content,
-                    timestamp,
-                    isPartialView: false,
-                  })
-                }
+                yield* readState.set({
+                  sessionID: context.sessionID,
+                  agent: context.agent,
+                  path: target.canonical,
+                  content: content.content,
+                  timestamp,
+                  ...(page ? { offset: page.offset, limit: input.limit } : {}),
+                  isPartialView: page !== undefined,
+                })
               }
               if ("encoding" in content && content.encoding === "base64" && SUPPORTED_IMAGE_MIMES.has(content.mime)) {
                 return yield* image
@@ -145,5 +130,13 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/read",
   layer,
-  deps: [ToolRegistry.node, ReadToolFileSystem.node, FSUtil.node, ReadState.node, LocationMutation.node, Image.node, PermissionV2.node],
+  deps: [
+    ToolRegistry.node,
+    ReadToolFileSystem.node,
+    FSUtil.node,
+    ReadState.node,
+    LocationMutation.node,
+    Image.node,
+    PermissionV2.node,
+  ],
 })

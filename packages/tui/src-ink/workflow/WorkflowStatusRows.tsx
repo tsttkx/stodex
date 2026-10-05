@@ -42,7 +42,7 @@ export function WorkflowStatusRows({
                         : "subtle"
                 }
               >
-                {task.status === "completed" ? STATUS_DOT.completed : "◯"}
+                {task.status === "completed" || task.status === "failed" ? STATUS_DOT[task.status] : "◯"}
               </Text>{" "}
               {task.workflowName}
               {task.description ? `  ${task.description}` : ""}

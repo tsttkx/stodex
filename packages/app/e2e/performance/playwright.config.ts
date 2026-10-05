@@ -7,7 +7,7 @@ process.env.OPENCODE_PERFORMANCE_RUN_ID ??= `${new Date().toISOString().replace(
 export default {
   ...config,
   testDir: ".",
-  testIgnore: "unit/**",
+  testIgnore: "**/*.test.ts",
   outputDir: "../test-results/performance",
   fullyParallel: false,
   workers: 1,
@@ -16,5 +16,6 @@ export default {
     ...config.webServer,
     command: `bun run build && bun run serve -- --host 0.0.0.0 --port ${port} --strictPort`,
     reuseExistingServer: false,
+    timeout: 300_000,
   },
 }

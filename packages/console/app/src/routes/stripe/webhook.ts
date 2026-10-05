@@ -12,12 +12,13 @@ import { BlackData } from "@opencode-ai/console-core/black.js"
 import { Referral } from "@opencode-ai/console-core/referral.js"
 
 export async function POST(input: APIEvent) {
-  const body = await Billing.stripe().webhooks.constructEventAsync(
-    await input.request.text(),
-    input.request.headers.get("stripe-signature")!,
-    Resource.STRIPE_WEBHOOK_SECRET.value,
-  )
-  console.log(body.type, JSON.stringify(body, null, 2))
+  const signature = input.request.headers.get("stripe-signature")
+  if (!signature) return Response.json({ message: "Invalid webhook signature" }, { status: 400 })
+  const body = await Billing.stripe()
+    .webhooks.constructEventAsync(await input.request.text(), signature, Resource.STRIPE_WEBHOOK_SECRET.value)
+    .catch(() => undefined)
+  if (!body) return Response.json({ message: "Invalid webhook signature" }, { status: 400 })
+  console.log(body.type, body.id)
 
   return (async () => {
     if (body.type === "customer.updated") {
@@ -26,33 +27,53 @@ export async function POST(input: APIEvent) {
       if (!("default_payment_method" in prevInvoiceSettings)) return "ignored"
 
       const customerID = body.data.object.id
-      const paymentMethodID = body.data.object.invoice_settings.default_payment_method as string
-
       if (!customerID) throw new Error("Customer ID not found")
-      if (!paymentMethodID) throw new Error("Payment method ID not found")
+      await Database.transaction(async (tx) => {
+        const current = await tx
+          .select({ workspaceID: BillingTable.workspaceID })
+          .from(BillingTable)
+          .where(eq(BillingTable.customerID, customerID))
+          .for("update")
+          .then((rows) => rows[0])
+        if (!current) return
 
-      const paymentMethod = await Billing.stripe().paymentMethods.retrieve(paymentMethodID)
-      await Database.use(async (tx) => {
+        // Events can arrive out of order. Read the current method only after
+        // acquiring the same row lock used by checkout and subscription writes.
+        const customer = await Billing.stripe().customers.retrieve(customerID, {
+          expand: ["invoice_settings.default_payment_method"],
+        })
+        const method = customer.deleted ? null : customer.invoice_settings.default_payment_method
+        const paymentMethod =
+          typeof method === "string" ? await Billing.stripe().paymentMethods.retrieve(method) : method
         await tx
           .update(BillingTable)
           .set({
-            paymentMethodID,
-            paymentMethodLast4: paymentMethod.card?.last4 ?? null,
-            paymentMethodType: paymentMethod.type,
+            paymentMethodID: paymentMethod?.id ?? null,
+            paymentMethodLast4: paymentMethod?.card?.last4 ?? null,
+            paymentMethodType: paymentMethod?.type ?? null,
           })
-          .where(eq(BillingTable.customerID, customerID))
+          .where(and(eq(BillingTable.workspaceID, current.workspaceID), eq(BillingTable.customerID, customerID)))
       })
     }
-    if (body.type === "checkout.session.completed" && body.data.object.mode === "payment") {
+    if (
+      (body.type === "checkout.session.completed" || body.type === "checkout.session.async_payment_succeeded") &&
+      body.data.object.mode === "payment"
+    ) {
+      if (body.data.object.payment_status !== "paid") return "ignored"
       const workspaceID = body.data.object.metadata?.workspaceID
-      const amountInCents = body.data.object.metadata?.amount && parseInt(body.data.object.metadata?.amount)
+      const amountInCents = Number(body.data.object.metadata?.amount)
       const customerID = body.data.object.customer as string
       const paymentID = body.data.object.payment_intent as string
       const invoiceID = body.data.object.invoice as string
 
       if (!workspaceID) throw new Error("Workspace ID not found")
       if (!customerID) throw new Error("Customer ID not found")
-      if (!amountInCents) throw new Error("Amount not found")
+      if (
+        !Number.isInteger(amountInCents) ||
+        amountInCents <= 0 ||
+        !Number.isSafeInteger(centsToMicroCents(amountInCents))
+      )
+        throw new Error("Invalid amount")
       if (!paymentID) throw new Error("Payment ID not found")
       if (!invoiceID) throw new Error("Invoice ID not found")
 
@@ -77,7 +98,8 @@ export async function POST(input: APIEvent) {
         if (!paymentMethod || typeof paymentMethod === "string") throw new Error("Payment method not expanded")
 
         await Database.transaction(async (tx) => {
-          await lockBilling(tx, workspaceID)
+          const current = await lockBilling(tx, workspaceID)
+          if (current.customerID && current.customerID !== customerID) throw new Error("Customer ID mismatch")
           if (await hasPayment(tx, workspaceID, invoiceID, paymentID)) return
           await tx
             .update(BillingTable)
@@ -107,52 +129,66 @@ export async function POST(input: APIEvent) {
         })
       })
     }
-    if (body.type === "customer.subscription.created") {
+    if (
+      body.type === "customer.subscription.created" ||
+      (body.type === "customer.subscription.updated" && body.data.object.status !== "incomplete_expired")
+    ) {
       const type = body.data.object.metadata?.type
       if (type === "lite") {
         const workspaceID = body.data.object.metadata?.workspaceID
         const userID = body.data.object.metadata?.userID
         const userEmail = body.data.object.metadata?.userEmail
         const coupon = body.data.object.metadata?.coupon
-        const customerID = body.data.object.customer as string
-        const invoiceID = body.data.object.latest_invoice as string
-        const subscriptionID = body.data.object.id as string
-        const paymentMethodID = body.data.object.default_payment_method as string
+        const customer = body.data.object.customer
+        const customerID = typeof customer === "string" ? customer : customer.id
+        const subscriptionID = body.data.object.id
 
         if (!workspaceID) throw new Error("Workspace ID not found")
         if (!userID) throw new Error("User ID not found")
         if (!customerID) throw new Error("Customer ID not found")
-        if (!invoiceID) throw new Error("Invoice ID not found")
         if (!subscriptionID) throw new Error("Subscription ID not found")
-        if (!paymentMethodID) throw new Error("Payment method ID not found")
 
-        // get payment method for the payment intent
-        const paymentMethod = await Billing.stripe().paymentMethods.retrieve(paymentMethodID)
         await Actor.provide("system", { workspaceID }, async () => {
-          // look up current billing
-          const billing = await Billing.get()
-          if (!billing) throw new Error(`Workspace with ID ${workspaceID} not found`)
-          if (billing.customerID && billing.customerID !== customerID) throw new Error("Customer ID mismatch")
+          const subscribed = await Database.transaction(async (tx) => {
+            const current = await lockBilling(tx, workspaceID)
+            if (current.customerID && current.customerID !== customerID) throw new Error("Customer ID mismatch")
+            if (current.liteSubscriptionID === subscriptionID) return true
 
-          // set customer metadata
-          if (!billing?.customerID) {
-            await Billing.stripe().customers.update(customerID, {
-              metadata: {
-                workspaceID,
-              },
-            })
-          }
+            // Fetch after acquiring the billing lock: an old event may have waited
+            // behind cancellation, and its snapshot must not restore access.
+            const subscription = await Billing.stripe().subscriptions.retrieve(subscriptionID)
+            if (subscription.status !== "active" && subscription.status !== "trialing") return false
+            const owner = subscription.customer
+            if ((typeof owner === "string" ? owner : owner.id) !== customerID) throw new Error("Customer ID mismatch")
+            if (subscription.metadata.workspaceID !== workspaceID || subscription.metadata.userID !== userID)
+              throw new Error("Subscription owner mismatch")
 
-          await Database.transaction(async (tx) => {
+            if (current.liteSubscriptionID) {
+              const previous = await Billing.stripe().subscriptions.retrieve(current.liteSubscriptionID)
+              if (previous.status !== "canceled" && previous.status !== "incomplete_expired")
+                throw new Error("Workspace already has another Lite subscription")
+              await tx.delete(LiteTable).where(eq(LiteTable.workspaceID, workspaceID))
+            }
+
+            if (!current.customerID) {
+              await Billing.stripe().customers.update(customerID, { metadata: { workspaceID } })
+            }
+            const method = subscription.default_payment_method
+            const paymentMethod =
+              typeof method === "string" ? await Billing.stripe().paymentMethods.retrieve(method) : method
             await tx
               .update(BillingTable)
               .set({
                 customerID,
                 liteSubscriptionID: subscriptionID,
                 lite: {},
-                paymentMethodID: paymentMethod.id,
-                paymentMethodLast4: paymentMethod.card?.last4 ?? null,
-                paymentMethodType: paymentMethod.type,
+                ...(paymentMethod
+                  ? {
+                      paymentMethodID: paymentMethod.id,
+                      paymentMethodLast4: paymentMethod.card?.last4 ?? null,
+                      paymentMethodType: paymentMethod.type,
+                    }
+                  : {}),
               })
               .where(eq(BillingTable.workspaceID, workspaceID))
 
@@ -162,7 +198,7 @@ export async function POST(input: APIEvent) {
               userID: userID,
             })
 
-            if (userEmail) {
+            if (userEmail && coupon) {
               if (coupon === LiteData.firstMonth50Coupon) {
                 await Billing.redeemCoupon(userEmail, "GO1MONTH50")
               } else if (coupon === LiteData.firstMonth100Coupon) {
@@ -175,8 +211,10 @@ export async function POST(input: APIEvent) {
                 await Billing.redeemCoupon(userEmail, "GO12MONTHS100")
               }
             }
+            return true
           })
 
+          if (!subscribed) return
           await Referral.completeFromLiteSubscription({
             workspaceID,
             userID,
@@ -262,13 +300,18 @@ export async function POST(input: APIEvent) {
         })
       } else if (body.data.object.billing_reason === "manual") {
         const workspaceID = body.data.object.metadata?.workspaceID
-        const amountInCents = body.data.object.metadata?.amount && parseInt(body.data.object.metadata?.amount)
+        const amountInCents = Number(body.data.object.metadata?.amount)
         const invoiceID = body.data.object.id as string
         const customerID = body.data.object.customer as string
 
         if (!workspaceID) throw new Error("Workspace ID not found")
         if (!customerID) throw new Error("Customer ID not found")
-        if (!amountInCents) throw new Error("Amount not found")
+        if (
+          !Number.isInteger(amountInCents) ||
+          amountInCents <= 0 ||
+          !Number.isSafeInteger(centsToMicroCents(amountInCents))
+        )
+          throw new Error("Invalid amount")
         if (!invoiceID) throw new Error("Invoice ID not found")
 
         await Actor.provide("system", { workspaceID }, async () => {
@@ -277,7 +320,8 @@ export async function POST(input: APIEvent) {
             expand: ["payments"],
           })
           await Database.transaction(async (tx) => {
-            await lockBilling(tx, workspaceID)
+            const current = await lockBilling(tx, workspaceID)
+            if (current.customerID !== customerID) throw new Error("Customer ID mismatch")
             if (
               await hasPayment(
                 tx,
@@ -315,24 +359,26 @@ export async function POST(input: APIEvent) {
         if (!workspaceID) throw new Error("Workspace ID not found")
         if (!invoiceID) throw new Error("Invoice ID not found")
 
-        const paymentIntent = await Billing.stripe().paymentIntents.retrieve(invoiceID)
-        console.log(JSON.stringify(paymentIntent))
-        const errorMessage =
-          typeof paymentIntent === "object" && paymentIntent !== null
-            ? paymentIntent.last_payment_error?.message
-            : undefined
+        const invoice = await Billing.stripe().invoices.retrieve(invoiceID, { expand: ["payments"] })
+        const payment = invoice.payments?.data[0]?.payment.payment_intent
+        const paymentIntent =
+          typeof payment === "string" ? await Billing.stripe().paymentIntents.retrieve(payment) : payment
+        const errorMessage = paymentIntent?.last_payment_error?.message
 
         await Actor.provide("system", { workspaceID }, async () => {
-          await Database.use((tx) =>
-            tx
+          await Database.transaction(async (tx) => {
+            const current = await lockBilling(tx, workspaceID)
+            if (current.customerID !== invoice.customer) throw new Error("Customer ID mismatch")
+            if (await hasPayment(tx, workspaceID, invoiceID)) return
+            await tx
               .update(BillingTable)
               .set({
                 reload: false,
                 reloadError: errorMessage ?? "workspace.reload.error.paymentFailed",
                 timeReloadError: sql`now()`,
               })
-              .where(eq(BillingTable.workspaceID, Actor.workspace())),
-          )
+              .where(eq(BillingTable.workspaceID, Actor.workspace()))
+          })
         })
       }
     }
@@ -389,19 +435,27 @@ export async function POST(input: APIEvent) {
     .then((message) => {
       return Response.json({ message: message ?? "done" }, { status: 200 })
     })
-    .catch((error: any) => {
-      return Response.json({ message: error.message }, { status: 500 })
+    .catch((error: unknown) => {
+      return Response.json(
+        { message: error instanceof Error ? error.message : "Webhook processing failed" },
+        { status: 500 },
+      )
     })
 }
 
 async function lockBilling(tx: Database.TxOrDb, workspaceID: string) {
   // Use the same database lock order for credits and refunds across all workers.
   const billing = await tx
-    .select({ id: BillingTable.id })
+    .select({
+      id: BillingTable.id,
+      customerID: BillingTable.customerID,
+      liteSubscriptionID: BillingTable.liteSubscriptionID,
+    })
     .from(BillingTable)
     .where(eq(BillingTable.workspaceID, workspaceID))
     .for("update")
   if (billing.length === 0) throw new Error("Workspace billing not found")
+  return billing[0]
 }
 
 async function hasPayment(tx: Database.TxOrDb, workspaceID: string, invoiceID: string, paymentID?: string) {

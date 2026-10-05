@@ -11,6 +11,9 @@ describe("Claude Bash read-only validation", () => {
     "git status --short",
     "git diff --stat",
     "wc -l package.json",
+    "date --iso-8601=seconds",
+    "date -d 2026-10-03 --iso-8601=seconds",
+    "date --iso-8601 +%Y",
     "head -n 20 package.json",
     "pwd && git status",
   ])("allows %s", (command) => {
@@ -27,6 +30,8 @@ describe("Claude Bash read-only validation", () => {
     "cat *.json",
     "sed -i 's/a/b/' package.json",
     "find . -exec touch {} +",
+    "date --iso-8601 100312002026",
+    "date --iso-8601 10031200",
     "cat \\\\server\\share\\secret.txt",
   ])("denies %s", (command) => {
     expect(isReadOnlyBashCommand(command, cwd)).toBe(false)

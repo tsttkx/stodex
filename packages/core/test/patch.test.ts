@@ -2,6 +2,17 @@ import { describe, expect, test } from "bun:test"
 import { Patch } from "@opencode-ai/core/patch"
 
 describe("Patch", () => {
+  test("applies large inserted chunks without overflowing the argument stack", () => {
+    const inserted = Array.from({ length: 150_000 }, (_, index) => `line ${index}`)
+    const result = Patch.derive("large.txt", [{ oldLines: ["replace"], newLines: inserted }], "before\nreplace\nafter\n")
+    expect(result.content).toBe(["before", ...inserted, "after", ""].join("\n"))
+  })
+
+  test("accepts Windows line endings in EOF patch control markers", () => {
+    const patch = "*** Begin Patch\r\n*** Update File: file.txt\r\n@@\r\n-old\r\n+new\r\n*** End of File\r\n*** End Patch"
+    expect(Patch.parse(patch)).toMatchObject([{ type: "update", path: "file.txt", chunks: [{ endOfFile: true }] }])
+  })
+
   test("parses add, update, and delete hunks", () => {
     expect(
       Patch.parse(

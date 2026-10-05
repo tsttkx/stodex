@@ -1,7 +1,7 @@
 import { json, action, useParams, createAsync, useSubmission } from "@solidjs/router"
-import { createEffect, Show } from "solid-js"
+import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { withActor } from "~/context/auth.withActor"
+import { withAdmin } from "~/context/auth.withActor"
 import { Billing } from "@opencode-ai/console-core/billing.js"
 import styles from "./monthly-limit-section.module.css"
 import { queryBillingInfo } from "../../common"
@@ -11,13 +11,14 @@ import { formError, localizeError } from "~/lib/form-error"
 const setMonthlyLimit = action(async (form: FormData) => {
   "use server"
   const limit = form.get("limit") as string | null
-  if (!limit) return { error: formError.limitRequired }
-  const numericLimit = parseInt(limit)
-  if (numericLimit < 0) return { error: formError.monthlyLimitInvalid }
+  if (typeof limit !== "string" || !limit.trim()) return { error: formError.limitRequired }
+  const numericLimit = Number(limit)
+  if (!Number.isInteger(numericLimit) || numericLimit < 0 || numericLimit > 2147483647)
+    return { error: formError.monthlyLimitInvalid }
   const workspaceID = form.get("workspaceID") as string | null
   if (!workspaceID) return { error: formError.workspaceRequired }
   return json(
-    await withActor(
+    await withAdmin(
       () =>
         Billing.setMonthlyLimit(numericLimit)
           .then((data) => ({ error: undefined, data }))
@@ -31,14 +32,22 @@ const setMonthlyLimit = action(async (form: FormData) => {
 export function MonthlyLimitSection() {
   const params = useParams()
   const i18n = useI18n()
-  const submission = useSubmission(setMonthlyLimit)
+  const submission = useSubmission(setMonthlyLimit, (input) => input[0].get("workspaceID") === params.id)
+  const error = createMemo(() => submission.result?.error || submission.error?.message)
   const [store, setStore] = createStore({ show: false })
   const billingInfo = createAsync(() => queryBillingInfo(params.id!))
 
   let input: HTMLInputElement
 
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("show", false),
+    ),
+  )
+
   createEffect(() => {
-    if (!submission.pending && submission.result && !submission.result.error) {
+    if (!submission.pending && submission.result && !error()) {
       hide()
     }
   })
@@ -51,7 +60,7 @@ export function MonthlyLimitSection() {
     //     submission.clear() is called only once
     while (true) {
       submission.clear()
-      if (!submission.result) break
+      if (!submission.result && !submission.error) break
     }
     setStore("show", true)
     input.focus()
@@ -86,8 +95,12 @@ export function MonthlyLimitSection() {
                     type="number"
                     placeholder={i18n.t("workspace.monthlyLimit.placeholder")}
                   />
-                  <Show when={submission.result && submission.result.error}>
-                    {(err) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+                  <Show when={error()}>
+                    {(message) => (
+                      <div data-slot="form-error" role="alert">
+                        {localizeError(i18n.t, message())}
+                      </div>
+                    )}
                   </Show>
                 </div>
                 <input type="hidden" name="workspaceID" value={params.id} />

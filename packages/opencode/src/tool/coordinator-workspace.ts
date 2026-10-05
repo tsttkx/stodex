@@ -1,6 +1,8 @@
 import fs from "fs"
 import path from "path"
 import { createHash } from "crypto"
+import { Glob } from "@opencode-ai/core/util/glob"
+import { globIterateSync } from "glob"
 
 /**
  * 直接工作区：worker/reviewer 在项目真实路径上干活，每次修改直接落项目、就地覆盖。
@@ -20,41 +22,96 @@ function assertProjectPath(worktree: string, target: string) {
   if (contains(path.join(worktree, ".stodex"), target)) {
     throw new Error(`Output path may not point inside .stodex: ${target}`)
   }
-  if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) {
-    throw new Error(`Output refuses symbolic links: ${target}`)
+  for (const segment of path
+    .relative(path.resolve(worktree), target)
+    .split(path.sep)
+    .reduce<string[]>((parents, part) => {
+      return [...parents, path.join(parents.at(-1) ?? path.resolve(worktree), part)]
+    }, [])) {
+    if (fs.lstatSync(segment, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`Output refuses symbolic links: ${segment}`)
+    }
   }
 }
 
-function walk(directory: string, worktree: string): string[] {
-  if (!fs.existsSync(directory)) return []
-  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const target = path.join(directory, entry.name)
-    if (entry.isSymbolicLink()) return []
-    if (entry.isDirectory()) return walk(target, worktree)
-    if (!entry.isFile()) return []
-    return [path.relative(worktree, target).replaceAll("\\", "/")]
-  })
+function walk(directory: string, worktree: string, limit = Infinity): string[] {
+  if (!fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory()) return []
+  const result: string[] = []
+  const handle = fs.opendirSync(directory)
+  try {
+    for (let entry = handle.readSync(); entry && result.length < limit; entry = handle.readSync()) {
+      const target = path.join(directory, entry.name)
+      if (contains(path.join(worktree, ".stodex"), target) || entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) result.push(...walk(target, worktree, limit - result.length))
+      if (entry.isFile()) result.push(path.relative(worktree, target).replaceAll("\\", "/"))
+    }
+    return result
+  } finally {
+    handle.closeSync()
+  }
 }
 
 /**
  * 把任务声明的 outputs 展开成**具体文件列表**（相对项目根）。
  * 以 `/` 结尾的条目视为目录前缀，展开该目录下现存的全部文件。
+ * 通配声明展开为匹配的项目文件；空匹配保持为空，不能作为已完成产出。
  */
-export function expandOutputs(worktree: string, outputs: string[]): string[] {
+export function expandOutputs(
+  worktree: string,
+  outputs: string[],
+  options: { limit?: number; existingOnly?: boolean } = {},
+): string[] {
+  const limit = options.limit ?? Infinity
   const files = new Set<string>()
   for (const raw of outputs) {
-    const normalized = raw.replaceAll("\\", "/").replace(/^\.\//, "")
-    if (normalized.endsWith("/")) {
-      const prefix = normalized.replace(/\/+$/, "")
-      const absolute = path.join(worktree, prefix)
-      assertProjectPath(worktree, absolute)
-      for (const file of walk(absolute, worktree)) files.add(file)
-      continue
+    if (files.size >= limit) break
+    // Ask for the full limit since declarations can overlap paths already seen.
+    for (const file of expandOutput(worktree, raw, limit)) {
+      if (options.existingOnly && !fs.statSync(path.join(worktree, file), { throwIfNoEntry: false })?.isFile()) continue
+      files.add(file)
+      if (files.size >= limit) break
     }
-    assertProjectPath(worktree, path.join(worktree, normalized))
-    files.add(normalized)
   }
   return [...files].sort()
+}
+
+function expandOutput(worktree: string, raw: string, limit = Infinity): string[] {
+  const normalized = raw.replaceAll("\\", "/").replace(/^\.\//, "")
+  const directory = /[/\\]$/.test(raw)
+  // Reject traversal before scanning: brace/extglob alternatives must not escape either.
+  if (/^(?:\/|[a-z]:)/i.test(normalized) || /(^|[/({,|])\.\.(?=[/)},|]|$)/.test(normalized)) {
+    throw new Error(`Output path escaped the project: ${raw}`)
+  }
+  const absolute = path.resolve(worktree, normalized.replace(/\/+$/, ""))
+  assertProjectPath(worktree, absolute)
+  if (!/[*?\[\]{}()]/.test(normalized)) {
+    return directory ? walk(absolute, worktree, limit) : [normalized]
+  }
+  // Context sampling must stop the traversal, not slice an already completed scan.
+  // Use the same glob engine so braces, extglobs and platform matching stay intact.
+  const matches = Number.isFinite(limit)
+    ? globIterateSync(directory ? `${normalized}**/*` : normalized, {
+        cwd: worktree,
+        dot: true,
+        follow: false,
+        nodir: true,
+        ignore: ".stodex/**",
+      })
+    : Glob.scanSync(directory ? `${normalized}**/*` : normalized, {
+        cwd: worktree,
+        dot: true,
+        symlink: false,
+      })
+  const files: string[] = []
+  for (const match of matches) {
+    const target = path.resolve(worktree, match)
+    if (contains(path.join(worktree, ".stodex"), target)) continue
+    assertProjectPath(worktree, target)
+    if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) continue
+    files.push(path.relative(worktree, target).replaceAll("\\", "/"))
+    if (files.length >= limit) break
+  }
+  return files
 }
 
 /**
@@ -65,16 +122,13 @@ export function verifyDeclaredOutputs(
   worktree: string,
   outputs: string[],
 ): { ok: true } | { ok: false; missing: string[] } {
-  const missing: string[] = []
-  for (const raw of outputs) {
-    const normalized = raw.replaceAll("\\", "/").replace(/^\.\//, "")
-    const absolute = path.join(worktree, normalized.replace(/\/+$/, ""))
-    if (normalized.endsWith("/")) {
-      if (!fs.existsSync(absolute) || walk(absolute, worktree).length === 0) missing.push(raw)
-      continue
-    }
-    if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) missing.push(raw)
-  }
+  const missing = outputs.filter((raw) => {
+    const files = expandOutput(worktree, raw)
+    return (
+      files.length === 0 ||
+      files.some((file) => !fs.statSync(path.join(worktree, file), { throwIfNoEntry: false })?.isFile())
+    )
+  })
   return missing.length === 0 ? { ok: true } : { ok: false, missing }
 }
 
@@ -144,7 +198,25 @@ export function outputsOverlap(a: string[], b: string[]): string[] {
       }
       if (isPrefix(left) && (r === l || r.startsWith(`${l}/`))) overlaps.push(r)
       else if (isPrefix(right) && (l === r || l.startsWith(`${r}/`))) overlaps.push(l)
+      else if (/[*?\[\]{}()]/.test(l) || /[*?\[\]{}()]/.test(r)) {
+        const lp = isPrefix(left) ? `${l}/**/*` : l
+        const rp = isPrefix(right) ? `${r}/**/*` : r
+        if (Glob.match(lp, r) || Glob.match(rp, l) || patternsMayOverlap(lp, rp)) overlaps.push(r)
+      }
     }
   }
   return [...new Set(overlaps)]
+}
+
+// Output files may not exist yet. For two patterns, retain a conflict unless their
+// fixed prefixes or suffixes prove them disjoint; scanning only existing files
+// would let concurrent workers create the same new file.
+function patternsMayOverlap(left: string, right: string) {
+  if (!/[*?\[\]{}()]/.test(left) || !/[*?\[\]{}()]/.test(right)) return false
+  const lp = left.split(/[*?\[\]{}()!+@]/, 1)[0]!
+  const rp = right.split(/[*?\[\]{}()!+@]/, 1)[0]!
+  if (!lp.startsWith(rp) && !rp.startsWith(lp)) return false
+  const ls = left.split(/[*?\[\]{}()]/).at(-1)!
+  const rs = right.split(/[*?\[\]{}()]/).at(-1)!
+  return ls.endsWith(rs) || rs.endsWith(ls)
 }

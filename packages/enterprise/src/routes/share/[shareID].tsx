@@ -12,7 +12,6 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { iife } from "@opencode-ai/core/util/iife"
 import { Binary } from "@opencode-ai/core/util/binary"
-import { NamedError } from "@opencode-ai/core/util/error"
 import { DateTime } from "luxon"
 import { createStore } from "solid-js/store"
 import NotFound from "../[...404]"
@@ -32,34 +31,20 @@ const ClientOnlyWorkerPoolProvider = clientOnly(() =>
   })),
 )
 
-class SessionDataMissingError extends NamedError {
-  public override readonly name = "SessionDataMissingError"
-
-  constructor(
-    public readonly data: { sessionID: string; message?: string },
-    options?: ErrorOptions,
-  ) {
-    super("SessionDataMissingError", options)
-  }
-
-  static isInstance(input: unknown): input is SessionDataMissingError {
-    return NamedError.hasName(input, "SessionDataMissingError")
-  }
-
-  schema(): never {
-    throw new Error("SessionDataMissingError does not expose a schema")
-  }
-
-  toObject() {
-    return { name: this.name, data: this.data }
-  }
-}
-
-const getData = query(async (shareID) => {
+const getData = query(async (shareID: string) => {
   "use server"
-  const share = await Share.get(shareID)
-  if (!share) throw new SessionDataMissingError({ sessionID: shareID })
-  const data = await Share.data(shareID)
+  getRequestEvent()?.response.headers.set("Cache-Control", "no-store")
+  const snapshot = await Share.load(shareID).catch((error: unknown) => {
+    if (error instanceof Share.Errors.NotFound) return null
+    throw error
+  })
+  if (!snapshot || !snapshot.data.some((item) => item.type === "session" && item.data.id === snapshot.info.sessionID))
+    return null
+  // Send entries across the serialization boundary; IDs may also be Object property names.
+  return { shareID, sessionID: snapshot.info.sessionID, data: snapshot.data }
+}, "getShareData")
+
+function shareData(input: NonNullable<Awaited<ReturnType<typeof getData>>>) {
   const result: {
     sessionID: string
     shareID: string
@@ -80,28 +65,24 @@ const getData = query(async (shareID) => {
       [sessionID: string]: Model[]
     }
   } = {
-    sessionID: share.sessionID,
-    shareID,
+    sessionID: input.sessionID,
+    shareID: input.shareID,
     session: [],
-    session_diff: {
-      [share.sessionID]: [],
-    },
-    session_status: {
-      [share.sessionID]: {
-        type: "idle",
-      },
-    },
-    message: {},
-    part: {},
-    model: {},
+    session_diff: Object.create(null),
+    session_status: Object.create(null),
+    message: Object.create(null),
+    part: Object.create(null),
+    model: Object.create(null),
   }
-  for (const item of data) {
+  result.session_diff[input.sessionID] = []
+  result.session_status[input.sessionID] = { type: "idle" }
+  for (const item of input.data) {
     switch (item.type) {
       case "session":
         result.session.push(item.data)
         break
       case "session_diff":
-        result.session_diff[share.sessionID] = item.data
+        result.session_diff[input.sessionID] = item.data
         break
       case "message":
         result.message[item.data.sessionID] = result.message[item.data.sessionID] ?? []
@@ -112,23 +93,16 @@ const getData = query(async (shareID) => {
         result.part[item.data.messageID].push(item.data)
         break
       case "model":
-        result.model[share.sessionID] = item.data
+        result.model[input.sessionID] = item.data
         break
     }
   }
-  const match = Binary.search(result.session, share.sessionID, (s) => s.id)
-  if (!match.found) throw new SessionDataMissingError({ sessionID: share.sessionID })
   return result
-}, "getShareData")
+}
 
 export default function () {
-  getRequestEvent()?.response.headers.set(
-    "Cache-Control",
-    "public, max-age=30, s-maxage=300, stale-while-revalidate=86400",
-  )
-
   const params = useParams()
-  const data = createAsync(async () => {
+  const shared = createAsync(async () => {
     if (!params.shareID) throw new Error("Missing shareID")
     return getData(params.shareID)
   })
@@ -136,9 +110,6 @@ export default function () {
   return (
     <ErrorBoundary
       fallback={(error) => {
-        if (SessionDataMissingError.isInstance(error)) {
-          return <NotFound />
-        }
         console.error(error)
         const details = error instanceof Error ? (error.stack ?? error.message) : String(error)
         return (
@@ -153,8 +124,16 @@ export default function () {
       }}
     >
       <Meta name="robots" content="noindex, nofollow" />
-      <Show when={data()}>
-        {(data) => {
+      <Show
+        when={shared()}
+        fallback={
+          <Show when={shared() === null}>
+            <NotFound />
+          </Show>
+        }
+      >
+        {(shared) => {
+          const data = createMemo(() => shareData(shared()))
           const match = createMemo(() => Binary.search(data().session, data().sessionID, (s) => s.id))
           if (!match().found) throw new Error(`Session ${data().sessionID} not found`)
           const info = createMemo(() => data().session[match().index])
@@ -170,7 +149,7 @@ export default function () {
             const encodedTitle = encodeURIComponent(Base64.encode(encodeURIComponent(info().title.substring(0, 700))))
             let modelParam: string
             if (modelIDs.length === 1) {
-              modelParam = modelIDs[0]
+              modelParam = encodeURIComponent(modelIDs[0])
             } else if (modelIDs.length === 2) {
               modelParam = encodeURIComponent(`${modelIDs[0]} & ${modelIDs[1]}`)
             } else if (modelIDs.length > 2) {
@@ -178,8 +157,8 @@ export default function () {
             } else {
               modelParam = "unknown"
             }
-            const version = `v${info().version}`
-            return `https://social-cards.sst.dev/opencode-share/${encodedTitle}.png?model=${modelParam}&version=${version}&id=${data().shareID}`
+            const version = encodeURIComponent(`v${info().version}`)
+            return `https://social-cards.sst.dev/opencode-share/${encodedTitle}.png?model=${modelParam}&version=${version}&id=${encodeURIComponent(data().shareID)}`
           })
 
           return (
@@ -217,7 +196,9 @@ export default function () {
                       }
                       const provider = createMemo(() => activeMessage()?.model?.providerID)
                       const modelID = createMemo(() => activeMessage()?.model?.modelID)
-                      const model = createMemo(() => data().model[data().sessionID]?.find((m) => m.id === modelID()))
+                      const model = createMemo(() =>
+                        data().model[data().sessionID]?.find((m) => m.providerID === provider() && m.id === modelID()),
+                      )
                       const diffs = createMemo(() => data().session_diff[data().sessionID] ?? [])
                       const [diffStyle, setDiffStyle] = createSignal<"unified" | "split">("unified")
 
@@ -331,19 +312,25 @@ export default function () {
                                       }
                                     />
                                   </Show>
-                                  <SessionTurn
-                                    sessionID={data().sessionID}
-                                    messageID={store.messageId ?? firstUserMessage()!.id!}
-                                    classes={{
-                                      root: "grow",
-                                      content: "flex flex-col justify-between",
-                                      container: "w-full pb-20 px-6",
-                                    }}
-                                  >
-                                    <div classList={{ "w-full flex items-center justify-center pb-8 shrink-0": true }}>
-                                      <Logo class="w-58.5 opacity-12" />
-                                    </div>
-                                  </SessionTurn>
+                                  <Show when={activeMessage()}>
+                                    {(message) => (
+                                      <SessionTurn
+                                        sessionID={data().sessionID}
+                                        messageID={message().id}
+                                        classes={{
+                                          root: "grow",
+                                          content: "flex flex-col justify-between",
+                                          container: "w-full pb-20 px-6",
+                                        }}
+                                      >
+                                        <div
+                                          classList={{ "w-full flex items-center justify-center pb-8 shrink-0": true }}
+                                        >
+                                          <Logo class="w-58.5 opacity-12" />
+                                        </div>
+                                      </SessionTurn>
+                                    )}
+                                  </Show>
                                 </div>
                               </div>
                               <Show when={diffs().length > 0}>

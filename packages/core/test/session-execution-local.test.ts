@@ -39,9 +39,10 @@ const it = testEffect(Layer.empty).live
 describe("SessionExecutionLocal async admission wake", () => {
   it("wakes the owning Session after durable async hook and task-notification admissions", () =>
     Effect.gen(function* () {
-      const assertWake = (text: string, metadata?: Record<string, unknown>) =>
+      const assertWake = (text: string, metadata?: Record<string, unknown>, delivery: "steer" | "queue" = "steer") =>
         Effect.gen(function* () {
           const ran = yield* Deferred.make<{ readonly sessionID: SessionV2.ID; readonly force: boolean }>()
+          const calls: SessionV2.ID[] = []
           const runner = Layer.succeed(
             SessionRunner.Service,
             SessionRunner.Service.of({
@@ -52,7 +53,7 @@ describe("SessionExecutionLocal async admission wake", () => {
               compact: () => Effect.die("unused"),
               releaseCacheSafeParams: () => Effect.void,
               query: () => Effect.die("unused"),
-              run: (input) => Deferred.succeed(ran, input),
+              run: (input) => Effect.sync(() => { calls.push(input.sessionID) }).pipe(Effect.andThen(Deferred.succeed(ran, input))),
             }),
           )
           const location = { directory: AbsolutePath.make("/project") }
@@ -87,7 +88,7 @@ describe("SessionExecutionLocal async admission wake", () => {
           ])
 
           yield* Effect.gen(function* () {
-            yield* SessionExecution.Service
+            const execution = yield* SessionExecution.Service
             expect(listener).toBeDefined()
             yield* listener!({
               id: EventV2.ID.create(),
@@ -98,16 +99,20 @@ describe("SessionExecutionLocal async admission wake", () => {
                 messageID: SessionMessage.ID.create(),
                 timestamp: yield* DateTime.now,
                 prompt: Prompt.make({ text }),
-                delivery: "steer",
+                delivery,
               },
             } as EventV2.Payload<typeof SessionEvent.PromptAdmitted>)
             expect(yield* Deferred.await(ran)).toEqual({ sessionID, force: false })
+            yield* execution.wait(sessionID)
+            expect(calls).toEqual([sessionID])
+            expect((yield* execution.active).size).toBe(0)
           }).pipe(Effect.provide(layer), Effect.scoped)
         })
 
       yield* assertWake("continue", { hookAsyncRewake: true })
       yield* assertWake("<task-notification>completed</task-notification>")
       yield* assertWake("<agent-message>child progress</agent-message>", { ordinaryTaskProgress: true })
+      yield* assertWake("Workflow milestone is ready", { taskNotification: true, workflowNotification: true }, "queue")
     }))
 
   it("serializes manual compaction after active provider work and then drains pending input", () =>

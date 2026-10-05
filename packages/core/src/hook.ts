@@ -25,6 +25,7 @@ import { makeLocationNode } from "./effect/app-node"
 import { EventV2 } from "./event"
 import { Global } from "./global"
 import { substituteArguments } from "./hook/arguments"
+import { HookCondition } from "./hook/condition"
 import { HookHttp } from "./hook/http"
 import { TaskOutput } from "./hook/task-output"
 import { Location } from "./location"
@@ -210,7 +211,6 @@ export type PostToolUseFailureCallbackInput = BaseCallbackInput & {
   readonly error: string
   readonly is_interrupt?: boolean
 }
-
 
 export type PermissionDeniedCallbackInput = BaseCallbackInput & {
   readonly hook_event_name: "PermissionDenied"
@@ -525,7 +525,6 @@ export type PostToolUseFailureInput = BaseInput & {
   readonly isInterrupt?: boolean
 }
 
-
 export type PermissionDeniedInput = BaseInput & {
   readonly toolName: string
   readonly toolInput: unknown
@@ -812,7 +811,9 @@ export interface Interface {
   readonly elicitation?: (input: ElicitationInput) => Effect.Effect<ElicitationHookResult>
   readonly elicitationResult?: (input: ElicitationResultInput) => Effect.Effect<ElicitationHookResult>
   readonly fileChanged?: (input: FileChangedInput) => Effect.Effect<EnvironmentHookResult>
-  readonly worktreeCreate?: (input: WorktreeCreateInput) => Effect.Effect<{ readonly executions: ReadonlyArray<Execution>; readonly worktreePath?: string }>
+  readonly worktreeCreate?: (
+    input: WorktreeCreateInput,
+  ) => Effect.Effect<{ readonly executions: ReadonlyArray<Execution>; readonly worktreePath?: string }>
   readonly worktreeRemove?: (input: WorktreeRemoveInput) => Effect.Effect<ReadonlyArray<Execution>>
   readonly teammateIdle?: (input: TeammateIdleInput) => Effect.Effect<TaskHookResult>
   readonly permissionRequest: (input: PermissionRequestInput) => Effect.Effect<PermissionRequestResult>
@@ -883,6 +884,25 @@ const parseAsyncOutput = (stdout: string) =>
       return Exit.isSuccess(decoded) ? [decoded.value] : []
     })
     .at(0)
+
+// Own both sides of the race so cancellation also awaits evaluator cleanup.
+const raceEvaluation = <A, E, B>(
+  evaluation: Effect.Effect<A, E>,
+  cancellation: Effect.Effect<B>,
+  controller: AbortController,
+) =>
+  Effect.scoped(
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const worker = yield* restore(evaluation).pipe(Effect.forkScoped)
+        const deadline = yield* restore(cancellation).pipe(Effect.forkScoped)
+        return yield* restore(Effect.raceFirst(Fiber.join(worker), Fiber.join(deadline))).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+          Effect.ensuring(Fiber.interruptAll([worker, deadline])),
+        )
+      }),
+    ),
+  )
 
 const projectSyncOutput = (output: typeof SyncOutput.Type) => {
   const specific = output.hookSpecificOutput
@@ -974,6 +994,7 @@ const layer = Layer.effect(
     const sessionCwd = yield* SessionCwd.Service
     const scope = yield* Scope.Scope
     const entries = yield* config.entries()
+    const disabled = Config.latest(entries, "disableAllHooks") === true
     const documents = entries.filter((entry): entry is Config.Document => entry.type === "document")
     const policy = {
       allowedUrls: documents.some((entry) => entry.info.allowedHttpHookUrls !== undefined)
@@ -994,6 +1015,7 @@ const layer = Layer.effect(
     const registered = new Map<string, RegisteredHookInput>()
     const session = new Map<SessionSchema.ID, SessionHookInput[]>()
     const matching = (event: Event, sessionID: SessionSchema.ID, query?: string) => {
+      if (disabled) return []
       // Match Claude tool names while preserving the tool's existing name in hook input.
       const aliases =
         query !== undefined &&
@@ -1044,8 +1066,7 @@ const layer = Layer.effect(
         new Map(
           matched
             .filter(
-              (entry): entry is MatchedHook & { readonly hook: ConfigHook.Command } =>
-                entry.hook.type === "command" && entry.hook.if === undefined,
+              (entry): entry is MatchedHook & { readonly hook: ConfigHook.Command } => entry.hook.type === "command",
             )
             .map((entry) => [
               key(entry, `${entry.hook.shell ?? "bash"}\0${entry.hook.command}\0${entry.hook.if ?? ""}`),
@@ -1057,8 +1078,7 @@ const layer = Layer.effect(
         new Map(
           matched
             .filter(
-              (entry): entry is MatchedHook & { readonly hook: ConfigHook.Prompt } =>
-                entry.hook.type === "prompt" && entry.hook.if === undefined,
+              (entry): entry is MatchedHook & { readonly hook: ConfigHook.Prompt } => entry.hook.type === "prompt",
             )
             .map((entry) => [key(entry, `${entry.hook.prompt}\0${entry.hook.if ?? ""}`), entry]),
         ).values(),
@@ -1066,20 +1086,14 @@ const layer = Layer.effect(
       const agentHooks = Array.from(
         new Map(
           matched
-            .filter(
-              (entry): entry is MatchedHook & { readonly hook: ConfigHook.Agent } =>
-                entry.hook.type === "agent" && entry.hook.if === undefined,
-            )
+            .filter((entry): entry is MatchedHook & { readonly hook: ConfigHook.Agent } => entry.hook.type === "agent")
             .map((entry) => [key(entry, `${entry.hook.prompt}\0${entry.hook.if ?? ""}`), entry]),
         ).values(),
       )
       const httpHooks = Array.from(
         new Map(
           matched
-            .filter(
-              (entry): entry is MatchedHook & { readonly hook: ConfigHook.Http } =>
-                entry.hook.type === "http" && entry.hook.if === undefined,
-            )
+            .filter((entry): entry is MatchedHook & { readonly hook: ConfigHook.Http } => entry.hook.type === "http")
             .map((entry) => [key(entry, `${entry.hook.url}\0${entry.hook.if ?? ""}`), entry]),
         ).values(),
       )
@@ -1454,10 +1468,7 @@ const layer = Layer.effect(
           : substituted
       const envFile =
         (hook.shell ?? "bash") !== "powershell" &&
-        (event === "Setup" ||
-          event === "SessionStart" ||
-          event === "CwdChanged" ||
-          event === "FileChanged")
+        (event === "Setup" || event === "SessionStart" || event === "CwdChanged" || event === "FileChanged")
           ? yield* sessionEnvironment.hookFilePath({ sessionID: input.sessionID, event, hookIndex })
           : undefined
       const env = {
@@ -1576,6 +1587,14 @@ const layer = Layer.effect(
         }
       const stdout = captured.value.stdout
       const stderr = captured.value.stderr
+      const exitFailure =
+        result.value.exitCode === 2 ||
+        ((event === "WorktreeCreate" || event === "WorktreeRemove") && result.value.exitCode !== 0)
+          ? {
+              outcome: "blocking" as const,
+              blockingError: `[${hook.command}]: ${stderr || "No stderr output"}`,
+            }
+          : undefined
       const parsed = parseOutput(stdout)
       if ("validationError" in parsed)
         return {
@@ -1586,9 +1605,13 @@ const layer = Layer.effect(
           exitCode: 1,
           durationMs: Date.now() - started,
           statusMessage: hook.statusMessage,
+          ...(exitFailure ? { ...exitFailure, exitCode: result.value.exitCode, stderr } : {}),
         }
       if ("json" in parsed) {
-        const json = parsed.json
+        const json =
+          result.value.exitCode === 2 && (event === "Elicitation" || event === "ElicitationResult")
+            ? { ...parsed.json, hookSpecificOutput: undefined }
+            : parsed.json
         if (!json) return yield* Effect.die("Decoded hook JSON output is missing")
         if (json.hookSpecificOutput && json.hookSpecificOutput.hookEventName !== event)
           return {
@@ -1599,16 +1622,21 @@ const layer = Layer.effect(
             exitCode: 1,
             durationMs: Date.now() - started,
             statusMessage: hook.statusMessage,
+            ...(exitFailure ? { ...exitFailure, exitCode: result.value.exitCode, stderr } : {}),
           }
+        const projected = projectSyncOutput(json)
         return {
           command: hook.command,
-          ...projectSyncOutput(json),
+          ...projected,
           stdout,
           stderr,
           exitCode: result.value.exitCode,
           durationMs: Date.now() - started,
           statusMessage: hook.statusMessage,
           outsideOutput: stdout,
+          ...(exitFailure
+            ? { ...exitFailure, blockingError: projected.blockingError ?? exitFailure.blockingError }
+            : {}),
         }
       }
       if (result.value.exitCode === 0)
@@ -1623,16 +1651,15 @@ const layer = Layer.effect(
           outsideOutput: stdout,
           modelVisibleOutput: event === "SessionStart" ? stdout.trim() || undefined : undefined,
         }
-      if (result.value.exitCode === 2)
+      if (exitFailure)
         return {
           command: hook.command,
-          outcome: "blocking" as const,
+          ...exitFailure,
           stdout,
           stderr,
           exitCode: result.value.exitCode,
           durationMs: Date.now() - started,
           statusMessage: hook.statusMessage,
-          blockingError: `[${hook.command}]: ${stderr || "No stderr output"}`,
         }
       return {
         command: hook.command,
@@ -1664,7 +1691,12 @@ const layer = Layer.effect(
       const asyncRewake = hook.asyncRewake === true
       yield* publishHookStarted(input, lifecycle)
       const output = new TaskOutput(
-        path.join(Global.Path.tmp, "hook-output", input.sessionID, `${randomUUID()}.output`),
+        path.join(
+          Global.Path.tmp,
+          "hook-output",
+          encodeURIComponent(input.sessionID).replace(/\./g, "%2E"),
+          `${randomUUID()}.output`,
+        ),
       )
       const launched = yield* Deferred.make<void>()
       const detected = yield* Deferred.make<void>()
@@ -1738,7 +1770,11 @@ const layer = Layer.effect(
         pluginRoot,
         skillRoot,
       ).pipe(
-        Effect.tap(() => (event === "SessionStart" ? sessionEnvironment.invalidate(input.sessionID) : Effect.void)),
+        Effect.tap(() =>
+          event === "SessionStart" || event === "Setup" || event === "CwdChanged" || event === "FileChanged"
+            ? sessionEnvironment.invalidate(input.sessionID)
+            : Effect.void,
+        ),
         Effect.map((execution) => ({ ...execution, ...lifecycle })),
         Effect.tap((execution) => publishHookResponse(input, lifecycle, execution)),
         Effect.tap((execution) => {
@@ -1812,7 +1848,7 @@ const layer = Layer.effect(
       const cancelled = input.signal
         ? Effect.raceFirst(waitForAbort(input.signal), Effect.sleep(timeout))
         : Effect.sleep(timeout)
-      const result = yield* Effect.raceFirst(
+      const result = yield* raceEvaluation(
         input
           .evaluatePrompt({
             prompt: substituteArguments(hook.prompt, jsonInput(input, event)),
@@ -1824,6 +1860,7 @@ const layer = Layer.effect(
           Effect.tap(() => Effect.sync(() => controller.abort())),
           Effect.as({ _tag: "cancelled" as const }),
         ),
+        controller,
       ).pipe(Effect.exit)
       if (Exit.isFailure(result)) {
         if (signal.aborted)
@@ -1915,7 +1952,7 @@ const layer = Layer.effect(
       const cancelled = input.signal
         ? Effect.raceFirst(waitForAbort(input.signal), Effect.sleep(timeout))
         : Effect.sleep(timeout)
-      const result = yield* Effect.raceFirst(
+      const result = yield* raceEvaluation(
         input
           .evaluateAgent({
             prompt: substituteArguments(hook.prompt, jsonInput(input, event)),
@@ -1928,6 +1965,7 @@ const layer = Layer.effect(
           Effect.tap(() => Effect.sync(() => controller.abort())),
           Effect.as({ _tag: "cancelled" as const }),
         ),
+        controller,
       ).pipe(Effect.exit)
       if (Exit.isFailure(result)) {
         if (signal.aborted)
@@ -1999,10 +2037,20 @@ const layer = Layer.effect(
       event: Event,
     ) {
       const started = Date.now()
+      const controller = new AbortController()
       const result = yield* Effect.tryPromise({
-        try: () => HookHttp.execute(hook, jsonInput(input, event), policy, input.signal),
+        try: () =>
+          HookHttp.execute(
+            hook,
+            jsonInput(input, event),
+            policy,
+            input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal,
+          ),
         catch: (error) => error,
-      }).pipe(Effect.exit)
+      }).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+        Effect.exit,
+      )
       if (Exit.isFailure(result))
         return {
           command: hook.url,
@@ -2091,7 +2139,7 @@ const layer = Layer.effect(
       const cancelled = input.signal
         ? Effect.raceFirst(waitForAbort(input.signal), Effect.sleep(timeout))
         : Effect.sleep(timeout)
-      const result = yield* Effect.raceFirst(
+      const result = yield* raceEvaluation(
         Effect.suspend(() => {
           const output = hook.callback(structuredInput(input, event), randomUUID(), signal, hookIndex)
           if (Effect.isEffect(output)) return output
@@ -2101,6 +2149,7 @@ const layer = Layer.effect(
           Effect.tap(() => Effect.sync(() => controller.abort())),
           Effect.as({ _tag: "cancelled" as const }),
         ),
+        controller,
       ).pipe(Effect.exit)
       if (Exit.isFailure(result))
         return {
@@ -2174,7 +2223,7 @@ const layer = Layer.effect(
       const cancelled = input.signal
         ? Effect.raceFirst(waitForAbort(input.signal), Effect.sleep(timeout))
         : Effect.sleep(timeout)
-      const result = yield* Effect.raceFirst(
+      const result = yield* raceEvaluation(
         Effect.suspend(() => {
           const passed = hook.callback(messages, signal)
           if (Effect.isEffect(passed)) return passed
@@ -2184,6 +2233,7 @@ const layer = Layer.effect(
           Effect.tap(() => Effect.sync(() => controller.abort())),
           Effect.as({ _tag: "cancelled" as const }),
         ),
+        controller,
       ).pipe(Effect.exit)
       if (Exit.isFailure(result))
         return {
@@ -2259,7 +2309,21 @@ const layer = Layer.effect(
     }
 
     const run = Effect.fn("Hook.run")(function* (event: Event, input: Input, query?: string) {
-      const hooks = matching(event, input.sessionID, query)
+      const matched = matching(event, input.sessionID, query)
+      if (matched.length === 0 || input.signal?.aborted) return []
+      const condition =
+        matched.some((entry) => "if" in entry.hook && entry.hook.if !== undefined) && "toolName" in input
+          ? yield* Effect.promise(() =>
+              HookCondition.prepare(
+                input.toolName,
+                input.toolInput,
+                sessionCwd.current(input.sessionID, location.directory),
+              ),
+            )
+          : undefined
+      const hooks = matched.filter(
+        (entry) => !("if" in entry.hook) || entry.hook.if === undefined || condition?.(entry.hook.if),
+      )
       if (hooks.length === 0 || input.signal?.aborted) return []
       for (const matched of hooks)
         yield* input.onProgress?.({
@@ -2275,12 +2339,14 @@ const layer = Layer.effect(
               result.outcome === "success" ? (matched.onSuccess?.(matched.hook, result) ?? Effect.void) : Effect.void,
             ),
             Effect.flatMap((result) => Queue.offer(queue, result)),
+            Effect.forkScoped,
+            Effect.flatMap(Fiber.join),
           ),
         {
           concurrency: "unbounded",
           discard: true,
         },
-      )
+      ).pipe(Effect.scoped)
       return yield* Queue.takeAll(queue).pipe(Effect.map((chunk) => Array.from(chunk)))
     })
 
@@ -2289,13 +2355,15 @@ const layer = Layer.effect(
       const decisions = executions.flatMap((execution) => {
         const specific = execution.hookSpecificOutput
         const decision =
-          specific?.hookEventName === "PreToolUse" && specific.permissionDecision
-            ? specific.permissionDecision
-            : execution.jsonOutput?.decision === "approve"
-              ? ("allow" as const)
-              : execution.jsonOutput?.decision === "block"
-                ? ("deny" as const)
-                : undefined
+          execution.exitCode === 2 && execution.outcome === "blocking"
+            ? ("deny" as const)
+            : specific?.hookEventName === "PreToolUse" && specific.permissionDecision
+              ? specific.permissionDecision
+              : execution.jsonOutput?.decision === "approve"
+                ? ("allow" as const)
+                : execution.jsonOutput?.decision === "block"
+                  ? ("deny" as const)
+                  : undefined
         return decision ? [{ decision, execution }] : []
       })
       const permissionDecision = decisions.some((item) => item.decision === "deny")
@@ -2316,9 +2384,11 @@ const layer = Layer.effect(
         stopReason: prevented.at(-1)?.stopReason,
         permissionDecision,
         permissionDecisionReason:
-          decisionExecution?.hookSpecificOutput?.hookEventName === "PreToolUse"
-            ? decisionExecution.hookSpecificOutput.permissionDecisionReason
-            : decisionExecution?.jsonOutput?.reason,
+          decisionExecution?.exitCode === 2 && decisionExecution.outcome === "blocking"
+            ? decisionExecution.blockingError
+            : decisionExecution?.hookSpecificOutput?.hookEventName === "PreToolUse"
+              ? decisionExecution.hookSpecificOutput.permissionDecisionReason
+              : decisionExecution?.jsonOutput?.reason,
         updatedInput: executions
           .flatMap((execution) =>
             execution.hookSpecificOutput?.hookEventName === "PreToolUse" &&
@@ -2475,9 +2545,7 @@ const layer = Layer.effect(
           : [],
       ),
       systemMessages: executions.flatMap((execution) =>
-        execution.outsideOutput === undefined || execution.outsideOutput.trim() === ""
-          ? []
-          : [execution.outsideOutput],
+        execution.outsideOutput === undefined || execution.outsideOutput.trim() === "" ? [] : [execution.outsideOutput],
       ),
     })
 
@@ -2518,18 +2586,20 @@ const layer = Layer.effect(
         executions,
         worktreePath: executions
           .flatMap((execution) =>
-            execution.hookSpecificOutput?.hookEventName === "WorktreeCreate"
-              ? [execution.hookSpecificOutput.worktreePath]
-              : execution.outcome === "success" && execution.stdout.trim() && !execution.stdout.trim().startsWith("{")
-                ? [
-                    execution.stdout
-                      .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-                      .split(/\r?\n/)
-                      .map((line) => line.trim())
-                      .filter(Boolean)
-                      .at(-1)!,
-                  ]
-                : [],
+            execution.outcome !== "success"
+              ? []
+              : execution.hookSpecificOutput?.hookEventName === "WorktreeCreate"
+                ? [execution.hookSpecificOutput.worktreePath]
+                : execution.outcome === "success" && execution.stdout.trim() && !execution.stdout.trim().startsWith("{")
+                  ? [
+                      execution.stdout
+                        .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .at(-1)!,
+                    ]
+                  : [],
           )
           .at(-1),
       }
@@ -2730,6 +2800,7 @@ const layer = Layer.effect(
     )
     return Service.of({
       get hasStop() {
+        if (disabled) return false
         return (
           configured("Stop").length > 0 ||
           Array.from(registered.values()).some((entry) => (entry.event ?? "Stop") === "Stop") ||

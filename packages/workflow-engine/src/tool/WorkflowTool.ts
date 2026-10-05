@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { z } from 'zod/v4'
 import { WORKFLOW_DIR_NAME, WORKFLOW_TOOL_NAME } from '../constants.js'
@@ -96,8 +96,9 @@ export function createWorkflowTool(
       }
 
       // Quick validation (meta + syntax): on failure return an error to the model directly, do not enter the background
+      let parsed: ReturnType<typeof parseScript>
       try {
-        parseScript(script)
+        parsed = parseScript(script)
       } catch (e) {
         return {
           data: {
@@ -106,12 +107,13 @@ export function createWorkflowTool(
         }
       }
 
-      const workflowName = input.name ?? input.title ?? 'workflow'
+      const workflowName = parsed.meta?.name ?? input.name ?? input.title ?? 'workflow'
+      const description = input.description ?? parsed.meta?.description
       const { runId, signal } = ports.taskRegistrar.register(
         {
           workflowName,
           ...(workflowFile ? { workflowFile } : {}),
-          ...(input.description ? { summary: input.description } : {}),
+          ...(description ? { summary: description } : {}),
           ...(host.toolUseId ? { toolUseId: host.toolUseId } : {}),
           ...(input.resumeFromRunId ? { runId: input.resumeFromRunId } : {}),
         },
@@ -143,6 +145,7 @@ export function createWorkflowTool(
           : {}),
         runId,
         workflowName,
+        description,
         ports,
         host: host.handle,
         signal,
@@ -165,7 +168,7 @@ export function createWorkflowTool(
             `workflow: ${workflowName}`,
             `script: ${scriptPath}`,
             '',
-            'You will be notified on completion. Use /workflows to view live progress.',
+            'You will be notified on completion. Use /workflow to view live progress.',
           ].join('\n'),
         },
       }
@@ -235,8 +238,12 @@ async function resolveScriptSource(
         `scriptPath "${input.scriptPath}" is out of bounds (after resolve, ${resolved} is not within cwd ${cwd})`,
       )
     }
+    const canonical = await realpath(resolved)
+    if (!containsPath(await realpath(cwd), canonical)) {
+      throw new Error(`scriptPath "${input.scriptPath}" is out of bounds (resolved link is outside cwd)`)
+    }
     return {
-      script: await readFile(resolved, 'utf-8'),
+      script: await readFile(canonical, 'utf-8'),
       workflowFile: resolved,
     }
   }

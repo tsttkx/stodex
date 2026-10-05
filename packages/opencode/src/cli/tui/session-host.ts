@@ -8,8 +8,9 @@ export async function prepare(input: {
   continue?: boolean
   agent?: string
   worktree?: string
+  onSpawn?: () => void
 }) {
-  const manager = SessionHost.manager()
+  const manager = SessionHost.manager({ onSpawn: input.onSpawn })
   const opened = new Map<SessionSchema.ID, Awaited<ReturnType<typeof SessionHost.attach>>>()
   const sessions = new Map<SessionSchema.ID, string>()
   const connecting = new Map<SessionSchema.ID, Promise<{ url: string; headers: Readonly<Record<string, string>> }>>()

@@ -5,6 +5,7 @@ import { Global } from "@opencode-ai/core/global"
 import type { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import type { InstanceContext } from "@/project/instance-context"
 import { projectKey } from "@opencode-ai/core/memory/paths"
+import { MemoryValidate } from "./validate"
 
 export const ENTRYPOINT_NAME = "MEMORY.md"
 export const MAX_SANITIZED_LENGTH = 200
@@ -90,7 +91,14 @@ export function team(input: { instance: InstanceContext; globalConfig: ConfigV1.
 }
 
 export function session(input: { instance: InstanceContext; sessionID: string }) {
-  return (path.join(currentProject(input.instance), input.sessionID, "session-memory") + path.sep).normalize("NFC")
+  // Session IDs are exact identities; normalizing one can merge two sessions' notes.
+  return (
+    path.join(
+      currentProject(input.instance).normalize("NFC"),
+      MemoryValidate.sessionName(input.sessionID),
+      "session-memory",
+    ) + path.sep
+  )
 }
 
 export function sessionSummary(input: { instance: InstanceContext; sessionID: string }) {
@@ -143,7 +151,7 @@ export function agentSnapshots(instance: InstanceContext) {
 
 export function contains(root: string, target: string) {
   const relative = path.relative(path.resolve(root), path.resolve(target))
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
 export * as MemoryPaths from "./paths"

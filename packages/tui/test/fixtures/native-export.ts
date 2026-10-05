@@ -4,6 +4,7 @@ import { instances } from "@anthropic/ink"
 import { renderMessagesToPlainText } from "../../src-claude/utils/exportRenderer"
 import { createAssistantMessage, createUserMessage } from "../../src-claude/utils/messages"
 
+process.send?.("ready")
 const existing = new Set(instances.keys())
 console.log(
   await renderMessagesToPlainText(
@@ -24,3 +25,5 @@ console.log(
   ),
 )
 assert.deepEqual(new Set(instances.keys()), existing)
+process.send?.("rendered")
+process.disconnect?.()

@@ -147,7 +147,7 @@ const layer = Layer.effect(
       Effect.fn("LSP.state")(function* (ctx) {
         const cfg = yield* config.get()
 
-        const servers: Record<string, LSPServer.Info> = {}
+        const servers: Record<string, LSPServer.Info> = Object.create(null)
 
         if (!cfg.lsp) {
           yield* Effect.logInfo("all LSPs are disabled")
@@ -269,7 +269,8 @@ const layer = Layer.effect(
           const root = await server.root(file, ctx)
           if (s.disposed) break
           if (!root) continue
-          if (s.broken.has(root + server.id)) continue
+          const key = JSON.stringify([root, server.id])
+          if (s.broken.has(key)) continue
 
           const match = s.clients.find((x) => x.root === root && x.serverID === server.id)
           if (match) {
@@ -277,7 +278,7 @@ const layer = Layer.effect(
             continue
           }
 
-          const inflight = s.spawning.get(root + server.id)
+          const inflight = s.spawning.get(key)
           if (inflight) {
             const client = await inflight
             if (!client) continue
@@ -285,12 +286,12 @@ const layer = Layer.effect(
             continue
           }
 
-          const task = schedule(server, root, root + server.id)
-          s.spawning.set(root + server.id, task)
+          const task = schedule(server, root, key)
+          s.spawning.set(key, task)
 
           task.finally(() => {
-            if (s.spawning.get(root + server.id) === task) {
-              s.spawning.delete(root + server.id)
+            if (s.spawning.get(key) === task) {
+              s.spawning.delete(key)
             }
           })
 
@@ -347,7 +348,7 @@ const layer = Layer.effect(
           if (server.extensions.length && !server.extensions.includes(extension)) continue
           const root = await server.root(file, ctx)
           if (!root) continue
-          if (s.broken.has(root + server.id)) continue
+          if (s.broken.has(JSON.stringify([root, server.id]))) continue
           return true
         }
         return false
@@ -446,8 +447,15 @@ const layer = Layer.effect(
     const workspaceSymbol = Effect.fn("LSP.workspaceSymbol")(function* (query: string) {
       const results = yield* runAll((client) =>
         client.connection
-          .sendRequest<Symbol[]>("workspace/symbol", { query })
-          .then((result) => result.filter((x) => kinds.includes(x.kind)).slice(0, 10))
+          .sendRequest<unknown>("workspace/symbol", { query })
+          .then((result) =>
+            Array.isArray(result)
+              ? result
+                  .filter(Schema.is(Symbol))
+                  .filter((x) => kinds.includes(x.kind))
+                  .slice(0, 10)
+              : [],
+          )
           .catch(() => [] as Symbol[]),
       )
       return results.flat()
@@ -471,13 +479,30 @@ const layer = Layer.effect(
     ) {
       const results = yield* run(input.file, async (client) => {
         const items = await client.connection
-          .sendRequest<unknown[] | null>("textDocument/prepareCallHierarchy", {
+          .sendRequest<unknown>("textDocument/prepareCallHierarchy", {
             textDocument: { uri: pathToFileURL(input.file).href },
             position: { line: input.line, character: input.character },
           })
           .catch(() => [] as unknown[])
-        if (!items?.length) return []
-        return client.connection.sendRequest(direction, { item: items[0] }).catch(() => [])
+        const item = Array.isArray(items)
+          ? items.find(
+              (value) =>
+                Schema.is(DocumentSymbol)(value) &&
+                "uri" in value &&
+                typeof value.uri === "string" &&
+                value.uri.length > 0 &&
+                [value.range, value.selectionRange].every(
+                  (range) =>
+                    [range.start.line, range.start.character, range.end.line, range.end.character].every(
+                      (position) => position <= 2147483647,
+                    ) &&
+                    (range.start.line < range.end.line ||
+                      (range.start.line === range.end.line && range.start.character <= range.end.character)),
+                ),
+            )
+          : undefined
+        if (!item) return []
+        return client.connection.sendRequest(direction, { item }).catch(() => [])
       })
       return results.flat().filter(Boolean)
     })

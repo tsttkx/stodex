@@ -11,7 +11,7 @@ import fsNode from "fs/promises"
 import { Flag, truthy } from "@opencode-ai/core/flag/flag"
 import { Auth } from "../auth"
 import { Env } from "../env"
-import { applyEdits, createScanner, modify, parseTree } from "jsonc-parser"
+import { applyEdits, createScanner, modify, parseTree, type ParseError } from "jsonc-parser"
 import { InstallationLocal, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { existsSync } from "fs"
 import { Account } from "@/account/account"
@@ -20,7 +20,7 @@ import type { ConsoleState } from "@opencode-ai/core/v1/config/console-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { InstanceState } from "@/effect/instance-state"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
+import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
@@ -166,7 +166,7 @@ type Info = ConfigV1.Info & {
 type State = {
   config: Info
   directories: string[]
-  deps: Fiber.Fiber<void>[]
+  deps: Effect.Effect<Fiber.Fiber<void>>[]
   consoleState: ConsoleState
   diagnostics: Diagnostics
 }
@@ -179,6 +179,7 @@ export interface Interface {
   readonly get: () => Effect.Effect<Info>
   readonly getGlobal: () => Effect.Effect<Info>
   readonly getPermissionSource: (source: PermissionSource) => Effect.Effect<PermissionSourceInfo>
+  readonly permissionSourceFile: (source: PermissionSource) => Effect.Effect<string>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
   readonly diagnostics: () => Effect.Effect<Diagnostics>
   readonly update: (config: Info) => Effect.Effect<void>
@@ -210,6 +211,11 @@ function globalConfigFile() {
     if (existsSync(file)) return file
   }
   return candidates[0]
+}
+
+export function localConfigFile(directory: string) {
+  const candidates = ["stodex.jsonc", "stodex.json"].map((name) => path.join(directory, ".stodex", name))
+  return candidates.find((file) => existsSync(file)) ?? candidates[1]!
 }
 
 function patchJsonc(input: string, patch: unknown, path: string[] = []): string {
@@ -259,8 +265,29 @@ const layer = Layer.effect(
     const env = yield* Env.Service
     const npmSvc = yield* Npm.Service
     const http = yield* HttpClient.HttpClient
+    const flock = yield* EffectFlock.Service
 
     const readConfigFile = (filepath: string) => fs.readFileStringSafe(filepath).pipe(Effect.orDie)
+
+    const writeConfig = Effect.fnUntraced(function* (file: string, change: (text: string) => string) {
+      return yield* flock.withLock(
+        Effect.gen(function* () {
+          const before = yield* fs.readFileString(file).pipe(
+            Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
+            Effect.orDie,
+          )
+          // Decode the legacy view for validation, but persist the original document:
+          // other readers own V2 fields, and substitutions must never be written back.
+          ConfigParse.schema(ConfigV1.Info, normalizeLoadedConfig(ConfigParse.jsonc(before, file)), file)
+          const updated = change(before)
+          const info = ConfigParse.schema(ConfigV1.Info, normalizeLoadedConfig(ConfigParse.jsonc(updated, file)), file)
+          const changed = updated !== before
+          if (changed) yield* fs.writeWithDirs(file, updated).pipe(Effect.orDie)
+          return { info, changed }
+        }),
+        `config-file:${process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file)}`,
+      ).pipe(Effect.orDie)
+    })
 
     const fetchRemoteJson = Effect.fnUntraced(function* <S extends Schema.Top>(
       url: string,
@@ -308,28 +335,41 @@ const layer = Layer.effect(
       if (data.$schema === "https://opencode.ai/config.json") {
         delete data.$schema
         if ("path" in options) {
-          // jsonc-parser's property deletion also removes preceding comments.
-          // Delete only the property and its separator, leaving surrounding trivia intact.
-          const properties = parseTree(text)?.children ?? []
-          const index = properties.findIndex((property) => property.children?.[0]?.value === "$schema")
-          const property = properties[index]
-          if (property) {
-            const edits = [{ offset: property.offset, length: property.length, content: "" }]
-            const scanner = createScanner(text, true)
-            scanner.setPosition(property.offset + property.length)
-            scanner.scan()
-            const followingComma = text[scanner.getTokenOffset()] === ","
-            if (followingComma) {
-              edits.push({ offset: scanner.getTokenOffset(), length: 1, content: "" })
-            }
-            if (!followingComma && index > 0) {
-              const previous = properties[index - 1]!
-              scanner.setPosition(previous.offset + previous.length)
-              scanner.scan()
-              if (text[scanner.getTokenOffset()] === ",") edits.push({ offset: scanner.getTokenOffset(), length: 1, content: "" })
-            }
-            yield* fs.writeFileString(options.path, applyEdits(text, edits)).pipe(Effect.catch(() => Effect.void))
-          }
+          yield* flock
+              .withLock(
+                Effect.gen(function* () {
+                  // Reading can race another writer; normalize only the latest locked document.
+                  const latest = yield* fs.readFileString(options.path)
+                  const errors: ParseError[] = []
+                  const document = parseTree(latest, errors, { allowTrailingComma: true })
+                  if (errors.length) return
+                  // jsonc-parser's property deletion also removes preceding comments.
+                  // Delete only the property and its separator, leaving surrounding trivia intact.
+                  const properties = document?.children ?? []
+                  const index = properties.findIndex((property) => property.children?.[0]?.value === "$schema")
+                  const property = properties[index]
+                  if (property?.children?.[1]?.value === "https://opencode.ai/config.json") {
+                    const edits = [{ offset: property.offset, length: property.length, content: "" }]
+                    const scanner = createScanner(latest, true)
+                    scanner.setPosition(property.offset + property.length)
+                    scanner.scan()
+                    const followingComma = latest[scanner.getTokenOffset()] === ","
+                    if (followingComma) {
+                      edits.push({ offset: scanner.getTokenOffset(), length: 1, content: "" })
+                    }
+                    if (!followingComma && index > 0) {
+                      const previous = properties[index - 1]!
+                      scanner.setPosition(previous.offset + previous.length)
+                      scanner.scan()
+                      if (latest[scanner.getTokenOffset()] === ",")
+                        edits.push({ offset: scanner.getTokenOffset(), length: 1, content: "" })
+                    }
+                    yield* fs.writeFileString(options.path, applyEdits(latest, edits))
+                  }
+                }),
+                `config-file:${process.platform === "win32" ? path.resolve(options.path).toLowerCase() : path.resolve(options.path)}`,
+              )
+              .pipe(Effect.catch(() => Effect.void))
         }
       }
       const origins = Object.entries(data.mcp ?? {}).filter(([, entry]) => "type" in entry)
@@ -384,27 +424,21 @@ const layer = Layer.effect(
       permissionMode?: PermissionMode
     }) {
       const file = yield* permissionSourceFile(input.source)
-      const before = (yield* readConfigFile(file)) ?? "{}"
-      const withPermission = applyEdits(
-        before,
-        modify(before, ["permission"], input.permission, {
-          formattingOptions: {
-            insertSpaces: true,
-            tabSize: 2,
-          },
-        }),
-      )
-      const updated = applyEdits(
-        withPermission,
-        modify(withPermission, ["permission_mode"], input.permissionMode, {
-          formattingOptions: {
-            insertSpaces: true,
-            tabSize: 2,
-          },
-        }),
-      )
-      if (updated !== before) yield* fs.writeWithDirs(file, updated).pipe(Effect.orDie)
-      if (input.source === "userSettings" && updated !== before) yield* invalidateGlobal
+      const result = yield* writeConfig(file, (before) => {
+        const withPermission = applyEdits(
+          before,
+          modify(before, ["permission"], input.permission, {
+            formattingOptions: { insertSpaces: true, tabSize: 2 },
+          }),
+        )
+        return applyEdits(
+          withPermission,
+          modify(withPermission, ["permission_mode"], input.permissionMode, {
+            formattingOptions: { insertSpaces: true, tabSize: 2 },
+          }),
+        )
+      })
+      if (input.source === "userSettings" && result.changed) yield* invalidateGlobal
       return {
         permission: input.permission,
         ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
@@ -612,7 +646,7 @@ const layer = Layer.effect(
           yield* Effect.logDebug("loading config from configured directory", { path: configDirectory })
         }
 
-        const deps: Fiber.Fiber<void>[] = []
+        const deps: Effect.Effect<Fiber.Fiber<void>>[] = []
 
         for (const dir of directories) {
           if (ConfigDirectory.is(dir) || dir === configDirectory) {
@@ -646,6 +680,9 @@ const layer = Layer.effect(
               ),
               Effect.asVoid,
               Effect.forkDetach,
+              // Plugins and local tools already wait before importing. Start
+              // once on demand; cancelling one waiter must not stop the install.
+              Effect.cached,
             )
           deps.push(dep)
 
@@ -889,20 +926,14 @@ const layer = Layer.effect(
 
     const waitForDependencies = Effect.fn("Config.waitForDependencies")(function* () {
       yield* InstanceState.useEffect(state, (s) =>
-        Effect.forEach(s.deps, Fiber.join, { concurrency: "unbounded" }).pipe(Effect.asVoid),
+        Effect.forEach(s.deps, (start) => start.pipe(Effect.flatMap(Fiber.join)), { concurrency: "unbounded" }).pipe(Effect.asVoid),
       )
     })
 
     const update = Effect.fn("Config.update")(function* (config: Info) {
       const dir = yield* InstanceState.directory
-      const file = path.join(dir, ".stodex", "stodex.json")
-      const existing = yield* loadFile(file)
-      yield* fs
-        .writeWithDirs(
-          file,
-          JSON.stringify(mergeDeep(writable(existing), writable(normalizeAgentModelReset(config))), null, 2),
-        )
-        .pipe(Effect.orDie)
+      const file = localConfigFile(dir)
+      yield* writeConfig(file, (before) => patchJsonc(before, writable(normalizeAgentModelReset(config))))
     })
 
     const invalidate = Effect.fn("Config.invalidate")(function* () {
@@ -911,33 +942,17 @@ const layer = Layer.effect(
 
     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (config: Info) {
       const file = globalConfigFile()
-      const before = (yield* readConfigFile(file)) ?? "{}"
       const patch = writableGlobal(normalizeAgentModelReset(config))
-
-      let next: Info
-      let changed: boolean
-      if (!file.endsWith(".jsonc")) {
-        const existing = ConfigParse.schema(ConfigV1.Info, ConfigParse.jsonc(before, file), file)
-        const merged = mergeDeep(writable(existing), patch)
-        const serialized = JSON.stringify(merged, null, 2)
-        changed = serialized !== before
-        if (changed) yield* fs.writeFileString(file, serialized).pipe(Effect.orDie)
-        next = merged
-      } else {
-        const updated = patchJsonc(before, patch)
-        next = ConfigParse.schema(ConfigV1.Info, ConfigParse.jsonc(updated, file), file)
-        changed = updated !== before
-        if (changed) yield* fs.writeFileString(file, updated).pipe(Effect.orDie)
-      }
-
-      if (changed) yield* invalidate()
-      return { info: next, changed }
+      const result = yield* writeConfig(file, (before) => patchJsonc(before, patch))
+      if (result.changed) yield* invalidate()
+      return result
     })
 
     return Service.of({
       get,
       getGlobal,
       getPermissionSource,
+      permissionSourceFile,
       getConsoleState,
       diagnostics,
       update,
@@ -953,7 +968,7 @@ const layer = Layer.effect(
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [FSUtil.node, Auth.node, Account.node, Env.node, Npm.node, httpClient],
+  deps: [FSUtil.node, Auth.node, Account.node, Env.node, Npm.node, EffectFlock.node, httpClient],
 })
 
 export * as Config from "./config"

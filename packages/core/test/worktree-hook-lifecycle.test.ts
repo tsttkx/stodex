@@ -32,7 +32,7 @@ async function git(directory: string, args: string[]) {
   return output
 }
 
-test.each(["user", "stale"] as const)(
+test.each(["user", "stale", "literal", "foreign", "live"] as const)(
   "worktree resume preserves user locks and recovers only dead owners: %s",
   async (scenario) => {
     await Effect.gen(function* () {
@@ -77,6 +77,8 @@ test.each(["user", "stale"] as const)(
         const sessions = yield* SessionV2.Service
         const locations = yield* LocationServiceMap.Service
         const parent = yield* sessions.create({
+          ...(scenario === "literal" ? { id: SessionV2.ID.make("ses_lock(1)") } : {}),
+          ...(scenario === "foreign" ? { id: SessionV2.ID.make("ses_lock.1") } : {}),
           title: "Lock",
           location: Location.Ref.make({ directory: AbsolutePath.make(source) }),
         })
@@ -89,13 +91,18 @@ test.each(["user", "stale"] as const)(
           yield* Effect.promise(() => Bun.write(path.join(tree.location.directory, "result"), "retained"))
           expect((yield* tree.finish).retained).toBe(true)
           expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain("locked")
-          const reason = scenario === "user" ? "manual-user-lock" : `stodex:${parent.id}:2147483647`
+          const exited = Bun.spawn([process.execPath, "-e", ""], { stdout: "ignore", stderr: "pipe" })
+          expect(yield* Effect.promise(() => exited.exited)).toBe(0)
+          const reason =
+            scenario === "user"
+              ? "manual-user-lock"
+              : `stodex:${scenario === "foreign" ? "ses_lockx1" : parent.id}:${scenario === "live" ? process.ppid : exited.pid}`
           yield* Effect.promise(() => git(source, ["worktree", "lock", "--reason", reason, tree.state.directory]))
           const resumed = yield* isolation.prepare({ parent, childID: parent.id }).pipe(Effect.result)
-          if (scenario === "user") {
+          if (scenario === "user" || scenario === "foreign" || scenario === "live") {
             expect(resumed._tag).toBe("Failure")
             expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).toContain(
-              "locked manual-user-lock",
+              `locked ${reason}`,
             )
             return
           }

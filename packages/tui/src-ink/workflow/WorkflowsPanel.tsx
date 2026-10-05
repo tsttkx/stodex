@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { toolPresentation } from "../tool-message"
 import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun, MessageBundle } from "../state"
 import { useAppActions, useAppState } from "../state"
-import { staticWorkflowAgentStatus, staticWorkflowStatus } from "./status"
+import { staticWorkflowAgentStatus, staticWorkflowPlanningStatus, staticWorkflowStatus } from "./status"
 import { useWorkflowUsage, workflowContextTokens } from "./usage"
 import { sessionWorkflowRuns } from "./session"
 import { workflowAgentActivity } from "./activity"
@@ -35,6 +35,9 @@ type WorkflowAgent = {
   id: string
   label: string
   role: string
+  attempt?: number
+  scope?: string
+  taskStatus?: string
   status: WorkflowStatus
   state: string
   /** Grouping key: Static phase ID or Dynamic phase title, separate from display names. */
@@ -319,17 +322,13 @@ function workflowItems(
       ? [{ execution: selected, tasks: coordinator.tasks, jobs: coordinator.jobs }]
       : []),
   ].flatMap((run): WorkflowItem[] => {
-    const actualAgents = staticWorkflowAgents(run, sessions, messages, sessionStatus)
+    const agents = staticWorkflowAgents(run, sessions, messages, sessionStatus)
     const status = staticWorkflowStatus(
       run.execution.status,
       run.execution.graphRevision,
-      actualAgents.some((agent) => agent.status === "running"),
-      actualAgents.some((agent) => agent.sessionId !== undefined && permissionSessionIDs.has(agent.sessionId)),
-    )
-    const agents = actualAgents.map((agent) =>
-      status === "paused" && agent.status === "running"
-        ? { ...agent, status: "paused" as const, state: "paused" }
-        : agent,
+      agents.some((agent) => !agent.taskID && ["coordinator", "intake", "architect"].includes(agent.role) && agent.status === "running"),
+      agents.some((agent) => agent.sessionId !== undefined && permissionSessionIDs.has(agent.sessionId)),
+      staticWorkflowPlanningStatus(run.execution.id, sessions),
     )
     return [
       {
@@ -337,7 +336,7 @@ function workflowItems(
         kind: "static",
         name: run.execution.label ?? "delivery-pipeline",
         description: run.execution.description,
-        waiting: !actualAgents.some((agent) => agent.status === "running") && ["running", "paused", "permission"].includes(status)
+        waiting: !agents.some((agent) => agent.status === "running") && ["running", "paused", "permission"].includes(status)
           ? [...new Set(run.tasks.flatMap((task) => task.waitReason ? [task.waitReason] : []))].join(" · ") || undefined
           : undefined,
         status,
@@ -345,9 +344,11 @@ function workflowItems(
         agentTotal: agents.length,
         tokens: agents.reduce((total, agent) => total + (agent.tokenCount ?? 0), 0),
         startedAt: numberValue(run.execution.createdAt),
-        updatedAt: run.jobs.reduce(
-          (latest, job) => Math.max(latest, numberValue(job.finishedAt ?? job.startedAt ?? 0)),
+        updatedAt: run.execution.finishedAt ?? Math.max(
           numberValue(run.execution.createdAt),
+          ...run.jobs.map((job) => numberValue(job.finishedAt ?? job.startedAt ?? 0)),
+          ...sessions.filter((session) => staticWorkflowExecutionID(session) === run.execution.id)
+            .map((session) => session.time.updated),
         ),
         agents,
         declaredPhases: [...new Set([
@@ -447,6 +448,9 @@ function toCCBRun(
       id: workflow.kind === "static" ? index : Number.isFinite(Number(agent.id)) ? Number(agent.id) : -(index + 1),
       label: agent.label,
       role: workflow.kind === "static" ? agent.role : undefined,
+      attempt: agent.attempt,
+      scope: agent.scope,
+      taskStatus: agent.taskStatus,
       phase: agent.phase,
       status:
         agent.status === "running"
@@ -554,12 +558,27 @@ function transcriptDetails(history: MessageBundle[]) {
     ?.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join("\n")
   const failure = assistants.findLast((message) => message.info.role === "assistant" && message.info.error)?.info
+  const parts = assistants.flatMap((message) => message.parts)
+  const planningFailureIndex = parts.findLastIndex((part) =>
+    part.type === "tool" && part.tool === "coordinator_planning" && part.state.status === "completed" &&
+    (part.state.metadata?.status === undefined || part.state.metadata.status === "failed") &&
+    part.state.input.action === "notify_main" && part.state.input.kind === "failed" &&
+    typeof part.state.input.message === "string",
+  )
+  const planningFailure = parts[planningFailureIndex]
+  const toolFailure = parts.slice(planningFailureIndex + 1).findLast((part) =>
+    part.type === "tool" && part.state.status === "error",
+  )
   const error =
     failure?.role === "assistant" && failure.error
       ? "data" in failure.error && failure.error.data && "message" in failure.error.data
         ? String(failure.error.data.message)
         : failure.error.name
-      : undefined
+      : planningFailure && toolFailure?.type === "tool" && toolFailure.state.status === "error"
+        ? toolFailure.state.error
+        : planningFailure?.type === "tool" && typeof planningFailure.state.input.message === "string"
+          ? planningFailure.state.input.message
+          : undefined
   return { prompt, activity, outcome, error }
 }
 
@@ -569,19 +588,28 @@ function staticWorkflowAgents(
   messages: AppState["messages"],
   sessionStatus: AppState["status"],
 ): WorkflowAgent[] {
-  const jobAgents = coordinator.jobs.map((job) => {
+  const jobs = coordinator.jobs.toSorted((left, right) => numberValue(left.createdAt ?? 0) - numberValue(right.createdAt ?? 0) || left.id.localeCompare(right.id))
+  const attempts = new Map<string, number>()
+  const jobAgents = jobs.map((job) => {
     const task = coordinator.tasks.find((candidate) => candidate.id === job.taskID)
+    const phase = job.role === "architect" ? /^phase-(\d+)$/.exec(job.taskID)?.[1] : undefined
+    const attemptKey = `${job.taskID}:${job.role}`
+    const attempt = (attempts.get(attemptKey) ?? 0) + 1
+    attempts.set(attemptKey, attempt)
     const metrics = sessionMetrics(job.id, messages)
     const status = staticWorkflowAgentStatus(job.status, isSessionRunning(sessionStatus[job.id]))
     return {
       id: job.id,
       taskID: job.taskID,
-      label: task?.title ?? job.role,
+      label: task?.title ?? (phase ? coordinator.tasks.find((candidate) => String(candidate.phase) === phase)?.phaseName ?? `Phase ${phase}` : job.role),
       role: job.role,
+      attempt,
+      scope: phase ? "Phase review" : job.role === "reviewer" ? "Task review" : undefined,
+      taskStatus: task?.status,
       status,
       state: job.status,
       // Names may repeat or equal the synthetic "All" selector; only IDs identify Static phases.
-      phase: typeof task?.phase === "number" ? String(task.phase) : undefined,
+      phase: typeof task?.phase === "number" ? String(task.phase) : phase,
       tokenCount: metrics?.tokenCount,
       toolCount: metrics?.toolCount,
       sessionId: job.id,
@@ -593,7 +621,7 @@ function staticWorkflowAgents(
     }
   })
   const jobSessionIDs = new Set(coordinator.jobs.map((job) => job.id))
-  return [
+  const agents = [
     ...sessions
       .filter(
         (session) => staticWorkflowExecutionID(session) === coordinator.execution.id && !jobSessionIDs.has(session.id),
@@ -602,6 +630,14 @@ function staticWorkflowAgents(
       .map((session) => staticSessionAgent(session, messages, sessionStatus)),
     ...jobAgents,
   ]
+  if (!["cancelled", "completed"].includes(coordinator.execution.status)) return agents
+  const finishedAt = coordinator.execution.finishedAt ?? Math.max(
+    numberValue(coordinator.execution.createdAt),
+    ...agents.map((agent) => agent.finishedAt ?? sessions.find((session) => session.id === agent.sessionId)?.time.updated ?? 0),
+  )
+  return agents.map((agent) => ["running", "paused", "permission"].includes(agent.status)
+    ? { ...agent, status: "stopped" as const, state: "cancelled", finishedAt }
+    : agent.status === "stopped" && agent.finishedAt === undefined ? { ...agent, finishedAt } : agent)
 }
 
 function staticSessionAgent(
@@ -622,6 +658,7 @@ function staticSessionAgent(
     toolCount: metrics?.toolCount,
     model: session.model?.id,
     sessionId: session.id,
+    startedAt: session.time.created,
   }
 }
 

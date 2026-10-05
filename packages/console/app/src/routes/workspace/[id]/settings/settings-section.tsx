@@ -1,5 +1,5 @@
 import { json, action, useParams, useSubmission, createAsync, query } from "@solidjs/router"
-import { createEffect, Show } from "solid-js"
+import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { withActor } from "~/context/auth.withActor"
 import { Workspace } from "@opencode-ai/console-core/workspace.js"
@@ -51,13 +51,21 @@ export function SettingsSection() {
   const params = useParams()
   const i18n = useI18n()
   const workspaceInfo = createAsync(() => getWorkspaceInfo(params.id!))
-  const submission = useSubmission(updateWorkspace)
-  const [store, setStore] = createStore({ show: false })
+  const submission = useSubmission(updateWorkspace, (input) => input[0].get("workspaceID") === params.id)
+  const error = createMemo(() => submission.result?.error || submission.error?.message)
+  const [store, setStore] = createStore({ show: false, name: "" })
 
   let input: HTMLInputElement
 
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("show", false),
+    ),
+  )
+
   createEffect(() => {
-    if (!submission.pending && submission.result && !submission.result.error) {
+    if (!submission.pending && submission.result && !error()) {
       hide()
     }
   })
@@ -65,8 +73,9 @@ export function SettingsSection() {
   function show() {
     while (true) {
       submission.clear()
-      if (!submission.result) break
+      if (!submission.result && !submission.error) break
     }
+    setStore("name", workspaceInfo()?.name ?? i18n.t("workspace.settings.defaultName"))
     setStore("show", true)
     input.focus()
   }
@@ -96,7 +105,8 @@ export function SettingsSection() {
                     name="name"
                     type="text"
                     placeholder={i18n.t("workspace.settings.workspaceName")}
-                    value={workspaceInfo()?.name ?? i18n.t("workspace.settings.defaultName")}
+                    value={store.name}
+                    onInput={(event) => setStore("name", event.currentTarget.value)}
                   />
                   <input type="hidden" name="workspaceID" value={params.id} />
                   <button type="submit" data-color="primary" disabled={submission.pending}>
@@ -106,8 +116,12 @@ export function SettingsSection() {
                     {i18n.t("common.cancel")}
                   </button>
                 </div>
-                <Show when={submission.result && submission.result.error}>
-                  {(err) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+                <Show when={error()}>
+                  {(err) => (
+                    <div role="alert" data-slot="form-error">
+                      {localizeError(i18n.t, err())}
+                    </div>
+                  )}
                 </Show>
               </form>
             }

@@ -12,6 +12,7 @@ import { Flag } from "./flag/flag"
 import { Global } from "./global"
 import { Location } from "./location"
 import { MemoryPaths } from "./memory/paths"
+import { MemoryPrompt } from "./memory/prompt"
 import { MemoryTypes } from "./memory/types"
 import { AbsolutePath } from "./schema"
 import { SystemContext } from "./system-context/index"
@@ -177,7 +178,10 @@ const layer = Layer.effectDiscard(
                 ? undefined
                 : new File({
                     path: AbsolutePath.make(path),
-                    content: path === resolved.resolvedAutoMemoryPath ? truncateEntrypointContent(content) : content,
+                    content:
+                      path === resolved.resolvedAutoMemoryPath
+                        ? MemoryPrompt.truncateEntrypointContent(content).content
+                        : content,
                     ...(path === resolved.resolvedAutoMemoryPath ? { origin: "auto-memory" as const } : {}),
                   }),
             ),
@@ -354,37 +358,4 @@ function validateMemoryPath(raw: string | undefined, home: string, expandTilde: 
   )
     return
   return (normalized + sep).normalize("NFC")
-}
-
-function truncateEntrypointContent(raw: string) {
-  const trimmed = raw.trim()
-  const contentLines = trimmed.split("\n")
-  const lineCount = contentLines.length
-  const byteCount = trimmed.length
-  const wasLineTruncated = lineCount > 200
-  const wasByteTruncated = byteCount > 25_000
-  if (!wasLineTruncated && !wasByteTruncated) return trimmed
-
-  const lineTruncated = wasLineTruncated ? contentLines.slice(0, 200).join("\n") : trimmed
-  const truncated = (() => {
-    if (lineTruncated.length <= 25_000) return lineTruncated
-    const cutAt = lineTruncated.lastIndexOf("\n", 25_000)
-    return lineTruncated.slice(0, cutAt > 0 ? cutAt : 25_000)
-  })()
-  const reason = (() => {
-    if (wasByteTruncated && !wasLineTruncated)
-      return `${formatFileSize(byteCount)} (limit: ${formatFileSize(25_000)}) — index entries are too long`
-    if (wasLineTruncated && !wasByteTruncated) return `${lineCount} lines (limit: 200)`
-    return `${lineCount} lines and ${formatFileSize(byteCount)}`
-  })()
-  return `${truncated}\n\n> WARNING: MEMORY.md is ${reason}. Only part of it was loaded. Keep index entries to one line under ~200 chars; move detail into topic files.`
-}
-
-function formatFileSize(sizeInBytes: number) {
-  const kb = sizeInBytes / 1024
-  if (kb < 1) return `${sizeInBytes} bytes`
-  if (kb < 1024) return `${kb.toFixed(1).replace(/\.0$/, "")}KB`
-  const mb = kb / 1024
-  if (mb < 1024) return `${mb.toFixed(1).replace(/\.0$/, "")}MB`
-  return `${(mb / 1024).toFixed(1).replace(/\.0$/, "")}GB`
 }

@@ -20,6 +20,8 @@ const SUCCESS_THRESHOLD = 3
 const RECOVERY_IDLE_MS = 60_000
 const DEFAULT_LIMIT = 4
 const processOwner = `capacity-${process.pid}-${ulid().toLowerCase()}`
+// Managers share a process owner, so they must protect the same live reservations when reaping.
+const activeLeaseIDs = new Set<string>()
 
 export interface Request {
   readonly provider_id: string
@@ -63,7 +65,6 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelCapacity") {}
 
 export function makeModelCapacity(databasePath: string): Interface {
-  const activeLeaseIDs = new Set<string>()
   const acquire = (request: Request) =>
     Effect.sync(() => {
       const database = open(databasePath)

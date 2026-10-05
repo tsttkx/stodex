@@ -6,6 +6,7 @@ export type CountItem = {
   count: number
   one: string
   other: string
+  template?: string
 }
 
 export function AnimatedCountList(props: { items: CountItem[]; fallback?: string; class?: string }) {
@@ -39,6 +40,7 @@ export function AnimatedCountList(props: { items: CountItem[]; fallback?: string
                   <AnimatedCountLabel
                     one={item().one}
                     other={item().other}
+                    template={item().template}
                     count={Math.max(0, Math.round(item().count))}
                   />
                 </span>

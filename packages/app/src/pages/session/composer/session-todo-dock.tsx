@@ -54,10 +54,10 @@ export function SessionTodoDock(props: {
 
   const total = createMemo(() => props.todos.length)
   const done = createMemo(() => props.todos.filter((todo) => todo.status === "completed").length)
-  const label = createMemo(() => language.t("session.todo.progress", { done: done(), total: total() }))
+  const label = createMemo(() => language.plural("session.todo.progress", total(), { done: done(), total: total() }))
   const progress = createMemo(() =>
     language
-      .t("session.todo.progress", { done: doneToken, total: totalToken })
+      .plural("session.todo.progress", total(), { done: doneToken, total: totalToken })
       .split(/(\u0000done\u0000|\u0000total\u0000)/),
   )
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Text } from '../index.js';
+import { firstGrapheme } from '../core/utils/grapheme.js';
 
 type Props = {
   query: string;
@@ -23,6 +24,8 @@ export function SearchBox({
   borderless = false,
 }: Props): React.ReactNode {
   const offset = cursorOffset ?? query.length;
+  const cursor = firstGrapheme(query.slice(offset));
+  const placeholderCursor = firstGrapheme(placeholder);
 
   return (
     <Box
@@ -41,16 +44,16 @@ export function SearchBox({
               isTerminalFocused ? (
                 <>
                   <Text>{query.slice(0, offset)}</Text>
-                  <Text inverse>{offset < query.length ? query[offset] : ' '}</Text>
-                  {offset < query.length && <Text>{query.slice(offset + 1)}</Text>}
+                  <Text inverse>{cursor || ' '}</Text>
+                  {offset < query.length && <Text>{query.slice(offset + cursor.length)}</Text>}
                 </>
               ) : (
                 <Text>{query}</Text>
               )
             ) : isTerminalFocused ? (
               <>
-                <Text inverse>{placeholder.charAt(0)}</Text>
-                <Text dimColor>{placeholder.slice(1)}</Text>
+                <Text inverse>{placeholderCursor}</Text>
+                <Text dimColor>{placeholder.slice(placeholderCursor.length)}</Text>
               </>
             ) : (
               <Text dimColor>{placeholder}</Text>

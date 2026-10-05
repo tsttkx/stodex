@@ -1,4 +1,5 @@
 import type { ProgressEvent } from "@opencode-ai/workflow-engine"
+import { inspect } from "node:util"
 import { resolveDynamicWorkflowAgent } from "./agent"
 
 export type DynamicWorkflowAgentProgress = {
@@ -197,7 +198,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
           agent.resultKind = event.status === "killed" ? "stopped" : "dead"
         })
       }
-      if (event.returnValue !== undefined) run.returnValue = event.returnValue
+      if (event.returnValue !== undefined) run.returnValue = serializableResult(event.returnValue)
       if (event.error !== undefined) run.error = event.error
     }
     notify()
@@ -218,5 +219,15 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
       return () => listeners.delete(listener)
     },
     getSnapshot: () => [...runs.values()].sort((left, right) => right.updatedAt - left.updatedAt),
+  }
+}
+
+function serializableResult(value: unknown) {
+  try {
+    // Workers can return structured-clone values that JSON history and API responses cannot encode.
+    JSON.stringify(value)
+    return value
+  } catch {
+    return inspect(value, { customInspect: false, getters: false })
   }
 }

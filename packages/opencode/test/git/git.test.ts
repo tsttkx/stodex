@@ -18,6 +18,24 @@ const scopedTmpdir = (options?: Parameters<typeof tmpdir>[0]) =>
   )
 
 describe("Git", () => {
+  it.live("patch() selects a literal filename containing pathspec metacharacters", () =>
+    Effect.gen(function* () {
+      const tmp = yield* scopedTmpdir({ git: true })
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(tmp.path, "[ab].txt"), "literal before\n")
+        await Bun.write(path.join(tmp.path, "a.txt"), "neighbor before\n")
+        await $`git add .`.cwd(tmp.path).quiet()
+        await $`git commit --no-gpg-sign -m "add literal filenames"`.cwd(tmp.path).quiet()
+        await Bun.write(path.join(tmp.path, "[ab].txt"), "literal after\n")
+        await Bun.write(path.join(tmp.path, "a.txt"), "neighbor after\n")
+      })
+      const git = yield* Git.Service
+      const patch = yield* git.patch(tmp.path, "HEAD", "[ab].txt")
+      expect(patch.text).toContain("+literal after")
+      expect(patch.text).not.toContain("neighbor")
+    }),
+  )
+
   it.live("branch() returns current branch name", () =>
     Effect.gen(function* () {
       const tmp = yield* scopedTmpdir({ git: true })

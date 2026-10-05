@@ -7,7 +7,7 @@ import { BillingTable, SubscriptionTable } from "@opencode-ai/console-core/schem
 import { Actor } from "@opencode-ai/console-core/actor.js"
 import { Subscription } from "@opencode-ai/console-core/subscription.js"
 import { BlackData } from "@opencode-ai/console-core/black.js"
-import { withActor } from "~/context/auth.withActor"
+import { withAdmin } from "~/context/auth.withActor"
 import { queryBillingInfo } from "../../common"
 import styles from "./black-section.module.css"
 import waitlistStyles from "./black-waitlist-section.module.css"
@@ -17,7 +17,7 @@ import { blackResetTimeKeys, formatResetTime } from "~/lib/format-reset-time"
 
 const querySubscription = query(async (workspaceID: string) => {
   "use server"
-  return withActor(async () => {
+  return withAdmin(async () => {
     const row = await Database.use((tx) =>
       tx
         .select({
@@ -56,7 +56,7 @@ const querySubscription = query(async (workspaceID: string) => {
 const cancelWaitlist = action(async (workspaceID: string) => {
   "use server"
   return json(
-    await withActor(async () => {
+    await withAdmin(async () => {
       await Database.use((tx) =>
         tx
           .update(BillingTable)
@@ -76,7 +76,7 @@ const cancelWaitlist = action(async (workspaceID: string) => {
 const enroll = action(async (workspaceID: string) => {
   "use server"
   return json(
-    await withActor(async () => {
+    await withAdmin(async () => {
       await Billing.subscribeBlack({ seats: 1 })
       return { error: undefined }
     }, workspaceID).catch((e) => ({ error: e.message as string })),
@@ -87,7 +87,7 @@ const enroll = action(async (workspaceID: string) => {
 const createSessionUrl = action(async (workspaceID: string, returnUrl: string) => {
   "use server"
   return json(
-    await withActor(
+    await withAdmin(
       () =>
         Billing.generateSessionUrl({ returnUrl })
           .then((data) => ({ error: undefined, data }))
@@ -108,7 +108,7 @@ const setUseBalance = action(async (form: FormData) => {
   const useBalance = (form.get("useBalance") as string | null) === "true"
 
   return json(
-    await withActor(async () => {
+    await withAdmin(async () => {
       await Database.use((tx) =>
         tx
           .update(BillingTable)

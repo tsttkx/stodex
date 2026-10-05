@@ -38,15 +38,15 @@ function applyEdits(content: string, edits: Edit[]): { content: string; results:
     // From the anchor position, find the next occurrence of `prop: <value>`
     // We match `prop:` followed by any value up to `;`
     const after = out.slice(idx)
-    const re = new RegExp(`(${escapeRegex(edit.prop)}\\s*:\\s*)([^;]+)(;)`)
+    const re = new RegExp(`(^|[;{\\r\\n])(\\s*${escapeRegex(edit.prop)}\\s*:\\s*)([^;]+)(;)`)
     const match = re.exec(after)
     if (!match) {
       results.push({ file: name, prop: edit.prop, ok: false, error: `Property "${edit.prop}" not found after anchor` })
       continue
     }
 
-    const start = idx + match.index + match[1].length
-    const end = start + match[2].length
+    const start = idx + match.index + match[1].length + match[2].length
+    const end = start + match[3].length
     out = out.slice(0, start) + edit.value + out.slice(end)
     results.push({ file: name, prop: edit.prop, ok: true })
   }
@@ -64,47 +64,80 @@ export function playgroundCss(): Plugin {
     configureServer(server) {
       server.middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
         if (req.url !== ENDPOINT) return next()
-        if (req.method !== "POST") {
-          res.statusCode = 405
+        const send = (status: number, body: unknown) => {
+          if (res.writableEnded) return
+          res.statusCode = status
           res.setHeader("Content-Type", "application/json")
-          res.end(JSON.stringify({ error: "Method not allowed" }))
+          res.end(JSON.stringify(body))
+        }
+        if (req.method !== "POST") {
+          res.setHeader("Allow", "POST")
+          send(405, { error: "Method not allowed" })
+          return
+        }
+        if (req.headers.origin) {
+          const origin = URL.parse(req.headers.origin)
+          if (!origin || !["http:", "https:"].includes(origin.protocol) || origin.host !== req.headers.host) {
+            send(403, { error: "Cross-origin source writes are not allowed" })
+            return
+          }
+        }
+        if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+          send(415, { error: "Expected application/json" })
           return
         }
 
-        let data = ""
+        const chunks: Buffer[] = []
+        let bytes = 0
         req.on("data", (chunk: Buffer) => {
-          data += chunk.toString()
+          if (res.writableEnded) return
+          bytes += chunk.length
+          if (bytes > 1024 * 1024) {
+            chunks.length = 0
+            send(413, { error: "Request body is too large" })
+            return
+          }
+          chunks.push(chunk)
         })
+        req.on("error", () => send(400, { error: "Incomplete request body" }))
         req.on("end", () => {
-          let payload: { edits: Edit[] }
+          if (res.writableEnded) return
+          let payload: unknown
           try {
-            payload = JSON.parse(data)
+            payload = JSON.parse(Buffer.concat(chunks).toString("utf8"))
           } catch {
-            res.statusCode = 400
-            res.setHeader("Content-Type", "application/json")
-            res.end(JSON.stringify({ error: "Invalid JSON" }))
+            send(400, { error: "Invalid JSON" })
             return
           }
 
-          if (!Array.isArray(payload.edits)) {
-            res.statusCode = 400
-            res.setHeader("Content-Type", "application/json")
-            res.end(JSON.stringify({ error: "Missing edits array" }))
+          if (
+            typeof payload !== "object" ||
+            payload === null ||
+            !("edits" in payload) ||
+            !Array.isArray(payload.edits) ||
+            !payload.edits.every(isEdit)
+          ) {
+            send(400, { error: "Expected an array of CSS edits" })
             return
           }
 
           // Group by file
           const grouped = new Map<string, Edit[]>()
-          for (const edit of payload.edits) {
-            if (!edit.file || !edit.anchor || !edit.prop || edit.value === undefined) continue
-            const abs = roots.map((root) => path.resolve(root, edit.file)).find((file) => fs.existsSync(file))
-            if (!abs || !roots.some((root) => abs.startsWith(root))) continue
-            const key = abs
-            if (!grouped.has(key)) grouped.set(key, [])
-            grouped.get(key)!.push(edit)
-          }
-
           const results: Result[] = []
+          for (const edit of payload.edits) {
+            const abs = resolveCss(edit.file)
+            if (!abs) {
+              results.push({
+                file: edit.file,
+                prop: edit.prop,
+                ok: false,
+                error: "CSS file is outside the component roots or does not exist",
+              })
+              continue
+            }
+            if (!grouped.has(abs)) grouped.set(abs, [])
+            grouped.get(abs)!.push(edit)
+          }
 
           for (const [abs, edits] of grouped) {
             const name = path.basename(abs)
@@ -126,11 +159,41 @@ export function playgroundCss(): Plugin {
             }
           }
 
-          res.statusCode = 200
-          res.setHeader("Content-Type", "application/json")
-          res.end(JSON.stringify({ results }))
+          send(200, { results })
         })
       })
     },
+  }
+}
+
+function isEdit(value: unknown): value is Edit {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "file" in value &&
+    typeof value.file === "string" &&
+    value.file.length > 0 &&
+    "anchor" in value &&
+    typeof value.anchor === "string" &&
+    value.anchor.length > 0 &&
+    "prop" in value &&
+    typeof value.prop === "string" &&
+    /^-{0,2}[a-zA-Z_][a-zA-Z0-9_-]*$/.test(value.prop) &&
+    "value" in value &&
+    typeof value.value === "string"
+  )
+}
+
+function resolveCss(name: string) {
+  if (/[\\/:\0]/.test(name) || path.extname(name).toLowerCase() !== ".css") return
+  for (const root of roots) {
+    try {
+      const file = fs.realpathSync(path.join(root, name))
+      const relative = path.relative(fs.realpathSync(root), file)
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
+      if (fs.statSync(file).isFile()) return file
+    } catch {
+      continue
+    }
   }
 }

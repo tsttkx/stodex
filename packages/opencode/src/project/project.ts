@@ -257,7 +257,10 @@ const layer = Layer.effect(
         { concurrency: "unbounded" },
       ).pipe(Effect.map((arr) => arr.filter((x): x is string => x !== undefined)))
 
-      yield* db
+      const removed = existing.sandboxes.filter((sandbox) => !result.sandboxes.includes(sandbox))
+      const added =
+        data.directory !== result.worktree && result.sandboxes.includes(data.directory) ? data.directory : null
+      const stored = yield* db
         .insert(ProjectTable)
         .values({
           id: result.id,
@@ -276,20 +279,29 @@ const layer = Layer.effect(
         .onConflictDoUpdate({
           target: ProjectTable.id,
           set: {
-            worktree: AbsolutePath.make(result.worktree),
+            worktree: projectID === ProjectV2.ID.global ? AbsolutePath.make(result.worktree) : ProjectTable.worktree,
             vcs: result.vcs ?? null,
-            name: result.name,
-            icon_url: result.icon?.url,
-            icon_url_override: result.icon?.override,
-            icon_color: result.icon?.color,
-            time_updated: result.time.updated,
-            time_initialized: result.time.initialized,
-            sandboxes: result.sandboxes.map((sandbox) => AbsolutePath.make(sandbox)),
-            commands: result.commands,
+            time_updated: Date.now(),
+            // Only prune paths actually checked, and preserve changes made during filesystem I/O.
+            sandboxes: sql`(select json_group_array(value order by key) from (
+              select value, key from json_each(${ProjectTable.sandboxes})
+              where value not in (select value from json_each(${sql.param(
+                removed.map((sandbox) => AbsolutePath.make(sandbox)),
+                ProjectTable.sandboxes,
+              )}))
+              union all
+              select ${sql.param(added, ProjectTable.worktree)}, json_array_length(${ProjectTable.sandboxes})
+              where ${added} is not null and not exists (
+                select 1 from json_each(${ProjectTable.sandboxes}) where value = ${sql.param(added, ProjectTable.worktree)}
+              )
+            ))`,
           },
         })
-        .run()
+        .returning()
+        .get()
         .pipe(Effect.orDie)
+      if (!stored) throw new Error(`Project not found: ${projectID}`)
+      const saved = fromRow(stored)
 
       if (projectID !== ProjectV2.ID.global) {
         yield* db
@@ -305,11 +317,11 @@ const layer = Layer.effect(
         directory: data.directory,
       })
 
-      yield* emitUpdated(result)
+      yield* emitUpdated(saved)
       if (projectID !== ProjectV2.ID.global && data.vcs?.type === "git") {
         yield* projectV2.commit({ store: data.vcs.store, id: data.id })
       }
-      return { project: result, sandbox: data.vcs ? data.directory : worktree }
+      return { project: saved, sandbox: data.vcs ? data.directory : worktree }
     })
 
     const discover = Effect.fn("Project.discover")(function* (input: Info) {
@@ -418,14 +430,16 @@ const layer = Layer.effect(
     })
 
     const addSandbox = Effect.fn("Project.addSandbox")(function* (id: ProjectV2.ID, directory: string) {
-      const row = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get().pipe(Effect.orDie)
-      if (!row) throw new Error(`Project not found: ${id}`)
-      const sandbox = AbsolutePath.make(directory)
-      const sboxes = [...row.sandboxes]
-      if (!sboxes.includes(sandbox)) sboxes.push(sandbox)
+      const sandbox = sql.param(AbsolutePath.make(directory), ProjectTable.worktree)
+      // Derive the new list in the write so another process cannot be overwritten.
       const result = yield* db
         .update(ProjectTable)
-        .set({ sandboxes: sboxes, time_updated: Date.now() })
+        .set({
+          sandboxes: sql`case when exists (
+            select 1 from json_each(${ProjectTable.sandboxes}) where value = ${sandbox}
+          ) then ${ProjectTable.sandboxes} else json_insert(${ProjectTable.sandboxes}, '$[#]', ${sandbox}) end`,
+          time_updated: Date.now(),
+        })
         .where(eq(ProjectTable.id, id))
         .returning()
         .get()
@@ -435,13 +449,14 @@ const layer = Layer.effect(
     })
 
     const removeSandbox = Effect.fn("Project.removeSandbox")(function* (id: ProjectV2.ID, directory: string) {
-      const row = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get().pipe(Effect.orDie)
-      if (!row) throw new Error(`Project not found: ${id}`)
-      const sandbox = AbsolutePath.make(directory)
-      const sboxes = row.sandboxes.filter((s) => s !== sandbox)
+      const sandbox = sql.param(AbsolutePath.make(directory), ProjectTable.worktree)
       const result = yield* db
         .update(ProjectTable)
-        .set({ sandboxes: sboxes, time_updated: Date.now() })
+        .set({
+          sandboxes: sql`(select json_group_array(value order by key)
+            from json_each(${ProjectTable.sandboxes}) where value != ${sandbox})`,
+          time_updated: Date.now(),
+        })
         .where(eq(ProjectTable.id, id))
         .returning()
         .get()

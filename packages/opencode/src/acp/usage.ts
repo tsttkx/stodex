@@ -8,7 +8,7 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { Provider } from "@/provider/provider"
-import { Context, Effect, Layer, SynchronizedRef } from "effect"
+import { Context, Effect, Exit, Layer, SynchronizedRef } from "effect"
 
 export type AssistantTokenCost = Pick<OpenCodeAssistantMessage, "cost" | "tokens"> & {
   readonly usageKnown?: boolean
@@ -109,8 +109,14 @@ export function latestAssistantMessage(messages: readonly SessionMessage[]): Ass
     .findLast((message) => {
       if (message.info.usageKnown === true) return true
       if (message.info.usageKnown === false) return false
-      return message.info.tokens.input + message.info.tokens.output + message.info.tokens.reasoning +
-        message.info.tokens.cache.read + message.info.tokens.cache.write > 0
+      return (
+        message.info.tokens.input +
+          message.info.tokens.output +
+          message.info.tokens.reasoning +
+          message.info.tokens.cache.read +
+          message.info.tokens.cache.write >
+        0
+      )
     })?.info
 }
 
@@ -186,7 +192,19 @@ const layer = Layer.effect(
       readonly providerID: ProviderV2.ID
       readonly modelID: ModelV2.ID
     }) {
-      return yield* yield* cachedLimit(input)
+      const pending = yield* cachedLimit(input)
+      return yield* pending.pipe(
+        Effect.onExit((exit) => {
+          if (Exit.isSuccess(exit) && exit.value !== undefined) return Effect.void
+          return SynchronizedRef.update(limits, (items) => {
+            const key = `${input.directory}\u0000${input.providerID}\u0000${input.modelID}`
+            if (items.get(key) !== pending) return items
+            const next = new Map(items)
+            next.delete(key)
+            return next
+          })
+        }),
+      )
     })
 
     const sendUpdate = Effect.fn("ACPUsage.sendUpdate")(function* (input: {
@@ -220,7 +238,7 @@ const layer = Layer.effect(
             sessionId: input.sessionID,
             update: {
               sessionUpdate: "usage_update",
-              used: message.tokens.input + message.tokens.cache.read,
+              used: message.tokens.input + message.tokens.cache.read + message.tokens.cache.write,
               size,
               cost: { amount: totalSessionCost(messages), currency: "USD" },
             },

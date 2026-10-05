@@ -1094,6 +1094,43 @@ describe("ACP service sessions", () => {
     expect(error.data).toEqual({ service: "session", errorName: "APIError" })
   })
 
+  it("maps cyclic SDK errors without overflowing the error handler", async () => {
+    const failure: { error?: unknown } = {}
+    failure.error = failure
+    const fixture = makeService([], { prompt: () => Promise.reject(failure) })
+    const created = await Effect.runPromise(fixture.service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const error = await Effect.runPromise(
+      fixture.service
+        .prompt({
+          sessionId: created.sessionId,
+          prompt: [{ type: "text", text: "hello" }],
+        })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+    expect(error.code).toBe(-32603)
+    expect(error.data).toEqual({ service: "session" })
+  })
+
+  it("finds auth provider information past a cyclic SDK error branch", async () => {
+    const failure: { name: string; data?: unknown; error: { providerID: string } } = {
+      name: "ProviderAuthError",
+      error: { providerID: "test" },
+    }
+    failure.data = failure
+    const fixture = makeService([], { prompt: () => Promise.reject(failure) })
+    const created = await Effect.runPromise(fixture.service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const error = await Effect.runPromise(
+      fixture.service
+        .prompt({
+          sessionId: created.sessionId,
+          prompt: [{ type: "text", text: "hello" }],
+        })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+    expect(error.code).toBe(-32000)
+    expect(error.data).toEqual({ providerId: "test" })
+  })
+
   it("maps aborted assistant prompt errors to cancelled", async () => {
     const { service } = makeService([], {
       prompt: () =>

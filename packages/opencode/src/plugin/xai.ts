@@ -144,10 +144,12 @@ export function buildAuthorizeUrl(
 async function exchangeCodeForTokens(
   code: string,
   pkce: PkceCodes,
+  signal: AbortSignal,
   options: XaiAuthPluginOptions = {},
 ): Promise<TokenResponse> {
   const response = await fetch(options.tokenUrl ?? TOKEN_URL, {
     method: "POST",
+    signal,
     headers: authHeaders(),
     body: new URLSearchParams({
       grant_type: "authorization_code",
@@ -161,7 +163,12 @@ async function exchangeCodeForTokens(
     const detail = await response.text().catch(() => "")
     throw new Error(`xAI token exchange failed (${response.status})${detail ? `: ${detail}` : ""}`)
   }
-  return response.json() as Promise<TokenResponse>
+  const tokens: TokenResponse = await response.json()
+  if (typeof tokens?.access_token !== "string" || !tokens.access_token.trim())
+    throw new Error("xAI token response did not include a valid access_token")
+  if (typeof tokens.refresh_token !== "string" || !tokens.refresh_token.trim())
+    throw new Error("xAI token response did not include a valid refresh_token")
+  return tokens
 }
 
 async function refreshAccessToken(refreshToken: string, options: XaiAuthPluginOptions = {}): Promise<TokenResponse> {
@@ -236,12 +243,15 @@ function positiveSecondsToMs(value: unknown, defaultMs: number): number {
 
 export async function pollDeviceCodeToken(
   device: DeviceCodeResponse,
-  options: XaiAuthPluginOptions & { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+  options: XaiAuthPluginOptions & { sleep?: (ms: number) => Promise<void>; now?: () => number; deadline?: number } = {},
 ): Promise<TokenResponse> {
   const sleep = options.sleep ?? defaultSleep
   const now = options.now ?? (() => Date.now())
   const expiresInMs = positiveSecondsToMs(device.expires_in, DEVICE_CODE_DEFAULT_EXPIRES_MS)
-  const deadline = now() + expiresInMs
+  const deadline = options.deadline ?? now() + expiresInMs
+  if (now() >= deadline) throw new Error("xAI device authorization timed out")
+  // The code's lifetime also bounds stalled response headers and JSON bodies.
+  const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - now())))
   let intervalMs = Math.max(
     positiveSecondsToMs(device.interval, DEVICE_CODE_DEFAULT_INTERVAL_MS),
     DEVICE_CODE_MIN_INTERVAL_MS,
@@ -251,6 +261,7 @@ export async function pollDeviceCodeToken(
     const response = await fetch(options.tokenUrl ?? TOKEN_URL, {
       method: "POST",
       headers: authHeaders(),
+      signal,
       body: new URLSearchParams({
         grant_type: DEVICE_CODE_GRANT_TYPE,
         client_id: CLIENT_ID,
@@ -294,8 +305,11 @@ const CORS_ALLOWED_ORIGINS = new Set(["https://accounts.x.ai", "https://auth.x.a
 interface PendingOAuth {
   pkce: PkceCodes
   state: string
+  exchanging: boolean
+  signal: AbortSignal
+  result: Promise<TokenResponse>
   resolve: (tokens: TokenResponse) => void
-  reject: (error: Error) => void
+  reject: (error: Error, closeServer?: boolean) => void
 }
 
 let oauthServer: ReturnType<typeof createServer> | undefined
@@ -335,7 +349,7 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
       const error = url.searchParams.get("error")
       const errorDescription = url.searchParams.get("error_description")
 
-      if (!pendingOAuth || state !== pendingOAuth.state) {
+      if (!pendingOAuth || pendingOAuth.exchanging || state !== pendingOAuth.state) {
         const errorMsg = "Invalid state - potential CSRF attack"
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
         res.end(OauthCallbackPage.error(errorMsg, { provider: "xAI" }))
@@ -345,7 +359,6 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
       if (error) {
         const errorMsg = errorDescription || error
         pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
         res.writeHead(200, { "Content-Type": "text/html" })
         res.end(OauthCallbackPage.error(errorMsg, { provider: "xAI" }))
         return
@@ -354,27 +367,47 @@ async function startOAuthServer(): Promise<{ port: number; redirectUri: string }
       if (!code) {
         const errorMsg = "Missing authorization code"
         pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
         res.writeHead(400, { "Content-Type": "text/html" })
         res.end(OauthCallbackPage.error(errorMsg, { provider: "xAI" }))
         return
       }
 
       const current = pendingOAuth
-      pendingOAuth = undefined
-
-      exchangeCodeForTokens(code, current.pkce)
+      current.exchanging = true
+      const disconnect = () => {
+        if (!res.writableEnded) current.reject(new Error("OAuth callback client disconnected"))
+      }
+      req.once("aborted", disconnect)
+      res.once("close", disconnect)
+      void current.result.then(
+        () => {
+          if (req.aborted || res.destroyed || res.writableEnded) return
+          res.writeHead(200, { "Content-Type": "text/html" })
+          res.end(OauthCallbackPage.success({ provider: "xAI" }))
+        },
+        () => {
+          if (req.aborted || res.destroyed || res.writableEnded) return
+          res.writeHead(400, { "Content-Type": "text/html" })
+          res.end(
+            OauthCallbackPage.error("Sign-in could not be completed. Please try again from OpenCode.", {
+              provider: "xAI",
+            }),
+          )
+        },
+      )
+      exchangeCodeForTokens(code, current.pkce, current.signal)
         .then((tokens) => current.resolve(tokens))
         .catch((err) => current.reject(err))
-
-      res.writeHead(200, { "Content-Type": "text/html" })
-      res.end(OauthCallbackPage.success({ provider: "xAI" }))
       return
     }
 
     if (url.pathname === "/cancel") {
+      if (!pendingOAuth || url.searchParams.get("state") !== pendingOAuth.state) {
+        res.writeHead(400)
+        res.end("Invalid authorization state")
+        return
+      }
       pendingOAuth?.reject(new Error("Login cancelled"))
-      pendingOAuth = undefined
       res.writeHead(200)
       res.end("Login cancelled")
       return
@@ -416,33 +449,38 @@ function waitForOAuthCallback(pkce: PkceCodes, state: string): Promise<TokenResp
   // being superseded by a fresh attempt) still owns `pendingOAuth`. Reject
   // it eagerly so its caller stops waiting on a state value that can never
   // match the next callback.
-  if (pendingOAuth) {
-    pendingOAuth.reject(new Error("Superseded by a newer xAI authorize request"))
-    pendingOAuth = undefined
-  }
+  pendingOAuth?.reject(new Error("Superseded by a newer xAI authorize request"), false)
   oauthState = state
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => {
-        if (pendingOAuth?.state === state) pendingOAuth = undefined
-        reject(new Error("OAuth callback timeout - authorization took too long"))
-      },
-      5 * 60 * 1000,
-    )
-
-    pendingOAuth = {
-      pkce,
-      state,
-      resolve: (tokens) => {
-        clearTimeout(timeout)
-        resolve(tokens)
-      },
-      reject: (error) => {
-        clearTimeout(timeout)
-        reject(error)
-      },
-    }
-  })
+  const result = Promise.withResolvers<TokenResponse>()
+  const controller = new AbortController()
+  const timeout = setTimeout(
+    () => attempt.reject(new Error("OAuth callback timeout - authorization took too long")),
+    5 * 60 * 1000,
+  )
+  const finish = (closeServer = true) => {
+    clearTimeout(timeout)
+    controller.abort()
+    if (pendingOAuth !== attempt) return
+    pendingOAuth = undefined
+    if (closeServer && oauthState === state) stopOAuthServer()
+  }
+  const attempt: PendingOAuth = {
+    pkce,
+    state,
+    exchanging: false,
+    signal: controller.signal,
+    result: result.promise,
+    resolve: (tokens) => {
+      finish()
+      result.resolve(tokens)
+    },
+    reject: (error, closeServer) => {
+      finish(closeServer)
+      result.reject(error)
+    },
+  }
+  pendingOAuth = attempt
+  return result.promise
 }
 
 interface RefreshResult {
@@ -593,6 +631,7 @@ export async function XaiAuthPlugin(input: PluginInput, options: XaiAuthPluginOp
           type: "oauth",
           authorize: async () => {
             const device = await requestDeviceCode(options)
+            const deadline = Date.now() + positiveSecondsToMs(device.expires_in, DEVICE_CODE_DEFAULT_EXPIRES_MS)
             const browserUrl = device.verification_uri_complete ?? device.verification_uri
             return {
               url: browserUrl,
@@ -600,7 +639,7 @@ export async function XaiAuthPlugin(input: PluginInput, options: XaiAuthPluginOp
               method: "auto" as const,
               callback: async () => {
                 try {
-                  const tokens = await pollDeviceCodeToken(device, options)
+                  const tokens = await pollDeviceCodeToken(device, { ...options, deadline })
                   return {
                     type: "success" as const,
                     refresh: tokens.refresh_token,

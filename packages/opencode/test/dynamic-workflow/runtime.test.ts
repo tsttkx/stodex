@@ -13,9 +13,65 @@ import {
 } from "../../src/dynamic-workflow/progress"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { tmpdir } from "../fixture/fixture"
-import { dynamicWorkflowRunsDirectory, writeDynamicWorkflowRun } from "../../src/dynamic-workflow/persistence"
+import { dynamicWorkflowRunsDirectory, readDynamicWorkflowRun, writeDynamicWorkflowRun } from "../../src/dynamic-workflow/persistence"
+import { pollWithTimeout } from "../lib/effect"
 
 describe("Dynamic Workflow Stodex adapter", () => {
+  test("keeps custom tool names intact when normalizing Workflow tool restrictions", async () => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished)
+    const captured: unknown[] = []
+    taskHost.task.execute = (_params, context) => {
+      captured.push(context.extra?.dynamicWorkflowAllowedTools)
+      return Effect.succeed({ title: "verify", metadata: {}, output: "done" })
+    }
+    await runtime.launch(await runtime.prepare({
+      script: 'return agent("verify", { allowedTools: ["Read", "Bash", "constructor", "__proto__", "toString", "custom-tool"] })',
+    }), taskHost)
+    expect((await withTimeout(finished.promise)).status).toBe("completed")
+    expect(captured).toEqual([["read", "bash", "constructor", "__proto__", "toString", "custom-tool"]])
+  })
+
+  test("prepares an in-project script whose path starts with two dots", async () => {
+    await using tmp = await tmpdir()
+    const scriptPath = path.join(tmp.path, "..workflow.js")
+    await Bun.write(scriptPath, 'return "inside"')
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    expect((await runtime.prepare({ scriptPath })).script).toBe('return "inside"')
+    expect((await runtime.prepare({ scriptPath: "..workflow.js" })).workflowFile).toBe(scriptPath)
+  })
+
+  test.each([
+    ["bigint", "return 42n", "42n"],
+    ["nested bigint", "return { count: 42n }", "count: 42n"],
+    ["cycle", "const value = { count: 3 }; value.self = value; return value", "[Circular"],
+  ])("persists and notifies a real worker's %s result", async (_name, script, resultText) => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+    const notifications: string[] = []
+    const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished, undefined, notifications)
+    const launched = await runtime.launch(await runtime.prepare({ script }), taskHost)
+    const run = await withTimeout(finished.promise)
+    expect(run.status).toBe("completed")
+    expect(run.returnValue).toContain(resultText)
+    expect(notifications).toHaveLength(1)
+    expect(() => JSON.stringify(run)).not.toThrow()
+    const saved = await Effect.runPromise(pollWithTimeout(
+      Effect.promise(async () => {
+        const record = await readDynamicWorkflowRun(tmp.path, launched.runId)
+        return record?.status === "completed" ? record : undefined
+      }),
+      "workflow completion was not persisted",
+    ))
+    expect(saved.returnValue).toBe(run.returnValue)
+    expect(JSON.parse(JSON.stringify(await runtime.listRuns()))).toMatchObject([
+      { runId: launched.runId, status: "completed", returnValue: run.returnValue },
+    ])
+  })
+
   test("restores an orphaned persisted running snapshot as killed history", async () => {
     await using tmp = await tmpdir()
     await writeDynamicWorkflowRun(tmp.path, {

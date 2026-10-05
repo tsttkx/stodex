@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { BetaContentBlock } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs"
-import { presentationTools } from "../src-claude/stodex/presentation-tools"
+import { presentationTools, presentationToolsFor } from "../src-claude/stodex/presentation-tools"
 import { adaptMessageBundles } from "../src-claude/stodex/message-adapter"
 import { collapseReadSearchGroups } from "../src-claude/utils/collapseReadSearch"
 import { createAssistantMessage, createUserMessage, normalizeMessages } from "../src-claude/utils/messages"
@@ -67,4 +67,30 @@ test("durable reasoning adapter and activity grouping retain long thinking witho
   expect(grouped[0].messages.flatMap(message => message.type === "assistant"
     ? message.message.content.flatMap(block => block.type === "thinking" ? [block.thinking] : [])
     : [])).toEqual([text, "LAST_REASONING_BLOCK"])
+})
+
+test.each(["TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "coordinator_status", "coordinator_graph", "coordinator_control"])("hidden %s bookkeeping keeps one cumulative activity group", (name) => {
+  const tool = createAssistantMessage({ content: [{ type: "tool_use", id: "bookkeeping", name, input: { todos: [] } }] })
+  const result = createUserMessage({ content: [{ type: "tool_result", tool_use_id: "bookkeeping", content: "updated" }] })
+  const messages = [thinking("BEFORE"), tool, result, thinking("AFTER")]
+  const grouped = collapseReadSearchGroups(messages, presentationToolsFor([name]), true)
+  expect(grouped).toHaveLength(1)
+  expect(grouped[0]).toMatchObject({ thinkingDurationMs: 1200, searchCount: 0, readCount: 0, messages })
+})
+
+test("hidden assistant placeholders do not split activity or add duration", () => {
+  const messages = [thinking("BEFORE"), ...["", "  ", "(no content)", "No response requested."].map(content => createAssistantMessage({ content })), thinking("AFTER")]
+  const grouped = collapseReadSearchGroups(messages, presentationTools, true)
+  expect(grouped).toHaveLength(1)
+  expect(grouped[0]).toMatchObject({ thinkingDurationMs: 1200 })
+  expect(collapseReadSearchGroups(messages, presentationTools, false)).toEqual(messages)
+})
+
+test("failed tools retain a visible boundary between activity groups", () => {
+  const tool = createAssistantMessage({ content: [{ type: "tool_use", id: "failed-read", name: "Read", input: { file_path: "missing.ts" } }] })
+  const result = createUserMessage({ content: [{ type: "tool_result", tool_use_id: "failed-read", content: "File not found", is_error: true }] })
+  const grouped = collapseReadSearchGroups([thinking("BEFORE"), tool, result, thinking("AFTER")], presentationTools, true)
+  expect(grouped.map(message => message.type)).toEqual(["collapsed_read_search", "assistant", "user", "collapsed_read_search"])
+  expect(grouped[1]).toBe(tool)
+  expect(grouped[2]).toBe(result)
 })

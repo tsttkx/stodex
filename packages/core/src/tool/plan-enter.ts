@@ -1,12 +1,15 @@
 export * as PlanEnterTool from "./plan-enter"
 
 import { ToolFailure } from "@opencode-ai/llm"
+import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { makeLocationNode } from "../effect/app-node"
+import { Database } from "../database/database"
 import { EventV2 } from "../event"
 import { SessionEvent } from "../session/event"
 import { SessionMessage } from "../session/message"
 import { SessionStore } from "../session/store"
+import { updateMetadata } from "../session/info"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -22,6 +25,7 @@ const layer = Layer.effectDiscard(
     const tools = yield* Tools.Service
     const sessions = yield* SessionStore.Service
     const events = yield* EventV2.Service
+    const database = yield* Database.Service
     yield* tools
       .register({
         [name]: Tool.make({
@@ -40,6 +44,17 @@ const layer = Layer.effectDiscard(
             Effect.gen(function* () {
               const session = yield* sessions.get(context.sessionID)
               if (!session) return yield* Effect.fail(new ToolFailure({ message: "Session not found" }))
+              if (session.metadata?.interactive === true && !session.parentID &&
+                session.metadata.staticWorkflow === undefined && session.metadata.dynamicWorkflow === undefined)
+                yield* updateMetadata(
+                  database, events, session.id, (metadata) => ({ ...metadata, permissionMode: "plan" }), undefined,
+                  (rules) => [
+                    ...rules.filter((rule) => rule.origin !== "mode"),
+                    ...PermissionModeRules.planRules.map((rule) => ({
+                      permission: rule.action, pattern: rule.resource, action: rule.effect, origin: rule.origin,
+                    })),
+                  ],
+                )
               yield* events.publish(
                 SessionEvent.AgentSwitched,
                 {
@@ -64,5 +79,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/plan-enter",
   layer,
-  deps: [ToolRegistry.node, EventV2.node, SessionStore.node],
+  deps: [ToolRegistry.node, EventV2.node, SessionStore.node, Database.node],
 })

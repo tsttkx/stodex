@@ -2,7 +2,7 @@ import { test, expect, describe, afterEach, beforeEach, spyOn } from "bun:test"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
-import { Cause, Effect, Exit, Layer, Option } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { Config } from "@/config/config"
@@ -25,6 +25,7 @@ import {
   withTestInstance,
   provideInstanceEffect,
   testInstanceStoreLayer,
+  withTmpdirInstance,
 } from "../fixture/fixture"
 import { InstanceRuntime } from "@/project/instance-runtime"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -96,12 +97,13 @@ const configLayer = (
     auth?: Layer.Layer<Auth.Service>
     account?: Layer.Layer<Account.Service>
     client?: HttpClient.HttpClient
+    npm?: Layer.Layer<Npm.Service>
   } = {},
 ) =>
   LayerNode.compile(LayerNode.group([Config.node, FSUtil.node, Env.node, CrossSpawnSpawner.node]), [
     [Auth.node, options.auth ?? AuthTest.empty],
     [Account.node, options.account ?? AccountTest.empty],
-    [Npm.node, NpmTest.noop],
+    [Npm.node, options.npm ?? NpmTest.noop],
     [httpClient, Layer.succeed(HttpClient.HttpClient, options.client ?? unexpectedHttp)],
   ])
 
@@ -1015,6 +1017,223 @@ it.effect("installs dependencies in writable OPENCODE_CONFIG_DIR", () =>
 
     expect(yield* FSUtil.use.readFileString(path.join(configDir, ".gitignore"))).toContain("package-lock.json")
   }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(LayerNode.compile(CrossSpawnSpawner.node))),
+)
+
+testEffect(Layer.empty).effect("starts dependencies only on demand and shares installation across cancelled and concurrent waiters", () =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>()
+    const started = yield* Deferred.make<void>()
+    const calls: string[] = []
+    const completed: string[] = []
+    const expected = { count: 0 }
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+    yield* Effect.gen(function* () {
+      const config = yield* Config.Service
+      yield* config.get()
+      const directories = yield* config.directories()
+      expected.count = directories.length
+      yield* Effect.yieldNow
+      expect(calls).toEqual([])
+      const first = yield* config.waitForDependencies().pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      const second = yield* config.waitForDependencies().pipe(Effect.forkScoped)
+      yield* Fiber.interrupt(first)
+      expect(completed).toEqual([])
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(second)
+      yield* config.waitForDependencies()
+      expect(calls.toSorted()).toEqual(directories.toSorted())
+      expect(completed.toSorted()).toEqual(directories.toSorted())
+    }).pipe(withTmpdirInstance(), Effect.provide(configLayer({ npm: Layer.mock(Npm.Service)({
+      install: (directory, input) => Effect.gen(function* () {
+        expect(input?.add.map((item) => item.name)).toEqual(["@opencode-ai/plugin"])
+        calls.push(directory)
+        if (calls.length === expected.count) yield* Deferred.succeed(started, undefined)
+        yield* Deferred.await(release)
+        completed.push(directory)
+      }),
+    }) })))
+  }),
+)
+
+for (const name of ["stodex.json", "stodex.jsonc"]) {
+  it.instance(`config persistence preserves raw shared fields in local ${name}`, () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const file = path.join(test.directory, ".stodex", name)
+      const existing = {
+        providers: { example: { api: { url: "https://example.test" } } },
+        hooks: { Stop: [{ hooks: [{ type: "command", command: "echo done" }] }] },
+        allowedHttpHookUrls: ["https://example.test/*"],
+        httpHookAllowedEnvVars: ["TOKEN"],
+        provider: { example: { options: { apiKey: "{env:TEST_TOKEN}" } } },
+        agent: { explore: { model: "old/model", description: "keep me" } },
+      }
+      yield* FSUtil.use.writeWithDirs(file, JSON.stringify(existing, null, 2))
+      yield* Config.use.update({ agent: { explore: { model: "inherit" } } })
+      const saved = ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file)
+      expect(saved).toEqual({ ...existing, agent: { explore: { description: "keep me" } } })
+    }),
+  )
+
+  it.live(`config persistence preserves raw shared fields in global ${name}`, () =>
+    withGlobalConfig({ name, config: { hooks: {}, providers: {}, model: "old/model" } }, ({ dir }) =>
+      Effect.gen(function* () {
+        const result = yield* Config.use.updateGlobal({ model: "new/model" })
+        const file = path.join(dir, name)
+        const saved = ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file)
+        expect(saved).toMatchObject({ hooks: {}, providers: {}, model: "new/model" })
+        expect(result.info.model).toBe("new/model")
+        expect(result.changed).toBe(true)
+      }),
+    ),
+  )
+}
+
+it.instance("config persistence updates the effective local JSONC and preserves comments", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const dir = path.join(test.directory, ".stodex")
+    const json = path.join(dir, "stodex.json")
+    const jsonc = path.join(dir, "stodex.jsonc")
+    yield* FSUtil.use.writeWithDirs(json, '{"model":"lower/model"}')
+    yield* FSUtil.use.writeWithDirs(jsonc, '{\n  // keep this explanation\n  "model": "higher/model"\n}')
+    yield* Config.use.update({ model: "new/model" })
+    const saved = yield* FSUtil.use.readFileString(jsonc)
+    expect(ConfigParse.jsonc(saved, jsonc)).toMatchObject({ model: "new/model" })
+    expect(saved).toContain("// keep this explanation")
+    expect(yield* FSUtil.use.readFileString(json)).toBe('{"model":"lower/model"}')
+  }),
+)
+
+it.live("config persistence rejects a malformed global source without replacing it", () =>
+  withGlobalConfig({ name: "stodex.jsonc" }, ({ dir }) =>
+    Effect.gen(function* () {
+      const file = path.join(dir, "stodex.jsonc")
+      yield* FSUtil.use.writeWithDirs(file, "[]")
+      const result = yield* Config.use.updateGlobal({ model: "new/model" }).pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(yield* FSUtil.use.readFileString(file)).toBe("[]")
+    }),
+  ),
+)
+
+it.instance("config persistence rejects a malformed permission source without replacing it", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const file = path.join(test.directory, ".stodex", "stodex.jsonc")
+    yield* FSUtil.use.writeWithDirs(file, "[]")
+    const result = yield* Config.use
+      .updatePermissionSource({
+        source: "localSettings",
+        permission: { bash: "ask" },
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isFailure(result)).toBe(true)
+    expect(yield* FSUtil.use.readFileString(file)).toBe("[]")
+  }),
+)
+
+it.instance("config persistence keeps concurrent updates to different agents", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const file = path.join(test.directory, ".stodex", "stodex.json")
+    yield* FSUtil.use.writeWithDirs(file, "{}")
+    yield* Effect.forEach(
+      Array.from({ length: 8 }, (_, index) => index),
+      (index) => Config.use.update({ agent: { [`agent-${index}`]: { model: `test/model-${index}` } } }),
+      { concurrency: "unbounded" },
+    )
+    const saved = ConfigParse.schema(
+      ConfigV1.Info,
+      ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file),
+      file,
+    )
+    expect(Object.keys(saved.agent ?? {})).toHaveLength(8)
+  }),
+)
+
+it.live("config persistence keeps concurrent global updates to different agents", () =>
+  withGlobalConfig({ config: {} }, ({ dir }) =>
+    Effect.gen(function* () {
+      yield* Effect.forEach(
+        Array.from({ length: 8 }, (_, index) => index),
+        (index) => Config.use.updateGlobal({ agent: { [`agent-${index}`]: { model: `test/model-${index}` } } }),
+        { concurrency: "unbounded" },
+      )
+      const file = path.join(dir, "stodex.json")
+      const saved = ConfigParse.schema(
+        ConfigV1.Info,
+        ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file),
+        file,
+      )
+      expect(Object.keys(saved.agent ?? {})).toHaveLength(8)
+    }),
+  ),
+)
+
+it.instance("config persistence serializes permissions with model updates", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const file = path.join(test.directory, ".stodex", "stodex.jsonc")
+    yield* FSUtil.use.writeWithDirs(file, '{"permission":{"read":"allow"}}')
+    yield* Effect.all(
+      [
+        Config.use.update({ model: "new/model" }),
+        Config.use.updatePermissionSource({ source: "localSettings", permission: { bash: "ask" } }),
+      ],
+      { concurrency: "unbounded" },
+    )
+    expect(ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file)).toEqual({
+      model: "new/model",
+      permission: { bash: "ask" },
+    })
+  }),
+)
+
+testEffect(Layer.empty).effect("keeps dependency failure nonfatal and retries only after config state invalidation", () =>
+  Effect.gen(function* () {
+    const calls: string[] = []
+    yield* Effect.gen(function* () {
+      const config = yield* Config.Service
+      yield* config.get()
+      const directories = yield* config.directories()
+      expect(calls).toEqual([])
+      yield* config.waitForDependencies()
+      yield* config.waitForDependencies()
+      expect(calls.toSorted()).toEqual(directories.toSorted())
+      yield* config.updatePermissionSource({ source: "localSettings", permission: {} })
+      yield* config.get()
+      const reloadedDirectories = yield* config.directories()
+      expect(calls.toSorted()).toEqual(directories.toSorted())
+      yield* config.waitForDependencies()
+      expect(calls.toSorted()).toEqual([...directories, ...reloadedDirectories].toSorted())
+    }).pipe(withTmpdirInstance(), Effect.provide(configLayer({ npm: Layer.mock(Npm.Service)({
+      install: (directory) => Effect.sync(() => { calls.push(directory) }).pipe(Effect.andThen(Effect.die("isolated dependency failure"))),
+    }) })))
+  }),
+)
+
+testEffect(Layer.empty).effect("keeps lazy dependency installation scoped to each config instance", () =>
+  Effect.gen(function* () {
+    const calls: string[] = []
+    yield* Effect.gen(function* () {
+      const second = yield* tmpdirScoped()
+      const config = yield* Config.Service
+      const firstDirectories = yield* config.directories()
+      const secondDirectories = yield* config.directories().pipe(provideInstanceEffect(second))
+      expect(calls).toEqual([])
+      yield* config.waitForDependencies()
+      expect(calls.toSorted()).toEqual(firstDirectories.toSorted())
+      yield* config.waitForDependencies().pipe(provideInstanceEffect(second))
+      expect(calls.toSorted()).toEqual([...firstDirectories, ...secondDirectories].toSorted())
+      yield* config.waitForDependencies()
+      yield* config.waitForDependencies().pipe(provideInstanceEffect(second))
+      expect(calls.toSorted()).toEqual([...firstDirectories, ...secondDirectories].toSorted())
+    }).pipe(withTmpdirInstance(), Effect.provide(configLayer({ npm: Layer.mock(Npm.Service)({
+      install: (directory) => Effect.sync(() => { calls.push(directory) }),
+    }) })))
+  }),
 )
 
 // Note: deduplication and serialization of npm installs is now handled by the

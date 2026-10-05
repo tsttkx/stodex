@@ -29,7 +29,82 @@ afterEach(async () => {
   await disposeAllInstances()
 })
 
+describe("session.children", () => {
+  it.instance("lightweight metadata keeps only string query sources without inventing fork context", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const parent = yield* withSession({ title: "parent" })
+      for (const forkTranscript of [null, {}, { querySource: null }, { querySource: 42 }, { querySource: false }, { querySource: [] }, { querySource: {} }]) {
+        const child = yield* withSession({ parentID: parent.id, metadata: { keep: "tag", forkTranscript } })
+        expect((yield* session.children(parent.id, { includeForkTranscript: false })).find(entry => entry.id === child.id)?.metadata).toEqual({ keep: "tag" })
+        expect((yield* session.list({ includeForkTranscript: false })).find(entry => entry.id === child.id)?.metadata).toEqual({ keep: "tag" })
+        expect((yield* session.get(child.id)).metadata).toEqual({ keep: "tag", forkTranscript })
+      }
+      for (const querySource of ["", "agent:builtin:explore", "internal:\"quoted\"\\source"]) {
+        const child = yield* withSession({ parentID: parent.id, metadata: {
+          keep: "tag", forkTranscript: { querySource, messages: ["inherited content"], systemPrompt: "system context" },
+        } })
+        const expected = { keep: "tag", forkTranscript: { querySource } }
+        expect((yield* session.children(parent.id, { includeForkTranscript: false })).find(entry => entry.id === child.id)?.metadata).toEqual(expected)
+        expect((yield* session.list({ includeForkTranscript: false })).find(entry => entry.id === child.id)?.metadata).toEqual(expected)
+      }
+    }),
+  )
+
+  it.instance("lightweight children omit fork history while preserving metadata and full reads", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const parent = yield* withSession({ title: "parent" })
+      const metadata = {
+        permissionMode: "auto",
+        claudeTag: "keep-tag",
+        staticWorkflow: { executionID: "keep-run" },
+        forkTranscript: { querySource: "agent:builtin:general", systemPrompt: "system context", messages: [{ text: "history ".repeat(40_000) }] },
+      }
+      const child = yield* withSession({ parentID: parent.id, title: "large fork", metadata })
+      const empty = yield* withSession({ parentID: parent.id, title: "no metadata" })
+      const unrelated = yield* withSession({ title: "unrelated", metadata })
+      const compact = yield* session.children(parent.id, { includeForkTranscript: false })
+      expect(compact.map(entry => entry.id).toSorted()).toEqual([child.id, empty.id].toSorted())
+      expect(compact.find(entry => entry.id === unrelated.id)).toBeUndefined()
+      expect(compact.find(entry => entry.id === child.id)?.metadata).toEqual({
+        permissionMode: "auto",
+        claudeTag: "keep-tag",
+        staticWorkflow: { executionID: "keep-run" },
+        forkTranscript: { querySource: "agent:builtin:general" },
+      })
+      expect(compact.find(entry => entry.id === empty.id)?.metadata).toEqual(empty.metadata)
+      expect(JSON.stringify(compact).length).toBeLessThan(2_000)
+      expect((yield* session.get(child.id)).metadata).toEqual(metadata)
+      expect((yield* session.children(parent.id)).find(entry => entry.id === child.id)?.metadata).toEqual(metadata)
+      expect((yield* session.children(parent.id, { includeForkTranscript: true })).find(entry => entry.id === child.id)?.metadata).toEqual(metadata)
+    }),
+  )
+})
+
 describe("session.list", () => {
+  for (const name of ["dir%", "dir_", "dir!"]) {
+    it.instance(`treats special characters in the path prefix literally: ${name}`, () =>
+      Effect.gen(function* () {
+        const session = yield* SessionNs.Service
+        const database = yield* Database.Service
+        const current = yield* withSession({ title: "current" })
+        const child = yield* withSession({ title: "child" })
+        const sibling = yield* withSession({ title: "sibling" })
+        yield* database.db.update(SessionTable).set({ path: name }).where(eq(SessionTable.id, current.id))
+        yield* database.db
+          .update(SessionTable)
+          .set({ path: `${name}/child` })
+          .where(eq(SessionTable.id, child.id))
+        yield* database.db.update(SessionTable).set({ path: "dirX/child" }).where(eq(SessionTable.id, sibling.id))
+        const ids = (yield* session.list({ path: name })).map((item) => item.id)
+        expect(ids).toContain(current.id)
+        expect(ids).toContain(child.id)
+        expect(ids).not.toContain(sibling.id)
+      }),
+    )
+  }
+
   it.instance("lightweight lists omit fork history without changing the stored session", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service
@@ -37,7 +112,7 @@ describe("session.list", () => {
         permissionMode: "auto",
         claudeTag: "keep-tag",
         staticWorkflow: { executionID: "keep-run" },
-        forkTranscript: { systemPrompt: "system context", messages: [{ text: "history ".repeat(40_000) }] },
+        forkTranscript: { querySource: "agent:builtin:general", systemPrompt: "system context", messages: [{ text: "history ".repeat(40_000) }] },
       }
       const child = yield* withSession({ title: "large fork", metadata })
       const empty = yield* withSession({ title: "no metadata" })
@@ -47,6 +122,7 @@ describe("session.list", () => {
         permissionMode: "auto",
         claudeTag: "keep-tag",
         staticWorkflow: { executionID: "keep-run" },
+        forkTranscript: { querySource: "agent:builtin:general" },
       })
       expect(compact.find((entry) => entry.id === empty.id)?.metadata).toEqual(empty.metadata)
       expect(JSON.stringify(summary).length).toBeLessThan(2_000)

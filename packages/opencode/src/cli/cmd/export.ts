@@ -17,6 +17,25 @@ function data(kind: string, id: string, value: Record<string, unknown> | undefin
   return Object.keys(value).length ? { redacted: `${kind}:${id}` } : value
 }
 
+function errorData<T extends { data: Record<string, unknown> }>(id: string, value: T) {
+  return {
+    ...value,
+    data: {
+      ...value.data,
+      ...Object.fromEntries(
+        Object.entries(value.data).map(([key, entry]) => [
+          key,
+          typeof entry === "string"
+            ? redact("error", id, entry)
+            : entry !== null && typeof entry === "object"
+              ? { redacted: `error:${id}` }
+              : entry,
+        ]),
+      ),
+    },
+  }
+}
+
 function span(id: string, value: { value: string; start: number; end: number }) {
   return {
     ...value,
@@ -118,10 +137,13 @@ function part(part: SessionV1.Part): SessionV1.Part {
                   }
                 : {
                     ...part.state,
+                    error: redact("tool-error", part.id, part.state.error),
                     input: data("tool-input", part.id, part.state.input) ?? part.state.input,
                     metadata: data("tool-state-metadata", part.id, part.state.metadata),
                   },
       }
+    case "retry":
+      return { ...part, error: errorData(part.id, part.error) }
     case "patch":
       return {
         ...part,
@@ -166,6 +188,14 @@ function sanitize(data: { info: Session.Info; messages: SessionV1.WithParts[] })
       ...data.info,
       title: redact("session-title", data.info.id, data.info.title),
       directory: redact("session-directory", data.info.id, data.info.directory),
+      path: data.info.path === undefined ? undefined : redact("session-path", data.info.id, data.info.path),
+      metadata: data.info.metadata === undefined ? undefined : { redacted: `session-metadata:${data.info.id}` },
+      share:
+        data.info.share === undefined ? undefined : { url: redact("share-url", data.info.id, data.info.share.url) },
+      permission: data.info.permission?.map((rule, index) => ({
+        ...rule,
+        pattern: redact("permission-pattern", `${data.info.id}-${index}`, rule.pattern),
+      })),
       summary: !data.info.summary
         ? data.info.summary
         : {
@@ -192,6 +222,10 @@ function sanitize(data: { info: Session.Info; messages: SessionV1.WithParts[] })
           ? {
               ...msg.info,
               system: msg.info.system === undefined ? undefined : redact("system", msg.info.id, msg.info.system),
+              format:
+                msg.info.format?.type === "json_schema"
+                  ? { ...msg.info.format, schema: { redacted: `output-schema:${msg.info.id}` } }
+                  : msg.info.format,
               summary: !msg.info.summary
                 ? msg.info.summary
                 : {
@@ -209,6 +243,8 @@ function sanitize(data: { info: Session.Info; messages: SessionV1.WithParts[] })
             }
           : {
               ...msg.info,
+              error: msg.info.error === undefined ? undefined : errorData(msg.info.id, msg.info.error),
+              structured: msg.info.structured === undefined ? undefined : `[redacted:structured:${msg.info.id}]`,
               path: {
                 cwd: redact("cwd", msg.info.id, msg.info.path.cwd),
                 root: redact("root", msg.info.id, msg.info.path.root),

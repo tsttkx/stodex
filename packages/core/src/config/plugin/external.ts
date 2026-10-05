@@ -38,8 +38,21 @@ export const Plugin = define({
     const npm = yield* Npm.Service
     yield* Effect.gen(function* () {
       const configured: { package: string; options?: Record<string, any> }[] = []
+      const entries = yield* config.entries()
+      const discovered = yield* Effect.forEach(entries, (entry) =>
+        entry.type === "directory"
+          ? fs.glob("{plugin,plugins}/*.{ts,js}", {
+              cwd: entry.path,
+              absolute: true,
+              include: "file",
+              dot: true,
+              symlink: true,
+            }).pipe(Effect.map((files) => files.toSorted()), Effect.orElseSucceed(() => []))
+          : Effect.succeed([] as string[]),
+        { concurrency: 4 },
+      )
 
-      for (const entry of yield* config.entries()) {
+      for (const [index, entry] of entries.entries()) {
         if (entry.type === "document") {
           const directory = entry.path ? path.dirname(entry.path) : location.directory
           for (const item of entry.info.plugins ?? []) {
@@ -56,17 +69,7 @@ export const Plugin = define({
         }
 
         if (entry.type === "directory") {
-          const files = yield* fs
-            .glob("{plugin,plugins}/*.{ts,js}", {
-              cwd: entry.path,
-              absolute: true,
-              include: "file",
-              dot: true,
-              symlink: true,
-            })
-            .pipe(Effect.orElseSucceed(() => []))
-          files.sort()
-          for (const file of files) configured.push({ package: file })
+          for (const file of discovered[index]!) configured.push({ package: file })
         }
       }
 

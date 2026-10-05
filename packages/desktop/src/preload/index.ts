@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer, webUtils } from "electron"
 import type { ElectronAPI, WslServersEvent } from "./types"
 import type { UpdaterState } from "@opencode-ai/app/updater"
 
+const wslCallbacks = new Set<(event: WslServersEvent) => void>()
+const wslHandler = (_: unknown, event: WslServersEvent) => {
+  wslCallbacks.forEach((callback) => callback(event))
+}
 const updaterCallbacks = new Set<(state: UpdaterState) => void>()
 let updaterState: UpdaterState | undefined
 let updaterSubscription: Promise<void> | undefined
@@ -17,11 +21,15 @@ const api: ElectronAPI = {
   wslServers: {
     getState: () => ipcRenderer.invoke("wsl-servers-get-state"),
     subscribe: (cb) => {
-      const handler = (_: unknown, event: WslServersEvent) => cb(event)
-      ipcRenderer.on("wsl-servers-event", handler)
-      void ipcRenderer.invoke("wsl-servers-subscribe")
+      const listener = (event: WslServersEvent) => cb(event)
+      wslCallbacks.add(listener)
+      if (wslCallbacks.size === 1) {
+        ipcRenderer.on("wsl-servers-event", wslHandler)
+        void ipcRenderer.invoke("wsl-servers-subscribe")
+      }
       return () => {
-        ipcRenderer.removeListener("wsl-servers-event", handler)
+        if (!wslCallbacks.delete(listener) || wslCallbacks.size > 0) return
+        ipcRenderer.removeListener("wsl-servers-event", wslHandler)
         void ipcRenderer.invoke("wsl-servers-unsubscribe")
       }
     },
@@ -38,16 +46,24 @@ const api: ElectronAPI = {
   },
   updater: {
     subscribe: async (cb) => {
-      updaterCallbacks.add(cb)
+      const listener = (state: UpdaterState) => cb(state)
+      updaterCallbacks.add(listener)
       if (updaterState) cb(updaterState)
       if (!updaterSubscription) {
         ipcRenderer.on("updater-state", updaterHandler)
         updaterSubscription = ipcRenderer.invoke("updater-subscribe")
       }
-      await updaterSubscription
+      const pending = updaterSubscription
+      await pending.catch((error) => {
+        updaterCallbacks.delete(listener)
+        if (updaterCallbacks.size === 0 && updaterSubscription === pending) {
+          ipcRenderer.removeListener("updater-state", updaterHandler)
+          updaterSubscription = undefined
+        }
+        throw error
+      })
       return () => {
-        updaterCallbacks.delete(cb)
-        if (updaterCallbacks.size > 0) return
+        if (!updaterCallbacks.delete(listener) || updaterCallbacks.size > 0) return
         ipcRenderer.removeListener("updater-state", updaterHandler)
         updaterSubscription = undefined
         void ipcRenderer.invoke("updater-unsubscribe")

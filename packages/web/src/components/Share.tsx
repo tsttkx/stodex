@@ -8,6 +8,7 @@ import styles from "./share.module.css"
 import type { Session, SessionMessageResponse } from "@opencode-ai/sdk/v2"
 import type { Message } from "opencode/session/message"
 import { Part, ProviderIcon } from "./share/part"
+import { isRecord, isShareMessage, isSharePart, isShareSession } from "./share/validation"
 
 type MessageWithParts = SessionMessageResponse["info"] & Pick<SessionMessageResponse, "parts">
 
@@ -61,7 +62,7 @@ export default function Share(props: {
     messages: Record<string, MessageWithParts>
   }>({
     info: {
-      id: props.id,
+      id: props.info.id,
       slug: props.info.slug,
       projectID: props.info.projectID,
       directory: props.info.directory,
@@ -93,52 +94,91 @@ export default function Share(props: {
 
     let reconnectTimer: number | undefined
     let socket: WebSocket | null = null
+    let disposed = false
+    const pendingParts = new Map<string, Map<string, SessionMessageResponse["parts"][number]>>()
 
     // Function to create and set up WebSocket with auto-reconnect
     const setupWebSocket = () => {
+      if (disposed) return
+      clearTimeout(reconnectTimer)
       // Close any existing connection
       if (socket) {
+        socket.onclose = null
         socket.close()
       }
 
       setConnectionStatus(["connecting"])
 
-      // Always use secure WebSocket protocol (wss)
-      const wsBaseUrl = apiUrl.replace(/^https?:\/\//, "wss://")
-      const wsUrl = `${wsBaseUrl}/share_poll?id=${props.id}`
+      const wsUrl = new URL(apiUrl)
+      wsUrl.protocol = wsUrl.protocol === "http:" ? "ws:" : "wss:"
+      wsUrl.pathname = `${wsUrl.pathname.replace(/\/$/, "")}/share_poll`
+      wsUrl.search = new URLSearchParams({ id: props.id }).toString()
+      wsUrl.hash = ""
       // Create WebSocket connection
-      socket = new WebSocket(wsUrl)
+      const current = new WebSocket(wsUrl)
+      socket = current
 
       // Handle connection opening
       socket.onopen = () => {
+        if (disposed || socket !== current) return
         setConnectionStatus(["connected"])
       }
 
       // Handle incoming messages
       socket.onmessage = (event) => {
+        if (disposed || socket !== current) return
         try {
-          const d = JSON.parse(event.data)
-          const [root, type, ...splits] = d.key.split("/")
-          if (root !== "session") return
+          const d: unknown = JSON.parse(event.data)
+          if (!isRecord(d) || typeof d.key !== "string" || !isRecord(d.content)) return
+          const [root, type, sessionID, messageID, partID, extra] = d.key.split("/")
+          if (root !== "session" || sessionID !== props.info.id) return
           if (type === "info") {
+            if (messageID || !isShareSession(d.content) || d.content.id !== props.info.id) return
             setStore("info", reconcile(d.content))
             return
           }
           if (type === "message") {
-            const [, messageID] = splits
-            if ("metadata" in d.content) {
-              d.content = fromV1(d.content)
-            }
-            d.content.parts = d.content.parts ?? store.messages[messageID]?.parts ?? []
-            setStore("messages", messageID, reconcile(d.content))
+            if (!messageID || partID || ["__proto__", "prototype", "constructor"].includes(messageID)) return
+            const content = "metadata" in d.content ? fromV1(d.content as unknown as Message.Info) : d.content
+            if (!isShareMessage(content) || content.id !== messageID || content.sessionID !== props.info.id) return
+            const incoming =
+              "parts" in content && Array.isArray(content.parts)
+                ? content.parts
+                : (store.messages[messageID]?.parts ?? [])
+            const parts = new Map<string, SessionMessageResponse["parts"][number]>(
+              incoming
+                .filter(isSharePart)
+                .filter((part) => part.sessionID === props.info.id && part.messageID === messageID)
+                .map((part) => [part.id, part]),
+            )
+            pendingParts.get(messageID)?.forEach((part) => parts.set(part.id, part))
+            pendingParts.delete(messageID)
+            setStore("messages", messageID, reconcile({ ...content, parts: [...parts.values()] }))
+            return
           }
           if (type === "part") {
-            setStore("messages", d.content.messageID, "parts", (arr) => {
-              const index = arr.findIndex((x) => x.id === d.content.id)
-              if (index === -1) arr.push(d.content)
-              if (index > -1) arr[index] = d.content
-              return [...arr]
-            })
+            const part = d.content
+            if (
+              extra ||
+              !isSharePart(part) ||
+              part.sessionID !== props.info.id ||
+              part.messageID !== messageID ||
+              part.id !== partID
+            )
+              return
+            if (["__proto__", "prototype", "constructor"].includes(part.messageID)) return
+            if (!Object.hasOwn(store.messages, part.messageID)) {
+              const parts =
+                pendingParts.get(part.messageID) ?? new Map<string, SessionMessageResponse["parts"][number]>()
+              parts.set(part.id, part)
+              pendingParts.set(part.messageID, parts)
+              return
+            }
+            setStore("messages", part.messageID, "parts", (parts) =>
+              parts.some((item) => item.id === part.id)
+                ? parts.map((item) => (item.id === part.id ? part : item))
+                : [...parts, part],
+            )
           }
         } catch (error) {
           console.error("Error parsing WebSocket message:", error)
@@ -147,12 +187,14 @@ export default function Share(props: {
 
       // Handle errors
       socket.onerror = (error) => {
+        if (disposed || socket !== current) return
         console.error("WebSocket error:", error)
         setConnectionStatus(["error", props.messages.error_connection_failed])
       }
 
       // Handle connection close and reconnection
       socket.onclose = () => {
+        if (disposed || socket !== current) return
         setConnectionStatus(["reconnecting"])
 
         // Try to reconnect after 2 seconds
@@ -166,10 +208,16 @@ export default function Share(props: {
 
     // Clean up on component unmount
     onCleanup(() => {
+      disposed = true
       if (socket) {
+        socket.onclose = null
+        socket.onmessage = null
+        socket.onopen = null
+        socket.onerror = null
         socket.close()
       }
       clearTimeout(reconnectTimer)
+      pendingParts.clear()
     })
   })
 
@@ -509,10 +557,10 @@ export function fromV1(v1: Message.Info): MessageWithParts {
         created: v1.metadata.time.created,
         completed: v1.metadata.time.completed,
       },
-      cost: v1.metadata.assistant!.cost,
-      path: v1.metadata.assistant!.path,
-      summary: v1.metadata.assistant!.summary,
-      tokens: v1.metadata.assistant!.tokens ?? {
+      cost: v1.metadata.assistant?.cost ?? 0,
+      path: v1.metadata.assistant?.path ?? { cwd: "", root: "" },
+      summary: v1.metadata.assistant?.summary,
+      tokens: v1.metadata.assistant?.tokens ?? {
         input: 0,
         output: 0,
         cache: {
@@ -521,8 +569,8 @@ export function fromV1(v1: Message.Info): MessageWithParts {
         },
         reasoning: 0,
       },
-      modelID: v1.metadata.assistant!.modelID,
-      providerID: v1.metadata.assistant!.providerID,
+      modelID: v1.metadata.assistant?.modelID ?? "",
+      providerID: v1.metadata.assistant?.providerID ?? "",
       mode: "build",
       error: v1.metadata.error,
       parts: v1.parts.flatMap((part, index): SessionMessageResponse["parts"] => {
@@ -539,6 +587,9 @@ export function fromV1(v1: Message.Info): MessageWithParts {
               text: part.text,
             },
           ]
+        }
+        if (part.type === "reasoning") {
+          return [{ ...base, type: "reasoning", text: part.text, time: { start: v1.metadata.time.created } }]
         }
         if (part.type === "step-start") {
           return [
@@ -570,7 +621,12 @@ export function fromV1(v1: Message.Info): MessageWithParts {
                   }
                 }
 
-                const { title, time, ...metadata } = v1.metadata.tool[part.toolInvocation.toolCallId]
+                // Older shares can deliver tool metadata later than the result.
+                // Equal fallback timestamps avoid displaying an invented duration.
+                const { title, time, ...metadata } = v1.metadata.tool[part.toolInvocation.toolCallId] ?? {
+                  title: part.toolInvocation.toolName,
+                  time: { start: v1.metadata.time.created, end: v1.metadata.time.created },
+                }
                 if (part.toolInvocation.state === "call") {
                   return {
                     status: "running",

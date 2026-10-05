@@ -1,0 +1,14 @@
+{
+  "candidate": "adaptive-reviewer-v1",
+  "status": "registered-before-provider-runs",
+  "model": "tiaohe/gpt-5.6-luna",
+  "mechanism": "Default-off STODEX_EXPERIMENTAL_ADAPTIVE_REVIEWER_EFFORT selects medium for a task's first full Reviewer and high for any later Reviewer or durable quality/context escalation. Worker and Main remain high. Light review inherits its configured effort.",
+  "hypothesis": "Provider request intervals dominate observed full-review elapsed time. Reducing first-review reasoning effort may lower end-to-end time and total tokens; lower defect recall or additional repairs can erase this benefit.",
+  "invariants": ["Independent fresh Reviewer sessions", "Full review requirements, tools and evidence gates unchanged", "No permission or dispatch authorization changes", "No domain/task-name conditions", "All other experimental optimization flags disabled", "No production activation"],
+  "firstScreen": {"task": "log-cli", "order": ["adaptive-reviewer", "baseline", "baseline", "adaptive-reviewer"], "wallMsPerRun": 900000, "providerRequestsPerRun": 60},
+  "stopRule": "Stop on delivery, quality, integrity or cleanup failure, or if the first matched pair is both slower and consumes more total provider tokens. Retain failed and repair costs. A first-pair rejection is screening evidence, not proof of universal inferiority.",
+  "advanceRule": "After four valid CLI runs, require equal checked delivery quality and at least 10% mean improvement in end-to-end time or total provider tokens with at most 5% regression in the other. Passing this screen only permits further validation; it does not justify adoption.",
+  "requiredBeforeAdoption": ["Blind seeded-defect controls and clean negative controls comparing Reviewer recall and false positives", "Real FAIL, fresh Worker repair, fresh high Reviewer re-review and external acceptance", "Frozen cross-domain API and UI tasks including strengthened API Unicode validation", "Full planning-to-delivery trial", "Public benchmark evidence with pinned task version and no claim to official scores without the official protocol"],
+  "measurement": ["Actual raw-request model, dispatch and effort audit", "All provider input/output tokens including Main, auxiliary and failed requests", "Cached tokens as a separately reported subset", "Wall time through Main delivery and frozen external acceptance", "Frozen runtime, harness and scaffold hashes", "Final provider drain and zero remaining hosts"],
+  "limits": "Normal PASS does not establish defect recall. Fixed-graph screening excludes planning. No edits, builds or other tests run concurrently with timed model trials. Finite evidence cannot prove zero bugs or a global optimum. New or modified internal prompts are English; this effort comparison does not measure language effects."
+}

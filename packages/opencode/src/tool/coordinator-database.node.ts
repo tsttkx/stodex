@@ -1,8 +1,9 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite"
 import type { CoordinatorDatabase, CoordinatorDatabaseValue, CoordinatorStatement } from "./coordinator-database"
 
-export function openCoordinatorDatabase(filename: string): CoordinatorDatabase {
+export function openCoordinatorDatabase(filename: string, options?: { readonly?: boolean }): CoordinatorDatabase {
   const database = new DatabaseSync(filename, {
+    readOnly: options?.readonly,
     enableForeignKeyConstraints: true,
     timeout: 5_000,
   })

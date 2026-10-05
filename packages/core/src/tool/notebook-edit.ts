@@ -22,7 +22,7 @@ export const Input = Schema.Struct({
 export const Output = Schema.Struct({
   new_source: Schema.String,
   cell_id: Schema.String.pipe(Schema.optional),
-  cell_type: Schema.Literals(["code", "markdown"]),
+  cell_type: Schema.Literals(["code", "markdown", "raw"]),
   language: Schema.String,
   edit_mode: Schema.String,
   error: Schema.String.pipe(Schema.optional),
@@ -82,22 +82,30 @@ const layer = Layer.effectDiscard(
               const cell = parsed.cells[index]
               if (!cell) return yield* new ToolFailure({ message: `Cell with ID "${requestedID}" not found in notebook.` })
               cell.source = input.new_source
-              if (cell.cell_type === "code") { cell.execution_count = null; cell.outputs = [] }
               if (cellType !== undefined) cell.cell_type = cellType
+              if (cell.cell_type === "code") {
+                cell.execution_count = null
+                cell.outputs = []
+                delete cell.attachments
+              }
+              if (cell.cell_type !== "code") {
+                delete cell.execution_count
+                delete cell.outputs
+              }
             }
             const updated = JSON.stringify(parsed, null, 1)
             const encoded = new TextEncoder().encode(`${hadBom ? "\uFEFF" : ""}${updated}`)
             yield* files.writeIfUnchanged({ target, expected: originalBytes, content: encoded }).pipe(Effect.mapError((error) => new ToolFailure({ message: String(error) })))
             const language = typeof parsed.metadata === "object" && parsed.metadata !== null && "language_info" in parsed.metadata && typeof parsed.metadata.language_info === "object" && parsed.metadata.language_info !== null && "name" in parsed.metadata.language_info && typeof parsed.metadata.language_info.name === "string" ? parsed.metadata.language_info.name : "python"
-            return { new_source: input.new_source, cell_id: newCellID ?? requestedID, cell_type: cellType ?? targetCellType, language, edit_mode: effectiveMode, notebook_path: target.canonical, original_file: original, updated_file: updated }
-          }).pipe(Effect.mapError((error) => error instanceof ToolFailure ? error : new ToolFailure({ message: String(error) }))),
+            return { new_source: input.new_source, cell_id: newCellID ?? requestedID, cell_type: effectiveMode === "delete" ? targetCellType : cellType ?? targetCellType, language, edit_mode: effectiveMode, notebook_path: target.canonical, original_file: original, updated_file: updated }
+          }).pipe(Effect.mapError((error) => Tool.executionFailure(error, `Unable to edit ${input.notebook_path}`))),
       }), "edit"),
     }).pipe(Effect.orDie)
   }),
 )
 
 type NotebookCell = {
-  cell_type: "code" | "markdown"
+  cell_type: "code" | "markdown" | "raw"
   source: string | readonly string[]
   id?: string
   metadata: unknown
@@ -117,7 +125,7 @@ function parseNotebook(content: string): Notebook | undefined {
     const value: unknown = JSON.parse(content)
     if (typeof value !== "object" || value === null || !Array.isArray((value as { cells?: unknown }).cells)) return undefined
     const cells = (value as { cells: unknown[] }).cells
-    if (!cells.every((cell) => typeof cell === "object" && cell !== null && ((cell as { cell_type?: unknown }).cell_type === "code" || (cell as { cell_type?: unknown }).cell_type === "markdown"))) return undefined
+    if (!cells.every((cell) => typeof cell === "object" && cell !== null && ((cell as { cell_type?: unknown }).cell_type === "code" || (cell as { cell_type?: unknown }).cell_type === "markdown" || (cell as { cell_type?: unknown }).cell_type === "raw"))) return undefined
     return value as Notebook
   }
   catch { return undefined }

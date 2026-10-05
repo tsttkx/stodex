@@ -66,6 +66,114 @@ describe("McpOAuthCallback.ensureRunning", () => {
     expect(McpOAuthCallback.isRunning()).toBe(true)
   })
 
+  test("prepared callbacks share one listener until both complete", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/prepared`
+    const [first, second] = await Promise.all([
+      McpOAuthCallback.prepareCallback("prepared-first", uri),
+      McpOAuthCallback.prepareCallback("prepared-second", uri),
+    ])
+    const response = await fetch(`${uri}?code=first&state=prepared-first`)
+    await response.text()
+    expect(await first.code).toBe("first")
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+    const last = await fetch(`${uri}?code=second&state=prepared-second`)
+    await last.text()
+    expect(await second.code).toBe("second")
+    expect(McpOAuthCallback.isRunning()).toBe(false)
+  })
+
+  test("preparing conflicting or duplicate callbacks preserves the current owner", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/prepared-owner`
+    const original = await McpOAuthCallback.prepareCallback("prepared-owner", uri)
+    await expect(McpOAuthCallback.prepareCallback("foreign", `${uri}-other`)).rejects.toThrow("still in use")
+    await expect(McpOAuthCallback.prepareCallback("prepared-owner", uri)).rejects.toThrow("already pending")
+    const response = await fetch(`${uri}?code=owned&state=prepared-owner`)
+    await response.text()
+    expect(await original.code).toBe("owned")
+  })
+
+  test("prepared callback errors stay observable after browser startup", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/prepared-error`
+    const callback = await McpOAuthCallback.prepareCallback("prepared-error", uri)
+    const response = await fetch(`${uri}?error=access_denied&state=prepared-error`)
+    await response.text()
+    await expect(callback.code).rejects.toThrow("access_denied")
+    expect(McpOAuthCallback.isRunning()).toBe(false)
+  })
+
+  test("rejects a callback port owned by an unrelated server", async () => {
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("unrelated") })
+    try {
+      await expect(McpOAuthCallback.ensureRunning(`http://127.0.0.1:${other.port}/callback`)).rejects.toThrow()
+      expect(McpOAuthCallback.isRunning()).toBe(false)
+    } finally {
+      other.stop(true)
+    }
+  })
+
+  test("an unknown OAuth error state cannot stop the listener", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/callback`
+    await McpOAuthCallback.ensureRunning(uri)
+    const response = await fetch(`${uri}?state=unrecognized&error=access_denied`)
+    await response.text()
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+    expect(await canConnect("127.0.0.1", port)).toBe(true)
+  })
+
+  test("concurrent startup shares one listening server and stop releases the port", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/callback`
+    await Promise.all(Array.from({ length: 8 }, () => McpOAuthCallback.ensureRunning(uri)))
+    expect(await canConnect("127.0.0.1", port)).toBe(true)
+    await McpOAuthCallback.stop()
+    expect(await canConnect("127.0.0.1", port)).toBe(false)
+    await McpOAuthCallback.ensureRunning(uri)
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+  })
+
+  test("rejects duplicate state and server names without orphaning the first callback", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/callback`
+    await McpOAuthCallback.ensureRunning(uri)
+    const original = McpOAuthCallback.waitForCallback("original-state", "original-server")
+    await expect(McpOAuthCallback.waitForCallback("original-state", "another-server")).rejects.toThrow(
+      "already pending",
+    )
+    await expect(McpOAuthCallback.waitForCallback("another-state", "original-server")).rejects.toThrow(
+      "already pending",
+    )
+    const response = await fetch(`${uri}?code=original-code&state=original-state`)
+    await response.text()
+    expect(await original).toBe("original-code")
+  })
+
+  test("a different callback configuration cannot cancel an active authorization", async () => {
+    const port = await getFreeLoopbackPort()
+    const uri = `http://127.0.0.1:${port}/callback`
+    await McpOAuthCallback.ensureRunning(uri)
+    const original = McpOAuthCallback.waitForCallback("active-state", "active-server")
+    await expect(McpOAuthCallback.ensureRunning(`http://127.0.0.1:${port}/different`)).rejects.toThrow("still in use")
+    const response = await fetch(`${uri}?code=active-code&state=active-state`)
+    await response.text()
+    expect(await original).toBe("active-code")
+  })
+
+  test("recovers after a port conflict", async () => {
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("unrelated") })
+    const uri = `http://127.0.0.1:${other.port}/callback`
+    try {
+      await expect(McpOAuthCallback.ensureRunning(uri)).rejects.toThrow()
+    } finally {
+      other.stop(true)
+    }
+    await McpOAuthCallback.ensureRunning(uri)
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+  })
+
   test("stops after the callback completes", async () => {
     const redirectUri = "http://127.0.0.1:18003/custom/callback"
     await McpOAuthCallback.ensureRunning(redirectUri)

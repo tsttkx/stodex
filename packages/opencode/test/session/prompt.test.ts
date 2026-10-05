@@ -43,6 +43,8 @@ import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionStatus } from "../../src/session/status"
+import { SessionRetry } from "../../src/session/retry"
+import { CompletionCheck } from "../../src/session/completion-check"
 import { SessionV2 } from "@opencode-ai/core/session"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import { Skill } from "../../src/skill"
@@ -61,7 +63,23 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
-import { createCoordinatorExecution, writeTaskGraph } from "../../src/tool/coordinator-state"
+import {
+  bindCoordinatorSession,
+  claimCoordinatorDispatch,
+  commitTaskArtifact,
+  confirmCoordinatorDispatch,
+  createCoordinatorExecution,
+  finishCoordinatorJob,
+  issueTaskDispatch,
+  observeTaskDispatch,
+  readCoordinatorReviewDecision,
+  readTaskRuntime,
+  registerCoordinatorJob,
+  setCoordinatorSessionScope,
+  startCoordinatorJob,
+  writeTaskGraph,
+  writeTaskRuntime,
+} from "../../src/tool/coordinator-state"
 import { InstanceState } from "@/effect/instance-state"
 import { MemoryDream } from "@/memory/dream"
 import { MemoryPaths } from "@/memory/paths"
@@ -864,6 +882,26 @@ const boot = Effect.fn("test.boot")(function* (input?: { title?: string }) {
 
 // Loop semantics
 
+it.instance("legacy title generation includes the task after a readiness opening", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({})
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", noReply: true, parts: [{ type: "text", text: "Are you ready?" }] })
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", noReply: true, parts: [{ type: "text", text: "Fix resume titles" }] })
+    yield* llm.text("Done")
+    yield* prompt.loop({ sessionID: chat.id })
+    const request = yield* pollWithTimeout(
+      llm.hits.pipe(Effect.map((hits) => hits.find((hit) => JSON.stringify(hit.body).includes("Generate a title for this conversation")))),
+      "title generation did not start",
+      "10 seconds",
+    )
+    expect(JSON.stringify(request.body)).toContain("Are you ready?")
+    expect(JSON.stringify(request.body)).toContain("Fix resume titles")
+  }),
+)
+
 noLLMServer.instance(
   "loop exits immediately when last assistant has stop finish",
   () =>
@@ -907,6 +945,100 @@ it.instance("loop exits without an LLM request for interrupted orphan tool calls
     expect(result.info.id).toBe(seeded.assistant.id)
     expect(yield* llm.hits).toHaveLength(0)
   }),
+)
+
+it.instance("loop continues an unknown finish with an aborted partial tool in the same session", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Pinned" })
+    const seeded = yield* seed(chat.id, { finish: "unknown" })
+    yield* sessions.updatePart({
+      id: PartID.ascending(),
+      messageID: seeded.assistant.id,
+      sessionID: chat.id,
+      type: "tool",
+      callID: "truncated-review-call",
+      tool: "coordinator_review_verdict",
+      state: {
+        status: "error",
+        input: {},
+        error: "Tool execution aborted",
+        metadata: { interrupted: true },
+        time: { start: 1, end: 2 },
+      },
+    })
+    yield* llm.text("Recovered final result")
+
+    const result = yield* prompt.loop({ sessionID: chat.id })
+    expect(result.info.sessionID).toBe(chat.id)
+    expect(result.info.id).not.toBe(seeded.assistant.id)
+    expect(result.parts.some((part) => part.type === "text" && part.text === "Recovered final result")).toBe(true)
+    expect(yield* llm.hits).toHaveLength(1)
+  }),
+)
+
+it.instance("loop does not replay completed tools after a reasoning-only stream ends without a finish", () =>
+  Effect.gen(function* () {
+    const { dir, llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({
+      title: "Pinned",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", noReply: true, parts: [{ type: "text", text: "Write once and summarize" }] })
+    yield* llm.tool("write", { filePath: path.join(dir, "once.txt"), content: "written once" })
+    yield* llm.push(reply().reason("Preparing the final result"))
+    yield* llm.text("Done after interrupted provider response")
+
+    const result = yield* prompt.loop({ sessionID: chat.id })
+    expect(yield* llm.calls).toBe(3)
+    expect(result.parts.some((part) => part.type === "text" && part.text === "Done after interrupted provider response")).toBe(true)
+    const messages = yield* MessageV2.filterCompactedEffect(chat.id)
+    const writes = messages.flatMap((message) => message.parts).filter((part) => part.type === "tool" && part.tool === "write")
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.type === "tool" && writes[0].state.status).toBe("completed")
+    expect(yield* Effect.promise(() => Bun.file(path.join(dir, "once.txt")).text())).toBe("written once")
+  }),
+  30_000,
+)
+
+it.instance("loop keeps explicit interruption terminal even with an unknown finish", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Pinned" })
+    const seeded = yield* seed(chat.id, { finish: "unknown" })
+    yield* sessions.updateMessage({ ...seeded.assistant, error: new SessionV1.AbortedError({ message: "User interrupted" }).toObject() })
+    const result = yield* prompt.loop({ sessionID: chat.id })
+    expect(result.info.id).toBe(seeded.assistant.id)
+    expect(yield* llm.hits).toHaveLength(0)
+  }),
+)
+
+it.instance("loop bounds repeated incomplete provider responses without restarting a job", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Pinned" })
+    yield* prompt.prompt({ sessionID: chat.id, agent: "build", noReply: true, parts: [{ type: "text", text: "Finish the review" }] })
+    for (let attempt = 0; attempt < SessionRetry.RETRY_MAX_ATTEMPTS; attempt++)
+      yield* llm.push(reply().reason("Incomplete response"))
+    const result = yield* prompt.loop({ sessionID: chat.id })
+    expect(yield* llm.calls).toBe(SessionRetry.RETRY_MAX_ATTEMPTS)
+    expect(result.info.role).toBe("assistant")
+    if (result.info.role === "assistant") {
+      expect(result.info.error?.name).toBe("APIError")
+      if (result.info.error?.name === "APIError")
+        expect(result.info.error.data.message).toBe("Provider streams repeatedly ended without a completion event")
+      expect(result.info.finish).toBe("error")
+    }
+  }),
+  30_000,
 )
 
 it.instance("loop calls LLM and returns assistant message", () =>
@@ -1665,6 +1797,99 @@ it.instance("static loop consumes queued replies across turns", () =>
   }),
 )
 
+it.instance("completion check continues in the same session and preserves feedback history", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({ title: "Pinned" })
+    yield* prompt.prompt({sessionID:session.id,agent:"build",noReply:true,parts:[{type:"text",text:"deliver"}]})
+    yield* llm.text("first submission")
+    yield* llm.text("verified submission")
+    const checked: string[] = []
+    const result = yield* CompletionCheck.withCheck(session.id, messages => Effect.sync(() => {
+      const text = messages.at(-1)?.parts.filter(part=>part.type === "text").map(part=>part.text).join("") ?? ""
+      checked.push(text)
+      return text === "verified submission" ? {ok:true} : {ok:false,reason:"not_executed",feedback:"Run the declared verifier."}
+    }),prompt.loop({sessionID:session.id}))
+    expect(result.parts.some(part=>part.type === "text" && part.text === "verified submission")).toBe(true)
+    expect(checked).toEqual(["first submission","verified submission"])
+    expect(yield* llm.calls).toBe(2)
+    const messages = yield* sessions.messages({sessionID:session.id})
+    expect(messages.flatMap(message=>message.parts).filter(part=>part.type === "text" && part.metadata?.completionFeedback)).toHaveLength(1)
+    expect(CompletionCheck.active(session.id)).toBe(false)
+  }),
+)
+
+it.instance("completion check stops after two feedback rounds without claiming successful completion", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({title:"Pinned"})
+    yield* prompt.prompt({sessionID:session.id,agent:"build",noReply:true,parts:[{type:"text",text:"deliver"}]})
+    yield* llm.text("unverified one")
+    yield* llm.text("unverified two")
+    yield* llm.text("unverified three")
+    const result = yield* CompletionCheck.withCheck(session.id, () => Effect.succeed({ok:false,reason:"not_executed",feedback:"Run the declared verifier."}),prompt.loop({sessionID:session.id}))
+    expect(yield* llm.calls).toBe(3)
+    expect(result.info.role === "assistant" && result.info.error?.name).toBe("APIError")
+    expect(CompletionCheck.active(session.id)).toBe(false)
+  }),
+)
+
+it.instance("completion feedback does not reset the existing provider-turn cap", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({title:"Pinned",metadata:{maxTurns:2}})
+    yield* prompt.prompt({sessionID:session.id,agent:"build",noReply:true,parts:[{type:"text",text:"deliver"}]})
+    yield* llm.text("unverified one")
+    yield* llm.text("unverified two")
+    yield* CompletionCheck.withCheck(session.id, () => Effect.succeed({ok:false,reason:"not_executed",feedback:"Run the declared verifier."}),prompt.loop({sessionID:session.id}))
+    expect(yield* llm.calls).toBe(2)
+    const messages = yield* sessions.messages({sessionID:session.id})
+    expect(messages.flatMap(message=>message.parts).filter(part=>part.type === "text" && part.metadata?.completionFeedback)).toHaveLength(1)
+    expect(CompletionCheck.active(session.id)).toBe(false)
+  }),
+)
+
+it.instance("completion check does not resume an explicitly interrupted child", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({title:"Pinned"})
+    const seeded = yield* seed(chat.id,{finish:"unknown"})
+    yield* sessions.updateMessage({...seeded.assistant,error:new SessionV1.AbortedError({message:"User interrupted"}).toObject()})
+    const calls: number[] = []
+    const result = yield* CompletionCheck.withCheck(chat.id, () => Effect.sync(() => {
+      calls.push(1)
+      return {ok:false,reason:"missing",feedback:"verify"}
+    }),prompt.loop({sessionID:chat.id}))
+    expect(result.info.id).toBe(seeded.assistant.id)
+    expect(calls).toHaveLength(0)
+    expect(yield* llm.hits).toHaveLength(0)
+    expect(CompletionCheck.active(chat.id)).toBe(false)
+  }),
+)
+
+it.instance("completion check infrastructure failure is terminal without model polling", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({title:"Pinned"})
+    yield* prompt.prompt({sessionID:session.id,agent:"build",noReply:true,parts:[{type:"text",text:"deliver"}]})
+    yield* llm.text("submission")
+    const result = yield* CompletionCheck.withCheck(session.id, () => Effect.fail(new Error("receipt storage unavailable")),prompt.loop({sessionID:session.id}))
+    expect(yield* llm.calls).toBe(1)
+    expect(result.info.role === "assistant" && result.info.error?.name).toBe("APIError")
+    expect(CompletionCheck.active(session.id)).toBe(false)
+  }),
+)
+
 it.instance("loop continues when finish is tool-calls", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)
@@ -1729,6 +1954,94 @@ it.instance("dynamic workflow child enforces one output token budget across prov
     if (result.info.role === "assistant") expect(result.info.finish).toBe("length")
   }),
 )
+
+for (const mode of ["pass", "fail", "legacy", "empty", "unbound", "stale", "missing-reasons"] as const) {
+  it.instance(
+    `reviewer report submission: ${mode}`,
+    () =>
+      Effect.gen(function* () {
+        const { dir, llm } = yield* useServerConfig(providerCfg)
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({
+          title: `Reviewer report ${mode}`,
+          agent: "reviewer",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        const execution = createCoordinatorExecution({
+          project_directory: dir,
+          session_id: session.id,
+          mode: "ensure",
+          review_protocol: "structured",
+        })
+        const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Review", outputs: [] }] }
+        writeTaskGraph(execution, graph)
+        const runtime = readTaskRuntime(execution, graph)
+        const task = runtime.tasks["t-001"]!
+        issueTaskDispatch(execution.id, "t-001", task, "worker")
+        observeTaskDispatch(task, "worker-job", Date.now())
+        commitTaskArtifact(task, "worker-job")
+        const dispatch = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
+        writeTaskRuntime(execution, runtime)
+        if (mode !== "unbound") {
+          expect(claimCoordinatorDispatch(dir, dispatch, "reviewer", session.id).ok).toBe(true)
+          const ownership = registerCoordinatorJob({
+            execution,
+            id: session.id,
+            dispatch_key: dispatch,
+            task_id: "t-001",
+            role: "reviewer",
+            artifact_revision: "current",
+          })
+          expect(confirmCoordinatorDispatch(dir, dispatch, session.id)).toBe(true)
+          startCoordinatorJob(execution, session.id, ownership.owner_epoch)
+          bindCoordinatorSession(execution, session.id)
+          setCoordinatorSessionScope({
+            execution,
+            session_id: session.id,
+            role: "reviewer",
+            task_id: "t-001",
+            artifact_revision: "current",
+          })
+          if (mode === "stale") finishCoordinatorJob(execution, session.id, "cancelled", "Stopped")
+        }
+        const report = `审查结论: ${mode === "fail" ? "FAIL" : "PASS"}\n逐条验收与独立验证记录。`
+        yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "reviewer",
+          noReply: true,
+          parts: [{ type: "text", text: "submit the audit report" }],
+        })
+        yield* llm.tool("coordinator_review_verdict", {
+          verdict: mode === "fail" || mode === "missing-reasons" ? "fail" : "pass",
+          reasons: mode === "missing-reasons" ? [] : [mode === "fail" ? "acceptance check failed" : "acceptance checks passed"],
+          ...(mode === "legacy" ? {} : { report: mode === "empty" ? "  " : report }),
+        })
+        if (mode !== "pass" && mode !== "fail") yield* llm.text("legacy or error fallback")
+        const result = yield* prompt.loop({ sessionID: session.id })
+        const transcript = yield* sessions.messages({ sessionID: session.id })
+        const reports = transcript.flatMap((message) => message.parts)
+          .filter((part) => part.type === "text" && part.text === report)
+        const decision = readCoordinatorReviewDecision(execution, session.id)
+        if (mode === "pass" || mode === "fail") {
+          expect(yield* llm.calls).toBe(1)
+          expect(reports).toHaveLength(1)
+          expect(result.parts.some((part) => part.type === "text" && part.text === report)).toBe(true)
+          expect(completedTool(result.parts)?.state.metadata?.sessionTurnBoundary).toBe(true)
+          expect(decision?.verdict).toBe(mode)
+        } else {
+          expect(yield* llm.calls).toBe(2)
+          expect(reports).toHaveLength(0)
+          expect(decision?.verdict).toBe(mode === "legacy" ? "pass" : undefined)
+        }
+        // A report is an audit attachment: submitting it never advances the task.
+        expect(readTaskRuntime(execution, graph).tasks["t-001"]?.state.kind).toBe(
+          mode === "unbound" ? "reviewer_issued" : "reviewer_running",
+        )
+      }),
+    30_000,
+  )
+}
 
 it.instance(
   "successful coordinator resume ends the Main turn after the tool result",
@@ -2082,7 +2395,8 @@ it.instance(
       yield* Fiber.await(fiber)
       expect((yield* status.get(chat.id)).type).toBe("idle")
     }),
-  3_000,
+  // This includes cold provider/tool initialization before the first request.
+  10_000,
 )
 
 // Cancel semantics

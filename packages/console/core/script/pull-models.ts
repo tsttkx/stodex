@@ -9,7 +9,7 @@ const stage = process.argv[2]
 if (!stage) throw new Error("Stage is required")
 
 const root = path.resolve(process.cwd(), "..", "..", "..")
-const PARTS = 20
+const PARTS = 30
 
 // read the secret
 const ret = await $`bun sst secret list --stage ${stage}`.cwd(root).text()
@@ -20,7 +20,7 @@ const values = Array.from({ length: PARTS }, (_, i) => {
     ?.split("=")
     .slice(1)
     .join("=")
-  if (!value) throw new Error(`ZEN_MODELS${i + 1} not found`)
+  if (value === undefined) throw new Error(`ZEN_MODELS${i + 1} not found`)
   return value
 })
 

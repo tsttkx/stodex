@@ -565,7 +565,7 @@ export const dict = {
   "workspace.monthlyLimit.subtitle": "Imposta un limite di utilizzo mensile per il tuo account.",
   "workspace.monthlyLimit.placeholder": "50",
   "workspace.monthlyLimit.setting": "Impostazione...",
-  "workspace.monthlyLimit.set": "Impostato",
+  "workspace.monthlyLimit.set": "Imposta",
   "workspace.monthlyLimit.edit": "Modifica Limite",
   "workspace.monthlyLimit.noLimit": "Nessun limite di utilizzo impostato.",
   "workspace.monthlyLimit.currentUsage.beforeMonth": "Utilizzo attuale per",

@@ -57,7 +57,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
 
   const move = (item: T | undefined) => {
     if (!local.onHighlight) return
-    if (!item) {
+    if (item === undefined) {
       stop()
       return
     }
@@ -148,7 +148,7 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
         <Kobalte.Value<T> data-slot="select-select-trigger-value" class={local.valueClass}>
           {(state) => {
             const selected = state.selectedOption() ?? local.current
-            if (!selected) return local.placeholder || ""
+            if (selected === undefined || selected === null) return local.placeholder || ""
             if (local.label) return local.label(selected)
             return selected as string
           }}
@@ -158,7 +158,9 @@ export function Select<T>(props: SelectProps<T> & Omit<ButtonProps, "children">)
         </Kobalte.Icon>
       </Kobalte.Trigger>
       <Kobalte.Portal>
+        {/* Keep this portalled control visible and focusable inside modal dialogs. */}
         <Kobalte.Content
+          data-kb-top-layer=""
           classList={{
             ...local.classList,
             [local.class ?? ""]: !!local.class,

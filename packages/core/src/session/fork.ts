@@ -13,7 +13,6 @@ import { Hook } from "../hook"
 import { InstallationVersion } from "../installation/version"
 import { Location } from "../location"
 import { ModelV2 } from "../model"
-import { ProviderV2 } from "../provider"
 import { SessionV1 } from "../v1/session"
 import { Slug } from "../util/slug"
 import { SessionInput } from "./input"
@@ -22,6 +21,7 @@ import { SessionEvent } from "./event"
 import { Prompt } from "./prompt"
 import { SessionRunner, type CacheSafeParams, type QueryParams, type QueryResult, type RunError } from "./runner"
 import { ToolResultBudget } from "./runner/tool-result-budget"
+import { SessionRunnerModel } from "./runner/model"
 import { SessionSchema } from "./schema"
 import { SessionTable } from "./sql"
 import { SessionStore } from "./store"
@@ -166,10 +166,7 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
     model:
       ordinaryAgent && contextMode !== undefined
         ? AgentV2.subagentModel({
-            parent: input.parent.model ?? {
-              id: ModelV2.ID.make(input.cacheSafeParams.toolUseContext.model.id),
-              providerID: ProviderV2.ID.make(input.cacheSafeParams.toolUseContext.model.provider),
-            },
+            parent: input.parent.model ?? SessionRunnerModel.reference(input.cacheSafeParams.toolUseContext.model),
             explicit: input.model,
             definition: agent,
             fork: contextMode === "fork",
@@ -405,12 +402,24 @@ export const prepare = Effect.fn("SessionFork.prepare")(function* (
           return true
         }
       }
-      if (team && teams && hooks.teammateIdle) {
+      if (team && teams && hooks.teammateIdle && result.reason === "completed") {
         const idle = yield* hooks.teammateIdle({
           sessionID: child.id,
           teammateName: memberName ?? child.id,
           teamName: team.name,
         })
+        const stopped = idle.executions.findLast((execution) => execution.preventContinuation)
+        if (stopped) {
+          const reason = stopped.stopReason ?? "Execution stopped by TeammateIdle hook"
+          yield* events.publish(SessionEvent.Synthetic, {
+            sessionID: child.id,
+            messageID: SessionMessage.ID.create(),
+            timestamp: yield* DateTime.now,
+            text: `<system-reminder>\n${reason}\n</system-reminder>`,
+            metadata: { modelVisible: true, hook: { event: "TeammateIdle", outcome: "blocking", preventContinuation: true, stopReason: reason } },
+          })
+          return false
+        }
         if (idle.blockingErrors.length > 0) {
           for (const blockingError of idle.blockingErrors)
             yield* events.publish(SessionEvent.Synthetic, {
@@ -433,7 +442,7 @@ export const run = Effect.fn("SessionFork.run")(function* (
   input: Input,
   runner: {
     readonly evaluateSubagentStop?: SessionRunner.Interface["evaluateSubagentStop"]
-    readonly query: (input: QueryParams) => Effect.Effect<unknown, RunError>
+    readonly query: (input: QueryParams) => Effect.Effect<QueryResult | void, RunError>
     readonly releaseCacheSafeParams: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   },
 ) {
@@ -455,7 +464,7 @@ export const run = Effect.fn("SessionFork.run")(function* (
     )
     let initial = true
     while (true) {
-      yield* runner.query({
+      const queryResult = yield* runner.query({
         ...prepared.queryParams,
         cacheSafeParams: initial ? prepared.queryParams.cacheSafeParams : undefined,
         onMessage:
@@ -468,7 +477,7 @@ export const run = Effect.fn("SessionFork.run")(function* (
       const messages = (yield* store.context(completed.id)).filter((message) => message.id !== admitted.id)
       const assistant = messages.findLast((message) => message.type === "assistant")
       const continued = yield* prepared.complete({
-        reason: "completed",
+        reason: queryResult?.reason ?? "completed",
         inputIDs: [admitted.id],
         messages,
         assistantMessageID: assistant?.id,

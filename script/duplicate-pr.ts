@@ -46,7 +46,8 @@ Examples:
       const file = Bun.file(resolved)
       if (!(await file.exists())) {
         console.error(`Error: file not found: ${values.file}`)
-        process.exit(1)
+        process.exitCode = 1
+        return
       }
       parts.push({
         type: "file",

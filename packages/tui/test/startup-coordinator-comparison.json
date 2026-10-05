@@ -1,0 +1,109 @@
+{
+  "date": "2026-09-22T08:18:22.651Z",
+  "purpose": "Validate native coordinator maintenance write amplification and independent health responsiveness with an inert private coordinator copy.",
+  "privateFixture": "packages/tui/.tmp/isolated-startup-59dde659214f4bc386206a07456ed5ba",
+  "sampleDesign": "Initial old/new startup observations, then one final old/new pair held for 20 seconds after visible model/prompt. Same private coordinator and empty-session database. Explicit native executables, manifest validation excluded.",
+  "samples": [
+    {
+      "rawReport": "startup-coordinator-before-ui.json",
+      "nativeBuild": "build-53a9a6f9-0513-4271-87ce-24f006e1afbb",
+      "ownedPID": 24440,
+      "hostReadyMs": 6713.152900000001,
+      "ordinaryModelPromptFrameMs": 22511.960600000002,
+      "providersRequestMs": 11489.179499999995,
+      "postReadyObservationMs": 1500,
+      "sequenceBefore": null,
+      "sequenceAfter": null,
+      "sequenceGrowth": null,
+      "postReadyHealth": {
+        "count": 6,
+        "errorCount": 1,
+        "maxMs": 1410.3225000144448,
+        "p95Ms": 1410.3225000144448
+      },
+      "loadCondition": "Concurrent repository typecheck/regression tasks, reported low memory."
+    },
+    {
+      "rawReport": "startup-coordinator-after-ui.json",
+      "nativeBuild": "build-da68d166-f572-42d4-a01e-3911636fcc2b",
+      "ownedPID": 30272,
+      "hostReadyMs": 5946.577300000001,
+      "ordinaryModelPromptFrameMs": 13589.193,
+      "providersRequestMs": 6399.429600000001,
+      "postReadyObservationMs": 1500,
+      "sequenceBefore": null,
+      "sequenceAfter": null,
+      "sequenceGrowth": null,
+      "postReadyHealth": {
+        "count": 4,
+        "errorCount": 0,
+        "maxMs": 93.35100001771934,
+        "p95Ms": 93.35100001771934
+      },
+      "loadCondition": "Concurrent repository typecheck/regression tasks, reported low memory."
+    },
+    {
+      "rawReport": "startup-coordinator-maintenance-before-ui.json",
+      "nativeBuild": "build-53a9a6f9-0513-4271-87ce-24f006e1afbb",
+      "ownedPID": 12704,
+      "hostReadyMs": 3617.597100000001,
+      "ordinaryModelPromptFrameMs": 11970.635300000002,
+      "providersRequestMs": 6916.138200000001,
+      "postReadyObservationMs": 20000,
+      "sequenceBefore": 1856571908,
+      "sequenceAfter": 1856612388,
+      "sequenceGrowth": 40480,
+      "postReadyHealth": {
+        "count": 31,
+        "errorCount": 0,
+        "maxMs": 1112.6185999892186,
+        "p95Ms": 1035.3348000207916
+      },
+      "loadCondition": "Typecheck/regression ended around this sample; system load was changing."
+    },
+    {
+      "rawReport": "startup-coordinator-maintenance-after-ui.json",
+      "nativeBuild": "build-da68d166-f572-42d4-a01e-3911636fcc2b",
+      "ownedPID": 5632,
+      "hostReadyMs": 3139.0099,
+      "ordinaryModelPromptFrameMs": 9088.5579,
+      "providersRequestMs": 4862.626899999999,
+      "postReadyObservationMs": 20000,
+      "sequenceBefore": 1856612388,
+      "sequenceAfter": 1856612388,
+      "sequenceGrowth": 0,
+      "postReadyHealth": {
+        "count": 39,
+        "errorCount": 0,
+        "maxMs": 68.462900002487,
+        "p95Ms": 53.94649997469969
+      },
+      "loadCondition": "Parent reported all owned typecheck/regression tasks finished before this sample."
+    }
+  ],
+  "conclusion": "During the final old-native run history sequence grew by 40,480 despite an unchanged 414-row history table; new-native sequence stayed unchanged. Post-ready health p95 changed from 1035ms to 54ms in these samples. Neither reproduced the real host six-second timeout.",
+  "safety": {
+    "executionRows": 20,
+    "bindingRows": 368,
+    "historyRows": 414,
+    "eventRows": 17162,
+    "outboxRows": 434,
+    "jobRows": 290,
+    "pendingExecutionsWakesOutboxJobsDispatch": 0,
+    "countsUnchangedAllSamples": true,
+    "modelRequestsAllSamples": 0,
+    "realMainDatabaseOrHostAccessed": false,
+    "originalCoordinatorModified": false,
+    "ownedProcessesVerifiedExited": {
+      "nativeHosts": 4,
+      "dummyMcpProcesses": 16,
+      "stillRunning": 0
+    }
+  },
+  "limitations": [
+    "Historical coordinator data was copied into a new private project, with all execution side effects disabled; real active workflow processing was not reproduced.",
+    "Nine model configurations used rejecting local endpoints; all four MCP processes were dummy stdio responders. No prompt or model request was made.",
+    "One sample per native version per observation window; changing external typecheck/regression load prevents attributing cold-start time differences solely to the fix.",
+    "Ready boundary is the actual ordinary model/prompt UI frame, not verified model admission. The real startup hang may have other causes."
+  ]
+}

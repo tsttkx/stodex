@@ -34,21 +34,42 @@ test("only attaches share auth headers for same-origin URLs", () => {
 // transformShareData tests
 test("transforms share data to storage format", () => {
   const data: ShareData[] = [
-    { type: "session", data: { id: "sess-1", title: "Test" } as any },
-    { type: "message", data: { id: "msg-1", sessionID: "sess-1" } as any },
-    { type: "part", data: { id: "part-1", messageID: "msg-1" } as any },
-    { type: "part", data: { id: "part-2", messageID: "msg-1" } as any },
+    {
+      type: "session",
+      data: {
+        id: "ses_1",
+        slug: "test",
+        projectID: "global",
+        directory: "/exported",
+        title: "Test",
+        version: "test",
+        time: { created: 1, updated: 1 },
+      },
+    },
+    {
+      type: "message",
+      data: {
+        id: "msg_1",
+        sessionID: "ses_1",
+        role: "user",
+        agent: "general",
+        model: { providerID: "test", modelID: "test" },
+        time: { created: 1 },
+      },
+    },
+    { type: "part", data: { id: "prt_1", sessionID: "ses_1", messageID: "msg_1", type: "text", text: "first" } },
+    { type: "part", data: { id: "prt_2", sessionID: "ses_1", messageID: "msg_1", type: "text", text: "second" } },
   ]
 
   const result = transformShareData(data)!
 
-  expect(result.info.id).toBe("sess-1")
+  expect(result.info.id).toBe("ses_1")
   expect(result.messages).toHaveLength(1)
   expect(result.messages[0].parts).toHaveLength(2)
 })
 
 test("returns null for invalid share data", () => {
   expect(transformShareData([])).toBeNull()
-  expect(transformShareData([{ type: "message", data: {} as any }])).toBeNull()
-  expect(transformShareData([{ type: "session", data: { id: "s" } as any }])).toBeNull() // no messages
+  expect(transformShareData([{ type: "message", data: {} }])).toBeNull()
+  expect(transformShareData([{ type: "session", data: { id: "s" } }])).toBeNull() // no messages
 })

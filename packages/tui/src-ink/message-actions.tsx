@@ -118,13 +118,13 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   },
   {
     key: "p",
-    label: (state) => `copy ${PRIMARY_INPUT[normalizeToolName(state.toolName!)]!.label}`,
+    label: (state) => `copy ${primaryInput(state.toolName!)!.label}`,
     types: ["assistant"],
-    applies: (state) => Boolean(state.toolName && normalizeToolName(state.toolName) in PRIMARY_INPUT),
+    applies: (state) => Boolean(state.toolName && primaryInput(state.toolName)),
     run: (message, caps) => {
       const call = toolCallOf(message)
       if (!call) return
-      const value = PRIMARY_INPUT[normalizeToolName(call.name)]?.extract(call.input)
+      const value = primaryInput(call.name)?.extract(call.input)
       if (value) caps.copy(value)
     },
   },
@@ -262,7 +262,12 @@ export function copyTextOf(message: NavigableMessage) {
   if (content.length > 0) return content.join("\n\n")
   const call = toolCallOf(message)
   if (!call) return ""
-  return PRIMARY_INPUT[normalizeToolName(call.name)]?.extract(call.input) ?? ""
+  return primaryInput(call.name)?.extract(call.input) ?? ""
+}
+
+function primaryInput(name: string) {
+  const key = normalizeToolName(name)
+  return Object.hasOwn(PRIMARY_INPUT, key) ? PRIMARY_INPUT[key] : undefined
 }
 
 function normalizeToolName(name: string) {

@@ -52,10 +52,6 @@ const layer = Layer.effectDiscard(
               return yield* Effect.fail(
                 new Tool.Failure({ message: `Cron expression '${input.cron}' has no future run` }),
               )
-            if ((yield* schedules.list()).length >= ScheduleStore.MAX_JOBS)
-              return yield* Effect.fail(
-                new Tool.Failure({ message: `Too many scheduled jobs (max ${ScheduleStore.MAX_JOBS})` }),
-              )
             const task = yield* schedules.create({
               cron: input.cron,
               prompt: input.prompt,

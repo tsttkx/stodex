@@ -418,6 +418,7 @@ export namespace Referral {
         .select({ id: ReferralTable.id, workspaceID: ReferralTable.workspaceID })
         .from(ReferralTable)
         .where(and(eq(ReferralTable.inviteeAccountID, invitee.accountID), isNull(ReferralTable.timeDeleted)))
+        .for("update")
         .then((rows) => rows[0])
       if (existingReferral && existingReferral.workspaceID !== input.inviterWorkspaceID) {
         throw new Error(`Referral already belongs to ${existingReferral.workspaceID}: ${existingReferral.id}`)
@@ -440,6 +441,23 @@ export namespace Referral {
         if (referral.id !== referralID) throw new Error(`Referral already redeemed: ${referral.id}`)
       }
 
+      // Reward checks must see the latest committed completion after taking the referral lock.
+      const existingInviteeReward = await tx
+        .select({ workspaceID: ReferralRewardTable.workspaceID })
+        .from(ReferralRewardTable)
+        .where(
+          and(
+            eq(ReferralRewardTable.referralID, referralID),
+            sql`${ReferralRewardTable.workspaceID} <> ${input.inviterWorkspaceID}`,
+            isNull(ReferralRewardTable.timeDeleted),
+          ),
+        )
+        .for("update")
+        .then((rows) => rows[0])
+      if (existingInviteeReward && existingInviteeReward.workspaceID !== input.inviteeWorkspaceID) {
+        throw new Error("Referral already redeemed")
+      }
+
       const rewardInsert = await tx
         .insert(ReferralRewardTable)
         .ignore()
@@ -458,6 +476,7 @@ export namespace Referral {
             isNull(ReferralRewardTable.timeDeleted),
           ),
         )
+        .for("update")
       if (rewards.length !== 2) throw new Error(`Referral rewards not created: ${referralID}`)
       if (rewards.some((reward) => reward.amount !== REWARD_AMOUNT)) {
         throw new Error(`Referral reward amount mismatch: ${referralID}`)
@@ -494,6 +513,7 @@ export namespace Referral {
         .select({ id: ReferralTable.id, workspaceID: ReferralTable.workspaceID })
         .from(ReferralTable)
         .where(and(eq(ReferralTable.inviteeAccountID, invitee.accountID), isNull(ReferralTable.timeDeleted)))
+        .for("update")
         .then((rows) => rows[0])
       if (!referral) return
 
@@ -513,6 +533,7 @@ export namespace Referral {
             isNull(ReferralRewardTable.timeDeleted),
           ),
         )
+        .for("update")
         .then((rows) => rows[0])
       if (existingInviteeReward) return
 

@@ -1288,7 +1288,7 @@ export function providerOptions(model: Provider.Model, options: { [x: string]: a
     // model-derived upstream slug.
     const i = model.api.id.indexOf("/")
     const rawSlug = i > 0 ? model.api.id.slice(0, i) : undefined
-    const slug = rawSlug ? (SLUG_OVERRIDES[rawSlug] ?? rawSlug) : undefined
+    const slug = rawSlug ? (Object.hasOwn(SLUG_OVERRIDES, rawSlug) ? SLUG_OVERRIDES[rawSlug] : rawSlug) : undefined
     const gateway = normalized.gateway
     const rest = Object.fromEntries(Object.entries(normalized).filter(([k]) => k !== "gateway"))
     const has = Object.keys(rest).length > 0
@@ -1299,7 +1299,7 @@ export function providerOptions(model: Provider.Model, options: { [x: string]: a
     if (has) {
       if (slug) {
         // Route model-specific options under the provider slug
-        result[slug] = rest
+        return { ...result, [slug]: rest }
       } else if (gateway && typeof gateway === "object" && !Array.isArray(gateway)) {
         result.gateway = { ...gateway, ...rest }
       } else {
@@ -1501,20 +1501,21 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
         return obj.map(sanitizeGemini)
       }
 
-      const result: any = {}
+      const result: JsonRecord = Object.create(null)
       for (const [key, value] of Object.entries(obj)) {
         if (key === "enum" && Array.isArray(value)) {
           // Convert all enum values to strings
           result[key] = value.map((v) => String(v))
-          // If we have integer type with enum, change type to string
-          if (result.type === "integer" || result.type === "number") {
-            result.type = "string"
-          }
         } else if (typeof value === "object" && value !== null) {
           result[key] = sanitizeGemini(value)
         } else {
           result[key] = value
         }
+      }
+
+      // JSON object member order must not affect the enum's corresponding type.
+      if (Array.isArray(result.enum) && (result.type === "integer" || result.type === "number")) {
+        result.type = "string"
       }
 
       // Gemini requires a single `type`, not a JSON Schema type array such as
@@ -1536,8 +1537,9 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
       }
 
       // Filter required array to only include fields that exist in properties
-      if (result.type === "object" && result.properties && Array.isArray(result.required)) {
-        result.required = result.required.filter((field: any) => field in result.properties)
+      if (result.type === "object" && isPlainObject(result.properties) && Array.isArray(result.required)) {
+        const properties = result.properties
+        result.required = result.required.filter((field) => typeof field === "string" && Object.hasOwn(properties, field))
       }
 
       if (result.type === "array" && !hasCombiner(result)) {

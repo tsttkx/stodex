@@ -12,6 +12,11 @@ const hop = new Set([
 ])
 
 function sanitize(out: Headers) {
+  for (const name of (out.get("connection") ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean))
+    out.delete(name)
   for (const key of hop) out.delete(key)
   out.delete("accept-encoding")
   out.delete("x-opencode-directory")
@@ -20,7 +25,7 @@ function sanitize(out: Headers) {
 
 export function headers(input: Request | HeadersInit | Record<string, string>, extra?: HeadersInit) {
   const raw = input instanceof Request ? input.headers : input
-  const out = new Headers(raw instanceof Headers ? raw : Object.entries(raw as Record<string, string>))
+  const out = new Headers(raw)
   sanitize(out)
   if (!extra) return out
   for (const [key, value] of new Headers(extra).entries()) {

@@ -1,0 +1,19 @@
+{
+  "candidate": "adaptive-reviewer-v1",
+  "status": "registered-before-provider-runs",
+  "model": "tiaohe/gpt-5.6-luna",
+  "parentPlan": "specs/static-workflow-adaptive-reviewer-plan.json",
+  "task": "notes-api",
+  "taskRevision": "utf16-explicit-v2",
+  "scope": "Complete implementation from an empty app scaffold, independent full review, any repair and fresh re-review, Main delivery and real HTTP external acceptance. Fixed graph excludes planning.",
+  "changeFromPriorApiTrial": "The shared English contract explicitly defines title and body length using JavaScript string.length (UTF-16 code units). Frozen external acceptance now checks exact boundaries and overlong supplementary Unicode for both POST and PATCH. Old raw results remain unchanged and are not reused as this trial's baseline.",
+  "runtime": {"path": "D:/stodex-tests/contract-review-host-1790674828621/session-host.exe", "sha256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812"},
+  "mechanism": "First full Reviewer medium; every later Reviewer or durable quality/context escalation high. Worker and Main high. All other experimental optimization flags false. No task-specific runtime changes.",
+  "order": ["adaptive-reviewer", "baseline", "baseline", "adaptive-reviewer"],
+  "limits": {"wallMsPerRun": 900000, "providerRequestsPerRun": 60},
+  "stopRule": "Stop on delivery, quality, integrity or cleanup failure. After the first matched pair, stop replication if the candidate is both slower and consumes more total provider tokens. Do not replace failed runs with favorable retries. Retain every request and repair cost.",
+  "advanceRule": "If the first pair passes the screen, complete the reversed second pair. Require checked delivery quality equality and at least 10% mean improvement in time or total provider tokens with at most 5% regression in the other. Passing only permits further validation, not adoption.",
+  "preconditions": ["Real positive API implementation passes external acceptance", "Four isolated code-point-counting mutations fail on the intended POST/PATCH title/body assertion", "Package typecheck and affected harness tests pass", "Zero-call API preflight passes", "No source edits, builds or unrelated tests overlap timed provider trials"],
+  "measurement": ["Frozen runtime, graph, scaffold and harness hashes equal between arms", "Actual raw-request model, dispatch and effort audit", "All provider input/output tokens, including Main, auxiliary calls, failures and repairs", "Cached input tokens reported separately as a subset", "End-to-end wall time through delivered summary and external acceptance", "Actual independent Reviewer verdicts and inspection evidence", "Provider drain and zero remaining owned hosts"],
+  "limitsOfInference": "Small sequential samples cannot establish statistical generality, guaranteed defect recall, zero bugs or a global optimum. Runtime effort selection is the only policy variable; English prompt preference is held constant and is not tested as an optimization. UI, full planning and public benchmark validation remain required. No production activation."
+}

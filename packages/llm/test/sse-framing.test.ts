@@ -53,6 +53,19 @@ test("provider SSE framing preserves UTF-8 split into single bytes and filters k
   expect(Array.from(result)).toEqual([data])
 })
 
+test.each(["\n", "\r", "\r\n"])("provider SSE retry directives preserve later frames with %j endings", async (newline) => {
+  const source = [
+    "retry: 1000", "", "data: first", "", "retry: 2000", "data: second", "", "data: third", "", "",
+  ].join(newline)
+  for (let index = 0; index <= source.length; index++) {
+    const result = await Effect.runPromise(Framing.sse.frame(Stream.fromIterable([
+      new TextEncoder().encode(source.slice(0, index)),
+      new TextEncoder().encode(source.slice(index)),
+    ], { chunkSize: 1 })).pipe(Stream.runCollect))
+    expect({ index, result }).toEqual({ index, result: ["first", "second", "third"] })
+  }
+})
+
 test("large SSE batches avoid repeated scanning of preceding events", () => {
   const frame = 'data: {"type":"response.function_call_arguments.delta","item_id":"item_1","delta":"abc"}\n\n'
   const total = 4_000

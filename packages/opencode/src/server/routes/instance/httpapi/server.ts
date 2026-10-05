@@ -37,6 +37,8 @@ import { SessionPrompt } from "@/session/prompt"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
 import { Session } from "@/session/session"
+import { AgentViewActivity } from "@/session/agent-view-activity"
+import { AgentViewCommand } from "@/session/agent-view-command"
 import { SessionStatus } from "@/session/status"
 import { SessionSummary } from "@/session/summary"
 import { Todo } from "@/session/todo"
@@ -74,6 +76,7 @@ import { AgentView } from "@opencode-ai/core/session/agent-view"
 import { AgentHost } from "@opencode-ai/core/session/agent-host"
 import { CrossSession } from "@opencode-ai/core/session/cross-session"
 import { SessionHost } from "@/cli/session-host"
+import { SessionHostTransport } from "@/cli/session-host-transport"
 import { SessionExecution } from "@opencode-ai/core/session/execution"
 import * as SessionExecutionLocal from "@opencode-ai/core/session/execution/local"
 import { lazy } from "@/util/lazy"
@@ -253,6 +256,7 @@ const app = LayerNode.group([
   SessionProjector.node,
   SessionStatus.node,
   BackgroundJob.node,
+  BackgroundJob.existingNode,
   RuntimeFlags.node,
   EventV2Bridge.node,
   SessionRunState.node,
@@ -296,6 +300,7 @@ export function createRoutes(
       const project = yield* Project.Service
       const worktree = yield* Worktree.Service
       const background = yield* BackgroundJob.Service
+      const existingJobs = yield* BackgroundJob.ExistingJobs
       const registry = yield* ToolRegistry.Service
       const prompts = yield* SessionPrompt.Service
       // Location tools capture the same process-global owners as SessionV2.
@@ -361,10 +366,12 @@ export function createRoutes(
         Layer.provide(PtyEnvironment.layer),
         Layer.provide(
           AppNodeBuilderV1.build(
-            LayerNode.group([SessionV2.node, AgentView.node, CrossSession.node, SessionExecution.node]),
+            LayerNode.group([SessionV2.node, AgentView.node, AgentViewCommand.node, CrossSession.node, SessionExecution.node]),
             [
               [AgentHost.node, SessionHost.node],
-              [CrossSession.transportNode, SessionHost.transportNode],
+              [AgentView.activityNode, AgentViewActivity.node(existingJobs)],
+              [AgentView.promptTransportNode, AgentViewCommand.layer],
+              [CrossSession.transportNode, SessionHostTransport.transportNode],
               [LocationServiceMap.node, locationServiceMapV2],
               [SessionExecution.node, SessionExecutionLocal.node],
             ],
@@ -382,7 +389,9 @@ export function createRoutes(
   )
 }
 
-export const routes = createRoutes()
+// A listening server builds its own configured routes. Construct this default
+// graph only when an in-process web handler actually uses it.
+export const routes = Layer.suspend(() => createRoutes())
 
 export const webHandler = lazy(() =>
   HttpRouter.toWebHandler(routes, {

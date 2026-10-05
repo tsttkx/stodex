@@ -343,7 +343,12 @@ function mappedToolName(name: string): string {
 function isHiddenTool(name: string): boolean {
   const normalized = normalizeToolName(name)
   return normalized === 'taskcreate' || normalized === 'taskget' || normalized === 'tasklist' ||
-    normalized === 'taskupdate' || normalized === 'todowrite'
+    normalized === 'taskupdate' || normalized === 'todowrite' || uiFor(mappedToolName(name)) === undefined
+}
+
+/** Matches the absent tool rows at the Stodex presentation boundary. */
+export function isHiddenPresentationTool(tool: PresentationTool | undefined): boolean {
+  return tool !== undefined && TOOLS.get(tool.name) === tool && isHiddenTool(tool.name)
 }
 
 function createPresentationTool(name: string): PresentationTool {

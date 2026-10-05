@@ -202,6 +202,30 @@ describe("SerializeAddon", () => {
   })
 
   describe("round-trip serialization", () => {
+    for (const text of ["\uf013", "\ufb00", "\ufefb"]) {
+      test(`preserves valid single-cell Unicode ${JSON.stringify(text)}`, async () => {
+        const source = createTerminal()
+        await writeAndWait(source.term, `A${text}B`)
+        expect(source.term.buffer.active.getLine(0)!.getCell(1)!.getChars()).toBe(text)
+        const restored = createTerminal()
+        await writeAndWait(restored.term, source.addon.serialize())
+        expect(restored.term.buffer.active.getLine(0)!.translateToString(true)).toBe(`A${text}B`)
+      })
+    }
+
+    test("preserves bold and dim when one intensity flag is reset", async () => {
+      const source = createTerminal()
+      await writeAndWait(source.term, "\x1b[1;2mA\x1b[22;1mB\x1b[22;2mC\x1b[1mD")
+      const restored = createTerminal()
+      await writeAndWait(restored.term, source.addon.serialize())
+      for (const column of [0, 1, 2, 3]) {
+        const original = source.term.buffer.active.getLine(0)!.getCell(column)!
+        const actual = restored.term.buffer.active.getLine(0)!.getCell(column)!
+        expect(actual.isBold()).toBe(original.isBold())
+        expect(actual.isDim()).toBe(original.isDim())
+      }
+    })
+
     test("should not produce ECH sequences", async () => {
       const { term, addon } = createTerminal()
 

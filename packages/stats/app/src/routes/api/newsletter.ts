@@ -8,8 +8,8 @@ export async function POST(event: { request: Request }) {
     return Response.json({ error: "Email address is required" }, { status: 400 })
   }
 
-  const form = await event.request.formData()
-  const emailAddress = form.get("email")
+  const form = await event.request.formData().catch(() => undefined)
+  const emailAddress = form?.get("email")
   if (typeof emailAddress !== "string" || emailAddress.trim().length === 0) {
     return Response.json({ error: "Email address is required" }, { status: 400 })
   }

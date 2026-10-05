@@ -5,6 +5,8 @@ import * as Context from "effect/Context"
 import { Resource } from "sst/resource"
 
 const MAX_FIREHOSE_BATCH_SIZE = 500
+const MAX_FIREHOSE_BATCH_BYTES = 4 * 1024 * 1024
+const MAX_FIREHOSE_RECORD_BYTES = 1000 * 1024
 const MAX_FIREHOSE_ATTEMPTS = 3
 const LAKE_TYPE = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/
 
@@ -51,19 +53,33 @@ export class Ingest extends Context.Service<Ingest, Ingest.Service>()("@opencode
         }
         if (counts.records === 0) return { records: 0 }
 
+        const records = yield* Effect.try({
+          try: () => events.flatMap((event) => {
+            if (!isRecord(event)) return []
+            const route = routeEvent(event)
+            return route ? [toFirehoseRecord(event, route)] : []
+          }),
+          catch: (cause) => new IngestError({ message: "Failed to serialize lake records", failed: counts.records, cause }),
+        })
+        const oversized = records.filter((record) => record.Data.byteLength > MAX_FIREHOSE_RECORD_BYTES).length
+        if (oversized > 0) return yield* Effect.fail(new IngestError({
+          message: "Lake record exceeds the Firehose record size limit", failed: oversized,
+        }))
+
         let batch: FirehoseRecord[] = []
+        let bytes = 0
         let batches = 0
         let failed = 0
 
-        for (const event of events) {
-          if (!isRecord(event)) continue
-          const route = routeEvent(event)
-          if (!route) continue
-          batch.push(toFirehoseRecord(event, route))
-          if (batch.length < MAX_FIREHOSE_BATCH_SIZE) continue
-          failed += yield* putRecords(client, Resource.LakeIngestConfig.streamName, batch)
-          batches++
-          batch = []
+        for (const record of records) {
+          if (batch.length === MAX_FIREHOSE_BATCH_SIZE || bytes + record.Data.byteLength > MAX_FIREHOSE_BATCH_BYTES) {
+            failed += yield* putRecords(client, Resource.LakeIngestConfig.streamName, batch)
+            batches++
+            batch = []
+            bytes = 0
+          }
+          batch.push(record)
+          bytes += record.Data.byteLength
         }
 
         if (batch.length > 0) {

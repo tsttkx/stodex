@@ -334,22 +334,19 @@ const layer = Layer.effect(
           message: "models.dev fetching is disabled",
         }
       }
-      if (!force) {
-        const adopted = yield* adoptFreshCache(current)
-        if (adopted) return adopted
-      }
       const result = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Flock.effect(lockKey)
+          const active = yield* getStatus()
           if (!force) {
-            const adopted = yield* adoptFreshCache(current)
+            const adopted = yield* adoptFreshCache(active)
             if (adopted) return adopted
           }
           const response = yield* fetchApi().pipe(Effect.result)
           if (Result.isFailure(response)) {
             return {
               status: "fetch_failed" as const,
-              source: current.source,
+              source: active.source,
               message: errorMessage(response.failure),
             }
           }
@@ -357,20 +354,16 @@ const layer = Layer.effect(
           if (Result.isFailure(parsed)) {
             return {
               status: "validation_failed" as const,
-              source: current.source,
+              source: active.source,
               message: errorMessage(parsed.failure),
             }
           }
           const hash = Hash.sha256(JSON.stringify(parsed.success))
-          if (hash === current.hash) {
-            yield* Ref.set(state, { ...current, refreshedAt: Date.now() })
-            return { status: "not_modified" as const, source: current.source, hash }
-          }
           const written = yield* write(response.success).pipe(Effect.result)
           if (Result.isFailure(written)) {
             return {
               status: "write_failed" as const,
-              source: current.source,
+              source: active.source,
               message: errorMessage(written.failure),
             }
           }
@@ -380,6 +373,9 @@ const layer = Layer.effect(
             ...(status as CatalogStatus),
             refreshedAt: Date.now(),
           }))
+          if (hash === active.hash) {
+            return { status: "not_modified" as const, source: "cache" as const, hash }
+          }
           yield* events.publish(Event.Refreshed, {})
           return { status: "updated" as const, source: "network" as const, hash }
         }),

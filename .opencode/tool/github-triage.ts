@@ -14,12 +14,15 @@ function pick<T>(items: readonly T[]) {
 }
 
 function getIssueNumber(): number {
-  const issue = parseInt(process.env.ISSUE_NUMBER ?? "", 10)
-  if (!issue) throw new Error("ISSUE_NUMBER env var not set")
+  const value = process.env.ISSUE_NUMBER ?? ""
+  const issue = Number(value)
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(issue))
+    throw new Error("ISSUE_NUMBER must be a positive integer")
   return issue
 }
 
 async function githubFetch(endpoint: string, options: RequestInit = {}) {
+  if (!process.env.GITHUB_TOKEN?.trim()) throw new Error("GITHUB_TOKEN env var not set")
   const response = await fetch(`https://api.github.com${endpoint}`, {
     ...options,
     headers: {

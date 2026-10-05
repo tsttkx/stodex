@@ -22,7 +22,6 @@ import {
 } from "../claude-run-startup"
 import {
   applyClaudePermissionUpdateToSettings,
-  claudePermissionModeRules,
   parseClaudePermissionPromptResult,
   permissionRulesSettings,
   permissionSettingsRules,
@@ -697,18 +696,17 @@ export const RunCommand = effectCmd({
       }
       if (
         requestedClaudeSessionID !== undefined &&
-        (args.continue || args.resume !== undefined) &&
+        (args.continue || args.resume !== undefined || args.session !== undefined) &&
         !args["fork-session"] &&
         !args.fork
       ) {
-        UI.error("--session-id can only be used with --continue or --resume if --fork-session is also specified.")
+        UI.error("--session-id can only be used with --continue, --resume, or --session if --fork-session is also specified.")
         process.exit(1)
       }
       const auto =
         args.auto ||
         args.yolo ||
         args["dangerously-skip-permissions"] ||
-        permissionMode === "auto" ||
         permissionMode === "bypassPermissions"
       const maxThinkingTokens = process.env.MAX_THINKING_TOKENS
         ? Number.parseInt(process.env.MAX_THINKING_TOKENS, 10)
@@ -732,7 +730,10 @@ export const RunCommand = effectCmd({
         UI.error("--max-turns must be a non-negative integer")
         process.exit(1)
       }
-      if (args["max-budget-usd"] !== undefined && args["max-budget-usd"] <= 0) {
+      if (
+        args["max-budget-usd"] !== undefined &&
+        (!Number.isFinite(args["max-budget-usd"]) || args["max-budget-usd"] <= 0)
+      ) {
         UI.error("--max-budget-usd must be a positive number greater than 0")
         process.exit(1)
       }
@@ -761,7 +762,7 @@ export const RunCommand = effectCmd({
         .map((arg) => (arg.includes(" ") ? `"${arg.replace(/"/g, '\\"')}"` : arg))
         .join(" ")
 
-      const root = Filesystem.resolve(process.env.PWD ?? process.cwd())
+      const root = Filesystem.resolve(process.cwd())
       const directory = (() => {
         if (!args.dir) return args.attach ? undefined : root
         if (args.attach) return args.dir
@@ -960,6 +961,7 @@ export const RunCommand = effectCmd({
               title: forked.data?.title ?? current.data.title,
               directory: forked.data?.directory ?? current.data.directory,
               metadata: forked.data?.metadata ?? current.data.metadata,
+              permission: forked.data?.permission ?? current.data.permission,
             }
           }
 
@@ -968,6 +970,7 @@ export const RunCommand = effectCmd({
             title: current.data.title,
             directory: current.data.directory,
             metadata: current.data.metadata,
+            permission: current.data.permission,
           }
         }
 
@@ -988,6 +991,7 @@ export const RunCommand = effectCmd({
             title: forked.data?.title ?? base.title,
             directory: forked.data?.directory ?? base.directory,
             metadata: forked.data?.metadata ?? base.metadata,
+            permission: forked.data?.permission ?? base.permission,
           }
         }
 
@@ -997,6 +1001,7 @@ export const RunCommand = effectCmd({
             title: base.title,
             directory: base.directory,
             metadata: base.metadata,
+            permission: base.permission,
           }
         }
 
@@ -1016,6 +1021,7 @@ export const RunCommand = effectCmd({
           title: result.data?.title ?? name,
           directory: result.data?.directory,
           metadata: result.data?.metadata,
+          permission: result.data?.permission ?? rules,
         }
       }
 
@@ -1146,7 +1152,13 @@ export const RunCommand = effectCmd({
         const availableTools = usesToolFlags ? await client.tool.ids() : undefined
         if (availableTools?.error) throw new Error(formatRunError(availableTools.error))
         const toolIDs = availableTools?.data ?? []
-        const rulesForMode = permissionRules(permissionMode)
+        const rulesForMode = permissionRules(permissionMode)?.map((rule) =>
+          sess.metadata?.staticWorkflow === undefined ? { ...rule, origin: "mode" as const } : rule,
+        )
+        const inheritedPermissions = (sess.permission ?? []).filter(
+          (rule) =>
+            sess.metadata?.staticWorkflow !== undefined || permissionMode === undefined || rule.origin !== "mode",
+        )
         const cliRuleOverrides = [
           ...claudePermissionRules(args["allowed-tools"], "allow", toolIDs),
           ...claudePermissionRules(args["disallowed-tools"], "deny", toolIDs),
@@ -1156,7 +1168,26 @@ export const RunCommand = effectCmd({
             pattern: path.join(directory, "*"),
           })),
         ]
-        const cliRules = [...(rulesForMode ?? []), ...cliRuleOverrides]
+        const cliRules = mergeRunPermissionRules([
+          ...inheritedPermissions,
+          ...(rulesForMode ?? []),
+          ...cliRuleOverrides,
+        ])
+        function mergeRunPermissionRules(input: PermissionV1.Ruleset) {
+          const merged = [
+            ...new Map(
+              input.map((rule) => [JSON.stringify([rule.permission, rule.pattern, rule.action, rule.origin]), rule]),
+            ).values(),
+          ]
+          // Static Workflow retains its programmatic ordering. Ordinary CLI additions
+          // cannot erase an explicit denial or ask already saved with the session.
+          if (sess?.metadata?.staticWorkflow !== undefined) return merged
+          return merged.toSorted(
+            (left, right) =>
+              (left.origin === "mode" ? 0 : { allow: 0, ask: 1, deny: 2 }[left.action]) -
+              (right.origin === "mode" ? 0 : { allow: 0, ask: 1, deny: 2 }[right.action]),
+          )
+        }
         const persistentPermissionSources = ["userSettings", "projectSettings", "localSettings"] as const
         const permissionSourceOrder: PermissionDestination[] = [
           "userSettings",
@@ -1166,14 +1197,21 @@ export const RunCommand = effectCmd({
           "session",
         ]
         const permissionSources = new Map<PermissionDestination, PermissionSettings>()
-        const livePermissionMode = { value: undefined as PermissionMode | undefined }
+        const livePermissionMode = { value: undefined as PermissionMode | "auto" | undefined }
         function flattenedPermissionRules() {
-          return [
-            ...claudePermissionModeRules(livePermissionMode.value),
+          return mergeRunPermissionRules([
+            ...(permissionRules(livePermissionMode.value) ?? []).map((rule) =>
+              sess?.metadata?.staticWorkflow === undefined ? { ...rule, origin: "mode" as const } : rule,
+            ),
+            ...inheritedPermissions.filter(
+              (rule) =>
+                rule.origin === "mode" &&
+                (sess?.metadata?.staticWorkflow !== undefined || livePermissionMode.value === undefined),
+            ),
             ...permissionSourceOrder.flatMap((source) =>
               permissionSettingsRules({ permission: permissionSources.get(source)?.permission ?? {} }, toolIDs),
             ),
-          ]
+          ])
         }
         if (args["permission-prompt-tool"]) {
           const persistent = await Promise.all(
@@ -1196,14 +1234,23 @@ export const RunCommand = effectCmd({
         permissionSources.set(
           "cliArg",
           permissionRulesSettings(
-            [...(permissionMode === "auto" ? (rulesForMode ?? []) : []), ...cliRuleOverrides],
+            [
+              ...(permissionMode === "auto" && sess.metadata?.staticWorkflow !== undefined ? (rulesForMode ?? []) : []),
+              ...cliRuleOverrides,
+            ],
             cliPermissionMode,
           ),
         )
-        permissionSources.set("session", permissionRulesSettings(sess.permission ?? []))
-        livePermissionMode.value = permissionSourceOrder
-          .map((source) => permissionSources.get(source)?.permissionMode)
-          .findLast((value) => value !== undefined)
+        permissionSources.set(
+          "session",
+          permissionRulesSettings(inheritedPermissions.filter((rule) => rule.origin !== "mode")),
+        )
+        livePermissionMode.value =
+          permissionMode === "auto" && sess.metadata?.staticWorkflow === undefined
+            ? "auto"
+            : permissionSourceOrder
+                .map((source) => permissionSources.get(source)?.permissionMode)
+                .findLast((value) => value !== undefined)
         const activeRules = args["permission-prompt-tool"] ? flattenedPermissionRules() : cliRules
         if (activeRules.length > 0 || permissionMode || sessionName !== undefined) {
           await client.session.update({
@@ -1213,7 +1260,9 @@ export const RunCommand = effectCmd({
               ...(sess?.metadata ?? {}),
               ...(permissionMode === undefined ? {} : { permissionMode }),
             },
-            ...(activeRules.length > 0 ? { permission: activeRules.map((rule) => ({ ...rule })) } : {}),
+            ...(activeRules.length > 0 || permissionMode !== undefined
+              ? { permission: activeRules.map((rule) => ({ ...rule })) }
+              : {}),
           })
         }
         const selectedTools = parseClaudeToolList(args.tools ?? [])
@@ -1431,6 +1480,7 @@ export const RunCommand = effectCmd({
 
         const runUsage = createRunUsage(sessionID)
         const runStartedAt = Date.now()
+        const completedText = new Map<string, { messageID: string; text: string }>()
         // Consume one subscribed event stream for the active session and mirror it
         // to stdout/UI. `client` is passed explicitly because attach mode may
         // rebind the SDK to the session's directory after the subscription is
@@ -1597,6 +1647,10 @@ export const RunCommand = effectCmd({
 
               if (event.type === "session.next.text.ended" && event.properties.sessionID === sessionID) {
                 v2Text.add(event.properties.textID)
+                completedText.set(event.properties.textID, {
+                  messageID: event.properties.assistantMessageID,
+                  text: event.properties.text,
+                })
                 const text = event.properties.text.trim()
                 if (text) textParts.push(text)
                 if (
@@ -1892,7 +1946,10 @@ export const RunCommand = effectCmd({
                   !v2Text.has(part.id) &&
                   (part.time?.end || (outputFormat === "stream-json" && args["include-partial-messages"]))
                 ) {
-                  if (part.time?.end) textParts.push(part.text.trim())
+                  if (part.time?.end) {
+                    textParts.push(part.text.trim())
+                    completedText.set(part.id, { messageID: part.messageID, text: part.text })
+                  }
                   if (outputFormat === "stream-json") {
                     if (args["include-partial-messages"]) {
                       const previous = partialText.get(part.id) ?? ""
@@ -2134,6 +2191,8 @@ export const RunCommand = effectCmd({
           await client.mcp.session.release({ sessionID }).catch(() => undefined)
         }
 
+        const readers: Promise<unknown>[] = []
+        let executing = false
         try {
           const mcpStatus = ownsSessionMcp
             ? await client.mcp.session.configure({
@@ -2160,16 +2219,32 @@ export const RunCommand = effectCmd({
               durationMs: Date.now() - runStartedAt,
             }
           })
+          readers.push(completed)
           const permissionEvents = await client.v2.event.subscribe({ signal: permissionEventController.signal })
-          const permissionsCompleted = loopV2Permissions(client, permissionEvents)
-          await permissionReady
+          const permissionsCompleted = loopV2Permissions(client, permissionEvents).then(
+            () => undefined,
+            (error: unknown) => (error instanceof Error ? error : new Error(formatRunError(error))),
+          )
+          readers.push(permissionsCompleted)
+          function withPermissionEvents<T>(operation: Promise<T>) {
+            return Promise.race([
+              operation,
+              permissionsCompleted.then((error) => {
+                throw error ?? new Error("Permission event stream ended before execution completed")
+              }),
+            ])
+          }
+          await withPermissionEvents(permissionReady)
           {
             const pending = await client.v2.session.permission.list({ sessionID })
             if (pending.error) throw new Error(formatRunError(pending.error))
-            await Promise.all((pending.data?.data ?? []).map((request) => answerV2Permission(client, request)))
+            await withPermissionEvents(
+              Promise.all((pending.data?.data ?? []).map((request) => answerV2Permission(client, request))),
+            )
           }
           async function finish(resumeV2 = false, command?: Awaited<ReturnType<typeof client.session.command>>["data"]) {
-            const executed = resumeV2 ? await client.v2.session.resume({ sessionID }) : undefined
+            if (resumeV2) executing = true
+            const executed = resumeV2 ? await withPermissionEvents(client.v2.session.resume({ sessionID })) : undefined
             const context = await client.v2.session.context({ sessionID })
             const terminal = command
               ? command.info.role === "assistant" ? {
@@ -2182,14 +2257,20 @@ export const RunCommand = effectCmd({
               await Promise.race([waitForV2Step(terminal.id), completed.then(() => undefined)])
             }
             permissionEventController.abort()
-            await permissionsCompleted
+            const permissionError = await permissionsCompleted
+            if (permissionError) throw permissionError
             eventController.abort()
             const summary = await completed
             if (executed?.error && !summary.error) {
               summary.error = formatRunError(executed.error)
               emit("error", { error: executed.error })
             }
-            const missedTerminal = terminal?.text && summary.text.split("\n").at(-1) !== terminal.text
+            const missedTerminal = terminal?.text &&
+              Array.from(completedText.values())
+                .filter((part) => part.messageID === terminal.id)
+                .map((part) => part.text)
+                .join("\n")
+                .trim() !== terminal.text.trim()
             if (missedTerminal && outputFormat === "text" && !legacyJsonEvents && !claudeJson) {
               if (!process.stdout.isTTY) process.stdout.write(terminal.text + EOL)
               else {
@@ -2215,6 +2296,7 @@ export const RunCommand = effectCmd({
               process.stdout.write(limit.text + EOL)
             }
             if (summary.error) process.exitCode = 1
+            await client.v2.session.wait({ sessionID })
             if (claudeJson || outputFormat === "stream-json") {
               writeClaudeResult({
                 sessionID: outputSessionID,
@@ -2227,20 +2309,22 @@ export const RunCommand = effectCmd({
                 accounting: runUsage.summary(summary.error !== undefined && !limit),
               })
             }
-            await client.v2.session.wait({ sessionID })
             return summary
           }
 
           if (args.command) {
-            const result = await client.session.command({
-              runtime: "v2",
-              sessionID,
-              agent,
-              model: args.model,
-              command: args.command,
-              arguments: message,
-              variant: args.variant,
-            })
+            executing = true
+            const result = await withPermissionEvents(
+              client.session.command({
+                runtime: "v2",
+                sessionID,
+                agent,
+                model: args.model,
+                command: args.command,
+                arguments: message,
+                variant: args.variant,
+              }),
+            )
             if (result.error) {
               if (claudeJson || outputFormat === "stream-json") {
                 writeClaudeResult({
@@ -2260,21 +2344,23 @@ export const RunCommand = effectCmd({
             return
           }
 
-          const result = await client.v2.session.prompt({
-            sessionID,
-            resume: false,
-            prompt: {
-              text: message,
-              files,
-              additionalDirectories: args.attach ? claudeDirectories(CLAUDE_ADD_DIRS) : undefined,
-              additionalDirectoryInstructions:
-                args.attach && truthy("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD") ? true : undefined,
-              format: structuredSchema ? { type: "json_schema", schema: structuredSchema } : undefined,
-              system: systemPrompt,
-              tools: promptTools,
-              execution: Object.keys(execution).length === 0 ? undefined : execution,
-            },
-          })
+          const result = await withPermissionEvents(
+            client.v2.session.prompt({
+              sessionID,
+              resume: false,
+              prompt: {
+                text: message,
+                files,
+                additionalDirectories: args.attach ? claudeDirectories(CLAUDE_ADD_DIRS) : undefined,
+                additionalDirectoryInstructions:
+                  args.attach && truthy("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD") ? true : undefined,
+                format: structuredSchema ? { type: "json_schema", schema: structuredSchema } : undefined,
+                system: systemPrompt,
+                tools: promptTools,
+                execution: Object.keys(execution).length === 0 ? undefined : execution,
+              },
+            }),
+          )
           if (result.error) {
             if (claudeJson || outputFormat === "stream-json") {
               writeClaudeResult({
@@ -2292,7 +2378,28 @@ export const RunCommand = effectCmd({
           }
           await finish(true)
           return
+        } catch (error) {
+          permissionEventController.abort()
+          eventController.abort()
+          if (executing || answeredPermissions.size > 0) {
+            await client.session.abort({ sessionID }).catch(() => undefined)
+          }
+          if (claudeJson || outputFormat === "stream-json") {
+            writeClaudeResult({
+              sessionID: outputSessionID,
+              text: "",
+              turns: runUsage.turns(),
+              durationMs: Date.now() - runStartedAt,
+              model: model?.modelID,
+              error: formatRunError(error),
+            })
+          }
+          if (!emit("error", { error: formatRunError(error) })) UI.error(formatRunError(error))
+          process.exitCode = 1
         } finally {
+          permissionEventController.abort()
+          eventController.abort()
+          await Promise.allSettled(readers)
           await releaseSessionMcp()
         }
       }

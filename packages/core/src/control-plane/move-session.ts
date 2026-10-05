@@ -82,7 +82,7 @@ const layer = Layer.effect(
       const current = yield* sessions.get(input.sessionID)
       if (!current) return yield* new SessionV2.NotFoundError({ sessionID: input.sessionID })
       const directory = AbsolutePath.make(input.destination.directory)
-      if (current.location.directory === directory) return
+      if (current.location.directory === directory && input.metadata === undefined) return
 
       const source = yield* project.resolve(current.location.directory)
       const destination = yield* project.resolve(directory)

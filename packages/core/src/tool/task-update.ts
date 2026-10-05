@@ -90,6 +90,11 @@ const layer = Layer.effectDiscard(
               const deleted = yield* tasks.remove({ listID, taskID: input.taskId })
               return { success: deleted, taskId: input.taskId, updatedFields: deleted ? ["deleted"] : [], ...(deleted ? { statusChange: { from: current.status, to: "deleted" } } : { error: "Failed to delete task" }) }
             }
+            for (const id of new Set([...(input.addBlocks ?? []), ...(input.addBlockedBy ?? [])])) {
+              if (id === input.taskId) return { success: false, taskId: input.taskId, updatedFields: [], error: "A task cannot depend on itself" }
+              if (!(yield* tasks.get({ listID, taskID: id })))
+                return { success: false, taskId: input.taskId, updatedFields: [], error: `Task dependency not found: ${id}` }
+            }
             const updatedFields: string[] = []
             const updates: { -readonly [K in keyof Omit<TaskStore.Info, "id">]?: Omit<TaskStore.Info, "id">[K] } = {}
             if (input.subject !== undefined && input.subject !== current.subject) { updates.subject = input.subject; updatedFields.push("subject") }
@@ -97,12 +102,6 @@ const layer = Layer.effectDiscard(
             if (input.activeForm !== undefined && input.activeForm !== current.activeForm) { updates.activeForm = input.activeForm; updatedFields.push("activeForm") }
             if (input.owner !== undefined && input.owner !== current.owner) { updates.owner = input.owner; updatedFields.push("owner") }
             if (input.metadata !== undefined) {
-              const metadata = { ...(current.metadata ?? {}) }
-              for (const [key, value] of Object.entries(input.metadata)) {
-                if (value === null) delete metadata[key]
-                else metadata[key] = value
-              }
-              updates.metadata = metadata
               updatedFields.push("metadata")
             }
             const statusChange = input.status !== undefined && input.status !== current.status ? { from: current.status, to: input.status } : undefined
@@ -110,8 +109,8 @@ const layer = Layer.effectDiscard(
               const result = yield* hooks.taskCompleted({
                 sessionID: context.sessionID,
                 taskID: current.id,
-                taskSubject: current.subject,
-                taskDescription: current.description,
+                taskSubject: input.subject ?? current.subject,
+                taskDescription: input.description ?? current.description,
               })
               if (result.blockingErrors.length > 0)
                 return {
@@ -122,16 +121,18 @@ const layer = Layer.effectDiscard(
                 }
             }
             if (input.status !== undefined && input.status !== current.status) { updates.status = input.status; updatedFields.push("status") }
-            if (Object.keys(updates).length > 0) yield* tasks.update({ listID, taskID: input.taskId, updates })
-            if (input.addBlocks) {
-              const newBlocks = input.addBlocks.filter((id) => !current.blocks.includes(id))
-              for (const id of newBlocks) yield* tasks.block({ listID, from: input.taskId, to: id })
-              if (newBlocks.length > 0) updatedFields.push("blocks")
-            }
-            if (input.addBlockedBy) {
-              const newBlockedBy = input.addBlockedBy.filter((id) => !current.blockedBy.includes(id))
-              for (const id of newBlockedBy) yield* tasks.block({ listID, from: id, to: input.taskId })
-              if (newBlockedBy.length > 0) updatedFields.push("blockedBy")
+            if (input.addBlocks?.some((id) => !current.blocks.includes(id))) updatedFields.push("blocks")
+            if (input.addBlockedBy?.some((id) => !current.blockedBy.includes(id))) updatedFields.push("blockedBy")
+            if (updatedFields.length > 0) {
+              const changed = yield* tasks.update({
+                listID, taskID: input.taskId, updates, metadata: input.metadata,
+                expected: input.status === "completed" ? current : undefined,
+                addBlocks: input.addBlocks, addBlockedBy: input.addBlockedBy,
+              })
+              if (!changed) return {
+                success: false, taskId: input.taskId, updatedFields: [],
+                error: "Task or one of its dependencies changed or was removed during update; read it again before updating",
+              }
             }
             return { success: true, taskId: input.taskId, updatedFields, ...(statusChange ? { statusChange } : {}) }
           }).pipe(Effect.mapError((error) => new ToolFailure({ message: String(error) }))),

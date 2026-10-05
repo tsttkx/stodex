@@ -7,8 +7,10 @@ import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import { Buffer } from "node:buffer"
 import path from "node:path"
 import { stat } from "node:fs/promises"
+import { isDeepStrictEqual } from "node:util"
 import type {
   AgentViewInfo,
+  AgentViewDispatch,
   AgentViewPeek,
   AgentViewAnswer,
   Agent,
@@ -41,6 +43,7 @@ import type {
 } from "@opencode-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
+import { isStaticWorkflowUnfinished } from "./workflow/status"
 import { createSessionRuntime } from "./session-runtime"
 import { completeSessionMetadata } from "./session-metadata"
 import { Identifier } from "./id"
@@ -69,7 +72,7 @@ import { ideMcpConfig } from "./claude-ide"
 import type { DetectedIDEInfo } from "./claude-ide"
 import type { Notification } from "./notifications"
 import { hasCursorUpViewportYankBug } from "../src-claude/ink/terminal"
-import { claudeFirstPromptTitle } from "./claude-resume"
+import { claudeFirstPromptTitle, resumePromptText } from "./claude-resume"
 import type { ResumeSessionMetadata } from "./claude-resume"
 import type { LocalShellTask, ShellOutput } from "./tasks/types"
 
@@ -93,10 +96,11 @@ export type SpinnerMode = "tool-input" | "tool-use" | "responding" | "thinking" 
 function currentPermissionMode(input: {
   args: TuiInput["args"]
   configured?: Exclude<PermissionMode, "auto">
+  saved?: Session["metadata"]
 }): PermissionMode {
   if (input.args.permissionMode) return input.args.permissionMode
   if (input.args.auto) return "auto"
-  return input.configured ?? "default"
+  return sessionPermissionMode(input.saved, input.configured ?? "default")
 }
 
 export type SessionLiveActivity = {
@@ -224,6 +228,7 @@ export type AppState = {
   modelID?: string
   variant?: string
   permissionMode: PermissionMode
+  permissionModePending?: Record<string, PermissionMode>
   editorMode: "normal" | "vim"
   showRecaps: boolean
   showTurnDuration: boolean
@@ -260,10 +265,11 @@ export type AppState = {
 }
 
 type AppActions = {
+  backgroundTasks: (sessionID: string) => Promise<readonly string[]>
   listShells: (sessionID: string, signal?: AbortSignal) => Promise<LocalShellTask[]>
   readShellOutput: (task: LocalShellTask, signal?: AbortSignal) => Promise<ShellOutput>
   stopShell: (task: LocalShellTask) => Promise<LocalShellTask>
-  setModel: (model: ModelChoice) => void
+  setModel: (model?: ModelChoice) => void
   setAgentModel: (name: string, model?: ModelChoice) => Promise<void>
   createAgent: (input: {
     name: string
@@ -283,7 +289,7 @@ type AppActions = {
   openSession: (sessionID?: string, signal?: AbortSignal) => Promise<void>
   agentView: {
     list: () => Promise<AgentViewInfo[]>
-    dispatch: (text: string, admission?: { sessionID: string; messageID: string }) => Promise<AgentViewInfo>
+    dispatch: (text: string, admission?: { sessionID: string; messageID: string }, model?: ModelChoice) => Promise<AgentViewInfo>
     background: (sessionID: string) => Promise<AgentViewInfo>
     peek: (sessionID: string) => Promise<AgentViewPeek>
     reply: (sessionID: string, text: string, messageID?: string) => Promise<void>
@@ -398,6 +404,7 @@ const HasAppStateContext = React.createContext(false)
 
 export type PreparedSession = {
   sessionID: string
+  runtimeOpened?: boolean
   core: Awaited<ReturnType<typeof bootstrap>["core"]>
   history: Awaited<ReturnType<typeof loadSessionMessageHistory>>
 }
@@ -406,43 +413,48 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   const hasAppStateContext = useContext(HasAppStateContext)
   if (hasAppStateContext) throw new Error("AppStateProvider can not be nested within another AppStateProvider")
 
-  const [store] = useState(() =>
-    createStore<AppState>({
-      loading: true,
+  const [store] = useState(() => {
+    const initial: AppState = {
+      loading: !prepared,
       commandsLoading: true,
       sessionID: prepared?.sessionID,
-      agentName: input.args.agent,
+      agentName: input.args.agent ?? prepared?.core[2].data.find(session => session.id === prepared.sessionID)?.agent,
       modelID: input.args.model,
-      permissionMode: input.args.permissionMode ?? (input.args.auto ? "auto" : "default"),
+      permissionMode: prepared
+        ? sessionPermissionMode(prepared.core[2].data.find(session => session.id === prepared.sessionID)?.metadata, "default")
+        : currentPermissionMode({ args: input.args }),
       editorMode: "normal",
       showRecaps: true,
       showTurnDuration: true,
       sessions: prepared?.core[2].data ?? [],
-      dreamSessions: [],
+      dreamSessions: prepared?.core[2].data.filter(isDreamSession) ?? [],
       messages: prepared ? { [prepared.sessionID]: mergeSessionHistory(prepared.history, prepared.core[2].data?.find(session => session.id === prepared.sessionID)) } : {},
       todos: {},
       taskLists: {},
-      status: {},
+      status: prepared?.core[3].data ?? {},
       inactiveSessions: {},
       liveActivity: {},
       compactionProgress: {},
       compactionCompletion: {},
-      hookActivities: {},
+      hookActivities: prepared ? { [prepared.sessionID]: deriveHookActivities(prepared.history.projected) } : {},
       pendingInputs: {},
-      providers: [],
-      models: [],
-      agents: [],
+      providers: prepared?.core[0].data?.providers ?? [],
+      models: (prepared?.core[0].data?.providers ?? []).flatMap(provider => Object.values(provider.models).map(model => ({
+        providerID: provider.id, modelID: model.id, providerName: provider.name, model,
+      }))),
+      agents: prepared?.core[1].data ?? [],
       commands: [],
       skills: [],
-      permissions: [],
-      questions: [],
+      permissions: prepared?.core[4].data ?? [],
+      questions: prepared?.core[5].data ?? [],
       ideConnections: {},
       notifications: {
         current: null,
         queue: [],
       },
-    }),
-  )
+    }
+    return createStore<AppState>({ ...initial, variant: prepared ? sessionVariant(initial, prepared.sessionID) : undefined })
+  })
   const client = useMemo(
     () =>
       createOpencodeClient({
@@ -454,9 +466,20 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     [input.directory, input.fetch, input.headers, input.url],
   )
   const permissionSync = useRef(new Map<string, { mode: PermissionMode; promise: Promise<void> }>())
-  const sessionRuntime = useMemo(() => createSessionRuntime(client, input.host?.close), [client, input.host?.close])
+  const permissionWrites = useRef(new Map<string, Promise<void>>())
+  const confirmedPermissionModes = useRef(new Map<string, PermissionMode>())
+  const permissionRecovery = useRef(new Set<string>())
+  const completePermissionMetadata = useRef(new WeakSet<Record<string, unknown>>())
+  const requiredPermissionWrites = useRef(new Set<Promise<void>>())
+  const permissionModeConfig = useRef<Exclude<PermissionMode, "auto"> | undefined>(undefined)
+  const sessionRuntime = useMemo(() => {
+    const runtime = createSessionRuntime(client, input.host?.close)
+    if (prepared?.runtimeOpened) runtime.adopt(prepared.sessionID)
+    return runtime
+  }, [client, input.host?.close, prepared?.runtimeOpened, prepared?.sessionID])
   const baseSessionPermissions = useRef(new Map<string, PermissionRuleset>())
   const forkAdmissions = useRef(new Map<string, { id: string; messageID: string }>())
+  const backgroundAdmissions = useRef(new Map<string, AgentViewDispatch>())
   const subtaskAdmissions = useRef(new Map<string, string>())
   const coordinatorRefreshVersion = useRef(0)
   const dynamicWorkflowRefresh = useRef<Promise<void> | undefined>(undefined)
@@ -475,6 +498,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     sessionID: string
     cancelled: boolean
     admission?: Promise<unknown>
+    executionObserved: PromiseWithResolvers<void>
   }>())
   const sessionInterruptions = useRef(new Map<string, Promise<void>>())
   // A V2 step can finish before its durable projection is visible to the
@@ -523,45 +547,124 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   )
 
   const syncSessionPermission = useCallback(
-    (target: string, state = store.getState(), failure = captureTransientError(store)) => {
+    (target: string, state = store.getState(), failure = captureTransientError(store), coalesce = false) => {
       const cached = permissionSync.current.get(target)
-      if (cached?.mode === state.permissionMode) return cached.promise
+      if (cached?.mode === state.permissionMode) {
+        if (!coalesce && permissionWrites.current.get(target) === cached.promise) requiredPermissionWrites.current.add(cached.promise)
+        return cached.promise
+      }
       if (!baseSessionPermissions.current.has(target)) {
         baseSessionPermissions.current.set(target, [
           ...(state.sessions.find((session) => session.id === target)?.permission ?? []),
         ])
       }
       const targetSession = state.sessions.find((session) => session.id === target)
+      if (!confirmedPermissionModes.current.has(target)) {
+        confirmedPermissionModes.current.set(target, sessionPermissionMode(targetSession?.metadata, store.getState().permissionMode))
+      }
       const member = Boolean(targetSession?.parentID && targetSession.metadata?.teamTaskBinding)
-      const base = baseSessionPermissions.current.get(target) ?? []
-      const promise = completeSessionMetadata(client, target, {
-        ...(state.sessions.find((session) => session.id === target)?.metadata ?? {}),
-        permissionMode: state.permissionMode,
-      }).then((metadata) =>
-          client.session.update(
+      const promise = (permissionWrites.current.get(target) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+        // Only superseded keyboard choices may be skipped. A caller awaiting a
+        // specific save (especially Plan approval) still requires that write.
+        if (coalesce && permissionSync.current.get(target)?.promise !== promise && !requiredPermissionWrites.current.has(promise)) return
+        const session = permissionRecovery.current.has(target)
+          ? (await client.session.get({ sessionID: target }, { throwOnError: true, signal: AbortSignal.timeout(5_000) })).data
+          : store.getState().sessions.find(session => session.id === target) ?? targetSession
+        const permission = withPermissionModeRules(
+          baseSessionPermissions.current.get(target) ?? [], state.permissionMode,
+          !member && state.agents.some(agent => agent.name === "plan" && !agent.hidden),
+        )
+        if (permissionRecovery.current.has(target) && session?.metadata) completePermissionMetadata.current.add(session.metadata)
+        const interactive = session && !session.parentID && session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
+        const agent = interactive && state.permissionMode === "plan" && state.agents.some(agent => agent.name === "plan" && !agent.hidden)
+          ? "plan"
+          : interactive && state.permissionMode !== "plan" && session.agent === "plan" ? "general" : undefined
+        // Enter under the mode guard first. Exit keeps that guard until the
+        // execution agent has changed, then commits the requested permissions.
+        if (agent === "general") await client.v2.session.switchAgent({ sessionID: target, agent }, { throwOnError: true })
+        const selectedMetadata = {
+          ...(session?.metadata ?? {}),
+          permissionMode: state.permissionMode,
+        }
+        const transcript = session?.metadata?.forkTranscript
+        const metadata = session?.metadata && completePermissionMetadata.current.has(session.metadata) &&
+          (!transcript || (typeof transcript === "object" && "messages" in transcript && Array.isArray(transcript.messages)))
+          ? selectedMetadata : await completeSessionMetadata(client, target, selectedMetadata)
+        await client.session.update(
             {
               sessionID: target,
               metadata,
-              permission: [
-                ...(member && state.permissionMode === "plan"
-                  ? base.filter((rule) => rule.action === "deny" && rule.origin !== "mode")
-                  : []),
-                ...withPermissionModeRules(
-                  base,
-                  state.permissionMode,
-                  !member && state.agents.some((agent) => agent.name === "plan" && !agent.hidden),
-                ),
-              ],
+              permission,
             },
             { throwOnError: true },
-          ),
-        )
-        .then(() => undefined)
+          )
+        if (agent === "plan" && session?.agent !== "plan") {
+          await client.v2.session.switchAgent({ sessionID: target, agent }, { throwOnError: true })
+        }
+        permissionRecovery.current.delete(target)
+        confirmedPermissionModes.current.set(target, state.permissionMode)
+        store.setState(current => ({
+          ...current,
+          permissionMode: current.sessionID === target ? state.permissionMode : current.permissionMode,
+          agentName: current.sessionID === target && agent ? agent : current.agentName,
+          sessions: current.sessions.map(session => {
+            if (session.id !== target) return session
+            const updatedMetadata = { ...session.metadata, ...metadata }
+            completePermissionMetadata.current.add(updatedMetadata)
+            return { ...session, ...(agent ? { agent } : {}), permission, metadata: updatedMetadata }
+          }),
+        }))
+      }).catch(async (error: unknown) => {
+        permissionRecovery.current.add(target)
+        clearTimeout(notice)
+        noticeFailure.current.clear()
+        if (permissionSync.current.get(target)?.promise === promise && isTransientErrorSession(store, target) && !store.getState().error) {
+          noticeFailure.current = captureTransientError(store)
+          noticeFailure.current.set(error)
+        }
+        const remote = await client.session.get({ sessionID: target }, { throwOnError: true, signal: AbortSignal.timeout(5_000) }).then(result => result.data, () => undefined)
+        if (remote && permissionSync.current.get(target)?.promise === promise) {
+          const confirmed = sessionPermissionMode(remote.metadata, confirmedPermissionModes.current.get(target)!)
+          confirmedPermissionModes.current.set(target, confirmed)
+          store.setState(current => ({
+            ...current,
+            permissionMode: current.sessionID === target ? confirmed : current.permissionMode,
+            agentName: current.sessionID === target && remote.agent ? remote.agent : current.agentName,
+            sessions: upsertSession(current.sessions, remote),
+          }))
+        }
+        throw error
+      })
+      permissionWrites.current.set(target, promise)
       permissionSync.current.set(target, { mode: state.permissionMode, promise })
+      store.setState(current => ({ ...current, permissionModePending: { ...current.permissionModePending, [target]: state.permissionMode } }))
+      // Report a stalled save without abandoning its mutation: releasing the
+      // queue here could let that request overwrite a newer mode later.
+      const noticeFailure = { current: failure }
+      const notice = setTimeout(() => {
+        if (permissionSync.current.get(target)?.promise !== promise || !isTransientErrorSession(store, target) || store.getState().error) return
+        noticeFailure.current = captureTransientError(store)
+        noticeFailure.current.set("Permission mode is still saving; new messages will wait for server confirmation.")
+      }, 5_000)
+      const finish = () => {
+        clearTimeout(notice)
+        requiredPermissionWrites.current.delete(promise)
+        if (permissionSync.current.get(target)?.promise === promise || !permissionSync.current.has(target)) {
+          store.setState(current => ({ ...current, permissionModePending: Object.fromEntries(
+            Object.entries(current.permissionModePending ?? {}).filter(([id]) => id !== target),
+          ) }))
+        }
+      }
+      void promise.then(() => { noticeFailure.current.clear(); failure.clear(); finish() }, finish)
       void promise.catch((error) => {
-        if (permissionSync.current.get(target)?.promise === promise) permissionSync.current.delete(target)
+        if (permissionSync.current.get(target)?.promise !== promise) return
+        permissionSync.current.delete(target)
         failure.set(error)
       })
+      const settled = () => {
+        if (permissionWrites.current.get(target) === promise) permissionWrites.current.delete(target)
+      }
+      void promise.then(settled, () => undefined)
       return promise
     },
     [client, store],
@@ -572,30 +675,18 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       clearTransientError(store)
       const current = store.getState()
       if (!target || target === current.sessionID) {
-        if (current.permissionMode === permissionMode) return
-        store.setState((state) => ({ ...state, permissionMode }))
-        if (current.sessionID) void syncSessionPermission(current.sessionID, { ...current, permissionMode })
+        const requested = current.sessionID ? permissionSync.current.get(current.sessionID)?.mode : undefined
+        if ((requested ?? current.permissionMode) === permissionMode && !permissionRecovery.current.has(current.sessionID ?? "")) return
+        if (current.sessionID) {
+          void syncSessionPermission(current.sessionID, { ...current, permissionMode }, captureTransientError(store), true)
+          return
+        }
+        store.setState(state => ({ ...state, permissionMode }))
         return
       }
       const session = current.sessions.find((session) => session.id === target)
       if (!session || session.metadata?.staticWorkflow || session.metadata?.dynamicWorkflow) return
-      const previous = session.metadata
-      store.setState((state) => ({
-        ...state,
-        sessions: state.sessions.map((session) =>
-          session.id === target ? { ...session, metadata: { ...session.metadata, permissionMode } } : session,
-        ),
-      }))
-      void syncSessionPermission(target, { ...current, permissionMode }).catch(() => {
-        store.setState((state) => ({
-          ...state,
-          sessions: state.sessions.map((session) =>
-            session.id === target && session.metadata?.permissionMode === permissionMode
-              ? { ...session, metadata: { ...session.metadata, permissionMode: previous?.permissionMode } }
-              : session,
-          ),
-        }))
-      })
+      void syncSessionPermission(target, { ...current, permissionMode }, captureTransientError(store), true)
     },
     [store, syncSessionPermission],
   )
@@ -623,7 +714,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       // The API lists active runs. Resolve only runs that disappeared so their observed terminal footer remains inspectable.
       const retired = await Promise.all(
         known.filter((run) => !currentIDs.has(run.execution.id)).map(async (run) => {
-          if (!["active", "pausing", "paused"].includes(run.execution.status)) return run
+          if (!isStaticWorkflowUnfinished(run.execution.status)) return run
           const latest = await client.experimental.coordinator.state({ executionID: run.execution.id }).catch(() => undefined)
           if (!latest?.data) return run
           return latest.data.execution
@@ -645,7 +736,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           ]
           const known = new Set(latest.map((run) => run.execution.id))
           const historical = (data.executions ?? []).filter((run) =>
-            !known.has(run.execution.id) && !["active", "pausing", "paused"].includes(run.execution.status),
+            !known.has(run.execution.id) && !isStaticWorkflowUnfinished(run.execution.status),
           )
           if (!historical.length) return current
           return {
@@ -662,7 +753,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         // History can arrive while retired runs are being resolved above.
         const ids = new Set(executions.map((run) => run.execution.id))
         const historical = (current.coordinator?.executions ?? []).filter((run) =>
-          !ids.has(run.execution.id) && !["active", "pausing", "paused"].includes(run.execution.status),
+          !ids.has(run.execution.id) && !isStaticWorkflowUnfinished(run.execution.status),
         )
         return {
           ...current,
@@ -704,7 +795,11 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   }, [client, store])
 
   const loadSession = useCallback(
-    (target: string, force = false, supersede = false) => {
+    (target: string, force = false, supersede = false, prefetched?: {
+      history: Promise<{ items: Awaited<ReturnType<typeof loadSessionMessageHistory>>; before: MessageBundle[] } | undefined>
+      signal: AbortSignal
+      controller: AbortController
+    }) => {
       const scheduled = sessionMessageRefreshTimers.current.get(target)
       if (scheduled) {
         if (supersede) {
@@ -725,11 +820,15 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }
       if (supersede) sessionMessageRefreshPending.current.delete(target)
       sessionMessageControllers.current.get(target)?.abort()
-      const controller = new AbortController()
+      const controller = prefetched?.controller ?? new AbortController()
+      const signal = prefetched ? AbortSignal.any([controller.signal, prefetched.signal]) : controller.signal
       sessionMessageControllers.current.set(target, controller)
-      const request = loadSessionMessageHistory(client, input, target, input.directory, controller.signal)
-        .then((items) => {
-          if (controller.signal.aborted || sessionMessageLoads.current.get(target) !== request) return
+      const before = store.getState().messages[target] ?? []
+      const request = (prefetched?.history ?? Promise.resolve(undefined))
+        .then(history => history ?? loadSessionMessageHistory(client, input, target, input.directory, signal)
+          .then(items => ({ items, before })))
+        .then(({ items, before }) => {
+          if (signal.aborted || sessionMessageLoads.current.get(target) !== request) return
           loadedSessionMessages.current.add(target)
           const session = store.getState().sessions.find((item) => item.id === target)
           const remote = mergeSessionHistory(items, session)
@@ -764,7 +863,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
               ...current,
               messages: {
                 ...current.messages,
-                [target]: mergeSessionMessages(remote, current.messages[target] ?? [], items.projected.length > 0),
+                [target]: mergeSessionMessages(remote, current.messages[target] ?? [], items.projected.length > 0, before),
               },
               pendingInputs,
               hookActivities: {
@@ -787,7 +886,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           }
         })
         .catch((error) => {
-          if (!controller.signal.aborted) throw error
+          if (!signal.aborted) throw error
         })
         .finally(() => {
           if (sessionMessageLoads.current.get(target) !== request) return
@@ -845,12 +944,44 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     [client, loadTaskList, store],
   )
 
-  const refreshSessions = useCallback(async () => {
-    const result = await client.session.list({ start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200, includeForkTranscript: "false" })
-    store.setState((current) => ({
-      ...current,
-      sessions: (result.data ?? []).toSorted((left, right) => right.time.updated - left.time.updated),
-    }))
+  const refreshSessions = useCallback(async (signal?: AbortSignal) => {
+    const request = ++sessionListRequest.current
+    const before = new Map(store.getState().sessions.map(session => [session.id, session]))
+    const versions = new Map(sessionEventVersions.current)
+    const result = await client.session.list(
+      { start: Date.now() - 30 * 24 * 60 * 60 * 1000, limit: 200, includeForkTranscript: "false" },
+      { throwOnError: true, signal },
+    )
+    if (signal?.aborted || request !== sessionListRequest.current) return
+    store.setState((current) => {
+      const live = new Map(current.sessions.map(session => [session.id, session]))
+      const changes = new Map<string, Session | null>()
+      const fetchedIDs = new Set(result.data.map(session => session.id))
+      for (const id of new Set([...before.keys(), ...live.keys(), ...fetchedIDs])) {
+        if (before.get(id) !== live.get(id) || versions.get(id) !== sessionEventVersions.current.get(id)) {
+          changes.set(id, live.get(id) ?? null)
+        }
+      }
+      // A limited recent-session list is not proof that the viewed root or
+      // its older child sessions were deleted.
+      for (const session of current.sessions) {
+        if (!fetchedIDs.has(session.id) && current.sessionID &&
+          (session.id === current.sessionID || isSessionRelated(session.id, current.sessionID, live))) changes.set(session.id, session)
+      }
+      const sessions = mergeBootstrapItems(result.data, changes).toSorted((left, right) => right.time.updated - left.time.updated)
+      for (const session of sessions) {
+        if (!isDeepStrictEqual(live.get(session.id)?.permission?.filter(rule => rule.origin !== "mode") ?? [],
+          session.permission?.filter(rule => rule.origin !== "mode") ?? [])) {
+          baseSessionPermissions.current.set(session.id, [...(session.permission ?? [])])
+        }
+      }
+      return {
+        ...current,
+        sessions,
+        // Deleted Dream sessions remain visible as run records, as in SSE handling.
+        dreamSessions: sessions.filter(isDreamSession).reduce(upsertSession, current.dreamSessions),
+      }
+    })
   }, [client, store])
 
   const refreshAgents = useCallback(async () => {
@@ -1157,7 +1288,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       await client.session.update({ sessionID, title }, { throwOnError: true })
       store.setState((current) => ({
         ...current,
-        sessions: current.sessions.map((session) => (session.id === sessionID ? { ...session, title } : session)),
+        sessions: current.sessions.map((session) => (session.id === sessionID ? { ...session, title, metadata: { ...session.metadata, manualTitle: title } } : session)),
       }))
     },
     [client, store],
@@ -1171,12 +1302,11 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         (await loadSessionMessageHistory(client, input, session.id, session.directory).then(
           (history) => mergeSessionHistory(history, session),
         ))
-      const firstPrompt = messages
-        .filter((message) => message.info.role === "user")
-        .flatMap((message) => message.parts)
-        .find((part) => part.type === "text" && !part.text.trimStart().startsWith("/"))
+      const firstPrompt = resumePromptText(
+        messages.filter((message) => message.info.role === "user").flatMap((message) => message.parts),
+      )
       return {
-        ...(firstPrompt?.type === "text" ? { firstPrompt: claudeFirstPromptTitle(firstPrompt.text) } : {}),
+        ...(firstPrompt ? { firstPrompt: claudeFirstPromptTitle(firstPrompt) } : {}),
         messageCount: messages.length,
       }
     },
@@ -1461,24 +1591,24 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           store.getState().sessions.find((session) => session.id === target) ??
           (await client.session.get({ sessionID: target }, { throwOnError: true })).data
         if (!session.parentID) {
-          await input.navigateSession(target, session.directory, false, undefined, signal)
+          await input.navigateSession(target, session.directory, false, undefined, signal, undefined, session)
           return
         }
       }
       setTransientErrorView(store)
       const failure = captureTransientError(store)
       if (target) {
-        const ready = await Promise.all([sessionRuntime.open(target), loadSession(target)]).then(() => true, (error: unknown) => {
+        await Promise.all([sessionRuntime.open(target), loadSession(target)]).catch((error: unknown) => {
           if (!signal?.aborted) failure.set(error)
-          return false
+          throw error
         })
-        if (!ready) return
       }
       signal?.throwIfAborted()
       if (store.getState().sessionID !== target) coordinatorRefreshVersion.current++
       store.setState((current) => ({
         ...current,
         sessionID: target,
+        permissionMode: target ? sessionPermissionMode(current.sessions.find(session => session.id === target)?.metadata, "default") : current.permissionMode,
         coordinator: current.sessionID === target ? current.coordinator : undefined,
         variant: target
           ? sessionVariant(current, target, current.sessionID === target ? current.variant : undefined)
@@ -1491,7 +1621,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       void Promise.all([
         loadTodos(target),
         refreshCoordinator(target),
-        syncSessionPermission(target),
+        syncSessionPermission(target, { ...store.getState(), permissionMode: currentPermissionMode({ args: input.args, saved: store.getState().sessions.find(session => session.id === target)?.metadata, configured: permissionModeConfig.current }) }),
       ]).catch(failure.set)
     },
     [
@@ -1562,13 +1692,16 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   const sessionBootstrapEvents = useRef(new Map<string, Session | null>())
   const statusBootstrapEvents = useRef(new Map<string, SessionStatus>())
   const sessionEventVersions = useRef(new Map<string, number>())
+  const sessionListRequest = useRef(0)
   const sessionStatusRequestVersion = useRef(0)
   const sessionStatusSnapshot = useRef<{ version: number; data: Record<string, SessionStatus> } | undefined>(undefined)
   const compactRequests = useRef(new Map<string, CompactionRequest>())
   const permissionBootstrapEvents = useRef(new Map<string, PermissionRequest | null>())
+  const permissionHydrating = useRef(true)
   const v2PermissionIDs = useRef(new Set<string>())
   const v2QuestionIDs = useRef(new Set<string>())
   const questionBootstrapEvents = useRef(new Map<string, QuestionRequest | null>())
+  const questionHydrating = useRef(true)
 
   const reconcileSessionStatus = useCallback(
     async (targetSessionID?: string, checkInactiveTasks = false) => {
@@ -1637,9 +1770,29 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     statusBootstrapEvents.current.clear()
     permissionBootstrapEvents.current.clear()
     questionBootstrapEvents.current.clear()
+    permissionHydrating.current = true
+    questionHydrating.current = true
     const versions = new Map(sessionEventVersions.current)
     let statusRequestVersion = 0
-    const load = bootstrap(client, () => { statusRequestVersion = ++sessionStatusRequestVersion.current }, prepared?.core)
+    const targeted = !prepared && input.args.sessionID && !input.args.fork && !input.args.continue
+    const targetSession = targeted && input.args.sessionID
+      ? client.session.get({ sessionID: input.args.sessionID }, { throwOnError: true, signal: controller.signal }).then(result => result.data)
+      : undefined
+    const historyController = new AbortController()
+    const history = targetSession?.then(session => {
+      // Runtime opening may restore isolated placement. Keep that path ordered.
+      if (controller.signal.aborted || session.metadata?.sessionWorktree || session.metadata?.taskIsolation ||
+        (input.directory && path.resolve(input.directory) !== path.resolve(session.directory))) return
+      const before = store.getState().messages[session.id] ?? []
+      return loadSessionMessageHistory(client, input, session.id, input.directory, AbortSignal.any([controller.signal, historyController.signal]))
+        .then(items => ({ items, before }))
+    })
+    // Keep an early rejection observed until the normal startup path awaits it.
+    void history?.catch(() => undefined)
+    const load = bootstrap(client, () => { statusRequestVersion = ++sessionStatusRequestVersion.current }, prepared?.core, {
+      target: targetSession,
+      signal: controller.signal,
+    })
     void load.recentActivity
       .then((result) => {
         if (controller.signal.aborted) return
@@ -1688,7 +1841,9 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       const startupPermissionMode = currentPermissionMode({
         args: input.args,
         configured: configuredPermissionMode,
+        saved: nextSessions.find(session => session.id === target)?.metadata,
       })
+      permissionModeConfig.current = configuredPermissionMode
       const ownerStatus = statusRequestVersion === sessionStatusRequestVersion.current
         ? status.data
         : sessionStatusSnapshot.current?.version === sessionStatusRequestVersion.current
@@ -1697,7 +1852,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       store.setState((current) => ({
         ...current,
         loading: false,
-        permissionMode: startupPermissionMode,
+        permissionMode: target ? sessionPermissionMode(nextSessions.find(session => session.id === target)?.metadata, "default") : startupPermissionMode,
         providers: nextProviders,
         models: nextProviders.flatMap((provider) =>
           Object.values(provider.models).map((model) => ({
@@ -1711,7 +1866,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         sessions: mergeBootstrapItems(nextSessions, sessionBootstrapEvents.current).toSorted(
           (left, right) => right.time.updated - left.time.updated,
         ),
-        dreamSessions: nextSessions.filter(isDreamSession),
+        dreamSessions: mergeBootstrapItems(nextSessions, sessionBootstrapEvents.current)
+          .filter(isDreamSession).reduce(upsertSession, current.dreamSessions),
         status: Object.fromEntries([
           ...Object.entries(ownerStatus ?? current.status),
           ...statusBootstrapEvents.current,
@@ -1727,29 +1883,43 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         questions: mergeBootstrapItems(questions.data ?? [], questionBootstrapEvents.current),
       }))
       void client.v2.permission.request
-        .list(input.directory ? { location: { directory: input.directory } } : {}, { throwOnError: true })
+        .list(input.directory ? { location: { directory: input.directory } } : {}, { throwOnError: true, signal: controller.signal })
         .then((result) => {
           if (controller.signal.aborted) return
           const requests = (result.data?.data ?? []).map(adaptV2PermissionRequest)
-          requests.forEach((request) => v2PermissionIDs.current.add(request.id))
+          requests.forEach((request) => {
+            if (permissionBootstrapEvents.current.get(request.id) !== null) v2PermissionIDs.current.add(request.id)
+          })
           store.setState((current) => ({
             ...current,
-            permissions: requests.reduce(upsertByID, current.permissions),
+            permissions: mergeBootstrapItems(requests.reduce(upsertByID, current.permissions), permissionBootstrapEvents.current),
           }))
         })
         .catch(() => undefined)
+        .finally(() => {
+          if (controller.signal.aborted) return
+          permissionHydrating.current = false
+          permissionBootstrapEvents.current.clear()
+        })
       void client.v2.question.request
-        .list(input.directory ? { location: { directory: input.directory } } : {}, { throwOnError: true })
+        .list(input.directory ? { location: { directory: input.directory } } : {}, { throwOnError: true, signal: controller.signal })
         .then((result) => {
           if (controller.signal.aborted) return
           const requests = (result.data?.data ?? []).map(adaptV2QuestionRequest)
-          requests.forEach((request) => v2QuestionIDs.current.add(request.id))
+          requests.forEach((request) => {
+            if (questionBootstrapEvents.current.get(request.id) !== null) v2QuestionIDs.current.add(request.id)
+          })
           store.setState((current) => ({
             ...current,
-            questions: requests.reduce(upsertByID, current.questions),
+            questions: mergeBootstrapItems(requests.reduce(upsertByID, current.questions), questionBootstrapEvents.current),
           }))
         })
         .catch(() => undefined)
+        .finally(() => {
+          if (controller.signal.aborted) return
+          questionHydrating.current = false
+          questionBootstrapEvents.current.clear()
+        })
       void client.global.config
         .get({ throwOnError: true })
         .then((result) => {
@@ -1763,8 +1933,9 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         })
         .catch(() => undefined)
       sessionBootstrapEvents.current.clear()
-      permissionBootstrapEvents.current.clear()
-      questionBootstrapEvents.current.clear()
+      if (prepared) void refreshSessions(controller.signal)
+        .then(() => { if (!controller.signal.aborted) return reconcileSessionStatus(target, true) })
+        .catch(() => undefined)
       const dynamicWorkflow = refreshDynamicWorkflow()
       if (!target) {
         await dynamicWorkflow
@@ -1795,7 +1966,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           sessionRuntime.open(forked.data.id).then(() => loadSession(forked.data.id)),
           loadTodos(forked.data.id),
           refreshCoordinator(forked.data.id),
-          syncSessionPermission(forked.data.id),
+          syncSessionPermission(forked.data.id, { ...store.getState(), permissionMode: startupPermissionMode }),
         ])
         return
       }
@@ -1812,13 +1983,20 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }))
       await Promise.all([
         dynamicWorkflow,
-        sessionRuntime.open(target).then(() => loadSession(target)),
+        sessionRuntime.open(target).then(() => {
+          if (controller.signal.aborted) return
+          return loadSession(target, false, false, history ? { history, signal: controller.signal, controller: historyController } : undefined)
+        }),
         loadTodos(target),
         refreshCoordinator(target),
-        syncSessionPermission(target),
+        syncSessionPermission(target, { ...store.getState(), permissionMode: startupPermissionMode }),
       ])
+      if (targeted && !controller.signal.aborted) void refreshSessions(controller.signal)
+        .then(() => { if (!controller.signal.aborted) return reconcileSessionStatus(target, true) })
+        .catch(() => undefined)
     })().catch((error) => {
       if (controller.signal.aborted) return
+      if (history) controller.abort()
       if (prepared) {
         store.setState((current) => ({ ...current, loading: false, error: errorMessage(error) }))
         return
@@ -1838,6 +2016,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     refreshCoordinator,
     refreshDynamicWorkflow,
     refreshSessions,
+    reconcileSessionStatus,
     prepared,
     sessionRuntime,
     store,
@@ -1949,15 +2128,10 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     const reconcilePrepared = () => {
       if (!prepared || preparedReconciled) return
       preparedReconciled = true
-      // Events emitted between preloading and attaching must not be lost.
-      void client.v2.session.messages(
-        { sessionID: prepared.sessionID, limit: 1, order: "desc" },
-        { throwOnError: true, signal: controller.signal },
-      ).then(async (result) => {
-        if (controller.signal.aborted || Array.isArray(result.data)) return
-        if (JSON.stringify(result.data.data[0]) === JSON.stringify(prepared.history.projected.at(-1))) return
-        await loadSession(prepared.sessionID, true, true)
-      }).catch(() => {
+      // A tool result or older message can change while the last message stays
+      // identical. Reconcile the complete snapshot once the event stream is
+      // attached; subsequent durable events use the coalesced refresh path.
+      void loadSession(prepared.sessionID, true, true).catch(() => {
         if (!controller.signal.aborted) preparedReconciled = false
       })
     }
@@ -2032,13 +2206,24 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         sessionEventVersions.current.set(eventSessionID, (sessionEventVersions.current.get(eventSessionID) ?? 0) + 1)
       }
       if (event.type === "session.created" || event.type === "session.updated") {
-        if (event.type === "session.created") {
-          const id = event.properties.info.id
-          sessionEventVersions.current.set(id, (sessionEventVersions.current.get(id) ?? 0) + 1)
+        const id = event.properties.info.id
+        const previous = store.getState().sessions.find(session => session.id === id)
+        // Mode-only acknowledgements must not replace a queued /add-dir grant.
+        // Explicit server rule changes do replace the old permission snapshot.
+        if (!isDeepStrictEqual(previous?.permission?.filter(rule => rule.origin !== "mode") ?? [],
+          event.properties.info.permission?.filter(rule => rule.origin !== "mode") ?? [])) {
+          baseSessionPermissions.current.set(id, [...(event.properties.info.permission ?? [])])
         }
+        const mode = sessionPermissionMode(event.properties.info.metadata, store.getState().permissionMode)
+        if (!permissionWrites.current.has(id)) {
+          confirmedPermissionModes.current.set(id, mode)
+          if (permissionSync.current.get(id)?.mode !== mode) permissionSync.current.delete(id)
+        }
+        sessionEventVersions.current.set(id, (sessionEventVersions.current.get(id) ?? 0) + 1)
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, event.properties.info)
         store.setState((current) => ({
           ...current,
+          permissionMode: current.sessionID === id && !permissionWrites.current.has(id) ? mode : current.permissionMode,
           sessions: upsertSession(current.sessions, event.properties.info),
           dreamSessions: isDreamSession(event.properties.info)
             ? upsertSession(current.dreamSessions, event.properties.info)
@@ -2067,6 +2252,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         return
       }
       if (event.type === "session.deleted") {
+        const id = event.properties.info.id
+        sessionEventVersions.current.set(id, (sessionEventVersions.current.get(id) ?? 0) + 1)
         clearCompactionCompletion(store, event.properties.info.id)
         setCompactionProgress(store, event.properties.info.id)
         if (!coreHydrated.current) sessionBootstrapEvents.current.set(event.properties.info.id, null)
@@ -2174,6 +2361,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         return
       }
       if (event.type === "session.next.prompt.decided") {
+        const request = sessionPromptRequests.current.get(event.properties.messageID)
+        if (request?.sessionID === event.properties.sessionID && event.properties.decision === "cancel") request.executionObserved.resolve()
         store.setState((current) => ({
           ...current,
           pendingInputs: removePendingInput(
@@ -2200,6 +2389,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         return
       }
       if (event.type === "session.next.prompted") {
+        const request = sessionPromptRequests.current.get(event.properties.messageID)
+        if (request?.sessionID === event.properties.sessionID) request.executionObserved.resolve()
         store.setState((current) => ({
           ...current,
           pendingInputs: removePendingInput(
@@ -2707,7 +2898,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       // TUI when several child Agents stream concurrently.
       if (event.type === "permission.asked") {
         clearInactiveSession(store, event.properties.sessionID)
-        if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.id, event.properties)
+        if (!coreHydrated.current || permissionHydrating.current) permissionBootstrapEvents.current.set(event.properties.id, event.properties)
         store.setState((current) => ({ ...current, permissions: upsertByID(current.permissions, event.properties) }))
         return
       }
@@ -2715,12 +2906,12 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         const request = adaptV2PermissionRequest(event.properties)
         clearInactiveSession(store, request.sessionID)
         v2PermissionIDs.current.add(request.id)
-        if (!coreHydrated.current) permissionBootstrapEvents.current.set(request.id, request)
+        if (!coreHydrated.current || permissionHydrating.current) permissionBootstrapEvents.current.set(request.id, request)
         store.setState((current) => ({ ...current, permissions: upsertByID(current.permissions, request) }))
         return
       }
       if (event.type === "permission.replied") {
-        if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.requestID, null)
+        if (!coreHydrated.current || permissionHydrating.current) permissionBootstrapEvents.current.set(event.properties.requestID, null)
         store.setState((current) => ({
           ...current,
           permissions: current.permissions.filter((item) => item.id !== event.properties.requestID),
@@ -2729,7 +2920,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }
       if (event.type === "permission.v2.replied") {
         v2PermissionIDs.current.delete(event.properties.requestID)
-        if (!coreHydrated.current) permissionBootstrapEvents.current.set(event.properties.requestID, null)
+        if (!coreHydrated.current || permissionHydrating.current) permissionBootstrapEvents.current.set(event.properties.requestID, null)
         store.setState((current) => ({
           ...current,
           permissions: current.permissions.filter((item) => item.id !== event.properties.requestID),
@@ -2738,7 +2929,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }
       if (event.type === "question.asked") {
         clearInactiveSession(store, event.properties.sessionID)
-        if (!coreHydrated.current) questionBootstrapEvents.current.set(event.properties.id, event.properties)
+        if (!coreHydrated.current || questionHydrating.current) questionBootstrapEvents.current.set(event.properties.id, event.properties)
         store.setState((current) => ({ ...current, questions: upsertByID(current.questions, event.properties) }))
         return
       }
@@ -2746,12 +2937,12 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         const request = adaptV2QuestionRequest(event.properties)
         clearInactiveSession(store, request.sessionID)
         v2QuestionIDs.current.add(request.id)
-        if (!coreHydrated.current) questionBootstrapEvents.current.set(request.id, request)
+        if (!coreHydrated.current || questionHydrating.current) questionBootstrapEvents.current.set(request.id, request)
         store.setState((current) => ({ ...current, questions: upsertByID(current.questions, request) }))
         return
       }
       if (event.type === "question.replied" || event.type === "question.rejected") {
-        if (!coreHydrated.current) questionBootstrapEvents.current.set(event.properties.requestID, null)
+        if (!coreHydrated.current || questionHydrating.current) questionBootstrapEvents.current.set(event.properties.requestID, null)
         store.setState((current) => ({
           ...current,
           questions: current.questions.filter((item) => item.id !== event.properties.requestID),
@@ -2760,7 +2951,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }
       if (event.type === "question.v2.replied" || event.type === "question.v2.rejected") {
         v2QuestionIDs.current.delete(event.properties.requestID)
-        if (!coreHydrated.current) questionBootstrapEvents.current.set(event.properties.requestID, null)
+        if (!coreHydrated.current || questionHydrating.current) questionBootstrapEvents.current.set(event.properties.requestID, null)
         store.setState((current) => ({
           ...current,
           questions: current.questions.filter((item) => item.id !== event.properties.requestID),
@@ -2789,7 +2980,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         }))
         return
       }
-      if (event.type === "tui.session.select") void openSession(event.properties.sessionID)
+      if (event.type === "tui.session.select") void openSession(event.properties.sessionID).catch(() => undefined)
     }
     void (async () => {
       if (input.events) {
@@ -2815,6 +3006,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           }
         })().catch(() => undefined)
         if (controller.signal.aborted) return
+        preparedReconciled = false
         await reconcileSessionStatus(store.getState().sessionID, true)
         await new Promise((resolve) => setTimeout(resolve, 500))
       }
@@ -2860,6 +3052,17 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       clearTransientError(store)
       const failure = captureTransientError(store)
       try {
+        const sessionID = targetSessionID ?? store.getState().sessionID
+        if (sessionID) {
+          // A prompt must not use an optimistic mode before its ordered save succeeds.
+          while (true) {
+            const pending = permissionWrites.current.get(sessionID)
+            if (!pending) break
+            await pending
+            if (permissionWrites.current.get(sessionID) === pending) break
+          }
+          if (targetSessionID === undefined && store.getState().sessionID !== sessionID) return
+        }
         const current = store.getState()
         const explicitTarget = targetSessionID !== undefined
         const targetSession = explicitTarget
@@ -2961,8 +3164,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           return
         }
         const messageID = Identifier.ascending("message")
-        const request: { sessionID: string; cancelled: boolean; admission?: Promise<unknown> } = {
-          sessionID: target, cancelled: false,
+        const request: { sessionID: string; cancelled: boolean; admission?: Promise<unknown>; executionObserved: PromiseWithResolvers<void> } = {
+          sessionID: target, cancelled: false, executionObserved: Promise.withResolvers<void>(),
         }
         sessionPromptRequests.current.set(messageID, request)
         const partID = Identifier.ascending("part")
@@ -3121,11 +3324,20 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           sessionMessageRefreshPending.current.delete(target)
           controller.abort()
         }
-        // Admission is separate from execution. Wait for dispatched admissions so
-        // the scoped interrupt cannot overtake them and allow a late wake.
-        await Promise.allSettled(requests.flatMap(([, request]) => request.admission ? [request.admission] : []))
+        // A promoted (or cancelled) durable input has crossed the execution
+        // boundary even when its HTTP response is stalled. Unknown admissions
+        // still need the fence: cancelling their HTTP request cannot prevent a
+        // later server-side admission from waking execution.
+        await Promise.allSettled(requests.flatMap(([, request]) => request.admission
+          ? [Promise.race([request.admission, request.executionObserved.promise])] : []))
         const inputIDs = Array.from(pendingInputs).filter(id => !unsent.has(id))
-        const result = await client.v2.session.interrupt({ sessionID, inputIDs }).catch(() => undefined)
+        const signal = AbortSignal.timeout(5_000)
+        const result = await client.v2.session.interrupt({ sessionID, inputIDs }, { signal }).catch(() => undefined)
+        if (signal.aborted) {
+          failure.set("Timed out waiting for the server to confirm interruption. Press Esc to retry.", "Failed to interrupt: ")
+          if (compactRequest) compactRequest.cancelled = wasCancelled === true
+          return false
+        }
         const cancelled = result?.response.status === 200 && !result.error && Array.isArray(result.data?.cancelled)
           ? result.data.cancelled : undefined
         // SDK HTTP failures resolve with `error`; they do not reject by default.
@@ -3144,7 +3356,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             headers: input.headers,
             throwOnError: true,
           })
-            .session.abort({ path: { id: sessionID } })
+            .session.abort({ path: { id: sessionID }, signal: AbortSignal.timeout(5_000) })
             .then((response) => {
               if (response.data !== true) throw new Error("Server did not confirm interruption")
               return true
@@ -3345,9 +3557,10 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       const failure = captureTransientError(store)
       if (reply !== "reject" && permissionMode) {
         const current = store.getState()
-        store.setState(() => ({ ...current, permissionMode }))
-        await syncSessionPermission(request.sessionID, { ...current, permissionMode }).catch(() => undefined)
+        const pending = syncSessionPermission(request.sessionID, { ...current, permissionMode })
+        if (!await pending.then(() => true, () => false)) return
       }
+      if (!coreHydrated.current || permissionHydrating.current) permissionBootstrapEvents.current.set(request.id, null)
       store.setState((current) => ({
         ...current,
         permissions: current.permissions.filter((item) => item.id !== request.id),
@@ -3361,6 +3574,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       await response.catch((error) => {
         if (errorMessage(error).includes(`Permission request not found: ${request.id}`)) return
         failure.set(error)
+        if (!coreHydrated.current || permissionHydrating.current) permissionBootstrapEvents.current.set(request.id, request)
         store.setState((current) => ({
           ...current,
           permissions: upsertByID(current.permissions, request),
@@ -3399,6 +3613,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       } else {
         await client.question.reply({ requestID: request.id, answers, ...options }, { throwOnError: true })
       }
+      if (!coreHydrated.current || questionHydrating.current) questionBootstrapEvents.current.set(request.id, null)
       store.setState((current) => ({
         ...current,
         questions: current.questions.filter((item) => item.id !== request.id),
@@ -3417,6 +3632,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       } else {
         await client.question.reject({ requestID: request.id }, { throwOnError: true })
       }
+      if (!coreHydrated.current || questionHydrating.current) questionBootstrapEvents.current.set(request.id, null)
       store.setState((current) => ({
         ...current,
         questions: current.questions.filter((item) => item.id !== request.id),
@@ -3461,6 +3677,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         await refreshDynamicWorkflow()
         return result.data.runId
       },
+      backgroundTasks: async (sessionID) =>
+        (await client.v2.session.backgroundTasks({ sessionID }, { throwOnError: true })).data.data,
       listShells: async (sessionID, signal) => {
         const result = await client.v2.session.shells({ sessionID }, { throwOnError: true, signal })
         return result.data.data.map((task) => ({ ...task, type: "local_bash" as const }))
@@ -3475,11 +3693,14 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       },
       clearCompletedTasks,
       setModel: (model) =>
-        store.setState((current) => ({
-          ...current,
-          modelID: `${model.providerID}/${model.modelID}`,
-          variant: switchedEffort(model, current.variant),
-        })),
+        store.setState((current) => {
+          const selected = model ?? selectModel({ ...current, modelID: undefined })
+          return {
+            ...current,
+            modelID: model ? `${model.providerID}/${model.modelID}` : undefined,
+            variant: selected ? switchedEffort(selected, current.variant) : undefined,
+          }
+        }),
       setAgentModel: (name, model) =>
         updateAgent(name, {
           model: model ? `${model.providerID}/${model.modelID}` : "inherit",
@@ -3512,47 +3733,51 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       },
       cyclePermissionMode: (target) => {
         const current = store.getState()
-        const mode = target
+        const mode = permissionSync.current.get(target ?? current.sessionID ?? "")?.mode ?? (target
           ? sessionPermissionMode(
               current.sessions.find((session) => session.id === target)?.metadata,
               current.permissionMode,
             )
-          : current.permissionMode
+          : current.permissionMode)
         changePermissionMode(nextPermissionMode(mode), target)
       },
       toggleEditorMode,
       openSession,
       agentView: {
         list: async () => [...(await client.v2.agentView.list({ throwOnError: true })).data.data],
-        dispatch: async (text, admission) => {
+        dispatch: async (text, admission, override) => {
           const current = store.getState()
-          const model = selectModel(current)
+          const model = override ?? selectModel(current)
           if (!model) throw new Error("Configure a model before starting a background session")
-          return (
+          const messageID = admission?.messageID ?? Identifier.ascending("message")
+          const previous = backgroundAdmissions.current.get(messageID)
+          if (previous && (previous.prompt !== text || previous.sessionID !== admission?.sessionID))
+            throw new Error("The background admission ID belongs to a different request")
+          // Preserve the whole launch contract when retrying an uncertain response.
+          const payload: AgentViewDispatch = previous ?? {
+            sessionID: admission?.sessionID ?? Identifier.descending("session"),
+            messageID,
+            directory: input.directory ?? process.cwd(),
+            prompt: text,
+            model: { providerID: model.providerID, id: model.modelID, variant: supportedVariant(model, current.variant) },
+            agent: selectAgent(current)?.name,
+            permissionMode: current.permissionMode,
+            permissions: permissionModeRules(
+              current.permissionMode,
+              current.agents.some((agent) => agent.name === "plan"),
+            ).map((rule) => ({ action: rule.permission, resource: rule.pattern, effect: rule.action, origin: rule.origin })),
+          }
+          backgroundAdmissions.current.set(messageID, payload)
+          const result = (
             await client.v2.agentView.dispatch(
               {
-                agentViewDispatch: {
-                  sessionID: admission?.sessionID ?? Identifier.descending("session"),
-                  messageID: admission?.messageID ?? Identifier.ascending("message"),
-                  directory: input.directory ?? process.cwd(),
-                  prompt: text,
-                  model: { providerID: model.providerID, id: model.modelID, variant: current.variant },
-                  agent: selectAgent(current)?.name,
-                  permissionMode: current.permissionMode,
-                  permissions: permissionModeRules(
-                    current.permissionMode,
-                    current.agents.some((agent) => agent.name === "plan"),
-                  ).map((rule) => ({
-                    action: rule.permission,
-                    resource: rule.pattern,
-                    effect: rule.action,
-                    origin: rule.origin,
-                  })),
-                },
+                agentViewDispatch: payload,
               },
               { throwOnError: true },
             )
           ).data.data
+          backgroundAdmissions.current.delete(messageID)
+          return result
         },
         background: async (sessionID) =>
           (await client.v2.agentView.background({ sessionID }, { throwOnError: true })).data.data,
@@ -3802,7 +4027,7 @@ async function loadProjectedSessionMessages(
   let cursor: string | undefined
   do {
     const result = await client.v2.session
-      .messages({ sessionID, limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }, { throwOnError: true, signal })
+      .messages({ sessionID, limit: 200, ...(cursor ? { cursor } : { order: "asc" }) }, { throwOnError: true, signal })
       .catch((error) => {
         if (isSessionNotFoundError(error, sessionID)) return undefined
         throw error
@@ -3847,12 +4072,13 @@ export function useAppState<T>(selector: (state: AppState) => T) {
   const store = useAppStore()
   const selectorRef = useRef(selector)
   selectorRef.current = selector
-  const snapshotRef = useRef<{ state: AppState; value: T } | undefined>(undefined)
+  const snapshotRef = useRef<{ state: AppState; selector: (state: AppState) => T; value: T } | undefined>(undefined)
   const getSnapshot = useCallback(() => {
     const state = store.getState()
-    if (snapshotRef.current?.state === state) return snapshotRef.current.value
+    if (snapshotRef.current?.state === state && snapshotRef.current.selector === selectorRef.current)
+      return snapshotRef.current.value
     const value = selectorRef.current(state)
-    snapshotRef.current = { state, value }
+    snapshotRef.current = { state, selector: selectorRef.current, value }
     return value
   }, [store])
   return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot)
@@ -3899,7 +4125,8 @@ export function supportedVariant(model: ModelChoice | undefined, variant: string
   if (model?.model.thinking && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(variant)) {
     return clampEffort({ reasoning: model.model.capabilities.reasoning, thinking: model.model.thinking }, variant)
   }
-  const options = model?.model.variants?.[variant]
+  const variants = model?.model.variants
+  const options = variants && Object.hasOwn(variants, variant) ? variants[variant] : undefined
   return options && options.disabled !== true ? variant : undefined
 }
 
@@ -3921,25 +4148,35 @@ function isDreamSession(session: Session) {
   return session.metadata?.memoryInternal === "dream"
 }
 
-function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], projected: boolean) {
+export function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], projected: boolean, before?: MessageBundle[]) {
   const remoteIDs = new Set(remote.map((message) => message.info.id))
+  const ordered = mergeLocalMessageOrder(remote, live.filter(message => !remoteIDs.has(message.info.id)))
+  const liveByID = new Map(live.map(message => [message.info.id, message]))
+  const previousByID = new Map(before?.map(message => [message.info.id, message]))
   if (projected) {
     // EventV2 completion can reach the TUI before the durable projector catches up.
     // A refresh may add remote data, but it must not regress completed live fragments.
-    return [
-      ...remote.map((message) => {
-        const current = live.find((candidate) => candidate.info.id === message.info.id)
+    const merged = [
+      ...ordered.map((message) => {
+        const current = liveByID.get(message.info.id)
+        if (current && isDeepStrictEqual(message, current)) return current
         if (!current || message.info.role !== "assistant" || current.info.role !== "assistant") return message
         const preserveCompleted = current.info.time.completed !== undefined && message.info.time.completed === undefined
         const remotePartIDs = new Set(message.parts.map((part) => part.id))
+        const liveParts = new Map(current.parts.map(part => [part.id, part]))
+        const previous = previousByID.get(message.info.id)
+        const previousParts = new Map(previous?.parts.map(part => [part.id, part]))
         return {
           ...current,
           ...message,
-          info: preserveCompleted ? current.info : message.info,
+          info: preserveCompleted || (before && current.info !== previous?.info) ? current.info : message.info,
           parts: [
             ...message.parts.map((part) => {
-              const local = current.parts.find((candidate) => candidate.id === part.id)
+              const local = liveParts.get(part.id)
               if (preserveCompleted && local) return local
+              // Events delivered during the read are newer than its snapshot,
+              // including tool state transitions before the assistant completes.
+              if (before && local && local !== previousParts.get(part.id)) return local
               if (part.type !== "text" && part.type !== "reasoning") return part
               if (local?.type !== part.type || part.text || !local.text) return part
               return local
@@ -3947,31 +4184,64 @@ function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], pr
             ...current.parts.filter(
               (part) =>
                 !remotePartIDs.has(part.id) &&
-                (preserveCompleted || ((part.type === "text" || part.type === "reasoning") && Boolean(part.text))),
+                (preserveCompleted || (before && part !== previousParts.get(part.id)) ||
+                  ((part.type === "text" || part.type === "reasoning") && Boolean(part.text))),
             ),
           ],
         }
       }),
-      ...live.filter((message) => !remoteIDs.has(message.info.id)),
     ]
+    // Resume reconciles history after attaching the event stream. An unchanged
+    // snapshot must not invalidate the transcript's full-history adaptation.
+    return merged.length === live.length && merged.every((message, index) => message === live[index]) ? live : merged
   }
-  return [
-    ...remote.map((message) => {
-      const current = live.find((candidate) => candidate.info.id === message.info.id)
-      if (!current) return message
+  const merged = [
+    ...ordered.map((message) => {
+      const current = liveByID.get(message.info.id)
+      if (!current || current === message) return message
+      // Preserve events received during this read, but do not preserve an old
+      // preloaded legacy snapshot over a newer authoritative response.
+      const previous = previousByID.get(message.info.id)
+      if (current === previous) return isDeepStrictEqual(message, current) ? current : message
       const remotePartIDs = new Set(message.parts.map((part) => part.id))
+      const liveParts = new Map(current.parts.map(part => [part.id, part]))
+      const previousParts = new Map(previous?.parts.map(part => [part.id, part]))
       return {
         ...message,
         ...current,
-        info: current.info,
+        info: current.info === previous?.info ? message.info : current.info,
         parts: [
-          ...message.parts.map((part) => current.parts.find((candidate) => candidate.id === part.id) ?? part),
+          ...message.parts.map((part) => {
+            const local = liveParts.get(part.id)
+            return local && local !== previousParts.get(part.id) ? local : part
+          }),
           ...current.parts.filter((part) => !remotePartIDs.has(part.id)),
         ],
       }
     }),
-    ...live.filter((message) => !remoteIDs.has(message.info.id)),
   ]
+  return merged.length === live.length && merged.every((message, index) => message === live[index]) ? live : merged
+}
+
+function mergeLocalMessageOrder(remote: MessageBundle[], local: MessageBundle[]) {
+  if (!local.length) return remote
+  const pending = local.toSorted((left, right) =>
+    left.info.time.created - right.info.time.created || left.info.id.localeCompare(right.info.id),
+  )
+  const result: MessageBundle[] = []
+  let index = 0
+  // A cancelled optimistic prompt may never enter durable history. Keep it
+  // (and any interruption anchored to it) in time order across completion
+  // refreshes, without changing the server's ordering of its own messages.
+  for (const message of remote) {
+    while (index < pending.length && (
+      pending[index]!.info.time.created < message.info.time.created ||
+      (pending[index]!.info.time.created === message.info.time.created &&
+        pending[index]!.info.id.localeCompare(message.info.id) < 0)
+    )) result.push(pending[index++]!)
+    result.push(message)
+  }
+  return [...result, ...pending.slice(index)]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -4053,6 +4323,15 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
     // auto-memory. Match Claude's hidden meta messages at this display boundary;
     // durable history and the provider's system messages remain intact.
     if (message.type === "system") return []
+    // Agent and model switches are durable control events, not conversation
+    // messages, including when restoring history.
+    if (message.type === "agent-switched" || message.type === "model-switched") return []
+    // The interaction already has a durable visible record. Its queued model
+    // input contains reporting instructions and must not become a second user bubble.
+    if (message.type === "user" && message.id.startsWith("msg_workflow_notification_") &&
+      message.metadata?.workflowNotification === true && message.metadata.taskNotification === true &&
+      message.metadata.workflowInteractionNotification === true && isRecord(message.metadata.origin) &&
+      message.metadata.origin.kind === "task-notification") return []
     if (message.type === "user" || (message.type === "synthetic" && message.metadata?.displayRole === "user")) {
       const info: Message = {
         id: message.id,
@@ -4087,17 +4366,8 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
       ]
       return [{ info, parts }]
     }
-    if (
-      message.type === "synthetic" ||
-      message.type === "agent-switched" ||
-      message.type === "model-switched"
-    ) {
-      const text =
-        message.type === "agent-switched"
-          ? `Agent switched to ${message.agent}`
-          : message.type === "model-switched"
-            ? `Model switched to ${message.model.providerID}/${message.model.id}`
-            : message.text
+    if (message.type === "synthetic") {
+      const text = message.text
       const info: Message = {
         id: message.id,
         sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),

@@ -169,12 +169,19 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
 
   if (targets.shellConfig) {
     spinner.start("Cleaning shell config...")
-    const err = await cleanShellConfig(targets.shellConfig).catch((e) => e)
-    if (err) {
+    const result = await cleanShellConfig(targets.shellConfig).then(
+      (manual) => ({ manual }),
+      (error: unknown) => ({ error }),
+    )
+    if ("error" in result) {
       spinner.stop("Failed to clean shell config", 1)
-      errors.push(`Shell config: ${err.message}`)
+      errors.push(`Shell config: ${result.error instanceof Error ? result.error.message : String(result.error)}`)
     } else {
-      spinner.stop("Cleaned shell config")
+      spinner.stop(result.manual ? "Checked shell config" : "Cleaned shell config")
+      if (result.manual)
+        prompts.log.warn(
+          `Custom PATH entries were kept in ${targets.shellConfig}. Remove only the Stodex path manually.`,
+        )
     }
   }
 
@@ -277,41 +284,66 @@ async function getShellConfigFile(): Promise<string | null> {
 async function cleanShellConfig(file: string) {
   const content = await Filesystem.readText(file)
   const lines = content.split("\n")
-
-  const filtered: string[] = []
-  let skip = false
-
-  for (const line of lines) {
-    const trimmed = line.trim()
-
-    if (trimmed === "# opencode") {
-      skip = true
-      continue
-    }
-
-    if (skip) {
-      skip = false
-      if (trimmed.includes(".stodex/bin") || trimmed.includes("fish_add_path")) {
-        continue
-      }
-    }
-
-    if (
-      (trimmed.startsWith("export PATH=") && trimmed.includes(".stodex/bin")) ||
-      (trimmed.startsWith("fish_add_path") && trimmed.includes(".stodex"))
-    ) {
-      continue
-    }
-
-    filtered.push(line)
+  const directory = path.join(os.homedir(), ".stodex", "bin")
+  // Match standalone installer statements, never whole custom PATH expressions.
+  const commands = new Set(
+    [directory, directory.replaceAll("\\", "/")].flatMap((value) => [
+      `export PATH="${value.replace(/[\\"$`]/g, "\\$&")}:$PATH"`,
+      `fish_add_path "${value.replace(/[\\"$]/g, "\\$&")}"`,
+    ]),
+  )
+  for (const value of ["$HOME/.stodex/bin", "${HOME}/.stodex/bin"]) {
+    commands.add(`export PATH="${value}:$PATH"`)
+    commands.add(`export PATH=${value}:$PATH`)
+    commands.add(`fish_add_path "${value}"`)
+    commands.add(`fish_add_path ${value}`)
   }
-
-  while (filtered.length > 0 && filtered[filtered.length - 1].trim() === "") {
-    filtered.pop()
+  commands.add("export PATH=~/.stodex/bin:$PATH")
+  commands.add("fish_add_path ~/.stodex/bin")
+  const statements = lines.map((line) => line.replace(/\r$/, ""))
+  const removable = new Set<number>()
+  const comments = new Set<number>()
+  if (path.extname(file) === ".fish") {
+    // Bash cannot establish Fish statement boundaries. Keep custom Fish code intact.
+    if (!statements.every((line) => !line.trim() || /^\s*#.*[^\\]$/.test(line) || line === "#" || commands.has(line)))
+      return content.includes(".stodex")
+    statements.forEach((line, index) => {
+      if (commands.has(line)) removable.add(index)
+      if (line === "# opencode") comments.add(index)
+    })
+  } else {
+    const { parseCommandRaw } = await import("@opencode-ai/core/tool/bash-ast/parser")
+    const root = await parseCommandRaw(content)
+    if (!root || typeof root === "symbol") return content.includes(".stodex")
+    const pending = [root]
+    while (pending.length) {
+      const node = pending.pop()!
+      if (node.type === "ERROR") return content.includes(".stodex")
+      pending.push(...node.children)
+    }
+    const rows = new Map<number, number>()
+    let offset = 0
+    lines.forEach((line, index) => {
+      rows.set(offset, index)
+      offset += Buffer.byteLength(line) + 1
+    })
+    for (const node of root.children) {
+      const row = rows.get(node.startIndex)
+      if (row === undefined) continue
+      if (node.type === "comment" && statements[row] === "# opencode") comments.add(row)
+      if (
+        (node.type === "command" || node.type === "declaration_command") &&
+        node.text === statements[row] &&
+        commands.has(node.text)
+      )
+        removable.add(row)
+    }
   }
-
-  const output = filtered.join("\n") + "\n"
-  await Filesystem.write(file, output)
+  const output = lines
+    .filter((_, index) => !removable.has(index) && !(comments.has(index) && removable.has(index + 1)))
+    .join("\n")
+  if (output !== content) await Filesystem.write(file, output)
+  return output.includes(".stodex")
 }
 
 async function getDirectorySize(dir: string): Promise<number> {

@@ -3,7 +3,7 @@ export * as PtyTicket from "./ticket"
 import { WorkspaceV2 } from "../workspace"
 import { PtyTicket } from "@opencode-ai/schema/pty-ticket"
 import { PtyID } from "./schema"
-import { Cache, Context, Duration, Effect, Layer } from "effect"
+import { Cache, Context, Duration, Effect, Layer, Option } from "effect"
 import { makeGlobalNode } from "../effect/app-node"
 
 const DEFAULT_TTL = Duration.seconds(60)
@@ -19,6 +19,7 @@ export type Scope = {
 
 export interface Interface {
   issue(input: Scope): Effect.Effect<typeof ConnectToken.Type>
+  validate(input: Scope & { readonly ticket: string }): Effect.Effect<boolean>
   consume(input: Scope & { readonly ticket: string }): Effect.Effect<boolean>
 }
 
@@ -31,7 +32,7 @@ function matches(record: Scope, input: Scope) {
 }
 
 // Tickets are inserted via Cache.set and removed atomically via invalidateWhen. The lookup is
-// never invoked; it dies if it ever is, which would signal a misuse of the Service interface.
+// never invoked, including during getOption validation; it dies if it ever is.
 const noLookup = () => Effect.die("PtyTicket cache must be used via set/invalidateWhen, never get")
 
 // Visible for tests so the TTL can be shortened. Production uses `layer` with the default TTL.
@@ -47,6 +48,10 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       }),
       consume: Effect.fn("PtyTicket.consume")(function* (input) {
         return yield* Cache.invalidateWhen(cache, input.ticket, (stored) => matches(stored, input))
+      }),
+      validate: Effect.fn("PtyTicket.validate")(function* (input) {
+        const stored = yield* Cache.getOption(cache, input.ticket)
+        return Option.isSome(stored) && matches(stored.value, input)
       }),
     })
   })

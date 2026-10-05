@@ -1,0 +1,27 @@
+{
+  "status": "registered-before-provider-runs",
+  "candidate": "adaptive-reviewer-v1",
+  "model": "tiaohe/gpt-5.6-luna",
+  "parentPlan": "specs/static-workflow-adaptive-reviewer-plan.json",
+  "task": "notes-api",
+  "taskRevision": "utf16-explicit-v2",
+  "harnessRevision": "project-local-temp-bounded-rejection-v1",
+  "scope": "Complete implementation from an empty app scaffold, independent full review, any real repair and fresh re-review, Main completion and unchanged external HTTP acceptance. No seed artifacts or synthetic submissions. Fixed graph excludes planning.",
+  "runtime": {"path": "D:/stodex-tests/contract-review-host-1790674828621/session-host.exe", "sha256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812"},
+  "mechanism": "Candidate changes only first full Reviewer effort to medium. Any subsequent Reviewer or durable escalation is high; Worker and Main stay high. Baseline uses high throughout. All other experimental optimization flags false. Permissions, role isolation and evidence gates unchanged.",
+  "commonEnvironment": {
+    "temporaryDirectory": "app/.benchmark-tmp",
+    "variables": ["TEMP", "TMP", "TMPDIR"],
+    "boundaryFeedback": "Both arms run --reject-outside: at most two scripted legacy external_directory reject replies restating the existing workspace/scratch boundary. No approvals, no human rescue or task-specific hints. The existing rejection semantics apply, including same-Session grouped rejection. Other or further interactions stop the trial.",
+    "cost": "All boundary replies, notification-driven Main calls, subsequent Worker attempts, review and repair remain in full cost. A run with no rejection is not evidence for model recovery after rejection."
+  },
+  "order": ["baseline", "adaptive-reviewer", "adaptive-reviewer", "baseline"],
+  "limits": {"wallMsPerRun": 900000, "providerRequestsPerRun": 60, "maximumRuns": 4},
+  "stopRule": "Stop on delivery, quality, integrity or cleanup failure. After the first matched pair, stop replication if the candidate is both slower and consumes more total provider tokens. Preserve failures, never replace them with favorable retries.",
+  "advanceRule": "If the first pair passes, complete the reversed second pair. Require checked quality equality and at least 10% mean improvement in end-to-end time or all-provider tokens with at most 5% regression in the other. Passing permits further validation only, not adoption.",
+  "preconditions": ["Real positive and four independent Unicode length mutation controls passed", "Actual Permission service and reply-only/budget protocol tests passed", "Package typecheck passed for frozen harness", "Zero-call fresh-workspace preflight passed", "No source edits, builds or unrelated tests overlap timed model trials"],
+  "measurement": ["Runtime, source, scaffold and graph hashes equal across arms", "Actual model/dispatch/effort request audit", "Full provider usage including cached input as a separate subset, not extra tokens", "Unknown/error-marked Session projections retained explicitly", "Wall time through Main delivery and external acceptance", "Role durations compared with the actual 540000ms nine-minute threshold", "Provider drained and no owned hosts remaining"],
+  "priorEvidence": "specs/static-workflow-boundary-recovery-results.json",
+  "priorApiCost": {"requests": 63, "tokens": 1122551, "completedFromScratch": 0, "completedSeededContinuations": 1},
+  "limitsOfInference": "Prior failed runs and the successful seeded continuation remain separate and included in cumulative costs. Do not reuse their timing as this baseline. Small samples do not establish statistical generality, guaranteed recall or global optimality. UI, complete planning and pinned public benchmark verification remain required; no production activation."
+}

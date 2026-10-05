@@ -34,30 +34,14 @@ const brandAssets = "/opencode-brand-assets.zip"
 export default function Brand() {
   const i18n = useI18n()
   const alt = i18n.t("brand.meta.description")
-  const downloadFile = async (url: string, filename: string) => {
-    try {
-      const response = await fetch(url)
-      const blob = await response.blob()
-      const blobUrl = window.URL.createObjectURL(blob)
-
-      const link = document.createElement("a")
-      link.href = blobUrl
-      link.download = filename
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-
-      window.URL.revokeObjectURL(blobUrl)
-    } catch (error) {
-      console.error("Download failed:", error)
-      const link = document.createElement("a")
-      link.href = url
-      link.target = "_blank"
-      link.rel = "noopener noreferrer"
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-    }
+  const downloadFile = (url: string, filename: string) => {
+    // Assets are same-origin or bundled data URLs. Preserve native HTTP failure handling.
+    const link = document.createElement("a")
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
   }
 
   return (

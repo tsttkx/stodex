@@ -122,6 +122,17 @@ export function createPromptState() {
 
 const prompt = createPromptState()
 
+export const createTabPromptState = (
+  tabs: {
+    state: (
+      tab: unknown,
+      key: string,
+      create: () => ReturnType<typeof createPromptState>,
+    ) => ReturnType<typeof createPromptState>
+  },
+  tab: unknown,
+) => tabs.state(tab, "prompt", createPromptState)
+
 export function usePrompt() {
   return prompt
 }

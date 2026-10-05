@@ -46,8 +46,8 @@ export type Choice = "yes" | "yes_all" | "no"
 export const load = Effect.fn("ConfigMcpProject.load")(function* (directory: string) {
   const fs = yield* FSUtil.Service
   const files = yield* fs.up({ targets: [".mcp.json"], start: directory }).pipe(Effect.orDie)
-  const mcp: Record<string, ConfigMCPV1.Info> = {}
-  const origins: Record<string, string> = {}
+  const mcp = Object.create(null) as Record<string, ConfigMCPV1.Info>
+  const origins = Object.create(null) as Record<string, string>
   const errors: Array<{ path: string; message: string }> = []
   for (const file of files.toReversed()) {
     const text = yield* fs.readFileString(file).pipe(Effect.catch(() => Effect.succeed(undefined)))

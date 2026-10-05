@@ -1,7 +1,8 @@
 import { createContext, useContext, type Accessor, type ParentProps } from "solid-js"
-import { dict as en } from "../i18n/en"
+import { dict } from "../i18n/en"
+import { pluralKey, type UiPluralKey } from "../i18n/plural"
 
-export type UiI18nKey = keyof typeof en
+export type UiI18nKey = keyof typeof dict
 
 export type UiI18nParams = Record<string, string | number | boolean>
 
@@ -22,7 +23,7 @@ function resolveTemplate(text: string, params?: UiI18nParams) {
 const fallback: UiI18n = {
   locale: () => "en",
   t: (key, params) => {
-    const value = en[key] ?? String(key)
+    const value = dict[key] ?? String(key)
     return resolveTemplate(value, params)
   },
 }
@@ -34,5 +35,10 @@ export function I18nProvider(props: ParentProps<{ value: UiI18n }>) {
 }
 
 export function useI18n() {
-  return useContext(Context)
+  const i18n = useContext(Context)
+  return {
+    ...i18n,
+    plural: (key: UiPluralKey, count: number, params?: UiI18nParams) =>
+      i18n.t(pluralKey(i18n.locale(), key, count), { count, ...params }),
+  }
 }

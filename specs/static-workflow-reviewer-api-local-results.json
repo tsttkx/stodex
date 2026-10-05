@@ -1,0 +1,260 @@
+{
+  "status": "baseline-stopped-on-project-boundary-permission-no-comparison",
+  "plan": "specs/static-workflow-reviewer-api-local-plan.json",
+  "root": "D:/stodex-tests/general-reviewer-api-local-a1-1790680453976",
+  "model": "tiaohe/gpt-5.6-luna",
+  "policy": "baseline",
+  "taskRevision": "utf16-explicit-v2",
+  "headlessEnvironment": {
+    "temporaryDirectory": "app/.benchmark-tmp",
+    "permissionPolicy": "Read both legacy and V2 pending requests; fail without approval or denial if interaction is required"
+  },
+  "frozenInputsVerifiedBeforeFurtherEdits": true,
+  "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+  "sources": [
+    {
+      "file": "workflow-general-benchmark.ts",
+      "sha256": "38e5069142bafcfb7e05062bfb2da45f7e2076534662e4e6fc4d4a7985fd4224"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-cli.ts",
+      "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/notes-api.ts",
+      "sha256": "b1d7404f4f87f3dafac854c7825575f0e815c5dd001c92025676a670a66e1dbd"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+      "sha256": "4cd6ce428dc77774e84d80d59ed5a9140d10eabb5de4554d181baf454200641c"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+      "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/planning-host.ts",
+      "sha256": "e06a7c9ccee4dd470ae0b14f77062f04c5ff8998d6ccede7f4d1f2dc4b49b19f"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/headless-environment.ts",
+      "sha256": "ec0a2ab3a221892c0fc79129588bdad7659a8efdb82eb9e104212f4483c2e601"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/planning-records.ts",
+      "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+      "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+      "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-fixture.ts",
+      "sha256": "443244a02f16299b8638dcd5ac7f9f6fffe4af4def7550b2d131d13b5b03d317"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/events.ts",
+      "sha256": "20b7d23a903ef8fb08c800d6ffa85c9fd6a1722686416e52c996fd0a0eff23c0"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/report.ts",
+      "sha256": "2d654207b0f314dd57ff28d2cfc061fe5f5d1a15bdc44545f8451c93de2ad080"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/cli.ts",
+      "sha256": "8b6832333d275cdddc618213fff0dcb629152f5a278f9cff0405a7f21e274b94"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/events.test.ts",
+      "sha256": "90c33fbcd506c70072a132149a8149aeec8742e15e067ec72c93a790b8ebbb96"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/report.test.ts",
+      "sha256": "c0e0a217b431fb96e589f2d5837ce5c5ae092286bd792944eeb0208c51a9f232"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/cli.test.ts",
+      "sha256": "ee861d96f5b4b41ee26e9f90af3a0f38c3736af6d34b03c5d7e6c61a8200e6b5"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/README.md",
+      "sha256": "779c1ac7dbcb0e57077ac1aba3bac78f5ec67be82948098ca32d58f0ade697d1"
+    }
+  ],
+  "immutable": [
+    {
+      "file": "AGENTS.md",
+      "sha256": "687530c0d1fcc2495347b5d9e43c49b5bf4edb94ce8a4548e657c6404bd47bb0"
+    },
+    {
+      "file": "app/package.json",
+      "sha256": "0c27c2759d52f0061316f05060dee0bb9084b548be3224792932fb247c7595df"
+    }
+  ],
+  "outcome": "High baseline Worker hard-coded /tmp in a PowerShell CLI check. On Windows it resolved to D:/tmp outside the assigned workspace. The pending legacy request was detected and retained; the run stopped without approval, denial, steering, replacement or a subsequent candidate run. No independent review, Main delivery or external acceptance completed.",
+  "tokens": {
+    "input": 204855,
+    "output": 11489,
+    "total": 216344
+  },
+  "providerRequests": 14,
+  "providerUsageComplete": true,
+  "cachedInputSubset": 153600,
+  "roles": [
+    {
+      "role": "worker",
+      "turns": 12,
+      "recordedTokens": 190416,
+      "unknownTurns": 1
+    },
+    {
+      "role": "main",
+      "turns": 1,
+      "recordedTokens": 3574,
+      "unknownTurns": 0
+    }
+  ],
+  "sessionUnknown": [
+    {
+      "messageID": "msg_0ece327cb001x6TWOU6bCjrvUI",
+      "sessionID": "ses_f132089efffeXpOOv85eGcEUYT",
+      "error": true,
+      "ended": 1790680712655
+    }
+  ],
+  "auxiliaryOrUnattributedTokens": 22354,
+  "requests": [
+    {
+      "index": 1,
+      "role": "main-or-auxiliary"
+    },
+    {
+      "index": 2,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 3,
+      "role": "main-or-auxiliary"
+    },
+    {
+      "index": 4,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 5,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 6,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 7,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 8,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 9,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 10,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 11,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 12,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 13,
+      "role": "worker",
+      "effort": "high"
+    },
+    {
+      "index": 14,
+      "role": "worker",
+      "effort": "high"
+    }
+  ],
+  "failedWorkerMs": 249174,
+  "permissionDetectionMsFromToolStart": 1038,
+  "interruptedToolIntervalMs": 1914,
+  "pendingPermissions": {
+    "observedAt": 1790680711773,
+    "observations": [
+      {
+        "route": "/permission",
+        "requests": [
+          {
+            "id": "per_0ece33e78001D7d5wyoN1eueY4",
+            "sessionID": "ses_f132089efffeXpOOv85eGcEUYT",
+            "permission": "external_directory",
+            "patterns": [
+              "D:\\tmp\\*"
+            ],
+            "metadata": {
+              "command": "bun run src/main.ts only-one >/tmp/notes-main-out.txt 2>/tmp/notes-main-err.txt; $code=$LASTEXITCODE; Write-Output \"exit=$code\"; Write-Output \"stdout=$(Get-Content /tmp/notes-main-out.txt -Raw)\"; Write-Output \"stderr=$(Get-Content /tmp/notes-main-err.txt -Raw)\"",
+              "directories": [
+                "D:\\tmp"
+              ],
+              "patterns": [
+                "D:\\tmp\\*"
+              ]
+            },
+            "always": [
+              "D:\\tmp\\*"
+            ],
+            "tool": {
+              "messageID": "msg_0ece327cb001x6TWOU6bCjrvUI",
+              "callID": "call_kk01xlvosWHOo0nFcIJFE1kX"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "cleanup": {
+    "nativeExit": 1,
+    "hostsRemaining": 0,
+    "drained": true
+  },
+  "validation": {
+    "testsPassed": 23,
+    "assertions": 70,
+    "packageTypecheckExit": 0,
+    "preflight": "D:/stodex-tests/general-reviewer-api-local-preflight-1790680119052",
+    "preflightProviderRequests": 0,
+    "note": "The new real pwsh test initially exceeded the framework default 5s while package typechecking also ran. Explicit 30s integration-test deadline then passed both pwsh and Windows PowerShell. No product timeout changed."
+  },
+  "cumulativeApiAttempts": {
+    "roots": [
+      "D:/stodex-tests/general-reviewer-api-b1-1790678806734",
+      "D:/stodex-tests/general-reviewer-api-local-a1-1790680453976"
+    ],
+    "requests": 40,
+    "tokens": 690396,
+    "completedDeliveries": 0
+  },
+  "decision": "The headless pending-permission guard worked. OS temp environment isolation alone cannot constrain hard-coded absolute paths. Keep Static permissions and evidence gates unchanged; stop this registered comparison. Clarify common Windows/project-local scratch instructions and validate the boundary before another independently registered trial. Do not claim medium/high performance or quality equivalence from incomplete runs."
+}

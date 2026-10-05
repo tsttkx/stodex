@@ -51,6 +51,64 @@ async function initRepo(directory: string) {
 }
 
 describe("MoveSession", () => {
+  for (const scenario of ["replace", "clear", "omit"] as const) {
+    it.live(`same-directory move handles explicit metadata: ${scenario}`, () =>
+      Effect.gen(function* () {
+        const root = yield* Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+        )
+        yield* Effect.promise(() => initRepo(root.path))
+        const directory = abs(yield* Effect.promise(() => fs.realpath(root.path)))
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "tracked.txt"), "changed\n"))
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "untracked.txt"), "new\n"))
+        const projects = yield* Project.Service
+        const projectID = (yield* projects.resolve(directory)).id
+        const sessionID = SessionV2.ID.make(`ses_move_same_${scenario}`)
+        const database = yield* Database.Service
+        yield* database.db
+          .insert(ProjectTable)
+          .values({ id: projectID, worktree: directory, sandboxes: [], time_created: 1, time_updated: 1 })
+          .run()
+          .pipe(Effect.orDie)
+        yield* database.db
+          .insert(SessionTable)
+          .values({
+            id: sessionID,
+            project_id: projectID,
+            slug: "same-directory",
+            directory,
+            title: "same directory",
+            version: "test",
+            time_created: 1,
+            time_updated: 1,
+            metadata: { marker: "original", worktree: { originalDirectory: directory } },
+          })
+          .run()
+          .pipe(Effect.orDie)
+        const moves = yield* MoveSession.Service
+        yield* moves.moveSession({
+          sessionID,
+          destination: { directory },
+          moveChanges: true,
+          ...(scenario === "omit" ? {} : { metadata: scenario === "clear" ? null : { marker: "replaced" } }),
+        })
+        const row = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
+        expect(row?.directory).toBe(directory)
+        expect(row?.metadata).toEqual(
+          scenario === "omit"
+            ? { marker: "original", worktree: { originalDirectory: directory } }
+            : scenario === "clear"
+              ? null
+              : { marker: "replaced" },
+        )
+        if (scenario === "omit") expect(row?.time_updated).toBe(1)
+        expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "tracked.txt"), "utf8"))).toBe("changed\n")
+        expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "untracked.txt"), "utf8"))).toBe("new\n")
+      }),
+    )
+  }
+
   it.live("moves session changes to another project directory", () =>
     Effect.gen(function* () {
       const root = yield* Effect.acquireRelease(

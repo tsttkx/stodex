@@ -1,4 +1,5 @@
-import { ProviderHelper, CommonRequest, CommonResponse, CommonChunk } from "./provider"
+import { ProviderHelper, CommonRequest, CommonResponse } from "./provider"
+import { readEvent } from "./sse"
 
 type Usage = {
   input_tokens?: number
@@ -25,18 +26,18 @@ export const openaiHelper: ProviderHelper = ({ workspaceID }) => ({
 
     return {
       parse: (chunk: string) => {
-        const [event, data] = chunk.split("\n")
-        if (event !== "event: response.completed") return
-        if (!data.startsWith("data: ")) return
+        const event = readEvent(chunk)
+        if (!event.data) return
 
         let json
         try {
-          json = JSON.parse(data.slice(6)) as { response?: { usage?: Usage } }
+          json = JSON.parse(event.data) as { type?: string; response?: { usage?: Usage } } | null
         } catch {
           return
         }
 
-        if (!json.response?.usage) return
+        if (!["response.completed", "response.incomplete"].includes(json?.type ?? event.event ?? "")) return
+        if (!json?.response?.usage) return
         usage = json.response.usage
       },
       retrieve: () => usage,
@@ -67,7 +68,7 @@ export function fromOpenaiRequest(body: any): CommonRequest {
     if ((p as any).type === "image_url" && (p as any).image_url)
       return { type: "image_url", image_url: (p as any).image_url }
     if ((p as any).type === "input_image" && (p as any).image_url)
-      return { type: "image_url", image_url: (p as any).image_url }
+      return { type: "image_url", image_url: { url: p.image_url } }
     const s = (p as any).source
     if (!s || typeof s !== "object") return undefined
     if ((s as any).type === "url" && typeof (s as any).url === "string")
@@ -85,6 +86,9 @@ export function fromOpenaiRequest(body: any): CommonRequest {
   }
 
   const msgs: any[] = []
+  if (typeof body.instructions === "string" && body.instructions.length > 0)
+    msgs.push({ role: "system", content: body.instructions })
+  if (typeof body.input === "string") msgs.push({ role: "user", content: body.input })
 
   const inMsgs = Array.isArray(body.input) ? body.input : Array.isArray(body.messages) ? body.messages : []
 
@@ -99,7 +103,7 @@ export function fromOpenaiRequest(body: any): CommonRequest {
         const args = typeof a === "string" ? a : JSON.stringify(a ?? {})
         msgs.push({
           role: "assistant",
-          tool_calls: [{ id: (m as any).id, type: "function", function: { name, arguments: args } }],
+          tool_calls: [{ id: m.call_id ?? m.id, type: "function", function: { name, arguments: args } }],
         })
       }
       if ((m as any).type === "function_call_output") {
@@ -115,8 +119,9 @@ export function fromOpenaiRequest(body: any): CommonRequest {
       const c = (m as any).content
       if (typeof c === "string" && c.length > 0) msgs.push({ role: "system", content: c })
       if (Array.isArray(c)) {
-        const t = c.find((p: any) => p && typeof p.text === "string")
-        if (t && typeof t.text === "string" && t.text.length > 0) msgs.push({ role: "system", content: t.text })
+        for (const part of c) {
+          if (typeof part?.text === "string" && part.text.length > 0) msgs.push({ role: "system", content: part.text })
+        }
       }
       continue
     }
@@ -150,6 +155,11 @@ export function fromOpenaiRequest(body: any): CommonRequest {
       const c = (m as any).content
       const out: any = { role: "assistant" }
       if (typeof c === "string" && c.length > 0) out.content = c
+      if (Array.isArray(c))
+        out.content = c
+          .filter((part) => (part?.type === "output_text" || part?.type === "text") && typeof part.text === "string")
+          .map((part) => part.text)
+          .join("")
       if (Array.isArray((m as any).tool_calls)) out.tool_calls = (m as any).tool_calls
       msgs.push(out)
       continue
@@ -169,9 +179,10 @@ export function fromOpenaiRequest(body: any): CommonRequest {
   const tc = (() => {
     if (!tcIn) return undefined
     if (tcIn === "auto") return "auto"
+    if (tcIn === "none") return "none"
     if (tcIn === "required") return "required"
-    if ((tcIn as any).type === "function" && (tcIn as any).function?.name)
-      return { type: "function" as const, function: { name: (tcIn as any).function.name } }
+    if (tcIn.type === "function" && (tcIn.name ?? tcIn.function?.name))
+      return { type: "function" as const, function: { name: tcIn.name ?? tcIn.function.name } }
     return undefined
   })()
 
@@ -191,7 +202,21 @@ export function fromOpenaiRequest(body: any): CommonRequest {
     stop,
     messages: msgs,
     stream: !!body.stream,
-    tools: Array.isArray(body.tools) ? body.tools : undefined,
+    tools: Array.isArray(body.tools)
+      ? body.tools.map((tool: Record<string, unknown>) =>
+          tool.type === "function"
+            ? {
+                type: "function",
+                function: tool.function ?? {
+                  name: tool.name,
+                  description: tool.description,
+                  parameters: tool.parameters,
+                  strict: tool.strict,
+                },
+              }
+            : tool,
+        )
+      : undefined,
     tool_choice: tc,
   }
 }
@@ -207,11 +232,11 @@ export function toOpenaiRequest(body: CommonRequest) {
     if ((p as any).type === "text" && typeof (p as any).text === "string")
       return { type: "input_text", text: (p as any).text }
     if ((p as any).type === "image_url" && (p as any).image_url)
-      return { type: "input_image", image_url: (p as any).image_url }
+      return { type: "input_image", image_url: p.image_url.url ?? p.image_url }
     const s = (p as any).source
     if (!s || typeof s !== "object") return undefined
     if ((s as any).type === "url" && typeof (s as any).url === "string")
-      return { type: "input_image", image_url: { url: (s as any).url } }
+      return { type: "input_image", image_url: s.url }
     if (
       (s as any).type === "base64" &&
       typeof (s as any).media_type === "string" &&
@@ -219,7 +244,7 @@ export function toOpenaiRequest(body: CommonRequest) {
     )
       return {
         type: "input_image",
-        image_url: { url: `data:${(s as any).media_type};base64,${(s as any).data}` },
+        image_url: `data:${s.media_type};base64,${s.data}`,
       }
     return undefined
   }
@@ -285,9 +310,10 @@ export function toOpenaiRequest(body: CommonRequest) {
   const tool_choice = (() => {
     if (!tcIn) return undefined
     if (tcIn === "auto") return "auto"
+    if (tcIn === "none") return "none"
     if (tcIn === "required") return "required"
     if ((tcIn as any).type === "function" && (tcIn as any).function?.name)
-      return { type: "function", function: { name: (tcIn as any).function.name } }
+      return { type: "function", name: tcIn.function.name }
     return undefined
   })()
 
@@ -328,6 +354,7 @@ export function toOpenaiRequest(body: CommonRequest) {
 
 export function fromOpenaiResponse(resp: any): CommonResponse {
   if (!resp || typeof resp !== "object") return resp
+  if (resp.error || resp.response?.error) return resp
   if (Array.isArray((resp as any).choices)) return resp
 
   const r = (resp as any).response ?? resp
@@ -353,9 +380,9 @@ export function fromOpenaiResponse(resp: any): CommonResponse {
       const a = (o as any).arguments
       const args = typeof a === "string" ? a : JSON.stringify(a ?? {})
       const tid =
-        typeof (o as any).id === "string" && (o as any).id.length > 0
-          ? (o as any).id
-          : `toolu_${Math.random().toString(36).slice(2)}`
+        typeof o.call_id === "string" && o.call_id.length > 0
+          ? o.call_id
+          : (o.id ?? `toolu_${Math.random().toString(36).slice(2)}`)
       return { id: tid, type: "function" as const, function: { name, arguments: args } }
     })
 
@@ -386,7 +413,7 @@ export function fromOpenaiResponse(resp: any): CommonResponse {
   return {
     id,
     object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
+    created: r.created_at ?? Math.floor(Date.now() / 1000),
     model,
     choices: [
       {
@@ -396,7 +423,11 @@ export function fromOpenaiResponse(resp: any): CommonResponse {
           ...(text && text.length > 0 ? { content: text } : {}),
           ...(tcs.length > 0 ? { tool_calls: tcs } : {}),
         },
-        finish_reason: finish((r as any).stop_reason ?? null),
+        finish_reason: finish(
+          r.incomplete_details?.reason ??
+            r.stop_reason ??
+            (r.status === "completed" ? (tcs.length ? "tool_calls" : "stop") : null),
+        ),
       },
     ],
     ...(usage ? { usage } : {}),
@@ -414,12 +445,14 @@ export function toOpenaiResponse(resp: CommonResponse) {
   if (!msg) return resp
 
   const outputItems: any[] = []
+  const status =
+    choice.finish_reason === "length" || choice.finish_reason === "content_filter" ? "incomplete" : "completed"
 
   if (typeof msg.content === "string" && msg.content.length > 0) {
     outputItems.push({
       id: `msg_${Math.random().toString(36).slice(2)}`,
       type: "message",
-      status: "completed",
+      status,
       role: "assistant",
       content: [{ type: "output_text", text: msg.content, annotations: [], logprobs: [] }],
     })
@@ -434,6 +467,7 @@ export function toOpenaiResponse(resp: CommonResponse) {
           name: (tc as any).function.name,
           call_id: (tc as any).id,
           arguments: (tc as any).function.arguments,
+          status,
         })
       }
     }
@@ -465,164 +499,11 @@ export function toOpenaiResponse(resp: CommonResponse) {
     id: (resp as any).id?.replace(/^chatcmpl_/, "resp_") ?? `resp_${Math.random().toString(36).slice(2)}`,
     object: "response",
     model: (resp as any).model,
+    created_at: resp.created,
+    status,
+    error: null,
+    incomplete_details: status === "incomplete" ? { reason: stop_reason } : null,
     output: outputItems,
-    stop_reason,
     usage,
   }
-}
-
-export function fromOpenaiChunk(chunk: string): CommonChunk | string {
-  const lines = chunk.split("\n")
-  const ev = lines[0]
-  const dl = lines[1]
-  if (!ev || !dl || !dl.startsWith("data: ")) return chunk
-
-  let json: any
-  try {
-    json = JSON.parse(dl.slice(6))
-  } catch {
-    return chunk
-  }
-
-  const respObj = json.response ?? {}
-
-  const out: CommonChunk = {
-    id: respObj.id ?? json.id ?? "",
-    object: "chat.completion.chunk",
-    created: Math.floor(Date.now() / 1000),
-    model: respObj.model ?? json.model ?? "",
-    choices: [],
-  }
-
-  const e = ev.replace("event: ", "").trim()
-
-  if (e === "response.output_text.delta") {
-    const d = (json as any).delta ?? (json as any).text ?? (json as any).output_text_delta
-    if (typeof d === "string" && d.length > 0)
-      out.choices.push({ index: 0, delta: { content: d }, finish_reason: null })
-  }
-
-  if (e === "response.output_item.added" && (json as any).item?.type === "function_call") {
-    const name = (json as any).item?.name
-    const id = (json as any).item?.id
-    if (typeof name === "string" && name.length > 0) {
-      out.choices.push({
-        index: 0,
-        delta: {
-          tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: "" } }],
-        },
-        finish_reason: null,
-      })
-    }
-  }
-
-  if (e === "response.function_call_arguments.delta") {
-    const a = (json as any).delta ?? (json as any).arguments_delta
-    if (typeof a === "string" && a.length > 0) {
-      out.choices.push({
-        index: 0,
-        delta: { tool_calls: [{ index: 0, function: { arguments: a } }] },
-        finish_reason: null,
-      })
-    }
-  }
-
-  if (e === "response.completed") {
-    const fr = (() => {
-      const sr = (respObj as any).stop_reason ?? (json as any).stop_reason
-      if (sr === "stop") return "stop"
-      if (sr === "tool_call" || sr === "tool_calls") return "tool_calls"
-      if (sr === "length" || sr === "max_output_tokens") return "length"
-      if (sr === "content_filter") return "content_filter"
-      return null
-    })()
-    out.choices.push({ index: 0, delta: {}, finish_reason: fr })
-
-    const u = (respObj as any).usage ?? (json as any).response?.usage
-    if (u) {
-      out.usage = {
-        prompt_tokens: u.input_tokens,
-        completion_tokens: u.output_tokens,
-        total_tokens: (u.input_tokens || 0) + (u.output_tokens || 0),
-        ...(u.input_tokens_details?.cached_tokens
-          ? { prompt_tokens_details: { cached_tokens: u.input_tokens_details.cached_tokens } }
-          : {}),
-      }
-    }
-  }
-
-  return out
-}
-
-export function toOpenaiChunk(chunk: CommonChunk): string {
-  if (!chunk.choices || !Array.isArray(chunk.choices) || chunk.choices.length === 0) {
-    return ""
-  }
-
-  const choice = chunk.choices[0]
-  const d = choice.delta
-  if (!d) return ""
-
-  const id = chunk.id
-  const model = chunk.model
-
-  if (d.content) {
-    const data = {
-      id,
-      type: "response.output_text.delta",
-      delta: d.content,
-      response: { id, model },
-    }
-    return `event: response.output_text.delta\ndata: ${JSON.stringify(data)}`
-  }
-
-  if (d.tool_calls) {
-    for (const tc of d.tool_calls) {
-      if (tc.function?.name) {
-        const data = {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: {
-            id: tc.id,
-            type: "function_call",
-            name: tc.function.name,
-            call_id: tc.id,
-            arguments: "",
-          },
-        }
-        return `event: response.output_item.added\ndata: ${JSON.stringify(data)}`
-      }
-      if (tc.function?.arguments) {
-        const data = {
-          type: "response.function_call_arguments.delta",
-          output_index: 0,
-          delta: tc.function.arguments,
-        }
-        return `event: response.function_call_arguments.delta\ndata: ${JSON.stringify(data)}`
-      }
-    }
-  }
-
-  if (choice.finish_reason) {
-    const u = chunk.usage
-    const usage = u
-      ? {
-          input_tokens: u.prompt_tokens,
-          output_tokens: u.completion_tokens,
-          total_tokens: u.total_tokens,
-          ...(u.prompt_tokens_details?.cached_tokens
-            ? { input_tokens_details: { cached_tokens: u.prompt_tokens_details.cached_tokens } }
-            : {}),
-        }
-      : undefined
-
-    const data: any = {
-      id,
-      type: "response.completed",
-      response: { id, model, ...(usage ? { usage } : {}) },
-    }
-    return `event: response.completed\ndata: ${JSON.stringify(data)}`
-  }
-
-  return ""
 }

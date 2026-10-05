@@ -862,6 +862,8 @@ export function blitRegion(
   regionY: number,
   maxX: number,
   maxY: number,
+  clipRight = Infinity,
+  clipLeft = -Infinity,
 ): void {
   regionX = Math.max(0, regionX)
   regionY = Math.max(0, regionY)
@@ -875,6 +877,8 @@ export function blitRegion(
   const dstCells = dst.cells
   const srcNoSel = src.noSelect
   const dstNoSel = dst.noSelect
+  let damageMinX = regionX
+  let damageMaxX = maxX
 
   // softWrap is per-row — copy the row range regardless of stride/width.
   // Partial-width blits still carry the row's wrap provenance since the
@@ -882,7 +886,18 @@ export function blitRegion(
   dst.softWrap.set(src.softWrap.subarray(regionY, maxY), regionY)
 
   // Fast path: contiguous memory when copying full-width rows at same stride
-  if (regionX === 0 && maxX === src.width && src.width === dst.width) {
+  let contiguous = regionX === 0 && maxX === src.width && src.width === dst.width
+  if (contiguous && maxX >= clipRight) {
+    // Full-width screens normally end with a narrow cell or a spacer.
+    // Check only the boundary before retaining the bulk-copy fast path.
+    for (let y = regionY; y < maxY; y++) {
+      if ((srcCells[((y * src.width + maxX - 1) << 1) + 1]! & WIDTH_MASK) === CellWidth.Wide) {
+        contiguous = false
+        break
+      }
+    }
+  }
+  if (contiguous) {
     const srcStart = regionY * srcStride
     const totalBytes = (maxY - regionY) * srcStride
     dstCells.set(
@@ -900,8 +915,38 @@ export function blitRegion(
     let srcRowNS = regionY * src.width + regionX
     let dstRowNS = regionY * dst.width + regionX
     for (let y = regionY; y < maxY; y++) {
-      dstCells.set(srcCells.subarray(srcRowCI, srcRowCI + rowBytes), dstRowCI)
-      dstNoSel.set(srcNoSel.subarray(srcRowNS, srcRowNS + rowLen), dstRowNS)
+      // A clipped wide glyph must not overwrite either the boundary cell
+      // or the adjacent sibling. Match the fresh text-paint clipping path.
+      const clippedWide = maxX >= clipRight &&
+        (srcCells[srcRowCI + rowBytes - 1]! & WIDTH_MASK) === CellWidth.Wide
+      const copyCells = rowLen - (clippedWide ? 1 : 0)
+      if (copyCells > 0) {
+        // Replacing half of a destination wide glyph must clear its other
+        // half, just as setCellAt does for a fresh paint.
+        if (regionX > 0 &&
+          (dstCells[dstRowCI + 1]! & WIDTH_MASK) === CellWidth.SpacerTail &&
+          (srcCells[srcRowCI + 1]! & WIDTH_MASK) !== CellWidth.SpacerTail &&
+          (dstCells[dstRowCI - 1]! & WIDTH_MASK) === CellWidth.Wide) {
+          dstCells[dstRowCI - 2] = EMPTY_CHAR_INDEX
+          dstCells[dstRowCI - 1] = packWord1(dst.emptyStyleId, 0, CellWidth.Narrow)
+          damageMinX = regionX - 1
+        }
+        const end = dstRowCI + (copyCells << 1)
+        if (regionX + copyCells < dst.width &&
+          (dstCells[end - 1]! & WIDTH_MASK) === CellWidth.Wide &&
+          (srcCells[srcRowCI + (copyCells << 1) - 1]! & WIDTH_MASK) !== CellWidth.Wide &&
+          (dstCells[end + 1]! & WIDTH_MASK) === CellWidth.SpacerTail) {
+          dstCells[end] = EMPTY_CHAR_INDEX
+          dstCells[end + 1] = packWord1(dst.emptyStyleId, 0, CellWidth.Narrow)
+          damageMaxX = Math.max(damageMaxX, regionX + copyCells + 1)
+        }
+      }
+      dstCells.set(srcCells.subarray(srcRowCI, srcRowCI + (copyCells << 1)), dstRowCI)
+      dstNoSel.set(srcNoSel.subarray(srcRowNS, srcRowNS + copyCells), dstRowNS)
+      if (copyCells > 0 && regionX <= clipLeft &&
+        (srcCells[srcRowCI + 1]! & WIDTH_MASK) === CellWidth.SpacerTail) {
+        setCellAt(dst, regionX, y, { char: ' ', styleId: dst.emptyStyleId, width: CellWidth.Narrow, hyperlink: undefined })
+      }
       srcRowCI += srcStride
       dstRowCI += dstStride
       srcRowNS += src.width
@@ -909,46 +954,41 @@ export function blitRegion(
     }
   }
 
-  // Compute damage once for the whole region
-  const regionRect = {
-    x: regionX,
-    y: regionY,
-    width: rowLen,
-    height: maxY - regionY,
-  }
-  if (dst.damage) {
-    dst.damage = unionRect(dst.damage, regionRect)
-  } else {
-    dst.damage = regionRect
-  }
-
   // Handle wide char at right edge: spacer might be outside blit region
   // but still within dst bounds. Per-row check only at the boundary column.
-  if (maxX < dst.width) {
+  if (maxX < dst.width && maxX < clipRight) {
     let srcLastCI = (regionY * src.width + (maxX - 1)) << 1
     let dstSpacerCI = (regionY * dst.width + maxX) << 1
-    let wroteSpacerOutsideRegion = false
     for (let y = regionY; y < maxY; y++) {
       if ((srcCells[srcLastCI + 1]! & WIDTH_MASK) === CellWidth.Wide) {
+        if (maxX + 1 < dst.width &&
+          (dstCells[dstSpacerCI + 1]! & WIDTH_MASK) === CellWidth.Wide &&
+          (dstCells[dstSpacerCI + 3]! & WIDTH_MASK) === CellWidth.SpacerTail) {
+          dstCells[dstSpacerCI + 2] = EMPTY_CHAR_INDEX
+          dstCells[dstSpacerCI + 3] = packWord1(dst.emptyStyleId, 0, CellWidth.Narrow)
+          damageMaxX = maxX + 2
+        }
         dstCells[dstSpacerCI] = SPACER_CHAR_INDEX
         dstCells[dstSpacerCI + 1] = packWord1(
           dst.emptyStyleId,
           0,
           CellWidth.SpacerTail,
         )
-        wroteSpacerOutsideRegion = true
+        damageMaxX = Math.max(damageMaxX, maxX + 1)
       }
       srcLastCI += srcStride
       dstSpacerCI += dstStride
     }
-    // Expand damage to include SpacerTail column if we wrote any
-    if (wroteSpacerOutsideRegion && dst.damage) {
-      const rightEdge = dst.damage.x + dst.damage.width
-      if (rightEdge === maxX) {
-        dst.damage = { ...dst.damage, width: dst.damage.width + 1 }
-      }
-    }
   }
+
+  // Include cleared halves and any spacer written outside the copied region.
+  const regionRect = {
+    x: damageMinX,
+    y: regionY,
+    width: damageMaxX - damageMinX,
+    height: maxY - regionY,
+  }
+  dst.damage = dst.damage ? unionRect(dst.damage, regionRect) : regionRect
 }
 
 /**

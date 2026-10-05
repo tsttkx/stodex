@@ -3,10 +3,11 @@ import { UsageTable } from "@opencode-ai/console-core/schema/billing.sql.js"
 import { KeyTable } from "@opencode-ai/console-core/schema/key.sql.js"
 import { UserTable } from "@opencode-ai/console-core/schema/user.sql.js"
 import { AuthTable } from "@opencode-ai/console-core/schema/auth.sql.js"
-import { useParams } from "@solidjs/router"
-import { createEffect, createMemo, onCleanup, Show, For } from "solid-js"
+import { createAsync, useParams } from "@solidjs/router"
+import { createEffect, createMemo, on, onCleanup, Show, For } from "solid-js"
 import { createStore } from "solid-js/store"
-import { withActor } from "~/context/auth.withActor"
+import { withAdmin } from "~/context/auth.withActor"
+import { usageMonth } from "~/lib/usage-month"
 import { Dropdown } from "~/component/dropdown"
 import { IconChevronLeft, IconChevronRight } from "~/component/icon"
 import styles from "./graph-section.module.css"
@@ -24,19 +25,14 @@ import { useI18n } from "~/context/i18n"
 
 Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip, Legend)
 
-async function getCosts(workspaceID: string, year: number, month: number, tzOffset: string) {
+export async function getCosts(workspaceID: string, year: number, month: number, timezone: string) {
   "use server"
-  return withActor(async () => {
-    const timezoneOffset = (() => {
-      const m = /^([+-])(\d{2}):(\d{2})$/.exec(tzOffset)
-      if (!m) return 0
-      const sign = m[1] === "-" ? -1 : 1
-      return sign * (Number(m[2]) * 60 + Number(m[3])) * 60_000
-    })()
-
-    const monthStartUTC = new Date(Date.UTC(year, month, 1, 0, 0, 0) - timezoneOffset)
-    const monthEndUTC = new Date(Date.UTC(year, month + 1, 1, 0, 0, 0) - timezoneOffset)
-    const dateExpr = sql<string>`DATE(CONVERT_TZ(${UsageTable.timeCreated}, '+00:00', ${tzOffset}))`
+  return withAdmin(async () => {
+    const period = usageMonth(year, month, timezone)
+    const dateExpr = sql<string>`CASE ${sql.join(
+      period.days.map((day) => sql`WHEN ${lt(UsageTable.timeCreated, day.end)} THEN ${day.date}`),
+      sql` `,
+    )} END`
     const usageData = await Database.use((tx) =>
       tx
         .select({
@@ -50,8 +46,8 @@ async function getCosts(workspaceID: string, year: number, month: number, tzOffs
         .where(
           and(
             eq(UsageTable.workspaceID, workspaceID),
-            gte(UsageTable.timeCreated, monthStartUTC),
-            lt(UsageTable.timeCreated, monthEndUTC),
+            gte(UsageTable.timeCreated, period.start),
+            lt(UsageTable.timeCreated, period.end),
           ),
         )
         .groupBy(dateExpr, UsageTable.model, UsageTable.keyID, sql`JSON_EXTRACT(${UsageTable.enrichment}, '$.plan')`)
@@ -133,42 +129,6 @@ function formatDateLabel(dateStr: string): string {
   return `${month} ${d.toString().padStart(2, "0")}`
 }
 
-// Compute the UTC offset (in MySQL CONVERT_TZ format like "+05:30") for the
-// given IANA timezone at the given instant. Honors DST.
-function getTimezoneOffset(timezone: string, at: Date): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  })
-    .formatToParts(at)
-    .reduce<Record<string, string>>((acc, p) => {
-      if (p.type !== "literal") acc[p.type] = p.value
-      return acc
-    }, {})
-  const asUTC = Date.UTC(
-    Number(parts.year),
-    Number(parts.month) - 1,
-    Number(parts.day),
-    Number(parts.hour),
-    Number(parts.minute),
-    Number(parts.second),
-  )
-  const diffMinutes = Math.round((asUTC - at.getTime()) / 60_000)
-  const sign = diffMinutes < 0 ? "-" : "+"
-  const abs = Math.abs(diffMinutes)
-  const hh = Math.floor(abs / 60)
-    .toString()
-    .padStart(2, "0")
-  const mm = (abs % 60).toString().padStart(2, "0")
-  return `${sign}${hh}:${mm}`
-}
-
 function addOpacityToColor(color: string, opacity: number): string {
   if (color.startsWith("#")) {
     const r = parseInt(color.slice(1, 3), 16)
@@ -188,7 +148,6 @@ export function GraphSection() {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const now = new Date()
   const [store, setStore] = createStore({
-    data: null as Awaited<ReturnType<typeof getCosts>> | null,
     year: now.getFullYear(),
     month: now.getMonth(),
     key: null as string | null,
@@ -213,9 +172,25 @@ export function GraphSection() {
 
   const onSelectKey = (keyID: string | null) => setStore({ key: keyID, keyDropdownOpen: false })
 
+  const result = createAsync(async () => {
+    const workspaceID = params.id!
+    const year = store.year
+    const month = store.month
+    return { workspaceID, year, month, ...(await getCosts(workspaceID, year, month, timezone)) }
+  })
+  const data = createMemo(() => {
+    const value = result()
+    return value?.workspaceID === params.id && value?.year === store.year && value?.month === store.month ? value : null
+  })
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore({ key: null, model: null }),
+    ),
+  )
+
   const getModels = createMemo(() => {
-    if (!store.data?.usage) return []
-    return Array.from(new Set(store.data.usage.map((row) => row.model))).sort()
+    return Array.from(new Set(data()?.usage.map((row) => row.model) ?? [])).sort()
   })
 
   const getDates = createMemo(() => {
@@ -230,8 +205,8 @@ export function GraphSection() {
   })
 
   const getKeyName = (keyID: string | null): string => {
-    if (!keyID || !store.data?.keys) return i18n.t("workspace.cost.allKeys")
-    const found = store.data.keys.find((k) => k.id === keyID)
+    if (!keyID || !data()?.keys) return i18n.t("workspace.cost.allKeys")
+    const found = data()!.keys.find((k) => k.id === keyID)
     if (!found) return i18n.t("workspace.cost.allKeys")
     return found.deleted ? `${found.displayName} ${i18n.t("workspace.cost.deletedSuffix")}` : found.displayName
   }
@@ -242,9 +217,9 @@ export function GraphSection() {
   const isCurrentMonth = () => store.year === now.getFullYear() && store.month === now.getMonth()
 
   const chartConfig = createMemo((): ChartConfiguration | null => {
-    const data = store.data
+    const current = data()
     const dates = getDates()
-    if (!data?.usage?.length) return null
+    if (!current?.usage?.length) return null
 
     store.colorScheme
     const styles = getComputedStyle(document.documentElement)
@@ -266,7 +241,7 @@ export function GraphSection() {
       dailyDataLite.set(dateKey, new Map())
     }
 
-    data.usage
+    current.usage
       .filter((row) => (store.key ? row.keyId === store.key : true))
       .forEach((row) => {
         const targetMap = row.plan === "sub" ? dailyDataSub : row.plan === "lite" ? dailyDataLite : dailyDataRegular
@@ -451,15 +426,6 @@ export function GraphSection() {
     }
   })
 
-  createEffect(async () => {
-    // Compute the offset for mid-month so DST transitions don't bias to the
-    // wrong side.
-    const midMonth = new Date(Date.UTC(store.year, store.month, 15, 12, 0, 0))
-    const tzOffset = getTimezoneOffset(timezone, midMonth)
-    const data = await getCosts(params.id!, store.year, store.month, tzOffset)
-    setStore({ data })
-  })
-
   createEffect(() => {
     const config = chartConfig()
     if (!config || !canvasRef) return
@@ -526,7 +492,7 @@ export function GraphSection() {
             <button data-slot="model-item" onClick={() => onSelectKey(null)}>
               <span>{i18n.t("workspace.cost.allKeys")}</span>
             </button>
-            <For each={store.data?.keys || []}>
+            <For each={data()?.keys || []}>
               {(key) => (
                 <button data-slot="model-item" onClick={() => onSelectKey(key.id)}>
                   <span>

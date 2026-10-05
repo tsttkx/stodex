@@ -22,6 +22,7 @@ import { Plugin } from "@/plugin"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { ShellPrompt, type Parameters } from "./shell/prompt"
+import type { ScriptShell } from "./shell/script"
 import { BashArity } from "@/permission/arity"
 import { createProcessOutputDecoder } from "@opencode-ai/core/util/process-output"
 import { MemoryShellReadOnly } from "@/memory/shell-read-only"
@@ -607,6 +608,8 @@ export const ShellTool = Tool.define(
         title: input.command,
         metadata: {
           output: last || preview(output),
+          executedCommand: input.command,
+          shell: Shell.name(input.shell),
           exit: code,
           cwd: input.cwd,
           truncated: cut,
@@ -623,17 +626,33 @@ export const ShellTool = Tool.define(
         const name = Shell.name(shell)
         const limits = yield* trunc.limits()
         const prompt = ShellPrompt.render(name, process.platform, limits, defaultTimeoutMs)
+        const experiment =
+          process.env.STODEX_EXPERIMENT_SCRIPT_INPUT === "1" && process.platform === "linux" && !Shell.ps(shell)
+            ? yield* Effect.promise(async () => {
+                const { ScriptShell } = await import("./shell/script")
+                return ScriptShell
+              })
+            : undefined
         yield* Effect.logInfo("shell tool using shell", { shell })
 
         return {
-          description: prompt.description,
-          parameters: prompt.parameters,
-          execute: (params: Parameters, ctx: Tool.Context) =>
+          description: experiment
+            ? prompt.description.replace(
+                "The command argument is required.",
+                "Exactly one of command or python is required.",
+              ) +
+              "\nStatic Worker/Reviewer verification may use python with raw multiline Python source instead of nested shell escaping. Existing Bash permissions and timeouts still apply; other sessions must use command."
+            : prompt.description,
+          parameters: experiment ? experiment.Parameters : prompt.parameters,
+          execute: (input: ScriptShell.Input, ctx: Tool.Context) =>
             Effect.gen(function* () {
               const instanceCtx = yield* InstanceState.context
               const scope = existsSync(path.join(instanceCtx.directory, ".stodex", "local", "coordinator.sqlite"))
                 ? coordinatorSessionScope(instanceCtx.directory, ctx.sessionID)
                 : null
+              // Both schemas are decoded by Tool.define before this boundary.
+              // Resolve source before all existing access and permission checks.
+              const params = experiment ? experiment.resolve(input, scope?.role) : (input as Parameters)
               const cwd = params.workdir
                 ? yield* resolvePath(params.workdir, instanceCtx.directory, shell)
                 : scope && (scope.role === "worker" || scope.role === "reviewer")
@@ -649,6 +668,15 @@ export const ShellTool = Tool.define(
                 throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
               }
               const timeout = Math.min(params.timeout ?? defaultTimeoutMs, maxTimeoutMs)
+              if (flags.experimentalWorkerCompletionPlan && scope?.task_id &&
+                (scope.role === "worker" || scope.role === "reviewer")) {
+                const { loadCompletionPlan, assertCompletionTimeout } = yield* Effect.promise(() => import("./coordinator-completion"))
+                const plan = yield* Effect.promise(() => loadCompletionPlan(flags.experimentalWorkerCompletionPlan!, {
+                  executionID: scope.execution_id, taskID: scope.task_id!, specHash: scope.spec_hash,
+                  project: instanceCtx.directory,
+                }))
+                if (plan) assertCompletionTimeout(plan, params.command, cwd, timeout, name)
+              }
               const ps = Shell.ps(shell)
               yield* Effect.scoped(
                 Effect.gen(function* () {

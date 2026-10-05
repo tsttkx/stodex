@@ -2,6 +2,8 @@ import { Script, createContext } from "node:vm"
 import type { WorkflowMeta } from "../types.js"
 import { WorkflowAbortedError } from "./errors.js"
 
+declare const OPENCODE_SCRIPT_WORKER_PATH: string | undefined
+
 export class ScriptError extends Error {
   constructor(message: string) {
     super(message)
@@ -291,6 +293,8 @@ function budgetSnapshot(value: unknown) {
 }
 
 function workerURL() {
+  // Native Bun workers use their embedded entry key; Windows virtual file URLs cannot resolve it.
+  if (typeof OPENCODE_SCRIPT_WORKER_PATH === "string") return OPENCODE_SCRIPT_WORKER_PATH
   return new URL(import.meta.url.endsWith(".ts") ? "./script-worker.ts" : "./script-worker.js", import.meta.url)
 }
 

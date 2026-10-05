@@ -34,8 +34,7 @@ export function useSearchHighlight(): {
     } | null,
   ) => void
 } {
-  useContext(StdinContext) // anchor to App subtree for hook rules
-  const ink = instances.get(process.stdout)
+  const ink = instances.get(useContext(StdinContext).internal_stdout ?? process.stdout)
   return useMemo(() => {
     if (!ink) {
       return {

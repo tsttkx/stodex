@@ -49,6 +49,29 @@ describe("ProxyUtil", () => {
   })
 
   describe("headers", () => {
+    test("accepts tuple headers without turning indexes into header names", () => {
+      const source: [string, string][] = [
+        ["content-type", "application/json"],
+        ["x-custom", "first"],
+        ["x-custom", "second"],
+      ]
+      const result = ProxyUtil.headers(source)
+      expect(result.get("content-type")).toBe("application/json")
+      expect(result.get("x-custom")).toBe("first, second")
+      expect(result.has("0")).toBe(false)
+      expect(source).toHaveLength(3)
+    })
+
+    test("removes headers nominated by Connection before adding trusted upstream headers", () => {
+      const result = ProxyUtil.headers(
+        { connection: "keep-alive, X-Local, x-auth", "x-local": "local", "x-auth": "client", "x-custom": "keep" },
+        { "x-auth": "upstream" },
+      )
+      expect(result.get("connection")).toBeNull()
+      expect(result.get("x-local")).toBeNull()
+      expect(result.get("x-auth")).toBe("upstream")
+      expect(result.get("x-custom")).toBe("keep")
+    })
     test("strips hop-by-hop headers", () => {
       const req = new Request("http://localhost", {
         headers: {

@@ -36,169 +36,180 @@ const Task = Schema.Struct({
 export const Output = Schema.Struct({
   retrieval_status: Schema.Literals(["success", "timeout", "not_ready"]),
   task: Schema.NullOr(Task),
+  metadata: Schema.Struct({ sessionResponseBoundary: Schema.Boolean }).pipe(Schema.optional),
+})
+
+export const make = Effect.gen(function* () {
+  const jobs = yield* BackgroundJob.Service
+  const database = yield* Database.Service
+  const outputStore = yield* ToolOutputStore.Service
+  return Tool.make({
+    description:
+      "Retrieve the result of a background Task using its task ID or ordinary agent ID. Use block=true to wait for completion. Static Workflow coordinators always return immediately and notify the main session when input or results are available.",
+    searchHint: "read subagent task output",
+    input: Input,
+    output: Output,
+    toModelOutput: ({ output }) => {
+      const lines = [`<retrieval_status>${output.retrieval_status}</retrieval_status>`]
+      if (!output.task) return [{ type: "text", text: lines.join("\n\n") }]
+      lines.push(`<task_id>${output.task.task_id}</task_id>`)
+      lines.push(`<task_type>${output.task.task_type}</task_type>`)
+      lines.push(`<status>${output.task.status}</status>`)
+      if (output.task.exitCode !== undefined && output.task.exitCode !== null)
+        lines.push(`<exit_code>${output.task.exitCode}</exit_code>`)
+      if (output.task.output.trim()) lines.push(`<output>\n${output.task.output.trimEnd()}\n</output>`)
+      if (output.task.error) lines.push(`<error>${output.task.error}</error>`)
+      return [{ type: "text", text: lines.join("\n\n") }]
+    },
+    execute: (input, context) =>
+      Effect.gen(function* () {
+        const direct = yield* jobs.get(input.task_id)
+        const saved = direct
+          ? undefined
+          : ((yield* SessionAgentTask.get(database.db, input.task_id)) ??
+            (Schema.is(SessionSchema.ID)(input.task_id)
+              ? yield* SessionAgentTask.latest(database.db, input.task_id)
+              : undefined))
+        const taskID = saved?.source.parentSessionID === context.sessionID ? saved.taskID : input.task_id
+        const current = direct ?? (taskID === input.task_id ? undefined : yield* jobs.get(taskID))
+        if (!current) {
+          if (!saved || saved.source.parentSessionID !== context.sessionID)
+            return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
+          const ready = saved.outcome !== undefined
+          const error = ready
+            ? [
+                saved.outcome?.status === "failed" ? saved.outcome.reason : undefined,
+                saved.deliveryError ? `Result notification could not be delivered: ${saved.deliveryError}` : undefined,
+              ]
+                .filter(Boolean)
+                .join("\n") || undefined
+            : (saved.deliveryError ??
+              `No live execution owner in this process; saved Task state is ${saved.state}. TaskOutput does not resume work.`)
+          if (!ready && (input.block ?? true))
+            return yield* Effect.fail(new ToolFailure({ message: `Task ${saved.taskID} remains unsettled: ${error}` }))
+          const receipt = (yield* SessionAgentTask.inputs(database.db, saved.taskID)).find(
+            (receipt) => receipt.inputID === saved.inputID,
+          )
+          return {
+            retrieval_status: ready ? ("success" as const) : ("not_ready" as const),
+            task: {
+              task_id: saved.taskID,
+              task_type: "local_agent",
+              status: !ready
+                ? saved.state === "closing"
+                  ? "settling"
+                  : saved.state
+                : saved.outcome!.status === "cancelled"
+                  ? "killed"
+                  : saved.outcome!.status,
+              description: saved.description,
+              output: saved.outcome?.text ?? "",
+              ...(error ? { error } : {}),
+              ...(receipt ? { prompt: receipt.prompt.text } : {}),
+              ...(ready ? { result: saved.outcome?.text ?? "" } : {}),
+            },
+          }
+        }
+        const owner = current.metadata?.sessionID ?? current.metadata?.parentSessionId
+        if (typeof owner !== "string" || owner !== context.sessionID)
+          return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
+        // The coordinator owns its planning children and sends notifications.
+        // Blocking its parent would occupy the main conversation for minutes.
+        const backgroundCoordinator = current.metadata?.coordinator_manages_planning === true
+        const block = !backgroundCoordinator && (input.block ?? true)
+        const retried =
+          block && current.status === "running" && current.settlement?.state === "failed"
+            ? yield* jobs.retrySettlement(current.id)
+            : undefined
+        const observed = retried ?? current
+        const waited =
+          block && observed.status === "running"
+            ? yield* Effect.gen(function* () {
+                if (context.onProgress)
+                  yield* context.onProgress({
+                    structured: {
+                      type: "waiting_for_task",
+                      taskDescription: current.title ?? current.id,
+                      taskType:
+                        current.type === "bash" || current.type === "monitor"
+                          ? "local_bash"
+                          : current.type === "mcp"
+                            ? "mcp"
+                            : "local_agent",
+                    },
+                    content: [],
+                  })
+                return yield* jobs.wait({ id: current.id, timeout: input.timeout ?? 30_000 })
+              })
+            : undefined
+        const result = waited?.info ?? (yield* jobs.get(current.id))
+        if (!result) return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
+        const resultOwner = result.metadata?.sessionID ?? result.metadata?.parentSessionId
+        if (typeof resultOwner !== "string" || resultOwner !== context.sessionID)
+          return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
+        const settlementError =
+          waited?.settlementError ??
+          (result.settlement?.state === "failed"
+            ? (result.settlement.error ?? "Task settlement could not be saved")
+            : undefined)
+        if (block && result.status === "running" && settlementError !== undefined)
+          return yield* Effect.fail(
+            new ToolFailure({ message: `Task ${input.task_id} remains unsettled: ${settlementError}` }),
+          )
+        const running = result.status === "running"
+        const retrieval_status =
+          waited?.timedOut === true ? ("timeout" as const) : running ? ("not_ready" as const) : ("success" as const)
+        if (retrieval_status === "success") yield* jobs.updateMetadata(result.id, { retrieved: true })
+        const output =
+          result.output ??
+          (typeof result.metadata?.outputFile === "string" && outputStore.read
+            ? yield* outputStore.read(result.metadata.outputFile)
+            : "")
+        return {
+          retrieval_status,
+          ...(backgroundCoordinator && running ? { metadata: { sessionResponseBoundary: true } } : {}),
+          task: {
+            task_id: result.id,
+            task_type:
+              result.type === "bash" || result.type === "monitor"
+                ? "local_bash"
+                : result.type === "mcp"
+                  ? "mcp"
+                  : "local_agent",
+            status:
+              running && settlementError !== undefined
+                ? "settlement_failed"
+                : running && result.settlement !== undefined
+                  ? "settling"
+                  : result.status === "error"
+                    ? "failed"
+                    : result.status === "cancelled"
+                      ? "killed"
+                      : result.status,
+            description: result.title ?? result.id,
+            output,
+            ...(result.type === "bash" || result.type === "monitor" ? { exitCode: result.exitCode ?? null } : {}),
+            ...(settlementError !== undefined
+              ? { error: running ? settlementError : `Result notification could not be delivered: ${settlementError}` }
+              : result.error
+                ? { error: result.error }
+                : {}),
+            ...(typeof result.metadata?.prompt === "string" ? { prompt: result.metadata.prompt } : {}),
+            ...(result.type === "task" && !running ? { result: output } : {}),
+          },
+        }
+      }).pipe(
+        Effect.mapError((error) =>
+          error instanceof ToolFailure ? error : new ToolFailure({ message: String(error) }),
+        ),
+      ),
+  })
 })
 
 const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
-    const jobs = yield* BackgroundJob.Service
-    const database = yield* Database.Service
-    const outputStore = yield* ToolOutputStore.Service
-    yield* tools
-      .register({
-        [name]: Tool.make({
-          description: "Retrieve the result of a background Task using its task ID or ordinary agent ID. Use block=true to wait for completion.",
-          searchHint: "read subagent task output",
-          input: Input,
-          output: Output,
-          toModelOutput: ({ output }) => {
-            const lines = [`<retrieval_status>${output.retrieval_status}</retrieval_status>`]
-            if (!output.task) return [{ type: "text", text: lines.join("\n\n") }]
-            lines.push(`<task_id>${output.task.task_id}</task_id>`)
-            lines.push(`<task_type>${output.task.task_type}</task_type>`)
-            lines.push(`<status>${output.task.status}</status>`)
-            if (output.task.exitCode !== undefined && output.task.exitCode !== null)
-              lines.push(`<exit_code>${output.task.exitCode}</exit_code>`)
-            if (output.task.output.trim()) lines.push(`<output>\n${output.task.output.trimEnd()}\n</output>`)
-            if (output.task.error) lines.push(`<error>${output.task.error}</error>`)
-            return [{ type: "text", text: lines.join("\n\n") }]
-          },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              const direct = yield* jobs.get(input.task_id)
-              const saved = direct
-                ? undefined
-                : (yield* SessionAgentTask.get(database.db, input.task_id)) ??
-                  (Schema.is(SessionSchema.ID)(input.task_id)
-                    ? yield* SessionAgentTask.latest(database.db, input.task_id)
-                    : undefined)
-              const taskID = saved?.source.parentSessionID === context.sessionID ? saved.taskID : input.task_id
-              const current = direct ?? (taskID === input.task_id ? undefined : yield* jobs.get(taskID))
-              if (!current) {
-                if (!saved || saved.source.parentSessionID !== context.sessionID)
-                  return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
-                const ready = saved.outcome !== undefined
-                const error = ready
-                  ? [saved.outcome?.status === "failed" ? saved.outcome.reason : undefined,
-                    saved.deliveryError ? `Result notification could not be delivered: ${saved.deliveryError}` : undefined]
-                    .filter(Boolean).join("\n") || undefined
-                  : saved.deliveryError ?? `No live execution owner in this process; saved Task state is ${saved.state}. TaskOutput does not resume work.`
-                if (!ready && (input.block ?? true))
-                  return yield* Effect.fail(new ToolFailure({ message: `Task ${saved.taskID} remains unsettled: ${error}` }))
-                const receipt = (yield* SessionAgentTask.inputs(database.db, saved.taskID))
-                  .find((receipt) => receipt.inputID === saved.inputID)
-                return {
-                  retrieval_status: ready ? "success" as const : "not_ready" as const,
-                  task: {
-                    task_id: saved.taskID,
-                    task_type: "local_agent",
-                    status: !ready ? saved.state === "closing" ? "settling" : saved.state
-                        : saved.outcome!.status === "cancelled" ? "killed" : saved.outcome!.status,
-                    description: saved.description,
-                    output: saved.outcome?.text ?? "",
-                    ...(error ? { error } : {}),
-                    ...(receipt ? { prompt: receipt.prompt.text } : {}),
-                    ...(ready ? { result: saved.outcome?.text ?? "" } : {}),
-                  },
-                }
-              }
-              const owner = current.metadata?.sessionID ?? current.metadata?.parentSessionId
-              if (typeof owner !== "string" || owner !== context.sessionID)
-                return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
-              const block = input.block ?? true
-              const retried =
-                block && current.status === "running" && current.settlement?.state === "failed"
-                  ? yield* jobs.retrySettlement(current.id) : undefined
-              const observed = retried ?? current
-              const waited =
-                block && observed.status === "running"
-                  ? yield* Effect.gen(function* () {
-                      if (context.onProgress)
-                        yield* context.onProgress({
-                          structured: {
-                            type: "waiting_for_task",
-                            taskDescription: current.title ?? current.id,
-                            taskType:
-                              current.type === "bash" || current.type === "monitor"
-                                ? "local_bash"
-                                : current.type === "mcp"
-                                  ? "mcp"
-                                  : "local_agent",
-                          },
-                          content: [],
-                        })
-                      return yield* jobs.wait({ id: current.id, timeout: input.timeout ?? 30_000 })
-                    })
-                  : undefined
-              const result = waited?.info ?? (yield* jobs.get(current.id))
-              if (!result) return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
-              const resultOwner = result.metadata?.sessionID ?? result.metadata?.parentSessionId
-              if (typeof resultOwner !== "string" || resultOwner !== context.sessionID)
-                return yield* Effect.fail(new ToolFailure({ message: `Unknown task: ${input.task_id}` }))
-              const settlementError =
-                waited?.settlementError ??
-                (result.settlement?.state === "failed"
-                  ? (result.settlement.error ?? "Task settlement could not be saved")
-                  : undefined)
-              if (block && result.status === "running" && settlementError !== undefined)
-                return yield* Effect.fail(
-                  new ToolFailure({ message: `Task ${input.task_id} remains unsettled: ${settlementError}` }),
-                )
-              const running = result.status === "running"
-              const retrieval_status =
-                waited?.timedOut === true
-                  ? ("timeout" as const)
-                  : running
-                    ? ("not_ready" as const)
-                    : ("success" as const)
-              if (retrieval_status === "success") yield* jobs.updateMetadata(result.id, { retrieved: true })
-              const output =
-                result.output ??
-                (typeof result.metadata?.outputFile === "string" && outputStore.read
-                  ? yield* outputStore.read(result.metadata.outputFile)
-                  : "")
-              return {
-                retrieval_status,
-                task: {
-                  task_id: result.id,
-                  task_type:
-                    result.type === "bash" || result.type === "monitor"
-                      ? "local_bash"
-                      : result.type === "mcp"
-                        ? "mcp"
-                        : "local_agent",
-                  status:
-                    running && settlementError !== undefined
-                      ? "settlement_failed"
-                      : running && result.settlement !== undefined
-                        ? "settling"
-                        : result.status === "error"
-                          ? "failed"
-                          : result.status === "cancelled"
-                            ? "killed"
-                            : result.status,
-                  description: result.title ?? result.id,
-                  output,
-                  ...(result.type === "bash" || result.type === "monitor" ? { exitCode: result.exitCode ?? null } : {}),
-                  ...(settlementError !== undefined
-                    ? { error: running ? settlementError : `Result notification could not be delivered: ${settlementError}` }
-                    : result.error
-                      ? { error: result.error }
-                      : {}),
-                  ...(typeof result.metadata?.prompt === "string" ? { prompt: result.metadata.prompt } : {}),
-                  ...(result.type === "task" && !running
-                    ? { result: output }
-                    : {}),
-                },
-              }
-            }).pipe(
-              Effect.mapError((error) =>
-                error instanceof ToolFailure ? error : new ToolFailure({ message: String(error) }),
-              ),
-            ),
-        }),
-      })
-      .pipe(Effect.orDie)
+    yield* tools.register({ [name]: yield* make }).pipe(Effect.orDie)
   }),
 )
 

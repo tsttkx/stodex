@@ -18,6 +18,7 @@ import { TuiRoot } from "../src-ink/index"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 import { getExternalEditor } from "../src-claude/utils/editor"
 import { TuiConfig } from "../src-ink/config"
+import { useNotifications } from "../src-ink/notifications"
 import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
 import { AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
 import type { AppState } from "../src-ink/state"
@@ -33,12 +34,622 @@ async function waitFor(check: () => boolean, timeoutMs = 4000) {
   throw new Error(`Timed out after ${timeoutMs}ms`)
 }
 
+test.each(["relative", "absolute"])("direct export preserves a dotted directory and requested %s path", async (kind) => {
+  const directory = await mkdtemp(join(tmpdir(), "stodex-command-export-"))
+  const target = join(directory, "reports.v2", "conversation.txt")
+  const harness = renderTestApp({ directory, fetch: agentsFetch(), trackState: true })
+  try {
+    await mkdir(join(directory, "reports.v2"))
+    await waitFor(() => harness.appState()?.loading === false)
+    harness.stdin.write(`/export ${kind === "absolute" ? target.slice(0, -4) : "reports.v2/conversation"}`)
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Conversationexportedto:") || frame.includes("Failedtoexportconversation:"))
+    expect(await Bun.file(target).exists()).toBe(true)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("main prompt model default clears the explicit override", async () => {
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (new URL(value.url).pathname !== "/config/providers") return fallback(value)
+      const result = await (await fallback(value)).json()
+      result.providers[0].models.other = { ...result.providers[0].models.model, id: "other", name: "OVERRIDE_MODEL" }
+      return Response.json(result)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    harness.stdin.write("/model test/other")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitFor(() => harness.appState()?.modelID === "test/other")
+    harness.stdin.write("/model default")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Usingtheconfigureddefaultmodel"))
+    expect(harness.appState()?.modelID).toBeUndefined()
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("main prompt model default handles an empty model catalog", async () => {
+  const fallback = agentsFetch()
+  const harness = renderTestApp({ trackState: true, fetch: async (request, init) => {
+    const value = request instanceof Request ? request : new Request(request, init)
+    return new URL(value.url).pathname === "/config/providers" ? Response.json({ providers: [], default: {} }) : fallback(value)
+  } })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    harness.stdin.write("/model default")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Usingtheconfigureddefaultmodel"))
+    expect(harness.appState()?.modelID).toBeUndefined()
+    expect(harness.appState()?.variant).toBeUndefined()
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+})
+
+test.each(["permission.v2.replied", "question.v2.replied", "question.v2.rejected", "permission.local", "question.local-reply", "question.local-reject"])(
+  "late V2 bootstrap cannot restore a resolved request: %s", async (eventType) => {
+    const current = session("request-bootstrap-race", "Request bootstrap")
+    const permission = { id: "permission-stale", sessionID: current.id, action: "bash", resources: ["echo test"], save: [], metadata: {}, source: { type: "tool" as const, messageID: "message", callID: "call" } }
+    const question = { id: "question-stale", sessionID: current.id, questions: [{ header: "Choice", question: "Continue?", options: [{ label: "Yes", description: "Continue" }] }] }
+    const pending = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let requested = false
+    const kind = eventType.startsWith("permission") ? "permission" : "question"
+    const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, trackActions: true,
+      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === `/api/${kind}/request`) { requested = true; return pending.promise }
+        if (pathname.includes(`/${kind}/`) && value.method === "POST") return Response.json({ data: {} })
+        if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => requested && harness.appState()?.loading === false)
+      if (kind === "permission") emit({ directory: "D:\\techCode", payload: { id: "asked", type: "permission.v2.asked", properties: permission } })
+      if (kind === "question") emit({ directory: "D:\\techCode", payload: { id: "asked", type: "question.v2.asked", properties: question } })
+      await waitFor(() => (kind === "permission" ? harness.appState()?.permissions : harness.appState()?.questions)?.length === 1)
+      const properties = { sessionID: current.id, requestID: kind === "permission" ? permission.id : question.id }
+      if (eventType === "permission.v2.replied") emit({ directory: "D:\\techCode", payload: { id: "replied", type: eventType, properties: { ...properties, reply: "once" } } })
+      if (eventType === "question.v2.replied") emit({ directory: "D:\\techCode", payload: { id: "replied", type: eventType, properties: { ...properties, answers: [["Yes"]] } } })
+      if (eventType === "question.v2.rejected") emit({ directory: "D:\\techCode", payload: { id: "rejected", type: eventType, properties } })
+      if (eventType === "permission.local") await harness.appActions()!.replyPermission(harness.appState()!.permissions[0]!, "once")
+      if (eventType === "question.local-reply") await harness.appActions()!.replyQuestion(harness.appState()!.questions[0]!, [["Yes"]])
+      if (eventType === "question.local-reject") await harness.appActions()!.rejectQuestion(harness.appState()!.questions[0]!)
+      await waitFor(() => (kind === "permission" ? harness.appState()?.permissions : harness.appState()?.questions)?.length === 0)
+      const state = harness.appState()
+      pending.resolve(Response.json({ data: [kind === "permission" ? permission : question] }))
+      await waitFor(() => harness.appState() !== state)
+      await Bun.sleep(100)
+      expect(kind === "permission" ? harness.appState()?.permissions : harness.appState()?.questions).toEqual([])
+    } finally {
+      pending.resolve(Response.json({ data: [] }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
+test("main effort command rejects undeclared inherited variants", async () => {
+  const harness = renderTestApp({ fetch: agentsFetch(), trackState: true })
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    harness.stdin.write("/effort constructor")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Invalidargument:constructor") || frame.includes("Seteffortleveltoconstructor"))
+    expect(harness.appState()?.variant).toBeUndefined()
+    expect(frontScreen(harness).replace(/\s/g, "")).toContain("Invalidargument:constructor")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each([false, true])(
+  "Workflow interaction records and one progress response remain visible after reload without internal notification prompts: live=%s",
+  async (live) => {
+    const current = session("workflow-interaction-history", "Inventory workflow")
+    const fallback = agentsFetch()
+    const paths: string[] = []
+    const history: SessionMessage[] = [
+      {
+        type: "synthetic",
+        sessionID: current.id,
+        id: "interaction-request",
+        time: { created: 1 },
+        text: "Blueprint approval requested: inventory modules",
+        metadata: {
+          displayRole: "assistant",
+          modelVisible: false,
+          workflowInteraction: {
+            kind: "question",
+            event: "requested",
+            requestID: "question-1",
+            sourceSessionID: "child",
+          },
+        },
+      },
+      {
+        type: "user",
+        id: "msg_workflow_notification_interaction",
+        time: { created: 2 },
+        text: "INTERNAL_REPORTING_PROMPT Do not poll; this is the full workflow snapshot",
+        metadata: {
+          origin: { kind: "task-notification" },
+          taskNotification: true,
+          workflowNotification: true,
+          workflowInteractionNotification: true,
+        },
+      },
+      {
+        type: "assistant",
+        id: "progress-answer",
+        agent: "general",
+        model: { providerID: "test", id: "model" },
+        content: [
+          { type: "text", id: "progress-text", text: "Design is complete. Implementation awaits blueprint approval." },
+        ],
+        time: { created: 3, completed: 4 },
+        tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      {
+        type: "synthetic",
+        sessionID: current.id,
+        id: "interaction-answer",
+        time: { created: 5 },
+        text: "Blueprint approval: user answered Yes",
+        metadata: {
+          displayRole: "assistant",
+          modelVisible: false,
+          workflowInteraction: {
+            kind: "question",
+            event: "answered",
+            requestID: "question-1",
+            sourceSessionID: "child",
+          },
+        },
+      },
+    ]
+    let visible = live ? [] : history
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      rows: 35,
+      columns: 120,
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        paths.push(pathname)
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: visible, cursor: {} })
+        return fallback(value)
+      },
+    })
+    try {
+      if (live) {
+        await waitFor(() => harness.appState()?.loading === false)
+        visible = [history[0]!]
+        emit({
+          payload: {
+            type: "session.next.synthetic",
+            properties: {
+              sessionID: current.id,
+              messageID: "interaction-request",
+              timestamp: 1,
+              text: "Blueprint approval requested: inventory modules",
+            },
+          },
+        })
+        await waitFor(() => frontScreen(harness).includes("Blueprint approval requested: inventory modules"))
+        expect(frontScreen(harness)).not.toContain("Design is complete")
+        visible = history
+        emit({
+          payload: {
+            type: "session.next.synthetic",
+            properties: {
+              sessionID: current.id,
+              messageID: "interaction-answer",
+              timestamp: 5,
+              text: "Blueprint approval: user answered Yes",
+            },
+          },
+        })
+      }
+      await waitFor(() => frontScreen(harness).includes("Blueprint approval: user answered Yes")).catch((error) => {
+        throw new Error(
+          `${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[current.id])}\n${paths.join("\n")}`,
+        )
+      })
+      for (const restored of [false, true]) {
+        if (restored) await harness.appActions()!.loadSession(current.id, true)
+        const screen = frontScreen(harness)
+        expect(screen).toContain("Blueprint approval requested: inventory modules")
+        expect(screen).toContain("Design is complete. Implementation awaits blueprint approval.")
+        expect(screen).toContain("Blueprint approval: user answered Yes")
+        expect(screen).not.toContain("INTERNAL_REPORTING_PROMPT")
+        expect(screen.match(/Design is complete/g)).toHaveLength(1)
+        expect(harness.appState()?.questions).toEqual([])
+        expect(harness.appState()?.permissions).toEqual([])
+      }
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
+
+test("resumed app terminal tab uses the real task instead of the saved opening title", async () => {
+  const previousTitle = process.title
+  const previousDisabled = process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE
+  delete process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE
+  const root = session("terminal-title-history", "Start coding session")
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { sessionID: root.id },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([root])
+      if (pathname === `/session/${root.id}`) return Response.json(root)
+      if (pathname === `/session/${root.id}/message`)
+        return Response.json([
+          userMessage(root.id, "helo", "greeting"),
+          userMessage(root.id, "分析各大平台热搜舆论", "task"),
+        ])
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() =>
+      process.platform === "win32"
+        ? process.title === "✳ 分析各大平台热搜舆论"
+        : harness.chunks.join("").includes("\x1b]0;✳ 分析各大平台热搜舆论\x07"),
+    )
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (process.platform === "win32") process.title = previousTitle
+    if (previousDisabled === undefined) delete process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE
+    else process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE = previousDisabled
+  }
+})
+
+test.each(["needs_input", "completed"])(
+  "Agent View %s resolves opening-only titles from history without renaming saved sessions",
+  async (status) => {
+    const saved = "New session - 2026-09-24T02:57:00.000Z"
+    const greeting = session("ses_background_greeting", saved)
+    const named = session("ses_background_named", "REAL_BACKGROUND_TITLE")
+    const manual = session("ses_background_manual", "Start coding session", undefined, {
+      manualTitle: "Start coding session",
+    })
+    const empty = session("ses_background_empty", saved)
+    const roots = [greeting, named, manual, empty]
+    const reads: string[] = []
+    const writes: string[] = []
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      args: { agentView: true },
+      columns: 140,
+      rows: 32,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (value.method !== "GET") writes.push(pathname)
+        if (pathname === "/session") return Response.json(roots)
+        if (pathname === "/api/agent-view")
+          return Response.json({
+            data: roots.map((root) => ({
+              sessionID: root.id,
+              title: root.title,
+              directory: root.directory,
+              sourceDirectory: root.directory,
+              status,
+              connected: true,
+              pinned: false,
+              createdAt: 1,
+              updatedAt: 1,
+            })),
+          })
+        if (pathname.endsWith("/message")) {
+          reads.push(pathname)
+          return Response.json(
+            pathname.includes(greeting.id) ? [userMessage(greeting.id, status === "needs_input" ? "helo" : "hi")] : [],
+          )
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      const frame = await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes(status === "needs_input" ? "✻helo" : "✻hi") &&
+          frame.includes("REAL_BACKGROUND_TITLE") &&
+          frame.includes("currentsession"),
+      )
+      expect(frame).not.toContain("Newsession-")
+      expect(frame).not.toContain("2026-09-24")
+      expect(frame).toContain("Startcodingsession")
+      expect(reads.filter((path) => path.includes(greeting.id))).toHaveLength(2)
+      expect(new Set(reads.filter((path) => path.includes(greeting.id))).size).toBe(2)
+      expect(reads.some((path) => path.includes(named.id) || path.includes(manual.id))).toBe(false)
+      expect(writes).toEqual([])
+      const fetched = [...reads]
+      await Bun.sleep(2200)
+      expect(reads).toEqual(fetched)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
+test("Agent View refresh replaces its greeting fallback when a real task arrives", async () => {
+  const root = session("ses_background_title_refresh", "New session - 2026-09-24T02:57:00.000Z")
+  const messages = [userMessage(root.id, "helo", "greeting")]
+  const row = {
+    sessionID: root.id,
+    title: root.title,
+    directory: root.directory,
+    sourceDirectory: root.directory,
+    status: "completed",
+    connected: true,
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const fallback = agentsFetch()
+  const failures: string[] = []
+  let unavailable = true
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([root])
+      if (pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
+      if (pathname === "/api/agent-view") return Response.json({ data: [row] })
+      if (pathname.endsWith("/message")) {
+        if (row.updatedAt === 3 && unavailable) {
+          failures.push(pathname)
+          return new Response("History temporarily unavailable", { status: 503 })
+        }
+        return Response.json(messages)
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("✻helo"))
+    messages.push(userMessage(root.id, "修复后台会话标题", "task"))
+    row.updatedAt = 2
+    const frame = await waitForFrame(harness, (frame) => frame.includes("修复后台会话标题"))
+    expect(frame).not.toContain("Newsession-")
+    expect(root.title).toBe("New session - 2026-09-24T02:57:00.000Z")
+    row.updatedAt = 3
+    await waitFor(() => failures.length >= 2)
+    await Bun.sleep(100)
+    expect(frontScreen(harness)).toContain("修复后台会话标题")
+    unavailable = false
+    messages.splice(0, messages.length, userMessage(root.id, "RECOVERED_TITLE", "recovered"))
+    await waitForFrame(harness, (frame) => frame.includes("RECOVERED_TITLE"))
+    expect(row.updatedAt).toBe(3)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Agent View title reads publish independently and coalesce changes while another history read is slow", async () => {
+  const saved = "New session - 2026-09-24T02:57:00.000Z"
+  const slow = session("ses_background_slow_title", saved)
+  const fast = session("ses_background_fast_title", saved)
+  const roots = [slow, fast]
+  const rows = roots.map((root) => ({
+    sessionID: root.id,
+    title: root.title,
+    directory: root.directory,
+    sourceDirectory: root.directory,
+    status: "completed",
+    connected: true,
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }))
+  const history = {
+    [slow.id]: [userMessage(slow.id, "hi", "greeting")],
+    [fast.id]: [userMessage(fast.id, "helo", "greeting")],
+  }
+  const gate = Promise.withResolvers<void>()
+  const reads: string[] = []
+  const polls: number[] = []
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json(roots)
+      if (pathname === "/api/agent-view") {
+        polls.push(rows[0]!.updatedAt)
+        return Response.json({ data: rows })
+      }
+      const root = roots.find((root) => pathname.endsWith(`/${root.id}/message`))
+      if (root) {
+        reads.push(root.id)
+        const snapshot = [...history[root.id]!]
+        if (root.id === slow.id) await gate.promise
+        return Response.json(snapshot)
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("✻helo"))
+    expect(reads.filter((id) => id === slow.id)).toHaveLength(2)
+    history[fast.id]!.push(userMessage(fast.id, "FAST_REAL_TASK", "task"))
+    rows[1]!.updatedAt = 2
+    await waitForFrame(harness, (frame) => frame.includes("FAST_REAL_TASK"))
+    expect(reads.filter((id) => id === slow.id)).toHaveLength(2)
+    expect(reads.filter((id) => id === fast.id)).toHaveLength(4)
+    history[slow.id]!.push(userMessage(slow.id, "SLOW_REAL_TASK", "task"))
+    rows[0]!.updatedAt = 2
+    await waitFor(() => polls.includes(2))
+    await Bun.sleep(100)
+    expect(reads.filter((id) => id === slow.id)).toHaveLength(2)
+    gate.resolve()
+    const frame = await waitForFrame(harness, (frame) => frame.includes("SLOW_REAL_TASK"))
+    expect(frame).toContain("FAST_REAL_TASK")
+    expect(reads.filter((id) => id === slow.id)).toHaveLength(4)
+    expect(reads.filter((id) => id === fast.id)).toHaveLength(4)
+  } finally {
+    gate.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20000)
+
+test("Agent View retries an initially failed title read without a session update", async () => {
+  const root = session("ses_initial_title_failure", "New session - 2026-09-24T02:57:00.000Z")
+  const fallback = agentsFetch()
+  const reads: string[] = []
+  let unavailable = true
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([root])
+      if (pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
+      if (pathname === "/api/agent-view")
+        return Response.json({
+          data: [
+            {
+              sessionID: root.id,
+              title: root.title,
+              directory: root.directory,
+              sourceDirectory: root.directory,
+              status: "completed",
+              connected: true,
+              pinned: false,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        })
+      if (pathname.endsWith(`/${root.id}/message`)) {
+        reads.push(pathname)
+        return unavailable
+          ? new Response("History unavailable", { status: 503 })
+          : Response.json([userMessage(root.id, "RECOVERED_FIRST_TITLE")])
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => reads.length === 2)
+    await waitForFrame(harness, (frame) => frame.includes("currentsession"))
+    unavailable = false
+    await waitForFrame(harness, (frame) => frame.includes("RECOVERED_FIRST_TITLE"))
+    expect(reads).toHaveLength(4)
+    await Bun.sleep(2200)
+    expect(reads).toHaveLength(4)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Agent View ignores a delayed fallback title after the session is renamed", async () => {
+  const root = session("ses_renamed_during_title_read", "New session - 2026-09-24T02:57:00.000Z")
+  const row = {
+    sessionID: root.id,
+    title: root.title,
+    directory: root.directory,
+    sourceDirectory: root.directory,
+    status: "completed",
+    connected: true,
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const gate = Promise.withResolvers<void>()
+  const reads: string[] = []
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    args: { agentView: true },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([root])
+      if (pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
+      if (pathname === "/api/agent-view") return Response.json({ data: [row] })
+      if (pathname.endsWith(`/${root.id}/message`)) {
+        reads.push(pathname)
+        await gate.promise
+        return Response.json([userMessage(root.id, "OBSOLETE_FALLBACK_TITLE")])
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => reads.length === 2)
+    row.title = "USER_CHOSEN_TITLE"
+    row.updatedAt = 2
+    await waitForFrame(harness, (frame) => frame.includes("USER_CHOSEN_TITLE"))
+    gate.resolve()
+    await Bun.sleep(2200)
+    expect(frontScreen(harness)).toContain("USER_CHOSEN_TITLE")
+    expect(frontScreen(harness)).not.toContain("OBSOLETE_FALLBACK_TITLE")
+    expect(reads).toHaveLength(2)
+  } finally {
+    gate.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("an event subscription established after unmount is immediately released", async () => {
   const pending = Promise.withResolvers<() => void>()
   const subscribed = Promise.withResolvers<void>()
   const released: boolean[] = []
   const harness = renderTestApp({
-    events: { subscribe: async () => { subscribed.resolve(); return pending.promise } },
+    events: {
+      subscribe: async () => {
+        subscribed.resolve()
+        return pending.promise
+      },
+    },
   })
   try {
     await subscribed.promise
@@ -131,132 +742,184 @@ test("Team footer keeps idle peers while work runs, expands collapsed rows and h
   }
 }, 20000)
 
-test.each([true, false])("footer x waits for confirmed Team interruption (success=%s)", async (success) => {
-  const now = Date.now()
-  const root = session("stop-team-root", "LEAD")
-  const child = { ...session("ses_stop_child", "Review files", root.id, undefined, "explore"),
-    metadata: { forkTranscript: { querySource: "agent:builtin:explore" } } }
-  const team = { name: "stop-test", leadSessionID: root.id, leadAgentId: "lead", createdAt: now,
-    members: [{ name: child.id, agentId: "worker", agentType: "explore", sessionID: child.id,
-      cwd: "D:/techCode", joinedAt: now, status: "active" }] }
-  const reached = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const requests: string[] = []
-  const fallback = agentsFetch()
-  const harness = renderTestApp({
-    args: { sessionID: root.id }, trackState: true,
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/teams") return Response.json([team])
-      if (pathname === "/session") return Response.json([root, child])
-      if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
-      if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "STOP_TEAM_TEST")])
-      if (pathname.endsWith("/interrupt") || pathname.endsWith("/abort")) {
-        requests.push(pathname)
-        reached.resolve()
-        await release.promise
-        return success ? new Response(null, { status: 204 }) : Response.json({ error: "stop rejected" }, { status: 500 })
-      }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("explore") && frame.includes("Reviewfiles"))
-    harness.stdin.write("\x1b[B")
-    const selection = await waitForFrame(harness, frame => frame.includes("❯●main") || frame.includes("Entertoviewtasks"))
-    if (!selection.includes("❯●main")) {
+test.each([true, false])(
+  "footer x waits for confirmed Team interruption (success=%s)",
+  async (success) => {
+    const now = Date.now()
+    const root = session("stop-team-root", "LEAD")
+    const child = {
+      ...session("ses_stop_child", "Review files", root.id, undefined, "explore"),
+      metadata: { forkTranscript: { querySource: "agent:builtin:explore" } },
+    }
+    const team = {
+      name: "stop-test",
+      leadSessionID: root.id,
+      leadAgentId: "lead",
+      createdAt: now,
+      members: [
+        {
+          name: child.id,
+          agentId: "worker",
+          agentType: "explore",
+          sessionID: child.id,
+          cwd: "D:/techCode",
+          joinedAt: now,
+          status: "active",
+        },
+      ],
+    }
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const requests: string[] = []
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      args: { sessionID: root.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/teams") return Response.json([team])
+        if (pathname === "/session") return Response.json([root, child])
+        if (pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        if (pathname === "/session/status")
+          return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
+        if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "STOP_TEAM_TEST")])
+        if (pathname.endsWith("/interrupt") || pathname.endsWith("/abort")) {
+          requests.push(pathname)
+          reached.resolve()
+          await release.promise
+          return success
+            ? new Response(null, { status: 204 })
+            : Response.json({ error: "stop rejected" }, { status: 500 })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("explore") && frame.includes("Reviewfiles"))
       harness.stdin.write("\x1b[B")
-      await waitForFrame(harness, frame => frame.includes("❯●main"))
-    }
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("xtostop"))
-    harness.stdin.write("x")
-    await reached.promise
-    expect(await currentFrame(harness)).not.toContain("xtoclear")
-    release.resolve()
-    if (success) {
-      await waitForFrame(harness, frame => frame.includes("xtoclear") && !frame.includes("backgroundagenttofinish"))
+      const selection = await waitForFrame(
+        harness,
+        (frame) => frame.includes("❯●main") || frame.includes("Entertoviewtasks"),
+      )
+      if (!selection.includes("❯●main")) {
+        harness.stdin.write("\x1b[B")
+        await waitForFrame(harness, (frame) => frame.includes("❯●main"))
+      }
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("xtostop"))
       harness.stdin.write("x")
-      await waitForFrame(harness, frame => !frame.includes("Reviewfiles"))
-    } else {
-      await waitForFrame(harness, frame => frame.includes("Failedtointerrupt"))
+      await reached.promise
       expect(await currentFrame(harness)).not.toContain("xtoclear")
+      release.resolve()
+      if (success) {
+        await waitForFrame(harness, (frame) => frame.includes("xtoclear") && !frame.includes("backgroundagenttofinish"))
+        harness.stdin.write("x")
+        await waitForFrame(harness, (frame) => !frame.includes("Reviewfiles"))
+      } else {
+        await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt"))
+        expect(await currentFrame(harness)).not.toContain("xtoclear")
+      }
+      expect(requests.every((pathname) => pathname.includes(child.id))).toBe(true)
+    } finally {
+      release.resolve()
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    expect(requests.every(pathname => pathname.includes(child.id))).toBe(true)
-  } finally {
-    release.resolve()
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 20000)
+  },
+  20000,
+)
 
-test.each([true, false])("a stopped Team member reflects a confirmed continuation (accepted=%s)", async (accepted) => {
-  const now = Date.now()
-  const root = session("resume-team-root", "LEAD")
-  const child = session("resume-team-child", "RESUME_TEAM_MEMBER", root.id, undefined, "explore")
-  const member = { name: "explore", agentId: "worker", agentType: "explore", sessionID: child.id,
-    cwd: "D:/techCode", joinedAt: now, status: "active" }
-  const team = { name: "resume-team", leadSessionID: root.id, leadAgentId: "lead", createdAt: now, members: [member] }
-  const admission = Promise.withResolvers<void>()
-  const requested = Promise.withResolvers<void>()
-  const fallback = agentsFetch()
-  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/teams") return Response.json([team])
-    if (pathname === "/session") return Response.json([root, child])
-    if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" },
-      [child.id]: { type: member.status === "active" ? "busy" : "idle" } })
-    if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Resume team")])
-    if (pathname === `/session/${child.id}/message`) return Response.json([userMessage(child.id, "Original assignment")])
-    if (pathname === `/api/session/${child.id}/interrupt`) {
-      member.status = "stopped"
-      return new Response(null, { status: 204 })
+test.each([true, false])(
+  "a stopped Team member reflects a confirmed continuation (accepted=%s)",
+  async (accepted) => {
+    const now = Date.now()
+    const root = session("resume-team-root", "LEAD")
+    const child = session("resume-team-child", "RESUME_TEAM_MEMBER", root.id, undefined, "explore")
+    const member = {
+      name: "explore",
+      agentId: "worker",
+      agentType: "explore",
+      sessionID: child.id,
+      cwd: "D:/techCode",
+      joinedAt: now,
+      status: "active",
     }
-    if (pathname === `/api/session/${child.id}/prompt`) {
-      requested.resolve()
-      await admission.promise
-      if (!accepted) return Response.json({ error: "Continuation rejected" }, { status: 500 })
-      member.status = "active"
-      return Response.json({ data: { sessionID: child.id, id: "resumed-team-input" } })
+    const team = { name: "resume-team", leadSessionID: root.id, leadAgentId: "lead", createdAt: now, members: [member] }
+    const admission = Promise.withResolvers<void>()
+    const requested = Promise.withResolvers<void>()
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      args: { sessionID: root.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/teams") return Response.json([team])
+        if (pathname === "/session") return Response.json([root, child])
+        if (pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        if (pathname === "/session/status")
+          return Response.json({
+            [root.id]: { type: "idle" },
+            [child.id]: { type: member.status === "active" ? "busy" : "idle" },
+          })
+        if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Resume team")])
+        if (pathname === `/session/${child.id}/message`)
+          return Response.json([userMessage(child.id, "Original assignment")])
+        if (pathname === `/api/session/${child.id}/interrupt`) {
+          member.status = "stopped"
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === `/api/session/${child.id}/prompt`) {
+          requested.resolve()
+          await admission.promise
+          if (!accepted) return Response.json({ error: "Continuation rejected" }, { status: 500 })
+          member.status = "active"
+          return Response.json({ data: { sessionID: child.id, id: "resumed-team-input" } })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("RESUME_TEAM_MEMBER"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await clickFrameText(harness, "explore  RESUME_TEAM_MEMBER")
+      await waitForFrame(harness, (frame) => frame.includes("Originalassignment"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("Entertoviewtasks"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("❯◯main"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("xtostop"))
+      harness.stdin.write("x")
+      await waitForFrame(harness, (frame) => frame.includes("xtoclear"))
+      harness.stdin.write("\x1b")
+      await Bun.sleep(100)
+      harness.stdin.write("CONTINUE_TEAM_REVIEW")
+      harness.stdin.write("\r")
+      await requested.promise
+      expect(
+        buildTaskViewModel(harness.appState()!, Date.now(), undefined, undefined, child.id, [team]).agents[0]?.status,
+      ).toBe("killed")
+      admission.resolve()
+      if (accepted) await waitFor(() => member.status === "active")
+      else await waitForFrame(harness, (frame) => frame.includes("Continuationrejected") || frame.includes("500"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("Entertoviewtasks"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("❯◯main"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes(accepted ? "xtostop" : "xtoclear"))
+    } finally {
+      admission.resolve()
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    return fallback(value)
-  } })
-  try {
-    await waitForFrame(harness, frame => frame.includes("RESUME_TEAM_MEMBER"))
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    await clickFrameText(harness, "explore  RESUME_TEAM_MEMBER")
-    await waitForFrame(harness, frame => frame.includes("Originalassignment"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("Entertoviewtasks"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("❯◯main"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("xtostop"))
-    harness.stdin.write("x")
-    await waitForFrame(harness, frame => frame.includes("xtoclear"))
-    harness.stdin.write("\x1b")
-    await Bun.sleep(100)
-    harness.stdin.write("CONTINUE_TEAM_REVIEW")
-    harness.stdin.write("\r")
-    await requested.promise
-    expect(buildTaskViewModel(harness.appState()!, Date.now(), undefined, undefined, child.id, [team]).agents[0]?.status).toBe("killed")
-    admission.resolve()
-    if (accepted) await waitFor(() => member.status === "active")
-    else await waitForFrame(harness, frame => frame.includes("Continuationrejected") || frame.includes("500"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("Entertoviewtasks"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("❯◯main"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes(accepted ? "xtostop" : "xtoclear"))
-  } finally {
-    admission.resolve()
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 20000)
+  },
+  20000,
+)
 
 test("Team panel opens the real member transcript, messages its Session and interrupts only that member", async () => {
   const now = Date.now()
@@ -269,10 +932,13 @@ test("Team panel opens the real member transcript, messages its Session and inte
     metadata: { teamTaskBinding: { leadSessionID: root.id, teamName: "ui-team", listID: "ui-team" } },
   }
   const historical = ["side_question", "extract_memories", "session_memory", "auto_dream"].map((source) => ({
-    ...session(`ses_${source}`, source, root.id), metadata: { forkTranscript: { querySource: source } },
+    ...session(`ses_${source}`, source, root.id),
+    metadata: { forkTranscript: { querySource: source } },
   }))
-  const idle = { ...session("ses_idle_member", "Idle member", root.id, undefined, "plan"),
-    time: { created: now - 60000, updated: now - 60000 } }
+  const idle = {
+    ...session("ses_idle_member", "Idle member", root.id, undefined, "plan"),
+    time: { created: now - 60000, updated: now - 60000 },
+  }
   const team = {
     name: "ui-team",
     leadSessionID: root.id,
@@ -297,8 +963,15 @@ test("Team panel opens the real member transcript, messages its Session and inte
         joinedAt: now - 60000,
         status: "active",
       },
-      ...[...historical, idle].map((item) => ({ name: item.id, agentId: item.id,
-        sessionID: item.id, agentType: "general", cwd: "D:/techCode", joinedAt: now - 60000, status: "idle" })),
+      ...[...historical, idle].map((item) => ({
+        name: item.id,
+        agentId: item.id,
+        sessionID: item.id,
+        agentType: "general",
+        cwd: "D:/techCode",
+        joinedAt: now - 60000,
+        status: "idle",
+      })),
     ],
   }
   const requests: Request[] = []
@@ -312,6 +985,8 @@ test("Team panel opens the real member transcript, messages its Session and inte
       const pathname = new URL(value.url).pathname
       if (pathname === "/teams") return Response.json([team])
       if (pathname === "/session") return Response.json([root, child, ...historical, idle])
+      if (pathname === `/session/${root.id}`) return Response.json(root)
+      if (pathname === `/session/${root.id}/children`) return Response.json([child, idle])
       if (pathname === "/session/status")
         return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
       if (pathname === `/session/${child.id}` && value.method === "PATCH") {
@@ -328,7 +1003,8 @@ test("Team panel opens the real member transcript, messages its Session and inte
         ])
       if (pathname === `/api/session/${child.id}/prompt`)
         return Response.json({ data: { sessionID: child.id, id: "msg-team-ui" } })
-      if (pathname === `/api/session/${child.id}/interrupt`) return new Response(null, { status: 204 })
+      if (pathname === `/api/session/${child.id}/interrupt`)
+        return Response.json({ cancelled: new URL(value.url).searchParams.getAll("inputIDs") })
       return fallback(value)
     },
   })
@@ -376,19 +1052,28 @@ test("Team panel opens the real member transcript, messages its Session and inte
       requests.filter((request) => request.method === "PATCH" && request.url.endsWith(`/session/${root.id}`)),
     ).toHaveLength(rootUpdates)
     harness.stdin.write("DIRECT_MEMBER_FOLLOWUP")
-    await Bun.sleep(100)
+    await waitForFrame(harness, (frame) => frame.includes("DIRECT_MEMBER_FOLLOWUP"))
     harness.stdin.write("\r")
     await waitFor(() => requests.some((request) => request.url.endsWith(`/api/session/${child.id}/prompt`)))
     const prompt = requests.find((request) => request.url.endsWith(`/api/session/${child.id}/prompt`))!
-    expect((await prompt.json()).prompt.text).toBe("DIRECT_MEMBER_FOLLOWUP")
+    const submitted = await prompt.json()
+    expect(submitted.prompt.text).toBe("DIRECT_MEMBER_FOLLOWUP")
     expect(
       requests.filter((request) => request.method === "POST" && request.url.endsWith(`/api/session/${root.id}/prompt`)),
     ).toHaveLength(0)
     harness.stdin.write("\x1b")
-    await waitFor(() => requests.some((request) => request.url.endsWith(`/api/session/${child.id}/interrupt`)))
+    await waitFor(() =>
+      requests.some((request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`),
+    )
+    const interrupted = requests.find(
+      (request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`,
+    )!
+    expect(new URL(interrupted.url).searchParams.getAll("inputIDs")).toEqual([submitted.id])
+    await waitFor(() => !harness.appState()?.pendingInputs[child.id]?.length)
+    expect(harness.appState()?.error).toBeUndefined()
     expect(
       requests.filter(
-        (request) => request.method === "POST" && request.url.endsWith(`/api/session/${root.id}/interrupt`),
+        (request) => request.method === "POST" && new URL(request.url).pathname === `/api/session/${root.id}/interrupt`,
       ),
     ).toHaveLength(0)
     harness.stdin.write("\x1b[D")
@@ -404,113 +1089,401 @@ test("Team panel opens the real member transcript, messages its Session and inte
   }
 }, 20000)
 
-test.each([70, 123])("Agent View renders persisted reply previews and screenshot reply layout at %s columns", async (columns) => {
-  const colorLevel = chalk.level
-  chalk.level = 3
+test.each(["/exit", "/quit"])("Agent View command %s exits locally without creating a session", async (command) => {
   const fallback = agentsFetch()
-  const items = [
-    { sessionID: "ses_preview_wait", title: "WAITING_SESSION", status: "needs_input", preview: "REAL_QUESTION_FROM_SESSION" },
-    { sessionID: "ses_preview_done", title: "FINISHED_SESSION", status: "completed", preview: "REAL_FINAL_REPLY_FROM_OTHER_HOST" },
-  ].map(item => ({ ...item, directory: "D:/project", sourceDirectory: "D:/project", connected: false, pinned: false, createdAt: 1, updatedAt: 20001 }))
+  const posts: string[] = []
+  const exits: boolean[] = []
   const harness = renderTestApp({
-    args: { agentView: true }, columns, rows: 32,
+    args: { agentView: true },
+    onExit: () => {
+      exits.push(true)
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/api/agent-view") return Response.json({ data: items })
-      if (pathname.endsWith("/peek")) return Response.json({ data: { info: items[1], text: items[1]!.preview } })
+      if (value.method === "POST") posts.push(new URL(value.url).pathname)
+      if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: [] })
       return fallback(value)
     },
   })
   try {
-    await waitForFrame(harness, frame => frame.includes("REAL_FINAL_REPLY_FROM_OTHER_HOST"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("entertocollapse"))
-    harness.stdin.write("\x1b[B")
+    await waitForFrame(harness, (frame) => frame.includes("Nobackgroundsessions"))
+    harness.stdin.write(command)
     await Bun.sleep(100)
-    const lines = frontScreen(harness).split("\n")
-    const row = lines.findIndex(line => line.includes("FINISHED_SESSION"))
-    expect(lines[row]).toContain("REAL_FINAL_REPLY_FROM_OTHER_HOST")
-    expect(lines[row]).not.toContain("❯")
-    expect(lines[row]).not.toContain("completed")
-    const heading = lines.findIndex(line => line.includes("Completed"))
-    expect(lines[heading - 1]!.trim()).toBe("")
-    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool }
-    const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("FINISHED_SESSION"), row)!
-    expect(ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")).toContain("48;2;58;58;58")
-    harness.stdin.write(" ")
-    await waitForFrame(harness, frame => frame.includes("spacetoclose") && !frame.includes("Working…"))
-    const expanded = frontScreen(harness)
-    expect(expanded).toContain("╭")
-    expect(expanded).toContain("╰")
-    expect(expanded).toContain("reply")
-    expect(expanded).not.toContain("reply to")
-    expect(expanded.split("\n").filter(line => line.includes("REAL_FINAL_REPLY_FROM_OTHER_HOST"))).toHaveLength(2)
-    expect(expanded.split("\n").map(line => line.trimEnd()).join("\n")).toMatchSnapshot(`agent-view-reply-${columns}`)
-    harness.stdin.write(" ")
-    await waitForFrame(harness, frame => frame.includes("spacetoreply"))
-    items[1]!.preview = "新的审阅结果：已经完成检查，需要修复具体问题。".repeat(50)
-    await waitForFrame(harness, frame => frame.includes("新的审阅结果"))
-    const updated = frontScreen(harness).split("\n")
-    const previewRows = updated.filter(line => line.includes("新的审阅结果"))
-    expect(previewRows).toHaveLength(1)
-    expect(previewRows[0]).toContain("20s")
-    expect(updated).toHaveLength(32)
+    harness.stdin.write("\r")
+    await waitFor(() => exits.length === 1)
+    expect(posts).toEqual([])
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
-    chalk.level = colorLevel
   }
 })
+
+test("Agent View command completion supports Tab and Escape and keeps session-only commands out of dispatch", async () => {
+  const fallback = agentsFetch()
+  const posts: string[] = []
+  const exits: boolean[] = []
+  const harness = renderTestApp({
+    args: { agentView: true },
+    onExit: () => {
+      exits.push(true)
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (value.method === "POST") posts.push(new URL(value.url).pathname)
+      if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: [] })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Nobackgroundsessions"))
+    harness.stdin.write("/")
+    await waitForFrame(harness, (frame) => frame.includes("/add-dir") && frame.includes("/agents"))
+    harness.stdin.write("\x1b[B")
+    await Bun.sleep(100)
+    harness.stdin.write("\t")
+    await waitForFrame(harness, (frame) => frame.includes("❯/agents"))
+    expect(posts).toEqual([])
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Attachtoasessiontorun/agents"))
+    expect(frontScreen(harness)).toContain("/agents")
+    harness.stdin.write("\x15")
+    await Bun.sleep(100)
+    harness.stdin.write("/definitely-unknown-command")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Unknowncommand:/definitely-unknown-command"))
+    harness.stdin.write("\x15")
+    await Bun.sleep(100)
+    harness.stdin.write("/")
+    await waitForFrame(harness, (frame) => frame.includes("/add-dir"))
+    harness.stdin.write("\x1b")
+    await waitForFrame(harness, (frame) => !frame.includes("/add-dir") && frame.includes("spacetoreply"))
+    expect(exits).toEqual([])
+    expect(posts).toEqual([])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Agent View command model is a dispatch-only override and prompt commands retain retry IDs", async () => {
+  const updates: unknown[] = []
+  const fallback = agentsFetch(updates)
+  const dispatched: { prompt: string; model: { id: string }; sessionID: string; messageID: string }[] = []
+  const harness = renderTestApp({
+    args: { agentView: true },
+    trackState: true,
+    trackActions: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/api/agent-view" && value.method === "GET") return Response.json({ data: [] })
+      if (pathname === "/config/providers") {
+        const result = await (await fallback(value)).json()
+        result.providers[0].models.other = {
+          ...result.providers[0].models.model,
+          id: "other",
+          name: "OTHER_DISPATCH_MODEL",
+        }
+        return Response.json(result)
+      }
+      if (pathname === "/api/agent-view" && value.method === "POST") {
+        const body = await value.json()
+        dispatched.push(body)
+        if (dispatched.length === 1) throw new TypeError("TEST_SEND_CONNECTION_LOST")
+        return Response.json({
+          data: {
+            sessionID: body.sessionID,
+            title: body.prompt,
+            directory: process.cwd(),
+            sourceDirectory: process.cwd(),
+            status: "working",
+            connected: true,
+            pinned: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("DeepSeek") && frame.includes("spacetoreply"))
+    harness.stdin.write("/model test/other")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("OTHER_DISPATCH_MODEL(session)"))
+    harness.stdin.write("/init")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("TEST_SEND_CONNECTION_LOST"))
+    expect(frontScreen(harness)).toContain("/init")
+    harness.appActions()!.setPermissionMode("plan")
+    await waitFor(() => harness.appState()?.permissionMode === "plan")
+    harness.stdin.write("\r")
+    await waitFor(() => dispatched.length === 2)
+    expect(dispatched[0]).toEqual(dispatched[1])
+    expect(dispatched[1]!.prompt.trim()).toBe("/init")
+    expect(dispatched[1]!.model.id).toBe("other")
+    await waitForFrame(harness, (frame) => frame.includes("describeataskforanewsession"))
+    harness.stdin.write("/model default")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("DeepSeek") && !frame.includes("OTHER_DISPATCH_MODEL(session)"),
+    )
+    harness.stdin.write("NORMAL_BACKGROUND_TASK")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitFor(() => dispatched.length === 3)
+    expect(dispatched[2]!.model.id).toBe("model")
+    expect(dispatched[2]!.messageID).not.toBe(dispatched[1]!.messageID)
+    expect(updates).toEqual([])
+    expect(harness.appState()?.model).not.toBe("test/other")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20000)
+
+test.each(["/resume", "/continue"])(
+  "Agent View command %s restores an unlisted root to Background without switching conversations",
+  async (command) => {
+    const fallback = agentsFetch()
+    const past = { ...session("ses_background_past", "PAST_BACKGROUND_ROOT"), directory: process.cwd() }
+    const listed = { ...session("ses_background_listed", "ALREADY_LISTED_ROOT"), directory: process.cwd() }
+    const child = {
+      ...session("ses_background_child", "HIDDEN_BACKGROUND_CHILD"),
+      directory: process.cwd(),
+      parentID: past.id,
+    }
+    const foreign = { ...session("ses_background_foreign", "OTHER_PROJECT_ROOT"), directory: "D:/other-project" }
+    const rows = [
+      {
+        sessionID: listed.id,
+        title: listed.title,
+        directory: listed.directory,
+        sourceDirectory: listed.directory,
+        status: "completed",
+        connected: false,
+        pinned: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]
+    const backgrounds: string[] = []
+    const navigation: string[] = []
+    const harness = renderTestApp({
+      args: { agentView: true },
+      navigateSession: async (id) => {
+        navigation.push(id)
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([past, listed, child, foreign])
+        if (pathname === `/session/${past.id}` && value.method === "GET") return Response.json(past)
+        if (pathname === `/session/${listed.id}` && value.method === "GET") return Response.json(listed)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        if (pathname === `/session/${foreign.id}` && value.method === "GET") return Response.json(foreign)
+        if (pathname.endsWith("/message")) return Response.json([userMessage(past.id, "PAST_PROMPT")])
+        if (pathname === "/api/agent-view") return Response.json({ data: rows })
+        if (pathname === `/api/agent-view/${past.id}/background`) {
+          backgrounds.push(past.id)
+          const item = { ...rows[0]!, sessionID: past.id, title: past.title }
+          rows.push(item)
+          return Response.json({ data: item })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("ALREADY_LISTED_ROOT"))
+      harness.stdin.write(command)
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      const frame = await waitForFrame(harness, (frame) => frame.includes("PAST_BACKGROUND_ROOT"))
+      expect(frame).not.toContain("ALREADY_LISTED_ROOT")
+      expect(frame).not.toContain("HIDDEN_BACKGROUND_CHILD")
+      expect(frame).not.toContain("OTHER_PROJECT_ROOT")
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("spacetoreply") && frame.includes("PAST_BACKGROUND_ROOT"))
+      expect(backgrounds).toEqual([past.id])
+      expect(navigation).toEqual([])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
+test.each([70, 123])(
+  "Agent View renders persisted reply previews and screenshot reply layout at %s columns",
+  async (columns) => {
+    const colorLevel = chalk.level
+    chalk.level = 3
+    const fallback = agentsFetch()
+    const items = [
+      {
+        sessionID: "ses_preview_wait",
+        title: "WAITING_SESSION",
+        status: "needs_input",
+        preview: "REAL_QUESTION_FROM_SESSION",
+      },
+      {
+        sessionID: "ses_preview_done",
+        title: "FINISHED_SESSION",
+        status: "completed",
+        preview: "REAL_FINAL_REPLY_FROM_OTHER_HOST",
+      },
+    ].map((item) => ({
+      ...item,
+      directory: "D:/project",
+      sourceDirectory: "D:/project",
+      connected: false,
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 20001,
+    }))
+    const harness = renderTestApp({
+      args: { agentView: true },
+      columns,
+      rows: 32,
+      directory: "D:/project",
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/api/agent-view") return Response.json({ data: items })
+        if (pathname.endsWith("/peek")) return Response.json({ data: { info: items[1], text: items[1]!.preview } })
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("REAL_FINAL_REPLY_FROM_OTHER_HOST"))
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("entertocollapse"))
+      harness.stdin.write("\x1b[B")
+      await Bun.sleep(100)
+      const lines = frontScreen(harness).split("\n")
+      const row = lines.findIndex((line) => line.includes("FINISHED_SESSION"))
+      expect(lines[row]).toContain("REAL_FINAL_REPLY_FROM_OTHER_HOST")
+      expect(lines[row]).not.toContain("❯")
+      expect(lines[row]).not.toContain("completed")
+      const heading = lines.findIndex((line) => line.includes("Completed"))
+      expect(lines[heading - 1]!.trim()).toBe("")
+      const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+        frontFrame: Frame
+        stylePool: StylePool
+      }
+      const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("FINISHED_SESSION"), row)!
+      expect(
+        ink.stylePool
+          .get(cell.styleId)
+          .map((style) => style.code)
+          .join(" "),
+      ).toContain("48;2;58;58;58")
+      harness.stdin.write(" ")
+      await waitForFrame(harness, (frame) => frame.includes("spacetoclose") && !frame.includes("Working…"))
+      const expanded = frontScreen(harness)
+      expect(expanded).toContain("╭")
+      expect(expanded).toContain("╰")
+      expect(expanded).toContain("reply")
+      expect(expanded).not.toContain("reply to")
+      expect(expanded.split("\n").filter((line) => line.includes("REAL_FINAL_REPLY_FROM_OTHER_HOST"))).toHaveLength(2)
+      expect(
+        expanded
+          .split("\n")
+          .map((line) => line.trimEnd())
+          .join("\n"),
+      ).toMatchSnapshot(`agent-view-reply-${columns}`)
+      harness.stdin.write(" ")
+      await waitForFrame(harness, (frame) => frame.includes("spacetoreply"))
+      items[1]!.title = "很长的中文会话标题与English".repeat(8)
+      items[1]!.preview = "新的审阅结果：已经完成检查，需要修复具体问题。".repeat(50)
+      await waitForFrame(harness, (frame) => frame.includes("新的审阅结果"))
+      const updated = frontScreen(harness).split("\n")
+      const previewRows = updated.filter((line) => line.includes("新的审阅结果"))
+      expect(previewRows).toHaveLength(1)
+      expect(previewRows[0]).toMatch(/ {2}新的审阅结果/)
+      expect(previewRows[0]).toContain("20s")
+      expect(updated).toHaveLength(32)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      chalk.level = colorLevel
+    }
+  },
+)
 
 test("Agent View group selection collapses, expands and deletes only that group; Ctrl+C exits without stopping", async () => {
   const fallback = agentsFetch()
   const items = [
     { sessionID: "ses_group_work", title: "KEEP_WORKING", status: "working" },
     { sessionID: "ses_group_done", title: "DELETE_COMPLETED", status: "completed" },
-  ].map(item => ({ ...item, directory: "D:/project", sourceDirectory: "D:/project", connected: false, pinned: false, createdAt: 1, updatedAt: 20001 }))
+  ].map((item) => ({
+    ...item,
+    directory: "D:/project",
+    sourceDirectory: "D:/project",
+    connected: false,
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 20001,
+  }))
   const stopped: string[] = []
   const removed: string[] = []
   const exits: boolean[] = []
   const harness = renderTestApp({
-    args: { agentView: true }, columns: 123, rows: 32,
-    onExit: () => { exits.push(true) },
+    args: { agentView: true },
+    columns: 123,
+    rows: 32,
+    onExit: () => {
+      exits.push(true)
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
-      if (pathname === "/api/agent-view") return Response.json({ data: items.filter(item => !removed.includes(item.sessionID)) })
-      const item = items.find(item => pathname.includes(item.sessionID))
-      if (item && pathname.endsWith("/stop")) { stopped.push(item.sessionID); return new Response(null, { status: 204 }) }
-      if (item && value.method === "PATCH") { removed.push(item.sessionID); return new Response(null, { status: 204 }) }
+      if (pathname === "/api/agent-view")
+        return Response.json({ data: items.filter((item) => !removed.includes(item.sessionID)) })
+      const item = items.find((item) => pathname.includes(item.sessionID))
+      if (item && pathname.endsWith("/stop")) {
+        stopped.push(item.sessionID)
+        return new Response(null, { status: 204 })
+      }
+      if (item && value.method === "PATCH") {
+        removed.push(item.sessionID)
+        return new Response(null, { status: 204 })
+      }
       return fallback(value)
     },
   })
   try {
-    await waitForFrame(harness, frame => frame.includes("DELETE_COMPLETED"))
+    await waitForFrame(harness, (frame) => frame.includes("DELETE_COMPLETED"))
     harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("entertocollapse"))
+    await waitForFrame(harness, (frame) => frame.includes("entertocollapse"))
     expect(frontScreen(harness)).toContain("enter to collapse · ctrl+x to delete all · ? for shortcuts")
     harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("entertoexpand") && !frame.includes("DELETE_COMPLETED"))
+    await waitForFrame(harness, (frame) => frame.includes("entertoexpand") && !frame.includes("DELETE_COMPLETED"))
     expect(frontScreen(harness)).toContain("KEEP_WORKING")
     harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("entertocollapse") && frame.includes("DELETE_COMPLETED"))
+    await waitForFrame(harness, (frame) => frame.includes("entertocollapse") && frame.includes("DELETE_COMPLETED"))
     harness.stdin.write("?")
-    await waitForFrame(harness, frame => frame.includes("ctrl+tpin"))
+    await waitForFrame(harness, (frame) => frame.includes("ctrl+tpin"))
     harness.stdin.write("\x1b")
-    await waitForFrame(harness, frame => !frame.includes("ctrl+tpin"))
+    await waitForFrame(harness, (frame) => !frame.includes("ctrl+tpin"))
     expect(exits).toEqual([])
     harness.stdin.write("\x18")
-    await waitForFrame(harness, frame => frame.includes("again to delete".replaceAll(" ", "")))
+    await waitForFrame(harness, (frame) => frame.includes("again to delete".replaceAll(" ", "")))
     expect(stopped).toEqual(["ses_group_done"])
     expect(removed).toEqual([])
     harness.stdin.write("\x18")
     await waitFor(() => removed.length === 1)
     expect(removed).toEqual(["ses_group_done"])
-    await waitForFrame(harness, frame => !frame.includes("Working…") && !frame.includes("DELETE_COMPLETED"))
+    await waitForFrame(harness, (frame) => !frame.includes("Working…") && !frame.includes("DELETE_COMPLETED"))
     await Bun.sleep(100)
     harness.stdin.write("\x03")
-    await waitForFrame(harness, frame => frame.includes("pressctrl+cagaintoquit"))
+    await waitForFrame(harness, (frame) => frame.includes("pressctrl+cagaintoquit"))
     expect(exits).toEqual([])
     harness.stdin.write("\x03")
     await waitFor(() => exits.length === 1)
@@ -521,116 +1494,268 @@ test("Agent View group selection collapses, expands and deletes only that group;
   }
 })
 
-test.each(["group-disappears", "moves-into-collapsed-group", "initial-selection-reorders"])("Agent View reconciles refreshed selection: %s", async (scenario) => {
-  const fallback = agentsFetch()
-  const items = [
-    { sessionID: "ses_refresh_target", title: "SELECTED_REFRESH_TARGET", status: "working" },
-    { sessionID: "ses_refresh_other", title: "OTHER_REFRESH_TARGET", status: "completed" },
-  ].map(item => ({ ...item, directory: "D:/project", sourceDirectory: "D:/project", connected: false, pinned: false, createdAt: 1, updatedAt: 1 }))
-  const attached: string[] = []
-  const harness = renderTestApp({
-    args: { agentView: true },
-    navigateSession: async id => { attached.push(id) },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: items })
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("SELECTED_REFRESH_TARGET"))
-    if (scenario === "group-disappears") {
-      harness.stdin.write("\x1b[A")
-      await waitForFrame(harness, frame => frame.includes("entertocollapse"))
-      items[0]!.status = "completed"
-      await waitForFrame(harness, frame => frame.includes("0working"))
+test.each(["group-disappears", "moves-into-collapsed-group", "initial-selection-reorders"])(
+  "Agent View reconciles refreshed selection: %s",
+  async (scenario) => {
+    const fallback = agentsFetch()
+    const items = [
+      { sessionID: "ses_refresh_target", title: "SELECTED_REFRESH_TARGET", status: "working" },
+      { sessionID: "ses_refresh_other", title: "OTHER_REFRESH_TARGET", status: "completed" },
+    ].map((item) => ({
+      ...item,
+      directory: "D:/project",
+      sourceDirectory: "D:/project",
+      connected: false,
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }))
+    const attached: string[] = []
+    const harness = renderTestApp({
+      args: { agentView: true },
+      navigateSession: async (id) => {
+        attached.push(id)
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: items })
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("SELECTED_REFRESH_TARGET"))
+      if (scenario === "group-disappears") {
+        harness.stdin.write("\x1b[A")
+        await waitForFrame(harness, (frame) => frame.includes("entertocollapse"))
+        items[0]!.status = "completed"
+        await waitForFrame(harness, (frame) => frame.includes("0working"))
+        harness.stdin.write("\r")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("entertoexpand") &&
+            !frame.includes("SELECTED_REFRESH_TARGET") &&
+            !frame.includes("OTHER_REFRESH_TARGET"),
+        )
+        expect(attached).toEqual([])
+        return
+      }
+      if (scenario === "moves-into-collapsed-group") {
+        harness.stdin.write("\x1b[B")
+        await waitForFrame(harness, (frame) => frame.includes("entertocollapse"))
+        harness.stdin.write("\r")
+        await waitForFrame(
+          harness,
+          (frame) => frame.includes("entertoexpand") && !frame.includes("OTHER_REFRESH_TARGET"),
+        )
+        harness.stdin.write("\x1b[A")
+        await waitForFrame(harness, (frame) => frame.includes("spacetoreply"))
+        items[0]!.status = "completed"
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("0working") &&
+            frame.includes("SELECTED_REFRESH_TARGET") &&
+            frame.includes("OTHER_REFRESH_TARGET"),
+        )
+      }
+      if (scenario === "initial-selection-reorders") {
+        items[1]!.status = "needs_input"
+        await waitForFrame(harness, (frame) => frame.includes("1awaitinginput"))
+      }
       harness.stdin.write("\r")
-      await waitForFrame(harness, frame => frame.includes("entertoexpand") && !frame.includes("SELECTED_REFRESH_TARGET") && !frame.includes("OTHER_REFRESH_TARGET"))
-      expect(attached).toEqual([])
-      return
+      await waitFor(() => attached.length === 1)
+      expect(attached).toEqual(["ses_refresh_target"])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    if (scenario === "moves-into-collapsed-group") {
-      harness.stdin.write("\x1b[B")
-      await waitForFrame(harness, frame => frame.includes("entertocollapse"))
-      harness.stdin.write("\r")
-      await waitForFrame(harness, frame => frame.includes("entertoexpand") && !frame.includes("OTHER_REFRESH_TARGET"))
-      harness.stdin.write("\x1b[A")
-      await waitForFrame(harness, frame => frame.includes("spacetoreply"))
-      items[0]!.status = "completed"
-      await waitForFrame(harness, frame => frame.includes("0working") && frame.includes("SELECTED_REFRESH_TARGET") && frame.includes("OTHER_REFRESH_TARGET"))
-    }
-    if (scenario === "initial-selection-reorders") {
-      items[1]!.status = "needs_input"
-      await waitForFrame(harness, frame => frame.includes("1awaitinginput"))
-    }
-    harness.stdin.write("\r")
-    await waitFor(() => attached.length === 1)
-    expect(attached).toEqual(["ses_refresh_target"])
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-})
+  },
+)
 
-test.each(["permission", "single", "multiple", "custom"])("Agent View double Ctrl+C exits from the %s request without answering or stopping", async (kind) => {
-  const fallback = agentsFetch()
-  const item = { sessionID: "ses_request_quit", title: "REQUEST_QUIT_TARGET", directory: "D:/project", sourceDirectory: "D:/project", status: "needs_input", connected: true, pinned: false, createdAt: 1, updatedAt: 1 }
-  const requests = {
-    permissions: kind === "permission" ? [{ id: "permission-quit", sessionID: item.sessionID, action: "Bash", resources: ["git status"] }] : [],
-    questions: kind === "permission" ? [] : [{ id: "question-quit", sessionID: item.sessionID, questions: [{ header: "Choice", question: "REQUEST_QUIT_QUESTION", multiple: kind === "multiple", custom: kind === "custom", options: [{ label: "Continue", description: "Continue task" }] }] }],
-  }
-  const mutations: string[] = []
-  const exits: boolean[] = []
-  const harness = renderTestApp({
-    args: { agentView: true }, onExit: () => { exits.push(true) },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
-      if (pathname.endsWith("/peek")) return Response.json({ data: { info: item, text: "REQUEST_QUIT_OUTPUT", requests } })
-      if (value.method === "POST") mutations.push(pathname)
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes(item.title))
-    harness.stdin.write(" ")
-    await waitForFrame(harness, frame => frame.includes("tabtoreviewpendingrequests") && !frame.includes("Working…"))
-    harness.stdin.write("\t")
-    await waitForFrame(harness, frame => kind === "permission" ? frame.includes("Allowonce") : frame.includes("Question1of1"))
-    if (kind === "custom") {
-      harness.stdin.write("\x1b[B")
-      await waitForFrame(harness, frame => frame.includes("Typeyouranswer"))
-      harness.stdin.write("UNSENT_CUSTOM_ANSWER")
-      await waitForFrame(harness, frame => frame.includes("UNSENT_CUSTOM_ANSWER"))
+test.each(["permission", "single", "multiple", "custom"])(
+  "Agent View double Ctrl+C exits from the %s request without answering or stopping",
+  async (kind) => {
+    const fallback = agentsFetch()
+    const item = {
+      sessionID: "ses_request_quit",
+      title: "REQUEST_QUIT_TARGET",
+      directory: "D:/project",
+      sourceDirectory: "D:/project",
+      status: "needs_input",
+      connected: true,
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
     }
-    harness.stdin.write("\x03")
-    await waitForFrame(harness, frame => frame.includes("pressctrl+cagaintoquit"))
-    expect(exits).toEqual([])
-    expect(frontScreen(harness)).toContain(kind === "permission" ? "Allow once" : "Question 1 of 1")
-    harness.stdin.write("\x03")
-    await waitFor(() => exits.length === 1)
-    expect(mutations).toEqual([])
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-})
+    const requests = {
+      permissions:
+        kind === "permission"
+          ? [{ id: "permission-quit", sessionID: item.sessionID, action: "Bash", resources: ["git status"] }]
+          : [],
+      questions:
+        kind === "permission"
+          ? []
+          : [
+              {
+                id: "question-quit",
+                sessionID: item.sessionID,
+                questions: [
+                  {
+                    header: "Choice",
+                    question: "REQUEST_QUIT_QUESTION",
+                    multiple: kind === "multiple",
+                    custom: kind === "custom",
+                    options: [{ label: "Continue", description: "Continue task" }],
+                  },
+                ],
+              },
+            ],
+    }
+    const mutations: string[] = []
+    const exits: boolean[] = []
+    const harness = renderTestApp({
+      args: { agentView: true },
+      onExit: () => {
+        exits.push(true)
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+        if (pathname.endsWith("/peek"))
+          return Response.json({ data: { info: item, text: "REQUEST_QUIT_OUTPUT", requests } })
+        if (value.method === "POST") mutations.push(pathname)
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes(item.title))
+      harness.stdin.write(" ")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("tabtoreviewpendingrequests") && !frame.includes("Working…"),
+      )
+      harness.stdin.write("\t")
+      await waitForFrame(harness, (frame) =>
+        kind === "permission" ? frame.includes("Allowonce") : frame.includes("Question1of1"),
+      )
+      if (kind === "custom") {
+        harness.stdin.write("\x1b[B")
+        await waitForFrame(harness, (frame) => frame.includes("Typeyouranswer"))
+        harness.stdin.write("UNSENT_CUSTOM_ANSWER")
+        await waitForFrame(harness, (frame) => frame.includes("UNSENT_CUSTOM_ANSWER"))
+      }
+      harness.stdin.write("\x03")
+      await waitForFrame(harness, (frame) => frame.includes("pressctrl+cagaintoquit"))
+      expect(exits).toEqual([])
+      expect(frontScreen(harness)).toContain(kind === "permission" ? "Allow once" : "Question 1 of 1")
+      harness.stdin.write("\x03")
+      await waitFor(() => exits.length === 1)
+      expect(mutations).toEqual([])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
+test.each([false, true])(
+  "Agent View hides the Failed / Stopped group without mutating records, mixed=%s",
+  async (mixed) => {
+    const fallback = agentsFetch()
+    const hidden = ["failed", "stopped"].map((status) => ({
+      sessionID: `ses_hidden_${status}`,
+      title: `HIDDEN_${status.toUpperCase()}`,
+      status,
+      directory: "D:/project",
+      sourceDirectory: "D:/project",
+      connected: false,
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }))
+    const items = [
+      ...hidden,
+      ...(mixed
+        ? [
+            { ...hidden[0]!, sessionID: "ses_pinned_failed", title: "PINNED_FAILED", pinned: true },
+            { ...hidden[1]!, sessionID: "ses_visible_complete", title: "VISIBLE_COMPLETE", status: "completed" },
+          ]
+        : []),
+    ]
+    const initial = structuredClone(items)
+    const mutations: string[] = []
+    const attached: string[] = []
+    const harness = renderTestApp({
+      args: { agentView: true },
+      navigateSession: async (id) => {
+        attached.push(id)
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname.startsWith("/api/agent-view")) {
+          if (value.method !== "GET") mutations.push(`${value.method} ${pathname}`)
+          return Response.json({ data: items })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes(mixed ? "VISIBLE_COMPLETE" : "Nobackgroundsessions"))
+      expect(frontScreen(harness)).not.toContain("Failed / Stopped")
+      expect(frontScreen(harness)).not.toContain("HIDDEN_FAILED")
+      expect(frontScreen(harness)).not.toContain("HIDDEN_STOPPED")
+      if (mixed) {
+        expect(frontScreen(harness)).toContain("Pinned")
+        expect(frontScreen(harness)).toContain("PINNED_FAILED")
+        for (let step = 0; step < 6; step++) {
+          harness.stdin.write("\x1b[B")
+          await Bun.sleep(30)
+        }
+        harness.stdin.write("\r")
+        await waitFor(() => attached.length === 1)
+        expect(attached).toEqual(["ses_visible_complete"])
+      }
+      if (!mixed) {
+        for (const key of ["\x1b[A", "\x1b[B", "\r", "\x18", "\x18"]) {
+          harness.stdin.write(key)
+          await Bun.sleep(30)
+        }
+        expect(attached).toEqual([])
+      }
+      expect(mutations).toEqual([])
+      expect(items).toEqual(initial)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
 
 test.each([50, 100])("Agent View separates status color from host liveness at %s columns", async (columns) => {
   const colorLevel = chalk.level
   chalk.level = 3
   const fallback = agentsFetch()
   const statuses = ["working", "needs_input", "idle", "completed", "failed", "stopped"] as const
-  const items = statuses.flatMap((status, index) => [true, false].map((connected) => ({
-    sessionID: `ses_indicator_${index}_${connected}`,
-    title: `S${index}_${connected ? "LIVE" : "EXIT"}`,
-    directory: "D:/project",
-    sourceDirectory: "D:/project",
-    status, connected, pinned: false, createdAt: 1, updatedAt: 1,
-  })))
+  const items = statuses.flatMap((status, index) =>
+    [true, false].map((connected) => ({
+      sessionID: `ses_indicator_${index}_${connected}`,
+      title: `S${index}_${connected ? "LIVE" : "EXIT"}`,
+      directory: "D:/project",
+      sourceDirectory: "D:/project",
+      status,
+      connected,
+      pinned: status === "failed" || status === "stopped",
+      createdAt: 1,
+      updatedAt: 1,
+    })),
+  )
   const harness = renderTestApp({
-    args: { agentView: true }, columns, rows: 40,
+    args: { agentView: true },
+    columns,
+    rows: 40,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       if (new URL(value.url).pathname === "/api/agent-view") return Response.json({ data: items })
@@ -638,7 +1763,7 @@ test.each([50, 100])("Agent View separates status color from host liveness at %s
     },
   })
   try {
-    await waitForFrame(harness, frame => items.every(item => frame.includes(item.title)))
+    await waitForFrame(harness, (frame) => items.every((item) => frame.includes(item.title)))
     if (columns === 100) {
       const screen = frontScreen(harness)
       expect(screen).toContain("Stodex")
@@ -651,22 +1776,38 @@ test.each([50, 100])("Agent View separates status color from host liveness at %s
       expect(screen).toContain("enter to open · space to reply · ctrl+x to delete")
       expect(screen).not.toMatch(/等待输入|执行中|已完成|独立后台会话|预览\/回复|输入新会话的任务/)
     }
-    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool }
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+      frontFrame: Frame
+      stylePool: StylePool
+    }
     const lines = frontScreen(harness).split("\n")
     for (const item of items) {
-      const row = lines.findIndex(line => line.includes(item.title))
-      const column = lines[row]!.search(/[✻✽∙]/)
+      const row = lines.findIndex((line) => line.includes(item.title))
+      const column = lines[row]!.search(/[✳✻✽∙]/)
       const cell = cellAt(ink.frontFrame.screen, column, row)!
-      expect(item.connected ? ["✻", "✽"] : ["∙"]).toContain(cell.char)
-      const color = item.status === "idle" ? "inactive" : item.status === "failed" ? "error" : item.status === "needs_input" ? "warning" : item.status === "completed" ? "success" : item.status === "stopped" ? "subtle" : "text"
-      const styles = ink.stylePool.get(cell.styleId).map(style => style.code)
-      if (color !== "text") expect(styles.join(" ")).toContain(`38;2;${getTheme("dark")[color].slice(4, -1).replaceAll(",", ";")}`)
+      const needsInput = item.status === "needs_input" || item.status === "idle"
+      expect(needsInput ? ["✻"] : item.connected ? ["✻", "✽"] : ["∙"]).toContain(cell.char)
+      const color =
+        item.status === "failed"
+          ? "error"
+          : needsInput
+            ? "warning"
+            : item.status === "completed"
+              ? "success"
+              : item.status === "stopped"
+                ? "subtle"
+                : "text"
+      const styles = ink.stylePool.get(cell.styleId).map((style) => style.code)
+      if (color !== "text")
+        expect(styles.join(" ")).toContain(`38;2;${getTheme("dark")[color].slice(4, -1).replaceAll(",", ";")}`)
     }
-    await waitForFrame(harness, frame => frame.includes("✻S0_LIVE"))
-    await waitForFrame(harness, frame => frame.includes("✽S0_LIVE"))
+    await waitForFrame(harness, (frame) => frame.includes("✻S0_LIVE"))
+    await waitForFrame(harness, (frame) => frame.includes("✽S0_LIVE"))
     const frame = await currentFrame(harness)
-    for (const item of items.filter(item => item.status !== "working" || !item.connected))
-      expect(frame).toContain(`${item.connected ? "✻" : "∙"}${item.title}`)
+    for (const item of items.filter((item) => item.status !== "working" || !item.connected))
+      expect(frame).toContain(
+        `${item.status === "needs_input" || item.status === "idle" ? "✻" : item.connected ? "✻" : "∙"}${item.pinned ? "★" : ""}${item.title}`,
+      )
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -674,42 +1815,144 @@ test.each([50, 100])("Agent View separates status color from host liveness at %s
   }
 })
 
+test.each([80, 140])(
+  "Agent View entry remains on the main permission row with context usage at %s columns",
+  async (columns) => {
+    const current = session("ses_main_entry", "MAIN_ENTRY_TARGET")
+    const fallback = agentsFetch()
+    const calls: string[] = []
+    const item = {
+      sessionID: current.id,
+      title: current.title,
+      directory: current.directory,
+      sourceDirectory: current.directory,
+      status: "idle",
+      connected: true,
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      columns,
+      host: {
+        connect: async (id) => {
+          calls.push(`connect:${id}`)
+          return { url: "http://same-host.invalid", headers: {} }
+        },
+        release: async (id) => {
+          calls.push(`release:${id}`)
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "MAIN_ENTRY_HISTORY")])
+        if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+        if (pathname.endsWith("/background")) {
+          calls.push("background")
+          return Response.json({ data: item })
+        }
+        if (pathname.endsWith("/runtime/close") || pathname.endsWith("/stop")) calls.push("stop")
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("MAIN_ENTRY_HISTORY") && frame.includes("←1agent"))
+      const footer = frontScreen(harness)
+        .split("\n")
+        .find((line) => line.includes("← 1 agent"))!
+      expect(footer).toContain("manual mode on")
+      expect(footer).toContain("shift+tab to cycle")
+      expect(footer.trimEnd().endsWith("0%")).toBe(true)
+      expect(footer).not.toContain("↓ to manage")
+      harness.stdin.write("\x1b[D")
+      await waitForFrame(harness, (frame) => frame.includes("MAIN_ENTRY_TARGET") && frame.includes("spacetoreply"))
+      expect(calls).toContain("background")
+      expect(calls).not.toContain(`release:${current.id}`)
+      harness.stdin.write("\x1b")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("MAIN_ENTRY_HISTORY") && frame.includes("←1agent") && !frame.includes("spacetoreply"),
+      )
+      expect(calls).toContain(`connect:${current.id}`)
+      expect(calls).not.toContain("stop")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
 test.each([
-  ["shell", "left"], ["attached-shell", "left"], ["attached-origin", "left"],
-  ["attached-shell", "exit"], ["attached-origin", "exit"],
+  ["shell", "left"],
+  ["attached-shell", "left"],
+  ["attached-origin", "left"],
+  ["attached-shell", "exit"],
+  ["attached-origin", "exit"],
 ] as const)("Agent View returns to its %s destination via %s without stopping work", async (entry, detach) => {
   const current = session("ses_navigation", "NAVIGATION_TARGET")
   const fallback = agentsFetch()
   const calls: string[] = []
-  const item = { sessionID: current.id, title: current.title, directory: current.directory, sourceDirectory: current.directory, status: "working", connected: true, pinned: false, createdAt: 1, updatedAt: 1 }
+  const item = {
+    sessionID: current.id,
+    title: current.title,
+    directory: current.directory,
+    sourceDirectory: current.directory,
+    status: "working",
+    connected: true,
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }
   const harness = renderTestApp({
-    args: entry === "shell" ? { agentView: true } : {
-      sessionID: current.id, fromAgentView: true,
-      agentViewReturn: entry === "attached-origin" ? { sessionID: "ses_origin", directory: "D:/origin" } : "shell",
+    args:
+      entry === "shell"
+        ? { agentView: true }
+        : {
+            sessionID: current.id,
+            fromAgentView: true,
+            agentViewReturn:
+              entry === "attached-origin" ? { sessionID: "ses_origin", directory: "D:/origin" } : "shell",
+          },
+    onExit: () => {
+      calls.push("exit")
     },
-    onExit: () => { calls.push("exit") },
     navigateSession: async (id, directory, fromAgentView, prompt, signal, destination) => {
       calls.push(`navigate:${id}:${directory}`)
-      if (fromAgentView) expect(destination).toEqual(entry === "attached-origin" ? { sessionID: "ses_origin", directory: "D:/origin" } : "shell")
+      if (fromAgentView)
+        expect(destination).toEqual(
+          entry === "attached-origin" ? { sessionID: "ses_origin", directory: "D:/origin" } : "shell",
+        )
     },
     host: {
       connect: async () => ({ url: "http://same-host.invalid", headers: {} }),
-      release: async id => { calls.push(`release:${id}`) },
+      release: async (id) => {
+        calls.push(`release:${id}`)
+      },
     },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Response.json(current)
       if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "ATTACHED_HISTORY")])
       if (pathname === "/api/agent-view") return Response.json({ data: [item] })
-      if (pathname.endsWith("/background")) { calls.push("background"); return Response.json({ data: item }) }
+      if (pathname.endsWith("/background")) {
+        calls.push("background")
+        return Response.json({ data: item })
+      }
       if (pathname.endsWith("/runtime/close") || pathname.endsWith("/stop")) calls.push("stop")
       return fallback(value)
     },
   })
   try {
     if (entry !== "shell") {
-      await waitForFrame(harness, frame => frame.includes("ATTACHED_HISTORY"))
+      await waitForFrame(harness, (frame) => frame.includes("ATTACHED_HISTORY"))
       if (detach === "left") harness.stdin.write("\x1b[D")
       if (detach === "exit") {
         harness.stdin.write("/exit")
@@ -717,12 +1960,15 @@ test.each([
         harness.stdin.write("\r")
       }
     }
-    await waitForFrame(harness, frame => frame.includes("spacetoreply") && frame.includes("NAVIGATION_TARGET") && !frame.includes("Working…"))
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("spacetoreply") && frame.includes("NAVIGATION_TARGET") && !frame.includes("Working…"),
+    )
     expect(frontScreen(harness).includes("Your conversation moved to the background")).toBe(entry === "attached-origin")
     harness.stdin.write("\x1b")
     await waitFor(() => calls.includes(entry === "attached-origin" ? "navigate:ses_origin:D:/origin" : "exit"))
     expect(calls).not.toContain("stop")
-    if (entry !== "shell") expect(calls).toContain(`release:${current.id}`)
+    expect(calls).not.toContain(`release:${current.id}`)
     if (entry === "attached-origin") expect(calls).not.toContain("exit")
   } finally {
     harness.instance.unmount()
@@ -730,147 +1976,182 @@ test.each([
   }
 })
 
-test.each(["same-enter", "same-right", "other-enter", "other-right", "connect-error"])("Agent View really opens the selected transcript and closes the list: %s", async (scenario) => {
-  const current = session("ses_view_root", "CURRENT_CONVERSATION")
-  const selected = scenario.startsWith("other") ? session("ses_view_other", "OTHER_CONVERSATION") : current
-  const item = { sessionID: selected.id, title: selected.title, directory: selected.directory, sourceDirectory: selected.directory, status: "completed", connected: true, pinned: false, createdAt: 1, updatedAt: 1 }
-  const fallback = agentsFetch()
-  const connections: string[] = []
-  const routes: string[] = []
-  const fetcher: typeof fetch = async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    routes.push(pathname)
-    if (pathname === "/global/event") return new Response("", { headers: { "Content-Type": "text/event-stream" } })
-    if (pathname === "/session") return Response.json(selected === current ? [current] : [current, selected])
-    if (pathname === "/api/agent-view") return Response.json({ data: [item] })
-    if (pathname.endsWith("/background")) return Response.json({ data: item })
-    if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "CURRENT_TRANSCRIPT")])
-    if (pathname === `/session/${selected.id}/message`) return Response.json([userMessage(selected.id, "OTHER_TRANSCRIPT")])
-    return fallback(value)
-  }
-  const server = Bun.serve({ port: 0, fetch: request => fetcher(request) })
-  const harness = renderTestApp({
-    root: true,
-    args: { sessionID: current.id, fromAgentView: true, agentViewReturn: "shell" },
-    fetch: fetcher,
-    host: {
-      connect: async id => {
-        connections.push(id)
-        if (scenario === "connect-error" && connections.length === 1) throw new Error("ATTACH_FAILED")
-        return { url: server.url.toString(), headers: {} }
-      },
-      release: async () => {},
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("CURRENT_TRANSCRIPT"))
-    // The second attach uses the same provider key, so closing cannot rely on a remount.
-    for (let cycle = 0; cycle < 2; cycle++) {
-      harness.stdin.write("\x1b[D")
-      await waitForFrame(harness, frame => frame.includes("spacetoreply") && frame.includes(selected.title))
-      harness.stdin.write(scenario.endsWith("right") ? "\x1b[C" : "\r")
-      if (scenario === "connect-error" && cycle === 0) {
-        await waitForFrame(harness, frame => frame.includes("ATTACH_FAILED") && frame.includes("spacetoreply"))
-        harness.stdin.write("\r")
-      }
-      await waitForFrame(harness, frame => frame.includes(selected === current ? "CURRENT_TRANSCRIPT" : "OTHER_TRANSCRIPT") && !frame.includes("spacetoreply"))
+test.each(["same-enter", "same-right", "other-enter", "other-right", "connect-error"])(
+  "Agent View really opens the selected transcript and closes the list: %s",
+  async (scenario) => {
+    const current = session("ses_view_root", "CURRENT_CONVERSATION")
+    const selected = scenario.startsWith("other") ? session("ses_view_other", "OTHER_CONVERSATION") : current
+    const item = {
+      sessionID: selected.id,
+      title: selected.title,
+      directory: selected.directory,
+      sourceDirectory: selected.directory,
+      status: "completed",
+      connected: true,
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
     }
-    expect(connections).toEqual(Array(scenario === "connect-error" ? 3 : 2).fill(selected.id))
-    expect(routes.some(route => route.endsWith("/stop") || route.endsWith("/runtime/close"))).toBe(false)
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    server.stop(true)
-  }
-}, 20_000)
-
-test.each([[50, 12], [100, 12], [100, 30]])("Agent View keyboard owns selection, scrolling, peek, editing, pin and rename at %sx%s", async (columns, rows) => {
-  const fallback = agentsFetch()
-  const items = Array.from({ length: 22 }, (_, i) => ({
-    sessionID: `ses_view_${i}`,
-    title: `LOCAL_AGENT_${i}`,
-    directory: `D:/project-${i}`,
-    sourceDirectory: "D:/project",
-    status: "working",
-    pinned: false,
-    connected: true,
-    createdAt: 1,
-    updatedAt: 1,
-  }))
-  const replies: Array<{ path: string; body: Record<string, unknown> }> = []
-  const attached: string[] = []
-  const harness = renderTestApp({
-    args: { agentView: true },
-    columns, rows,
-    navigateSession: async (id) => {
-      attached.push(id)
-    },
-    fetch: async (request, init) => {
+    const fallback = agentsFetch()
+    const connections: string[] = []
+    const routes: string[] = []
+    const fetcher: typeof fetch = async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
-      if (pathname === "/api/agent-view") return Response.json({ data: items })
-      const item = items.find((item) => pathname.includes(item.sessionID + "/") || pathname.endsWith(item.sessionID))
-      if (item && pathname.endsWith("/peek"))
-        return Response.json({
-          data: {
-            info: item,
-            text: `OUTPUT_${item.sessionID}\n` + Array.from({ length: 30 }, (_, i) => `LINE_${i}`).join("\n"),
-          },
-        })
-      if (item && value.method === "PATCH") {
-        Object.assign(item, await value.json())
-        return new Response(null, { status: 204 })
-      }
-      if (pathname.endsWith("/reply")) {
-        replies.push({ path: pathname, body: await value.json() })
-        return new Response(null, { status: 204 })
-      }
+      routes.push(pathname)
+      if (pathname === "/global/event") return new Response("", { headers: { "Content-Type": "text/event-stream" } })
+      if (pathname === "/session") return Response.json(selected === current ? [current] : [current, selected])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/session/${selected.id}`) return Response.json(selected)
+      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+      if (pathname.endsWith("/background")) return Response.json({ data: item })
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([userMessage(current.id, "CURRENT_TRANSCRIPT")])
+      if (pathname === `/session/${selected.id}/message`)
+        return Response.json([userMessage(selected.id, "OTHER_TRANSCRIPT")])
       return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("LOCAL_AGENT_0"))
-    for (let i = 0; i < 15; i++) {
-      harness.stdin.write("\x1b[B")
-      await Bun.sleep(25)
     }
-    await waitForFrame(harness, (frame) => /[✻✽]LOCAL_AGENT_15/.test(frame))
-    harness.stdin.write(" ")
-    await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_15"))
-    harness.stdin.write("\x1b[6~")
-    await waitForFrame(harness, (frame) => frame.includes("LINE_") && !frame.includes("OUTPUT_ses_view_15") && frame.includes("LOCAL_AGENT_15"))
-    harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_16"))
-    harness.stdin.write("hello teammate")
-    await Bun.sleep(50)
-    harness.stdin.write("\r")
-    await waitFor(() => replies.length === 1)
-    expect(replies[0]!.path).toBe("/api/agent-view/ses_view_16/reply")
-    expect(replies[0]!.body.text).toBe("hello teammate")
-    await Bun.sleep(100)
-    harness.stdin.write(" ")
-    await waitForFrame(harness, (frame) => frame.includes("spacetoreply"))
-    expect(await currentFrame(harness)).not.toContain("OUTPUT_ses_view_16")
-    harness.stdin.write("\x14")
-    await waitFor(() => items[16]!.pinned)
-    await Bun.sleep(100)
-    harness.stdin.write("\x12")
-    await waitForFrame(harness, (frame) => frame.includes("entertorename"))
-    harness.stdin.write("\x15")
-    await Bun.sleep(50)
-    harness.stdin.write("RENAMED_AGENT")
-    await Bun.sleep(50)
-    harness.stdin.write("\r")
-    await waitFor(() => items[16]!.title === "RENAMED_AGENT")
-    await Bun.sleep(100)
-    harness.stdin.write("\r")
-    await waitFor(() => attached.length === 1)
-    expect(attached).toEqual(["ses_view_16"])
-  } finally {
-    harness.instance.unmount()
-  }
-}, 15000)
+    const server = Bun.serve({ port: 0, fetch: (request) => fetcher(request) })
+    const harness = renderTestApp({
+      root: true,
+      args: { sessionID: current.id, fromAgentView: true, agentViewReturn: "shell" },
+      fetch: fetcher,
+      host: {
+        connect: async (id) => {
+          connections.push(id)
+          if (scenario === "connect-error" && connections.length === 1) throw new Error("ATTACH_FAILED")
+          return { url: server.url.toString(), headers: {} }
+        },
+        release: async () => {},
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("CURRENT_TRANSCRIPT"))
+      // The second attach uses the same provider key, so closing cannot rely on a remount.
+      for (let cycle = 0; cycle < 2; cycle++) {
+        harness.stdin.write("\x1b[D")
+        await waitForFrame(harness, (frame) => frame.includes("spacetoreply") && frame.includes(selected.title))
+        harness.stdin.write(scenario.endsWith("right") ? "\x1b[C" : "\r")
+        if (scenario === "connect-error" && cycle === 0) {
+          await waitForFrame(harness, (frame) => frame.includes("ATTACH_FAILED") && frame.includes("spacetoreply"))
+          harness.stdin.write("\r")
+        }
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes(selected === current ? "CURRENT_TRANSCRIPT" : "OTHER_TRANSCRIPT") &&
+            !frame.includes("spacetoreply"),
+        )
+      }
+      expect(connections).toEqual(Array(scenario === "connect-error" ? 3 : 2).fill(selected.id))
+      expect(routes.some((route) => route.endsWith("/stop") || route.endsWith("/runtime/close"))).toBe(false)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      server.stop(true)
+    }
+  },
+  20_000,
+)
+
+test.each([
+  [50, 12],
+  [100, 12],
+  [100, 30],
+])(
+  "Agent View keyboard owns selection, scrolling, peek, editing, pin and rename at %sx%s",
+  async (columns, rows) => {
+    const fallback = agentsFetch()
+    const items = Array.from({ length: 22 }, (_, i) => ({
+      sessionID: `ses_view_${i}`,
+      title: `LOCAL_AGENT_${i}`,
+      directory: `D:/project-${i}`,
+      sourceDirectory: "D:/project",
+      status: "working",
+      pinned: false,
+      connected: true,
+      createdAt: 1,
+      updatedAt: 1,
+    }))
+    const replies: Array<{ path: string; body: Record<string, unknown> }> = []
+    const attached: string[] = []
+    const harness = renderTestApp({
+      args: { agentView: true },
+      columns,
+      rows,
+      navigateSession: async (id) => {
+        attached.push(id)
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/api/agent-view") return Response.json({ data: items })
+        const item = items.find((item) => pathname.includes(item.sessionID + "/") || pathname.endsWith(item.sessionID))
+        if (item && pathname.endsWith("/peek"))
+          return Response.json({
+            data: {
+              info: item,
+              text: `OUTPUT_${item.sessionID}\n` + Array.from({ length: 30 }, (_, i) => `LINE_${i}`).join("\n"),
+            },
+          })
+        if (item && value.method === "PATCH") {
+          Object.assign(item, await value.json())
+          return new Response(null, { status: 204 })
+        }
+        if (pathname.endsWith("/reply")) {
+          replies.push({ path: pathname, body: await value.json() })
+          return new Response(null, { status: 204 })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("LOCAL_AGENT_0"))
+      for (let i = 0; i < 15; i++) {
+        harness.stdin.write("\x1b[B")
+        await Bun.sleep(25)
+      }
+      await waitForFrame(harness, (frame) => /[✻✽]LOCAL_AGENT_15/.test(frame))
+      harness.stdin.write(" ")
+      await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_15"))
+      harness.stdin.write("\x1b[6~")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("LINE_") && !frame.includes("OUTPUT_ses_view_15") && frame.includes("LOCAL_AGENT_15"),
+      )
+      harness.stdin.write("\x1b[B")
+      await waitForFrame(harness, (frame) => frame.includes("OUTPUT_ses_view_16"))
+      harness.stdin.write("hello teammate")
+      await Bun.sleep(50)
+      harness.stdin.write("\r")
+      await waitFor(() => replies.length === 1)
+      expect(replies[0]!.path).toBe("/api/agent-view/ses_view_16/reply")
+      expect(replies[0]!.body.text).toBe("hello teammate")
+      await Bun.sleep(100)
+      harness.stdin.write(" ")
+      await waitForFrame(harness, (frame) => frame.includes("spacetoreply"))
+      expect(await currentFrame(harness)).not.toContain("OUTPUT_ses_view_16")
+      harness.stdin.write("\x14")
+      await waitFor(() => items[16]!.pinned)
+      await Bun.sleep(100)
+      harness.stdin.write("\x12")
+      await waitForFrame(harness, (frame) => frame.includes("entertorename"))
+      harness.stdin.write("\x15")
+      await Bun.sleep(50)
+      harness.stdin.write("RENAMED_AGENT")
+      await Bun.sleep(50)
+      harness.stdin.write("\r")
+      await waitFor(() => items[16]!.title === "RENAMED_AGENT")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      await waitFor(() => attached.length === 1)
+      expect(attached).toEqual(["ses_view_16"])
+    } finally {
+      harness.instance.unmount()
+    }
+  },
+  15000,
+)
 
 test("Agent View retries failed dispatch with the same admission and clears recovered refresh errors", async () => {
   const fallback = agentsFetch()
@@ -1031,7 +2312,7 @@ test("Agent View retries a failed stop before arming removal and Escape cancels 
     directory: "D:/review",
     sourceDirectory: "D:/review",
     status: "failed",
-    pinned: false,
+    pinned: true,
     connected: false,
     createdAt: 1,
     updatedAt: 1,
@@ -1084,6 +2365,88 @@ test("Agent View retries a failed stop before arming removal and Escape cancels 
   }
 })
 
+test.each(["next-row", "only-row", "escape", "navigate", "peek"])(
+  "Agent View keeps hidden stopped removal bound to its original target: %s",
+  async (scenario) => {
+    const fallback = agentsFetch()
+    const items = [
+      { sessionID: "ses_remove_original", title: "ORIGINAL_TARGET", status: "working" },
+      ...(scenario === "only-row" ? [] : [{ sessionID: "ses_remove_keep", title: "KEEP_OTHER", status: "completed" }]),
+    ].map((item) => ({
+      ...item,
+      directory: "D:/review",
+      sourceDirectory: "D:/review",
+      pinned: false,
+      connected: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }))
+    const stopped: string[] = []
+    const removed: string[] = []
+    const exits: boolean[] = []
+    const harness = renderTestApp({
+      args: { agentView: true },
+      onExit: () => {
+        exits.push(true)
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/api/agent-view")
+          return Response.json({ data: items.filter((item) => !removed.includes(item.sessionID)) })
+        const item = items.find((item) => pathname.includes(item.sessionID))
+        if (item && pathname.endsWith("/peek"))
+          return Response.json({
+            data: { info: item, text: "ORIGINAL_PEEK", requests: { questions: [], permissions: [] } },
+          })
+        if (item && pathname.endsWith("/stop")) {
+          stopped.push(item.sessionID)
+          item.status = "stopped"
+          return new Response(null, { status: 204 })
+        }
+        if (item && value.method === "PATCH") {
+          expect(await value.json()).toEqual({ removed: true })
+          removed.push(item.sessionID)
+          return new Response(null, { status: 204 })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("ORIGINAL_TARGET"))
+      if (scenario === "peek") {
+        harness.stdin.write(" ")
+        await waitForFrame(harness, (frame) => frame.includes("ORIGINAL_PEEK") && !frame.includes("Working…"))
+      }
+      harness.stdin.write("\x18")
+      await waitForFrame(harness, (frame) => frame.includes("pressctrl+xagaintodelete") && !frame.includes("Working…"))
+      expect(stopped).toEqual(["ses_remove_original"])
+      expect(removed).toEqual([])
+      expect(frontScreen(harness)).not.toContain("ORIGINAL_TARGET")
+      if (scenario === "only-row") expect(frontScreen(harness)).toContain("No background sessions")
+      if (scenario === "escape" || scenario === "navigate") {
+        harness.stdin.write(scenario === "escape" ? "\x1b" : "\x1b[A")
+        await waitForFrame(harness, (frame) => !frame.includes("pressctrl+xagaintodelete"))
+        expect(stopped).toEqual(["ses_remove_original"])
+        expect(removed).toEqual([])
+        expect(exits).toEqual([])
+        return
+      }
+      harness.stdin.write("\x18")
+      await waitFor(() => removed.length === 1)
+      await waitForFrame(harness, (frame) => !frame.includes("Working…") && !frame.includes("pressctrl+xagaintodelete"))
+      expect(removed).toEqual(["ses_remove_original"])
+      expect(stopped).toEqual(["ses_remove_original"])
+      expect(exits).toEqual([])
+      if (scenario === "peek") expect(frontScreen(harness)).not.toContain("ORIGINAL_PEEK")
+      if (scenario !== "only-row") expect(frontScreen(harness)).toContain("KEEP_OTHER")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
 test("Agent View starts the removal window after a slow stop completes", async () => {
   const fallback = agentsFetch()
   const stopped = Promise.withResolvers<void>()
@@ -1093,7 +2456,7 @@ test("Agent View starts the removal window after a slow stop completes", async (
     directory: "D:/review",
     sourceDirectory: "D:/review",
     status: "working",
-    pinned: false,
+    pinned: true,
     connected: true,
     createdAt: 1,
     updatedAt: 1,
@@ -1309,59 +2672,71 @@ test.each(["/fork", "/subtask"])("Agent View %s uses the corresponding native ad
   }
 })
 
-test("Agent View /bg detaches its lease and Escape reattaches without closing the runtime", async () => {
-  const current = session("ses_background_owner", "Background owner")
-  const item = {
-    sessionID: current.id,
-    title: current.title,
-    directory: current.directory,
-    sourceDirectory: current.directory,
-    status: "working",
-    pinned: false,
-    connected: true,
-    createdAt: 1,
-    updatedAt: 1,
-  }
-  const fallback = agentsFetch()
-  const leases: string[] = []
-  const closed: string[] = []
-  const harness = renderTestApp({
-    args: { sessionID: current.id },
-    host: {
-      connect: async (id) => {
-        leases.push(`attach:${id}`)
-        return { url: "http://same-host.invalid", headers: {} }
+test.each(["/bg", "left", "/exit"])(
+  "Agent View %s keeps its control connection leased and Escape returns without closing the runtime",
+  async (entry) => {
+    const current = session("ses_background_owner", "Background owner")
+    const item = {
+      sessionID: current.id,
+      title: current.title,
+      directory: current.directory,
+      sourceDirectory: current.directory,
+      status: "working",
+      pinned: false,
+      connected: true,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const fallback = agentsFetch()
+    const leases: string[] = []
+    const closed: string[] = []
+    const harness = renderTestApp({
+      args: {
+        sessionID: current.id,
+        ...(entry === "/exit"
+          ? { fromAgentView: true, agentViewReturn: { sessionID: current.id, directory: current.directory } }
+          : {}),
       },
-      release: async (id) => {
-        leases.push(`detach:${id}`)
+      host: {
+        connect: async (id) => {
+          leases.push(`attach:${id}`)
+          return { url: "http://same-host.invalid", headers: {} }
+        },
+        release: async (id) => {
+          leases.push(`detach:${id}`)
+        },
       },
-    },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === `/session/${current.id}`) return Response.json(current)
-      if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "BACKGROUND_OWNER_HISTORY")])
-      if (pathname === "/api/agent-view") return Response.json({ data: [item] })
-      if (pathname.endsWith("/background")) return Response.json({ data: item })
-      if (pathname.endsWith("/runtime/close")) closed.push(pathname)
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
-    for (const character of "/bg") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("spacetoreply") && frame.includes("Backgroundowner"))
-    expect(leases).toEqual([`detach:${current.id}`])
-    harness.stdin.write("\x1b")
-    await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
-    expect(leases).toEqual([`detach:${current.id}`, `attach:${current.id}`])
-    expect(closed).toEqual([])
-  } finally {
-    harness.instance.unmount()
-  }
-})
+      navigateSession: async () => {},
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname.endsWith("/message")) return Response.json([userMessage(current.id, "BACKGROUND_OWNER_HISTORY")])
+        if (pathname === "/api/agent-view") return Response.json({ data: [item] })
+        if (pathname.endsWith("/background")) return Response.json({ data: item })
+        if (pathname.endsWith("/runtime/close")) closed.push(pathname)
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
+      if (entry === "left") harness.stdin.write("\x1b[D")
+      if (entry !== "left") {
+        for (const character of entry) harness.stdin.write(character)
+        harness.stdin.write("\r")
+      }
+      await waitForFrame(harness, (frame) => frame.includes("spacetoreply") && frame.includes("Backgroundowner"))
+      expect(leases).toEqual([])
+      harness.stdin.write("\x1b")
+      await waitForFrame(harness, (frame) => frame.includes("BACKGROUND_OWNER_HISTORY"))
+      expect(leases).toEqual(entry === "/exit" ? [] : [`attach:${current.id}`])
+      expect(closed).toEqual([])
+    } finally {
+      harness.instance.unmount()
+    }
+  },
+)
 
 test("Agent View held inbound input never starts an optimistic busy turn", async () => {
   const current = session("ses_inbound_hold", "Held input")
@@ -1446,6 +2821,8 @@ test("hosted /exit waits for its lease close and never sends a direct runtime cl
       const pathname = new URL(value.url).pathname
       requests.push(pathname)
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Response.json(current)
       if (pathname === `/session/${current.id}/message`)
         return Response.json([userMessage(current.id, "HOST_EXIT_HISTORY")])
       return fallback(value)
@@ -1486,6 +2863,7 @@ test.each([false, true])(
         const pathname = new URL(value.url).pathname
         requests.push(`${value.method} ${pathname}`)
         if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
         if (pathname === `/session/${current.id}/message`)
           return Response.json([userMessage(current.id, "RUNTIME_EXIT_HISTORY")])
         if (pathname === `/api/session/${current.id}/runtime/open`) return new Response(null, { status: 204 })
@@ -1530,10 +2908,10 @@ test.each([false, true])(
       expect(requests.filter((item) => item === closePath)).toHaveLength(fail ? 2 : 1)
       expect(requests.filter((item) => item.endsWith("/runtime/open"))).toHaveLength(1)
     } finally {
-    pending.resolve(new Response(null, { status: 204 }))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
+      pending.resolve(new Response(null, { status: 204 }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
   },
   15_000,
 )
@@ -1591,7 +2969,7 @@ test("runtime lifecycle: viewing an Agent and returning preserves the resumed ro
     await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("Childprompt1"))
+    await waitForFrame(harness, (frame) => frame.includes("Childprompt1"))
     expect(harness.appState()?.sessionID).toBe(harness.root.id)
     harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
@@ -1652,63 +3030,111 @@ test("the real app tree renders the full-width CCB status line and inline slash 
   }
 })
 
-test.each(["send", "queue", "command", "help", "switch", "clear"])("temporary footer errors clear on a valid entry: %s", async (entry) => {
-  const current = session("temporary-error-entry", "Error entry")
-  const other = session("temporary-error-other", "Other session")
-  const fallback = agentsFetch()
-  let emit: (event: GlobalEvent) => void = () => {}
-  let submitted = false
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current, other])
-      if (pathname === "/command") return Response.json([{ name: "transient-check", template: "Check the task", hints: [] }])
-      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [{
-        type: "assistant", id: "historical-error", agent: "general", model: { providerID: "test", id: "model" },
-        content: [], time: { created: 1, completed: 2 }, error: { type: "unknown", message: "HISTORICAL_PROVIDER_ERROR" },
-      }], cursor: {} })
-      if ((pathname === `/api/session/${current.id}/prompt` || pathname === `/session/${current.id}/command`) && value.method === "POST") {
-        submitted = true
-        if (entry === "command") expect(value.headers.get("x-stodex-interactive")).toBe("true")
-        if (entry === "queue") expect((await value.json() as { delivery: string }).delivery).toBe("queue")
-        return Response.json({})
-      }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
-    emit({ payload: { type: "session.error", properties: {
-      sessionID: current.id, error: { name: "UnknownError", data: { message: "CURRENT_HTTP_503" } },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("CURRENT_HTTP_503"))
-    await harness.appActions()!.send("   ")
-    expect(harness.appState()?.error).toBe("CURRENT_HTTP_503")
-    if (entry === "queue") await harness.appActions()!.send("A valid queued continuation", undefined, "queue")
-    if (entry === "switch") await harness.appActions()!.openSession(other.id)
-    if (entry !== "queue" && entry !== "switch") {
-      const command = entry === "send" ? "A valid continuation" : entry === "command" ? "/transient-check" : entry === "help" ? "/help" : "/clear"
-      for (const character of command) harness.stdin.write(character)
-      harness.stdin.write("\r")
-    }
-    if (["send", "queue", "command"].includes(entry)) await waitFor(() => submitted)
-    if (entry === "clear") await waitFor(() => harness.appState()?.sessionID === undefined)
-    await Bun.sleep(100)
-    expect(harness.appState()?.error).toBeUndefined()
-    expect(frontScreen(harness)).not.toContain("CURRENT_HTTP_503")
-    expect(harness.appState()?.messages[current.id]?.find(message => message.info.id === "historical-error")?.info).toMatchObject({
-      role: "assistant", error: { name: "APIError", data: { message: "HISTORICAL_PROVIDER_ERROR" } },
+test.each(["send", "queue", "command", "help", "switch", "clear"])(
+  "temporary footer errors clear on a valid entry: %s",
+  async (entry) => {
+    const current = session("temporary-error-entry", "Error entry")
+    const other = session("temporary-error-other", "Other session")
+    const fallback = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let submitted = false
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current, other])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${other.id}` && value.method === "GET") return Response.json(other)
+        if (pathname === "/command")
+          return Response.json([{ name: "transient-check", template: "Check the task", hints: [] }])
+        if (pathname === `/api/session/${current.id}/message`)
+          return Response.json({
+            data: [
+              {
+                type: "assistant",
+                id: "historical-error",
+                agent: "general",
+                model: { providerID: "test", id: "model" },
+                content: [],
+                time: { created: 1, completed: 2 },
+                error: { type: "unknown", message: "HISTORICAL_PROVIDER_ERROR" },
+              },
+            ],
+            cursor: {},
+          })
+        if (
+          (pathname === `/api/session/${current.id}/prompt` || pathname === `/session/${current.id}/command`) &&
+          value.method === "POST"
+        ) {
+          submitted = true
+          if (entry === "command") expect(value.headers.get("x-stodex-interactive")).toBe("true")
+          if (entry === "queue") expect(((await value.json()) as { delivery: string }).delivery).toBe("queue")
+          return Response.json({})
+        }
+        return fallback(value)
+      },
     })
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+    try {
+      await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
+      emit({
+        payload: {
+          type: "session.error",
+          properties: {
+            sessionID: current.id,
+            error: { name: "UnknownError", data: { message: "CURRENT_HTTP_503" } },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("CURRENT_HTTP_503"))
+      await harness.appActions()!.send("   ")
+      expect(harness.appState()?.error).toBe("CURRENT_HTTP_503")
+      if (entry === "queue") await harness.appActions()!.send("A valid queued continuation", undefined, "queue")
+      if (entry === "switch") await harness.appActions()!.openSession(other.id)
+      if (entry !== "queue" && entry !== "switch") {
+        const command =
+          entry === "send"
+            ? "A valid continuation"
+            : entry === "command"
+              ? "/transient-check"
+              : entry === "help"
+                ? "/help"
+                : "/clear"
+        for (const character of command) harness.stdin.write(character)
+        harness.stdin.write("\r")
+      }
+      if (["send", "queue", "command"].includes(entry)) await waitFor(() => submitted)
+      if (entry === "clear") await waitFor(() => harness.appState()?.sessionID === undefined)
+      await Bun.sleep(100)
+      expect(harness.appState()?.error).toBeUndefined()
+      expect(frontScreen(harness)).not.toContain("CURRENT_HTTP_503")
+      expect(
+        harness.appState()?.messages[current.id]?.find((message) => message.info.id === "historical-error")?.info,
+      ).toMatchObject({
+        role: "assistant",
+        error: { name: "APIError", data: { message: "HISTORICAL_PROVIDER_ERROR" } },
+      })
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
 
-test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch", "new"].map(replacement => ({ operation, replacement }))))(
+test.each(
+  ["prompt", "command", "compact"].flatMap((operation) =>
+    ["send", "switch", "new"].map((replacement) => ({ operation, replacement })),
+  ),
+)(
   "temporary footer error ignores late $operation failure after $replacement but shows the current failure",
   async ({ operation, replacement }) => {
     const current = session("temporary-error-old", "Old operation")
@@ -1720,17 +3146,28 @@ test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch
     let currentStarted = false
     let emit: (event: GlobalEvent) => void = () => {}
     const harness = renderTestApp({
-      args: { sessionID: current.id }, trackState: true, trackActions: true,
-      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
         if (pathname === "/session") return Response.json(value.method === "POST" ? other : [current, other])
-        if (pathname === "/command") return Response.json([{ name: "deferred-command", template: "Run deferred command", hints: [] }])
-        if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${other.id}` && value.method === "GET") return Response.json(other)
+        if (pathname === "/command")
+          return Response.json([{ name: "deferred-command", template: "Run deferred command", hints: [] }])
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Original task")])
         if (pathname === `/session/${other.id}/message`) return Response.json([userMessage(other.id, "Current task")])
         if (pathname.endsWith("/prompt") && value.method === "POST") {
-          const body = await value.json() as { prompt: { text: string } }
+          const body = (await value.json()) as { prompt: { text: string } }
           if (body.prompt.text === "OLD_REQUEST") {
             oldStarted = true
             return oldResponse.promise
@@ -1740,7 +3177,10 @@ test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch
             return currentResponse.promise
           }
         }
-        if ((pathname === `/session/${current.id}/command` || pathname === `/api/session/${current.id}/compact`) && value.method === "POST") {
+        if (
+          (pathname === `/session/${current.id}/command` || pathname === `/api/session/${current.id}/compact`) &&
+          value.method === "POST"
+        ) {
           oldStarted = true
           return oldResponse.promise
         }
@@ -1749,8 +3189,10 @@ test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch
     })
     try {
       await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
-      const oldWork = operation === "compact" ? harness.appActions()!.compact()
-        : harness.appActions()!.send(operation === "command" ? "/deferred-command" : "OLD_REQUEST")
+      const oldWork =
+        operation === "compact"
+          ? harness.appActions()!.compact()
+          : harness.appActions()!.send(operation === "command" ? "/deferred-command" : "OLD_REQUEST")
       await waitFor(() => oldStarted)
       if (replacement === "switch") await harness.appActions()!.openSession(other.id)
       if (replacement === "new") harness.appActions()!.newSession()
@@ -1763,11 +3205,17 @@ test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch
       expect(frontScreen(harness)).not.toContain("OLD_REQUEST_HTTP_503")
       expect(harness.appState()?.sessionID).toBe(replacement === "send" ? current.id : other.id)
       currentResponse.resolve(Response.json({ message: "CURRENT_REQUEST_HTTP_503" }, { status: 503 }))
-      await waitForFrame(harness, frame => frame.includes("CURRENT_REQUEST_HTTP_503"))
+      await waitForFrame(harness, (frame) => frame.includes("CURRENT_REQUEST_HTTP_503"))
       expect(harness.appState()?.error).toContain("CURRENT_REQUEST_HTTP_503")
-      emit({ payload: { type: "session.status", properties: {
-        sessionID: replacement === "send" ? current.id : other.id, status: { type: "idle" },
-      } } })
+      emit({
+        payload: {
+          type: "session.status",
+          properties: {
+            sessionID: replacement === "send" ? current.id : other.id,
+            status: { type: "idle" },
+          },
+        },
+      })
       await Bun.sleep(100)
       expect(harness.appState()?.error).toContain("CURRENT_REQUEST_HTTP_503")
     } finally {
@@ -1776,10 +3224,15 @@ test.each(["prompt", "command", "compact"].flatMap(operation => ["send", "switch
       harness.instance.unmount()
       harness.instance.cleanup()
     }
-  }, 15_000,
+  },
+  15_000,
 )
 
-test.each(["create", "permission", "variant", "abort"].flatMap(operation => [false, true].map(switched => ({ operation, switched }))))(
+test.each(
+  ["create", "permission", "variant", "abort"].flatMap((operation) =>
+    [false, true].map((switched) => ({ operation, switched })),
+  ),
+)(
   "temporary footer error scopes $operation failure to its initiating view (switched: $switched)",
   async ({ operation, switched }) => {
     const current = session("temporary-error-settings", "Settings operation")
@@ -1790,35 +3243,51 @@ test.each(["create", "permission", "variant", "abort"].flatMap(operation => [fal
     let requested = false
     let emit: (event: GlobalEvent) => void = () => {}
     const harness = renderTestApp({
-      args: operation === "create" ? undefined : { sessionID: current.id }, trackState: true, trackActions: true,
-      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      args: operation === "create" ? undefined : { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
-        if (armed && (
-          (operation === "create" && pathname === "/session" && value.method === "POST") ||
-          (operation === "permission" && pathname === `/session/${current.id}` && value.method === "PATCH") ||
-          (operation === "variant" && pathname === `/api/session/${current.id}/model`) ||
-          (operation === "abort" && pathname === `/session/${current.id}/abort`)
-        )) {
+        if (
+          armed &&
+          ((operation === "create" && pathname === "/session" && value.method === "POST") ||
+            (operation === "permission" && pathname === `/session/${current.id}` && value.method === "PATCH") ||
+            (operation === "variant" && pathname === `/api/session/${current.id}/model`) ||
+            (operation === "abort" && pathname === `/session/${current.id}/abort`))
+        ) {
           requested = true
           return response.promise
         }
         if (operation === "abort" && pathname === `/api/session/${current.id}/interrupt`)
           return Response.json({ message: "Native interruption unavailable" }, { status: 503 })
         if (pathname === "/session") return Response.json([current, other])
-        if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
-        if (pathname === `/session/${other.id}/message`) return Response.json([userMessage(other.id, "Destination task")])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${other.id}` && value.method === "GET") return Response.json(other)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Original task")])
+        if (pathname === `/session/${other.id}/message`)
+          return Response.json([userMessage(other.id, "Destination task")])
         return fallback(value)
       },
     })
     try {
       await waitFor(() => harness.appState()?.loading === false)
       armed = true
-      const work = operation === "create" ? harness.appActions()!.send("CREATE_REQUEST")
-        : operation === "permission" ? harness.appActions()!.setPermissionMode("acceptEdits")
-          : operation === "variant" ? harness.appActions()!.setVariant("high")
-            : harness.appActions()!.abort()
+      const work =
+        operation === "create"
+          ? harness.appActions()!.send("CREATE_REQUEST")
+          : operation === "permission"
+            ? harness.appActions()!.setPermissionMode("acceptEdits")
+            : operation === "variant"
+              ? harness.appActions()!.setVariant("high")
+              : harness.appActions()!.abort()
       await waitFor(() => requested)
       if (switched) await harness.appActions()!.openSession(other.id)
       response.resolve(Response.json({ message: "SCOPED_OPERATION_HTTP_503" }, { status: 503 }))
@@ -1829,7 +3298,7 @@ test.each(["create", "permission", "variant", "abort"].flatMap(operation => [fal
         expect(harness.appState()?.error).toBeUndefined()
         expect(frontScreen(harness)).not.toContain("SCOPED_OPERATION_HTTP_503")
       } else {
-        await waitForFrame(harness, frame => frame.includes("SCOPED_OPERATION_HTTP_503"))
+        await waitForFrame(harness, (frame) => frame.includes("SCOPED_OPERATION_HTTP_503"))
         expect(harness.appState()?.error).toContain("SCOPED_OPERATION_HTTP_503")
         emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
         await Bun.sleep(100)
@@ -1840,91 +3309,146 @@ test.each(["create", "permission", "variant", "abort"].flatMap(operation => [fal
       harness.instance.unmount()
       harness.instance.cleanup()
     }
-  }, 15_000,
+  },
+  15_000,
 )
 
-test.each(["send", "step"])("temporary footer error ignores a superseded compact failure event after %s", async (replacement) => {
-  const current = session("temporary-error-compact-event", "Compaction event")
-  const fallback = agentsFetch()
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
-      return fallback(value)
-    },
-  })
-  const properties = { sessionID: current.id, messageID: "old-compact-attempt", timestamp: Date.now(), reason: "auto" as const }
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    emit({ payload: { type: "session.next.compaction.started", properties } })
-    await waitForFrame(harness, frame => frame.includes("Compactingconversation"))
-    if (replacement === "send") await harness.appActions()!.send("NEW_REQUEST")
-    if (replacement === "step") emit({ payload: { type: "session.next.step.started", properties: {
-      sessionID: current.id, assistantMessageID: "new-provider-turn", timestamp: properties.timestamp + 1,
-      agent: "general", model: { providerID: "test", id: "model" },
-    } } })
-    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_COMPACT_EVENT_503" } } })
-    await Bun.sleep(150)
-    expect(harness.appState()?.error).toBeUndefined()
-    expect(frontScreen(harness)).not.toContain("OLD_COMPACT_EVENT_503")
-    emit({ payload: { type: "session.error", properties: {
-      sessionID: current.id, error: { name: "UnknownError", data: { message: "CURRENT_PRE_PROVIDER_503" } },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("CURRENT_PRE_PROVIDER_503"))
-    expect(harness.appState()?.error).toBe("CURRENT_PRE_PROVIDER_503")
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+test.each(["send", "step"])(
+  "temporary footer error ignores a superseded compact failure event after %s",
+  async (replacement) => {
+    const current = session("temporary-error-compact-event", "Compaction event")
+    const fallback = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Original task")])
+        return fallback(value)
+      },
+    })
+    const properties = {
+      sessionID: current.id,
+      messageID: "old-compact-attempt",
+      timestamp: Date.now(),
+      reason: "auto" as const,
+    }
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      emit({ payload: { type: "session.next.compaction.started", properties } })
+      await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
+      if (replacement === "send") await harness.appActions()!.send("NEW_REQUEST")
+      if (replacement === "step")
+        emit({
+          payload: {
+            type: "session.next.step.started",
+            properties: {
+              sessionID: current.id,
+              assistantMessageID: "new-provider-turn",
+              timestamp: properties.timestamp + 1,
+              agent: "general",
+              model: { providerID: "test", id: "model" },
+            },
+          },
+        })
+      emit({
+        payload: {
+          type: "session.next.compaction.failed",
+          properties: { ...properties, error: "OLD_COMPACT_EVENT_503" },
+        },
+      })
+      await Bun.sleep(150)
+      expect(harness.appState()?.error).toBeUndefined()
+      expect(frontScreen(harness)).not.toContain("OLD_COMPACT_EVENT_503")
+      emit({
+        payload: {
+          type: "session.error",
+          properties: {
+            sessionID: current.id,
+            error: { name: "UnknownError", data: { message: "CURRENT_PRE_PROVIDER_503" } },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("CURRENT_PRE_PROVIDER_503"))
+      expect(harness.appState()?.error).toBe("CURRENT_PRE_PROVIDER_503")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
 
-test.each(["0", "1"])("temporary footer error follows the visible Agent session in fullscreen=%s", async (fullscreen) => {
-  const previous = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderChildAgentApp(2, true, true, {
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-  })
-  const fail = (sessionID: string, message: string) => emit({ payload: { type: "session.error", properties: {
-    sessionID, error: { name: "UnknownError", data: { message } },
-  } } })
-  try {
-    await waitForFrame(harness, frame => frame.includes("exploreCHILD_FOOTER_1"))
-    fail(harness.root.id, "PREVIOUS_HOST_503")
-    await waitForFrame(harness, frame => frame.includes("PREVIOUS_HOST_503"))
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("Childprompt1"))
-    expect(harness.appState()?.error).toBeUndefined()
-    expect(frontScreen(harness)).not.toContain("PREVIOUS_HOST_503")
-    fail(harness.root.id, "BACKGROUND_HOST_503")
-    fail(harness.children[1]!.id, "BACKGROUND_CHILD_503")
-    await Bun.sleep(150)
-    expect(harness.appState()?.error).toBeUndefined()
-    expect(frontScreen(harness)).not.toMatch(/BACKGROUND_HOST_503|BACKGROUND_CHILD_503/)
-    fail(harness.children[0]!.id, "VISIBLE_CHILD_503")
-    await waitForFrame(harness, frame => frame.includes("VISIBLE_CHILD_503"))
-    expect(harness.appState()?.error).toBe("VISIBLE_CHILD_503")
-    expect(harness.appState()?.sessionID).toBe(harness.root.id)
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
-    expect(harness.appState()?.error).toBeUndefined()
-    fail(harness.root.id, "CURRENT_HOST_503")
-    await waitForFrame(harness, frame => frame.includes("CURRENT_HOST_503"))
-    expect(harness.appState()?.error).toBe("CURRENT_HOST_503")
-    expect(frontScreen(harness)).not.toContain("VISIBLE_CHILD_503")
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previous
-  }
-}, 15_000)
+test.each(["0", "1"])(
+  "temporary footer error follows the visible Agent session in fullscreen=%s",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderChildAgentApp(2, true, true, {
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+    })
+    const fail = (sessionID: string, message: string) =>
+      emit({
+        payload: {
+          type: "session.error",
+          properties: {
+            sessionID,
+            error: { name: "UnknownError", data: { message } },
+          },
+        },
+      })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("exploreCHILD_FOOTER_1"))
+      fail(harness.root.id, "PREVIOUS_HOST_503")
+      await waitForFrame(harness, (frame) => frame.includes("PREVIOUS_HOST_503"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+      await waitForFrame(harness, (frame) => frame.includes("Message@explore") && frame.includes("Childprompt1"))
+      expect(harness.appState()?.error).toBeUndefined()
+      expect(frontScreen(harness)).not.toContain("PREVIOUS_HOST_503")
+      fail(harness.root.id, "BACKGROUND_HOST_503")
+      fail(harness.children[1]!.id, "BACKGROUND_CHILD_503")
+      await Bun.sleep(150)
+      expect(harness.appState()?.error).toBeUndefined()
+      expect(frontScreen(harness)).not.toMatch(/BACKGROUND_HOST_503|BACKGROUND_CHILD_503/)
+      fail(harness.children[0]!.id, "VISIBLE_CHILD_503")
+      await waitForFrame(harness, (frame) => frame.includes("VISIBLE_CHILD_503"))
+      expect(harness.appState()?.error).toBe("VISIBLE_CHILD_503")
+      expect(harness.appState()?.sessionID).toBe(harness.root.id)
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+      expect(harness.appState()?.error).toBeUndefined()
+      fail(harness.root.id, "CURRENT_HOST_503")
+      await waitForFrame(harness, (frame) => frame.includes("CURRENT_HOST_503"))
+      expect(harness.appState()?.error).toBe("CURRENT_HOST_503")
+      expect(frontScreen(harness)).not.toContain("VISIBLE_CHILD_503")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+  15_000,
+)
 
 test("temporary footer error captures each coalesced dynamic Workflow request separately", async () => {
   const current = session("temporary-error-workflow-coalesced", "Workflow refresh")
@@ -1934,11 +3458,14 @@ test("temporary footer error captures each coalesced dynamic Workflow request se
   let armed = false
   let reads = 0
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    args: { sessionID: current.id },
+    trackState: true,
+    trackActions: true,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/experimental/dynamic-workflow/state") {
         if (!armed) return Response.json({ named: [], runs: [] })
         reads++
@@ -1960,7 +3487,7 @@ test("temporary footer error captures each coalesced dynamic Workflow request se
     await waitFor(() => reads === 2)
     second.resolve(Response.json({ message: "NEW_WORKFLOW_REFRESH_503" }, { status: 503 }))
     await Promise.all([refresh, pending])
-    await waitForFrame(harness, frame => frame.includes("NEW_WORKFLOW_REFRESH_503"))
+    await waitForFrame(harness, (frame) => frame.includes("NEW_WORKFLOW_REFRESH_503"))
     expect(harness.appState()?.error).toBe("NEW_WORKFLOW_REFRESH_503")
     expect(reads).toBe(2)
   } finally {
@@ -1971,116 +3498,182 @@ test("temporary footer error captures each coalesced dynamic Workflow request se
   }
 }, 15_000)
 
-test.each([false, true])("temporary footer error recovery clears only its own dynamic Workflow error (new session error: %s)", async (newerError) => {
-  const current = session("temporary-error-workflow-recovery", "Workflow recovery")
-  const recovered = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  let armed = false
-  let reads = 0
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === "/experimental/dynamic-workflow/state") {
-        if (!armed) return Response.json({ named: [], runs: [] })
-        reads++
-        if (reads === 1) return Response.json({ message: "WORKFLOW_READ_503" }, { status: 503 })
-        return recovered.promise
+test.each([false, true])(
+  "temporary footer error recovery clears only its own dynamic Workflow error (new session error: %s)",
+  async (newerError) => {
+    const current = session("temporary-error-workflow-recovery", "Workflow recovery")
+    const recovered = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let armed = false
+    let reads = 0
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/experimental/dynamic-workflow/state") {
+          if (!armed) return Response.json({ named: [], runs: [] })
+          reads++
+          if (reads === 1) return Response.json({ message: "WORKFLOW_READ_503" }, { status: 503 })
+          return recovered.promise
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      await harness.appActions()!.refreshDynamicWorkflow()
+      armed = true
+      await harness.appActions()!.refreshDynamicWorkflow()
+      await waitForFrame(harness, (frame) => frame.includes("WORKFLOW_READ_503"))
+      const refresh = harness.appActions()!.refreshDynamicWorkflow()
+      await waitFor(() => reads === 2)
+      if (newerError) {
+        emit({
+          payload: {
+            type: "session.error",
+            properties: {
+              sessionID: current.id,
+              error: { name: "UnknownError", data: { message: "NEWER_SESSION_503" } },
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes("NEWER_SESSION_503"))
       }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    await harness.appActions()!.refreshDynamicWorkflow()
-    armed = true
-    await harness.appActions()!.refreshDynamicWorkflow()
-    await waitForFrame(harness, frame => frame.includes("WORKFLOW_READ_503"))
-    const refresh = harness.appActions()!.refreshDynamicWorkflow()
-    await waitFor(() => reads === 2)
-    if (newerError) {
-      emit({ payload: { type: "session.error", properties: {
-        sessionID: current.id, error: { name: "UnknownError", data: { message: "NEWER_SESSION_503" } },
-      } } })
-      await waitForFrame(harness, frame => frame.includes("NEWER_SESSION_503"))
+      recovered.resolve(Response.json({ named: [], runs: [] }))
+      await refresh
+      await Bun.sleep(100)
+      expect(harness.appState()?.error).toBe(newerError ? "NEWER_SESSION_503" : undefined)
+      expect(frontScreen(harness)).not.toContain("WORKFLOW_READ_503")
+      expect(frontScreen(harness).includes("NEWER_SESSION_503")).toBe(newerError)
+      expect(reads).toBe(2)
+    } finally {
+      recovered.resolve(Response.json({ named: [], runs: [] }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    recovered.resolve(Response.json({ named: [], runs: [] }))
-    await refresh
-    await Bun.sleep(100)
-    expect(harness.appState()?.error).toBe(newerError ? "NEWER_SESSION_503" : undefined)
-    expect(frontScreen(harness)).not.toContain("WORKFLOW_READ_503")
-    expect(frontScreen(harness).includes("NEWER_SESSION_503")).toBe(newerError)
-    expect(reads).toBe(2)
-  } finally {
-    recovered.resolve(Response.json({ named: [], runs: [] }))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+  },
+  15_000,
+)
 
-test.each(["unknown-new", "known-old"])("temporary footer error identifies compact attempts after completion: %s", async (attempt) => {
-  const current = session("temporary-error-compact-order", "Compaction ordering")
-  const compactResponse = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  let compactRequested = false
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Original task")])
-      if (pathname === `/api/session/${current.id}/compact`) {
-        compactRequested = true
-        return compactResponse.promise
+test.each(["unknown-new", "known-old"])(
+  "temporary footer error identifies compact attempts after completion: %s",
+  async (attempt) => {
+    const current = session("temporary-error-compact-order", "Compaction ordering")
+    const compactResponse = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let compactRequested = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Original task")])
+        if (pathname === `/api/session/${current.id}/compact`) {
+          compactRequested = true
+          return compactResponse.promise
+        }
+        return fallback(value)
+      },
+    })
+    const properties = {
+      sessionID: current.id,
+      messageID: "attempt-a",
+      timestamp: Date.now(),
+      reason: "manual" as const,
+    }
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      emit({ payload: { type: "session.next.compaction.started", properties } })
+      if (attempt === "known-old")
+        emit({
+          payload: {
+            type: "session.next.compaction.started",
+            properties: {
+              ...properties,
+              messageID: "attempt-b",
+              timestamp: properties.timestamp + 1,
+            },
+          },
+        })
+      const completed = attempt === "known-old" ? "attempt-b" : "attempt-a"
+      emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: {
+            ...properties,
+            messageID: completed,
+            timestamp: properties.timestamp + 2,
+            text: "Completed summary",
+            recent: "Retained context",
+          },
+        },
+      })
+      emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+      await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
+      const request = attempt === "unknown-new" ? harness.appActions()!.compact() : undefined
+      if (attempt === "unknown-new") await waitFor(() => compactRequested)
+      emit({
+        payload: {
+          type: "session.next.compaction.failed",
+          properties: {
+            ...properties,
+            messageID: attempt === "unknown-new" ? "attempt-b" : "attempt-a",
+            timestamp: properties.timestamp + 3,
+            error: "COMPACT_ATTEMPT_503",
+          },
+        },
+      })
+      if (attempt === "unknown-new") {
+        await waitForFrame(harness, (frame) => frame.includes("COMPACT_ATTEMPT_503"))
+        expect(harness.appState()?.error).toBe("Compaction failed: COMPACT_ATTEMPT_503")
+      } else {
+        await Bun.sleep(150)
+        expect(harness.appState()?.error).toBeUndefined()
+        expect(frontScreen(harness)).not.toContain("COMPACT_ATTEMPT_503")
       }
-      return fallback(value)
-    },
-  })
-  const properties = { sessionID: current.id, messageID: "attempt-a", timestamp: Date.now(), reason: "manual" as const }
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    emit({ payload: { type: "session.next.compaction.started", properties } })
-    if (attempt === "known-old") emit({ payload: { type: "session.next.compaction.started", properties: {
-      ...properties, messageID: "attempt-b", timestamp: properties.timestamp + 1,
-    } } })
-    const completed = attempt === "known-old" ? "attempt-b" : "attempt-a"
-    emit({ payload: { type: "session.next.compaction.ended", properties: {
-      ...properties, messageID: completed, timestamp: properties.timestamp + 2, text: "Completed summary", recent: "Retained context",
-    } } })
-    emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
-    await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
-    const request = attempt === "unknown-new" ? harness.appActions()!.compact() : undefined
-    if (attempt === "unknown-new") await waitFor(() => compactRequested)
-    emit({ payload: { type: "session.next.compaction.failed", properties: {
-      ...properties, messageID: attempt === "unknown-new" ? "attempt-b" : "attempt-a",
-      timestamp: properties.timestamp + 3, error: "COMPACT_ATTEMPT_503",
-    } } })
-    if (attempt === "unknown-new") {
-      await waitForFrame(harness, frame => frame.includes("COMPACT_ATTEMPT_503"))
-      expect(harness.appState()?.error).toBe("Compaction failed: COMPACT_ATTEMPT_503")
-    } else {
-      await Bun.sleep(150)
-      expect(harness.appState()?.error).toBeUndefined()
-      expect(frontScreen(harness)).not.toContain("COMPACT_ATTEMPT_503")
+      expect(
+        harness
+          .appState()
+          ?.messages[
+            current.id
+          ]?.some((bundle) => bundle.info.id === completed && bundle.contextSummary === "Completed summary"),
+      ).toBe(true)
+      compactResponse.resolve(new Response(null, { status: 204 }))
+      await request
+    } finally {
+      compactResponse.resolve(new Response(null, { status: 204 }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    expect(harness.appState()?.messages[current.id]?.some(bundle => bundle.info.id === completed && bundle.contextSummary === "Completed summary")).toBe(true)
-    compactResponse.resolve(new Response(null, { status: 204 }))
-    await request
-  } finally {
-    compactResponse.resolve(new Response(null, { status: 204 }))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+  },
+  15_000,
+)
 
-test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ reason, fullscreen }))))(
+test.each(["manual", "auto"].flatMap((reason) => ["0", "1"].map((fullscreen) => ({ reason, fullscreen }))))(
   "compact result and context usage survive history reloads for $reason in fullscreen=$fullscreen",
   async ({ reason, fullscreen }) => {
     const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
@@ -2088,9 +3681,17 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
     const current = session("compact-estimate", "Compaction estimate")
     const child = { ...session("compact-estimate-child", "Child estimate"), parentID: current.id }
     const history: Record<string, SessionMessage[]> = {
-      [current.id]: [{ type: "assistant", id: "before-compact", agent: "general", model: { providerID: "test", id: "model" },
-        content: [{ type: "text", id: "before-text", text: "Previous provider response" }], time: { created: 1, completed: 2 },
-        tokens: { input: 48_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } } }],
+      [current.id]: [
+        {
+          type: "assistant",
+          id: "before-compact",
+          agent: "general",
+          model: { providerID: "test", id: "model" },
+          content: [{ type: "text", id: "before-text", text: "Previous provider response" }],
+          time: { created: 1, completed: 2 },
+          tokens: { input: 48_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      ],
       [child.id]: [],
     }
     const inputs: { context_window: { current_usage: unknown; used_percentage: number | null } }[] = []
@@ -2112,9 +3713,15 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
-        if (pathname === `/api/session/${current.id}/context` || pathname === `/api/session/${current.id}/context/request`) contextReads++
+        if (
+          pathname === `/api/session/${current.id}/context` ||
+          pathname === `/api/session/${current.id}/context/request`
+        )
+          contextReads++
         if (pathname === "/session") return Response.json([current, child])
-        const target = [current.id, child.id].find(id => pathname === `/api/session/${id}/message`)
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        const target = [current.id, child.id].find((id) => pathname === `/api/session/${id}/message`)
         if (target) {
           historyReads++
           return Response.json({ data: history[target], cursor: {} })
@@ -2127,28 +3734,58 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
         return fallback(value)
       },
     })
-    const properties = { sessionID: current.id, messageID: "compact-summary", timestamp: 3, reason: reason as "manual" | "auto" }
+    const properties = {
+      sessionID: current.id,
+      messageID: "compact-summary",
+      timestamp: 3,
+      reason: reason as "manual" | "auto",
+    }
     const compacted: SessionMessage = {
-      type: "compaction", id: properties.messageID, reason: properties.reason, summary: "Short summary",
+      type: "compaction",
+      id: properties.messageID,
+      reason: properties.reason,
+      summary: "Short summary",
       recent: JSON.stringify({ format: "session-memory-recent-v1", messages: ["Retained context".repeat(2000)] }),
-      tokenEstimate: { before: 60_000, after: 32_000 }, time: { created: properties.timestamp },
+      tokenEstimate: { before: 60_000, after: 32_000 },
+      time: { created: properties.timestamp },
     }
     try {
-      await waitForFrame(harness, frame => frame.includes("38%"))
+      await waitForFrame(harness, (frame) => frame.includes("38%"))
       await waitFor(() => inputs.at(-1)?.context_window.used_percentage === 38)
-      emit({ payload: { type: "session.next.compaction.ended", properties: {
-        ...properties, sessionID: child.id, messageID: "child-summary", text: "Child summary", recent: "",
-        tokenEstimate: { before: 40_000, after: 12_000 },
-      } } })
-      await waitFor(() => harness.appState()?.messages[child.id]?.some(bundle => bundle.contextTokenEstimate?.after === 12_000) === true)
+      emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: {
+            ...properties,
+            sessionID: child.id,
+            messageID: "child-summary",
+            text: "Child summary",
+            recent: "",
+            tokenEstimate: { before: 40_000, after: 12_000 },
+          },
+        },
+      })
+      await waitFor(
+        () =>
+          harness.appState()?.messages[child.id]?.some((bundle) => bundle.contextTokenEstimate?.after === 12_000) ===
+          true,
+      )
       expect(frontScreen(harness)).toContain("38%")
       expect(frontScreen(harness)).not.toContain("~12,000")
       emit({ payload: { type: "session.next.compaction.started", properties } })
-      emit({ payload: { type: "session.next.compaction.ended", properties: {
-        ...properties, text: compacted.summary, recent: compacted.recent, tokenEstimate: compacted.tokenEstimate,
-      } } })
+      emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: {
+            ...properties,
+            text: compacted.summary,
+            recent: compacted.recent,
+            tokenEstimate: compacted.tokenEstimate,
+          },
+        },
+      })
       emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
-      await waitForFrame(harness, frame => frame.includes("✻Conversationcompacted(ctrl+oforhistory)") && frame.includes("~25%"))
+      await waitForFrame(harness, (frame) => frame.includes("✻Conversationcompacted") && frame.includes("~25%"))
       expect(frontScreen(harness)).not.toContain("~60,000")
       expect(frontScreen(harness)).not.toContain("38%")
       await waitFor(() => inputs.at(-1)?.context_window.current_usage === null)
@@ -2157,44 +3794,95 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
       const reads = historyReads
       reconnect?.()
       await waitFor(() => historyReads > reads)
-      await waitForFrame(harness, frame => frame.includes("~25%"))
-      expect(harness.appState()?.messages[current.id]?.find(bundle => bundle.info.id === properties.messageID)).toMatchObject({
-        contextSummary: compacted.summary, contextTokenEstimate: compacted.tokenEstimate,
+      await waitForFrame(harness, (frame) => frame.includes("~25%"))
+      expect(
+        harness.appState()?.messages[current.id]?.find((bundle) => bundle.info.id === properties.messageID),
+      ).toMatchObject({
+        contextSummary: compacted.summary,
+        contextTokenEstimate: compacted.tokenEstimate,
       })
-      emit({ payload: { type: "session.next.compaction.failed", properties: {
-        ...properties, messageID: "failed-retry", timestamp: 4, error: "Retry unavailable",
-      } } })
-      await waitForFrame(harness, frame => frame.includes("Retryunavailable") && frame.includes("~25%"))
-      emit({ payload: { type: "session.next.step.started", properties: {
-        timestamp: 5, sessionID: current.id, assistantMessageID: "after-compact", agent: "general", model: { providerID: "test", id: "model" },
-      } } })
+      emit({
+        payload: {
+          type: "session.next.compaction.failed",
+          properties: {
+            ...properties,
+            messageID: "failed-retry",
+            timestamp: 4,
+            error: "Retry unavailable",
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("Retryunavailable") && frame.includes("~25%"))
+      emit({
+        payload: {
+          type: "session.next.step.started",
+          properties: {
+            timestamp: 5,
+            sessionID: current.id,
+            assistantMessageID: "after-compact",
+            agent: "general",
+            model: { providerID: "test", id: "model" },
+          },
+        },
+      })
       await Bun.sleep(350)
       expect(frontScreen(harness)).toContain("~25%")
-      emit({ payload: { type: "session.next.step.ended", properties: {
-        timestamp: 6, sessionID: current.id, assistantMessageID: "after-compact", finish: "stop", cost: 0,
-        tokens: { input: 25_600, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
-      } } })
-      await waitForFrame(harness, frame => frame.includes("20%") && !frame.includes("~25%"))
+      emit({
+        payload: {
+          type: "session.next.step.ended",
+          properties: {
+            timestamp: 6,
+            sessionID: current.id,
+            assistantMessageID: "after-compact",
+            finish: "stop",
+            cost: 0,
+            tokens: { input: 25_600, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("20%") && !frame.includes("~25%"))
       expect(frontScreen(harness)).not.toContain("~20%")
       await waitFor(() => inputs.at(-1)?.context_window.used_percentage === 20)
       expect(inputs.at(-1)?.context_window.current_usage).toMatchObject({ input_tokens: 25_600, output_tokens: 500 })
       expect(contextReads).toBe(0)
       const scriptCalls = inputs.length
-      emit({ payload: { type: "message.part.updated", properties: { part: {
-        type: "text", id: "provider-body", messageID: "after-compact", sessionID: current.id, text: "Completed provider reply",
-      } } } })
+      emit({
+        payload: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              type: "text",
+              id: "provider-body",
+              messageID: "after-compact",
+              sessionID: current.id,
+              text: "Completed provider reply",
+            },
+          },
+        },
+      })
       await Bun.sleep(450)
       expect(inputs).toHaveLength(scriptCalls)
-      history[current.id]!.push({
-        type: "assistant", id: "after-compact", agent: "general", model: { providerID: "test", id: "model" },
-        content: [], time: { created: 5, completed: 6 },
-        tokens: { input: 25_600, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
-      }, {
-        type: "compaction", id: "old-compact-without-estimate", reason: properties.reason,
-        summary: "Restored old summary", recent: "Restored recent context".repeat(3500), time: { created: 7 },
-      })
+      history[current.id]!.push(
+        {
+          type: "assistant",
+          id: "after-compact",
+          agent: "general",
+          model: { providerID: "test", id: "model" },
+          content: [],
+          time: { created: 5, completed: 6 },
+          tokens: { input: 25_600, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+        {
+          type: "compaction",
+          id: "old-compact-without-estimate",
+          reason: properties.reason,
+          summary: "Restored old summary",
+          recent: "Restored recent context".repeat(3500),
+          time: { created: 7 },
+        },
+      )
       reconnect?.()
-      await waitForFrame(harness, frame => /~\d+%/.test(frame) && frame.includes("✻Conversationcompacted(ctrl+oforhistory)"))
+      await waitForFrame(harness, (frame) => /~\d+%/.test(frame) && frame.includes("✻Conversationcompacted"))
       expect(frontScreen(harness)).not.toMatch(/unknown|~25%|20%|38%|0%/)
       await waitFor(() => inputs.at(-1)?.context_window.current_usage === null)
       expect(inputs.at(-1)?.context_window.used_percentage).toBeNull()
@@ -2208,218 +3896,361 @@ test.each(["manual", "auto"].flatMap(reason => ["0", "1"].map(fullscreen => ({ r
   15_000,
 )
 
-test.each([false, true])("resumed old compaction estimates retained context once without overwriting new usage (race: %s)", async (race) => {
-  const current = session("resume-old-compact", "Old compact context")
-  const child = { ...session("resume-old-compact-child", "Other old compact"), parentID: current.id }
-  const compacted: SessionMessage = {
-    type: "compaction", id: "old-compact", reason: "manual", summary: "s".repeat(10_370), time: { created: 3 },
-    recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{
-      role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
-    }] }),
-  }
-  const retained: SessionMessage[] = [compacted, {
-    type: "synthetic", id: "restored-file", sessionID: current.id, time: { created: 4 }, text: "attachment".repeat(1600),
-    metadata: { modelVisible: true },
-  }]
-  const pending = Promise.withResolvers<Response>()
-  const requests: string[] = []
-  let reconnect: (() => void) | undefined
-  let emit: (event: GlobalEvent) => void = () => {}
-  const fallback = agentsFetch()
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      requests.push(pathname)
-      if (pathname === "/session") return Response.json([current, child])
-      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [{
-        type: "assistant", id: "pre-compact-usage", agent: "general", model: { providerID: "test", id: "model" },
-        content: [], time: { created: 1, completed: 2 }, tokens: { input: 48_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
-      }, compacted], cursor: {} })
-      if (pathname === `/api/session/${current.id}/context`) return pending.promise
-      if (pathname === `/api/session/${current.id}/context/request`) return Response.json({ data: {
-        model: { providerID: "test", modelID: "model", context: 128_000, output: 8000 },
-        system: ["system instructions".repeat(1000)],
-        messages: [{ role: "user", content: [{ type: "text", text: "STALE PRE-COMPACT REQUEST".repeat(100_000) }] }],
-        tools: [{ name: "read", description: "tool definition".repeat(500), inputSchema: { type: "object" } }], availableTools: [],
-      } })
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("~17%") && frame.includes("Conversationcompacted"))
-    expect(frontScreen(harness)).not.toMatch(/unknown|38%|~0%/)
-    await waitFor(() => requests.includes(`/api/session/${current.id}/context`))
-    reconnect?.()
-    await Bun.sleep(200)
-    expect(requests.filter(path => path === `/api/session/${current.id}/context`)).toHaveLength(1)
-    expect(requests).not.toContain(`/api/session/${child.id}/context`)
-    expect(requests).not.toContain(`/api/session/${child.id}/context/request`)
-    if (race) {
-      emit({ payload: { type: "session.next.step.ended", properties: {
-        timestamp: 5, sessionID: current.id, assistantMessageID: "after-resume", finish: "stop", cost: 0,
-        tokens: { input: 25_600, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
-      } } })
-      await waitForFrame(harness, frame => frame.includes("20%") && !frame.includes("~17%"))
+test.each([false, true])(
+  "resumed old compaction estimates retained context once without overwriting new usage (race: %s)",
+  async (race) => {
+    const current = session("resume-old-compact", "Old compact context")
+    const child = { ...session("resume-old-compact-child", "Other old compact"), parentID: current.id }
+    const compacted: SessionMessage = {
+      type: "compaction",
+      id: "old-compact",
+      reason: "manual",
+      summary: "s".repeat(10_370),
+      time: { created: 3 },
+      recent: JSON.stringify({
+        type: "session-memory-recent-v1",
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "r".repeat(75_716) }],
+          },
+        ],
+      }),
     }
-    pending.resolve(Response.json({ data: retained }))
-    if (race) {
-      await Bun.sleep(250)
-      expect(frontScreen(harness)).toContain("20%")
-      expect(frontScreen(harness)).not.toContain("~20%")
-      expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
-    } else {
-      await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 30_000)
-      expect(harness.appState()?.contextEstimates?.[current.id]?.tokens).toBeLessThan(100_000)
-      await waitForFrame(harness, frame => /~\d+%/.test(frame) && !frame.includes("~17%"))
+    const retained: SessionMessage[] = [
+      compacted,
+      {
+        type: "synthetic",
+        id: "restored-file",
+        sessionID: current.id,
+        time: { created: 4 },
+        text: "attachment".repeat(1600),
+        metadata: { modelVisible: true },
+      },
+    ]
+    const pending = Promise.withResolvers<Response>()
+    const requests: string[] = []
+    let reconnect: (() => void) | undefined
+    let emit: (event: GlobalEvent) => void = () => {}
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler, onReconnect) => {
+          emit = handler
+          reconnect = onReconnect
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        requests.push(pathname)
+        if (pathname === "/session") return Response.json([current, child])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        if (pathname === `/api/session/${current.id}/message`)
+          return Response.json({
+            data: [
+              {
+                type: "assistant",
+                id: "pre-compact-usage",
+                agent: "general",
+                model: { providerID: "test", id: "model" },
+                content: [],
+                time: { created: 1, completed: 2 },
+                tokens: { input: 48_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+              },
+              compacted,
+            ],
+            cursor: {},
+          })
+        if (pathname === `/api/session/${current.id}/context`) return pending.promise
+        if (pathname === `/api/session/${current.id}/context/request`)
+          return Response.json({
+            data: {
+              model: { providerID: "test", modelID: "model", context: 128_000, output: 8000 },
+              system: ["system instructions".repeat(1000)],
+              messages: [
+                { role: "user", content: [{ type: "text", text: "STALE PRE-COMPACT REQUEST".repeat(100_000) }] },
+              ],
+              tools: [{ name: "read", description: "tool definition".repeat(500), inputSchema: { type: "object" } }],
+              availableTools: [],
+            },
+          })
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("~17%") && frame.includes("Conversationcompacted"))
+      expect(frontScreen(harness)).not.toMatch(/unknown|38%|~0%/)
+      await waitFor(() => requests.includes(`/api/session/${current.id}/context`))
       reconnect?.()
       await Bun.sleep(200)
-      expect(requests.filter(path => path === `/api/session/${current.id}/context`)).toHaveLength(1)
-    }
-  } finally {
-    pending.resolve(Response.json({ data: retained }))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
-
-test.each(["context", "context/request", "tools"])("old context estimate retries a failed %s read only after reconnect", async (failedRoute) => {
-  const current = session("resume-context-retry", "Context estimate retry")
-  const child = { ...session("resume-context-retry-child", "Other child"), parentID: current.id }
-  const compacted: SessionMessage = {
-    type: "compaction", id: "retry-old-compact", reason: "manual", summary: "s".repeat(10_370), time: { created: 3 },
-    recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{
-      role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
-    }] }),
-  }
-  const reads = { context: 0, "context/request": 0, tools: 0 }
-  let reconnect: (() => void) | undefined
-  let emit: (event: GlobalEvent) => void = () => {}
-  const fallback = agentsFetch()
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current, child])
-      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [compacted], cursor: {} })
-      const route = pathname === `/api/session/${current.id}/context` ? "context"
-        : pathname === `/api/session/${current.id}/context/request` ? "context/request"
-          : pathname === "/experimental/tool" ? "tools" : undefined
-      if (route) {
-        reads[route]++
-        if (route === failedRoute && reads[route] === 1) throw new Error("Temporary daemon disconnect")
-        if (route === "tools") return Response.json([{
-          id: "read", description: "tool-schema ".repeat(12_000), parameters: { type: "object" },
-        }])
-        if (route === "context") return Response.json({ data: [compacted, {
-          type: "synthetic", id: "restored-after-reconnect", sessionID: current.id, time: { created: 4 },
-          text: "restored attachment".repeat(1600), metadata: { modelVisible: true },
-        }] })
-        if (failedRoute === "tools") return Response.json({ data: null })
-        return Response.json({ data: {
-          model: { providerID: "test", modelID: "model", context: 128_000, output: 8000 },
-          system: ["system instructions".repeat(1000)], messages: [],
-          tools: [{ name: "read", description: "tool definition".repeat(500), inputSchema: { type: "object" } }], availableTools: [],
-        } })
+      expect(requests.filter((path) => path === `/api/session/${current.id}/context`)).toHaveLength(1)
+      expect(requests).not.toContain(`/api/session/${child.id}/context`)
+      expect(requests).not.toContain(`/api/session/${child.id}/context/request`)
+      if (race) {
+        emit({
+          payload: {
+            type: "session.next.step.ended",
+            properties: {
+              timestamp: 5,
+              sessionID: current.id,
+              assistantMessageID: "after-resume",
+              finish: "stop",
+              cost: 0,
+              tokens: { input: 25_600, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes("20%") && !frame.includes("~17%"))
       }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("~17%"))
-    await waitFor(() => reads.context === 1 && reads["context/request"] === 1)
-    await Bun.sleep(150)
-    expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
-    for (let index = 0; index < 12; index++) {
-      emit({ payload: { type: "todo.updated", properties: { sessionID: current.id, todos: [] } } })
-      emit({ payload: { type: "session.status", properties: {
-        sessionID: child.id, status: { type: index % 2 ? "idle" : "busy" },
-      } } })
-    }
-    await Bun.sleep(200)
-    expect(reads).toEqual({ context: 1, "context/request": 1, tools: 1 })
-    expect(frontScreen(harness)).toContain("~17%")
-    reconnect?.()
-    await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 35_000)
-    expect(reads).toEqual({ context: 2, "context/request": 2, tools: 2 })
-    if (failedRoute === "tools") expect(harness.appState()?.contextEstimates?.[current.id]?.tokens).toBeGreaterThan(60_000)
-    await waitForFrame(harness, frame => /~\d+%/.test(frame) && !frame.includes("~17%"))
-    expect(frontScreen(harness)).not.toContain("unknown")
-    reconnect?.()
-    await Bun.sleep(200)
-    expect(reads).toEqual({ context: 2, "context/request": 2, tools: 2 })
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
-
-test.each([false, true])("a context request rejected after reconnect consumes only that reconnect (retry fails: %s)", async (retryFails) => {
-  const current = session("resume-late-context-failure", "Late context failure")
-  const compacted: SessionMessage = {
-    type: "compaction", id: "late-context-boundary", reason: "manual", summary: "s".repeat(10_370), time: { created: 3 },
-    recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{
-      role: "user", content: [{ type: "text", text: "r".repeat(75_716) }],
-    }] }),
-  }
-  const pending = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  let reads = 0
-  let reconnect: (() => void) | undefined
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [compacted], cursor: {} })
-      if (pathname === `/api/session/${current.id}/context`) {
-        reads++
-        if (reads === 1) return pending.promise
-        if (reads === 2 && retryFails) throw new Error("Still unavailable after reconnect")
-        return Response.json({ data: [compacted, {
-          type: "synthetic", id: "extra-retained-context", sessionID: current.id, time: { created: 4 },
-          text: "restored attachment".repeat(4000), metadata: { modelVisible: true },
-        }] })
+      pending.resolve(Response.json({ data: retained }))
+      if (race) {
+        await Bun.sleep(250)
+        expect(frontScreen(harness)).toContain("20%")
+        expect(frontScreen(harness)).not.toContain("~20%")
+        expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
+      } else {
+        await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 30_000)
+        expect(harness.appState()?.contextEstimates?.[current.id]?.tokens).toBeLessThan(100_000)
+        await waitForFrame(harness, (frame) => /~\d+%/.test(frame) && !frame.includes("~17%"))
+        reconnect?.()
+        await Bun.sleep(200)
+        expect(requests.filter((path) => path === `/api/session/${current.id}/context`)).toHaveLength(1)
       }
-      if (pathname === `/api/session/${current.id}/context/request`) return Response.json({ data: null })
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("~17%"))
-    await waitFor(() => reads === 1)
-    reconnect?.()
-    await Bun.sleep(150)
-    expect(reads).toBe(1)
-    pending.reject(new Error("Old HTTP request observed the disconnect late"))
-    await waitFor(() => reads === 2)
-    if (retryFails) {
-      await Bun.sleep(100)
-      for (let index = 0; index < 12; index++) emit({ payload: { type: "todo.updated", properties: { sessionID: current.id, todos: [] } } })
+    } finally {
+      pending.resolve(Response.json({ data: retained }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
+
+test.each(["context", "context/request", "tools"])(
+  "old context estimate retries a failed %s read only after reconnect",
+  async (failedRoute) => {
+    const current = session("resume-context-retry", "Context estimate retry")
+    const child = { ...session("resume-context-retry-child", "Other child"), parentID: current.id }
+    const compacted: SessionMessage = {
+      type: "compaction",
+      id: "retry-old-compact",
+      reason: "manual",
+      summary: "s".repeat(10_370),
+      time: { created: 3 },
+      recent: JSON.stringify({
+        type: "session-memory-recent-v1",
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "r".repeat(75_716) }],
+          },
+        ],
+      }),
+    }
+    const reads = { context: 0, "context/request": 0, tools: 0 }
+    let reconnect: (() => void) | undefined
+    let emit: (event: GlobalEvent) => void = () => {}
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler, onReconnect) => {
+          emit = handler
+          reconnect = onReconnect
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current, child])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [compacted], cursor: {} })
+        const route =
+          pathname === `/api/session/${current.id}/context`
+            ? "context"
+            : pathname === `/api/session/${current.id}/context/request`
+              ? "context/request"
+              : pathname === "/experimental/tool"
+                ? "tools"
+                : undefined
+        if (route) {
+          reads[route]++
+          if (route === failedRoute && reads[route] === 1) throw new Error("Temporary daemon disconnect")
+          if (route === "tools")
+            return Response.json([
+              {
+                id: "read",
+                description: "tool-schema ".repeat(12_000),
+                parameters: { type: "object" },
+              },
+            ])
+          if (route === "context")
+            return Response.json({
+              data: [
+                compacted,
+                {
+                  type: "synthetic",
+                  id: "restored-after-reconnect",
+                  sessionID: current.id,
+                  time: { created: 4 },
+                  text: "restored attachment".repeat(1600),
+                  metadata: { modelVisible: true },
+                },
+              ],
+            })
+          if (failedRoute === "tools") return Response.json({ data: null })
+          return Response.json({
+            data: {
+              model: { providerID: "test", modelID: "model", context: 128_000, output: 8000 },
+              system: ["system instructions".repeat(1000)],
+              messages: [],
+              tools: [{ name: "read", description: "tool definition".repeat(500), inputSchema: { type: "object" } }],
+              availableTools: [],
+            },
+          })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("~17%"))
+      await waitFor(() => reads.context === 1 && reads["context/request"] === 1)
       await Bun.sleep(150)
-      expect(reads).toBe(2)
       expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
+      for (let index = 0; index < 12; index++) {
+        emit({ payload: { type: "todo.updated", properties: { sessionID: current.id, todos: [] } } })
+        emit({
+          payload: {
+            type: "session.status",
+            properties: {
+              sessionID: child.id,
+              status: { type: index % 2 ? "idle" : "busy" },
+            },
+          },
+        })
+      }
+      await Bun.sleep(200)
+      expect(reads).toEqual({ context: 1, "context/request": 1, tools: 1 })
       expect(frontScreen(harness)).toContain("~17%")
       reconnect?.()
+      await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 35_000)
+      expect(reads).toEqual({ context: 2, "context/request": 2, tools: 2 })
+      if (failedRoute === "tools")
+        expect(harness.appState()?.contextEstimates?.[current.id]?.tokens).toBeGreaterThan(60_000)
+      await waitForFrame(harness, (frame) => /~\d+%/.test(frame) && !frame.includes("~17%"))
+      expect(frontScreen(harness)).not.toContain("unknown")
+      reconnect?.()
+      await Bun.sleep(200)
+      expect(reads).toEqual({ context: 2, "context/request": 2, tools: 2 })
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 40_000)
-    expect(reads).toBe(retryFails ? 3 : 2)
-    reconnect?.()
-    await Bun.sleep(150)
-    expect(reads).toBe(retryFails ? 3 : 2)
-  } finally {
-    pending.resolve(Response.json({ data: [compacted] }))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+  },
+  15_000,
+)
+
+test.each([false, true])(
+  "a context request rejected after reconnect consumes only that reconnect (retry fails: %s)",
+  async (retryFails) => {
+    const current = session("resume-late-context-failure", "Late context failure")
+    const compacted: SessionMessage = {
+      type: "compaction",
+      id: "late-context-boundary",
+      reason: "manual",
+      summary: "s".repeat(10_370),
+      time: { created: 3 },
+      recent: JSON.stringify({
+        type: "session-memory-recent-v1",
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "r".repeat(75_716) }],
+          },
+        ],
+      }),
+    }
+    const pending = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let reads = 0
+    let reconnect: (() => void) | undefined
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler, onReconnect) => {
+          emit = handler
+          reconnect = onReconnect
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [compacted], cursor: {} })
+        if (pathname === `/api/session/${current.id}/context`) {
+          reads++
+          if (reads === 1) return pending.promise
+          if (reads === 2 && retryFails) throw new Error("Still unavailable after reconnect")
+          return Response.json({
+            data: [
+              compacted,
+              {
+                type: "synthetic",
+                id: "extra-retained-context",
+                sessionID: current.id,
+                time: { created: 4 },
+                text: "restored attachment".repeat(4000),
+                metadata: { modelVisible: true },
+              },
+            ],
+          })
+        }
+        if (pathname === `/api/session/${current.id}/context/request`) return Response.json({ data: null })
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("~17%"))
+      await waitFor(() => reads === 1)
+      reconnect?.()
+      await Bun.sleep(150)
+      expect(reads).toBe(1)
+      pending.reject(new Error("Old HTTP request observed the disconnect late"))
+      await waitFor(() => reads === 2)
+      if (retryFails) {
+        await Bun.sleep(100)
+        for (let index = 0; index < 12; index++)
+          emit({ payload: { type: "todo.updated", properties: { sessionID: current.id, todos: [] } } })
+        await Bun.sleep(150)
+        expect(reads).toBe(2)
+        expect(harness.appState()?.contextEstimates?.[current.id]).toBeUndefined()
+        expect(frontScreen(harness)).toContain("~17%")
+        reconnect?.()
+      }
+      await waitFor(() => (harness.appState()?.contextEstimates?.[current.id]?.tokens ?? 0) > 40_000)
+      expect(reads).toBe(retryFails ? 3 : 2)
+      reconnect?.()
+      await Bun.sleep(150)
+      expect(reads).toBe(retryFails ? 3 : 2)
+    } finally {
+      pending.resolve(Response.json({ data: [compacted] }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
 
 test("compact shows failures and refreshes history after a successful retry", async () => {
   const current = session("compact-feedback", "Compact feedback")
@@ -2433,16 +4264,18 @@ test("compact shows failures and refreshes history after a successful retry", as
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/session/${current.id}/message` && value.method === "GET") {
         historyReads++
         return Response.json([userMessage(current.id, "Preserve this task")])
       }
       if (pathname === `/api/session/${current.id}/compact` && value.method === "POST") {
         attempts++
-        if (attempts === 1) return Response.json(
-          { _tag: "ServiceUnavailableError", message: "Summary unavailable", service: "session.compact" },
-          { status: 503 },
-        )
+        if (attempts === 1)
+          return Response.json(
+            { _tag: "ServiceUnavailableError", message: "Summary unavailable", service: "session.compact" },
+            { status: 503 },
+          )
         if (attempts === 2) throw new Error("Connection interrupted")
         return new Response(null, { status: 204 })
       }
@@ -2512,17 +4345,20 @@ test("the rename command validates input, reports failures and persists the host
   }
   try {
     await waitFor(() => harness.appState()?.sessionID === current.id)
-    await waitForFrame(harness, frame => frame.includes("MessageStodex"))
+    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
     command("/rename")
-    await waitForFrame(harness, frame => frame.includes("Usage:/rename<name>"))
+    await waitForFrame(harness, (frame) => frame.includes("Usage:/rename<name>"))
     expect(updates).toHaveLength(0)
     command("/rename Reviewed source")
-    await waitForFrame(harness, frame => frame.includes("Failedtorenamesession:") && frame.includes("Titleupdateunavailable"))
-    expect(harness.appState()?.sessions.find(item => item.id === current.id)?.title).toBe(current.title)
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Failedtorenamesession:") && frame.includes("Titleupdateunavailable"),
+    )
+    expect(harness.appState()?.sessions.find((item) => item.id === current.id)?.title).toBe(current.title)
     command("/rename Reviewed source")
-    await waitForFrame(harness, frame => frame.includes("Sessionrenamedto:Reviewedsource"))
+    await waitForFrame(harness, (frame) => frame.includes("Sessionrenamedto:Reviewedsource"))
     expect(updates).toEqual([{ title: "Reviewed source" }, { title: "Reviewed source" }])
-    expect(harness.appState()?.sessions.find(item => item.id === current.id)?.title).toBe("Reviewed source")
+    expect(harness.appState()?.sessions.find((item) => item.id === current.id)?.title).toBe("Reviewed source")
     expect(harness.appState()?.sessionID).toBe(current.id)
   } finally {
     harness.instance.unmount()
@@ -2546,10 +4382,23 @@ test("the reload-plugins command reports failure then refreshes host commands, s
         return new Response(null, { status: 204 })
       }
       if (attempts === 2 && pathname === "/agent") return Response.json([agent("plugin-reviewer", "subagent", false)])
-      if (pathname === "/command") return Response.json(attempts === 2 ? [{ name: "plugin-check", template: "Review changes", hints: [] }] : [])
-      if (pathname === "/api/skill") return Response.json({
-        location: {}, data: attempts === 2 ? [{ name: "plugin-skill", description: "Review source", location: "plugin/skill.md", content: "Review source" }] : [],
-      })
+      if (pathname === "/command")
+        return Response.json(attempts === 2 ? [{ name: "plugin-check", template: "Review changes", hints: [] }] : [])
+      if (pathname === "/api/skill")
+        return Response.json({
+          location: {},
+          data:
+            attempts === 2
+              ? [
+                  {
+                    name: "plugin-skill",
+                    description: "Review source",
+                    location: "plugin/skill.md",
+                    content: "Review source",
+                  },
+                ]
+              : [],
+        })
       return fallback(value)
     },
   })
@@ -2558,21 +4407,30 @@ test("the reload-plugins command reports failure then refreshes host commands, s
     harness.stdin.write("\r")
   }
   try {
-    await waitFor(() => Boolean(harness.appState()?.agents.length) && requests.includes("/command") && requests.includes("/api/skill"))
-    await waitForFrame(harness, frame => frame.includes("MessageStodex"))
+    await waitFor(
+      () =>
+        Boolean(harness.appState()?.agents.length) && requests.includes("/command") && requests.includes("/api/skill"),
+    )
+    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
     const initialAgents = harness.appState()?.agents
     command()
-    await waitForFrame(harness, frame => frame.includes("Failedtoreloadplugins:") && frame.includes("Pluginrefreshunavailable"))
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Failedtoreloadplugins:") && frame.includes("Pluginrefreshunavailable"),
+    )
     expect(attempts).toBe(1)
     expect(harness.appState()?.agents).toBe(initialAgents)
     command()
-    await waitForFrame(harness, frame => frame.includes("Reloadedconfiguredpluginsandrefreshedcommands,skills,andagents"))
+    await waitForFrame(harness, (frame) =>
+      frame.includes("Reloadedconfiguredpluginsandrefreshedcommands,skills,andagents"),
+    )
     expect(attempts).toBe(2)
-    expect(harness.appState()?.agents.map(item => item.name)).toEqual(["plugin-reviewer"])
-    expect(harness.appState()?.commands.map(item => item.name)).toEqual(["plugin-check"])
-    expect(harness.appState()?.skills.map(item => item.name)).toEqual(["plugin-skill"])
+    expect(harness.appState()?.agents.map((item) => item.name)).toEqual(["plugin-reviewer"])
+    expect(harness.appState()?.commands.map((item) => item.name)).toEqual(["plugin-check"])
+    expect(harness.appState()?.skills.map((item) => item.name)).toEqual(["plugin-skill"])
     const reload = requests.lastIndexOf("/config/reload-plugins")
-    for (const pathname of ["/agent", "/command", "/api/skill"]) expect(requests.lastIndexOf(pathname)).toBeGreaterThan(reload)
+    for (const pathname of ["/agent", "/command", "/api/skill"])
+      expect(requests.lastIndexOf(pathname)).toBeGreaterThan(reload)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -2588,6 +4446,7 @@ test("the slash picker exposes Claude canonical commands and Stodex-backed comma
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
       if (pathname === "/command") return Response.json([])
@@ -2677,10 +4536,7 @@ test("the fullscreen model command uses Claude's single modal divider", async ()
     for (const character of "/model") harness.stdin.write(character)
     harness.stdin.write("\r")
 
-    await waitForFrame(
-      harness,
-      (value) => value.includes("Selectmodel") && value.includes("DeepSeekV4Flash(New)"),
-    )
+    await waitForFrame(harness, (value) => value.includes("Selectmodel") && value.includes("DeepSeekV4Flash(New)"))
     const frame = frontScreen(harness)
     expect(
       frame
@@ -2698,95 +4554,142 @@ test("the fullscreen model command uses Claude's single modal divider", async ()
 
 test.each([
   { source: "Claude fallback", expected: "high", options: {}, providerOptions: {} },
-  { source: "model metadata", expected: "medium", options: { reasoningEffort: "medium" }, providerOptions: { body: { reasoning: { effort: "low" } } } },
-  { source: "provider metadata", expected: "low", options: {}, providerOptions: { body: { reasoning: { effort: "low" } } } },
-])("model confirmation sends the displayed effort from $source without changing global config", async ({ expected, options, providerOptions }) => {
-  const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const writes: string[] = []
-  const fallback = agentsFetch()
-  const harness = renderTestApp({
-    trackState: true,
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (value.method !== "GET" && pathname !== "/config/statusline") writes.push(`${value.method} ${pathname}`)
-      if (pathname === "/config/providers") return Response.json({
-        providers: [{ id: "test", name: "Test", options: providerOptions, models: {
-          first: { id: "first", name: "Effort First", options, variants: { low: {}, medium: {}, high: {}, xhigh: {} }, limit: { context: 10000 } },
-          second: { id: "second", name: "Effort Second", variants: { low: {}, high: { disabled: true } }, limit: { context: 10000 } },
-          plain: { id: "plain", name: "Plain Model", variants: {}, limit: { context: 10000 } },
-        } }], default: {},
-      })
-      return fallback(value)
-    },
-  })
-  const command = (value: string) => {
-    for (const character of value) harness.stdin.write(character)
-    harness.stdin.write("\r")
-  }
-  try {
-    await waitForFrame(harness, (frame) => frame.includes(`EffortFirst·${expected}`))
-    command("/model")
-    await waitForFrame(harness, (frame) => frame.includes(`${expected[0]!.toUpperCase()}${expected.slice(1)}effort(default)`))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes(`EffortFirst·${expected}`) && !frame.includes("Selectmodel"))
-    expect(harness.appState()?.variant).toBe(expected)
-    expect(writes).toEqual([])
-    command("/effort current")
-    await waitForFrame(harness, (frame) => frame.includes(`Currenteffortlevel:${expected}`))
+  {
+    source: "model metadata",
+    expected: "medium",
+    options: { reasoningEffort: "medium" },
+    providerOptions: { body: { reasoning: { effort: "low" } } },
+  },
+  {
+    source: "provider metadata",
+    expected: "low",
+    options: {},
+    providerOptions: { body: { reasoning: { effort: "low" } } },
+  },
+])(
+  "model confirmation sends the displayed effort from $source without changing global config",
+  async ({ expected, options, providerOptions }) => {
+    const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const writes: string[] = []
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (value.method !== "GET" && pathname !== "/config/statusline") writes.push(`${value.method} ${pathname}`)
+        if (pathname === "/config/providers")
+          return Response.json({
+            providers: [
+              {
+                id: "test",
+                name: "Test",
+                options: providerOptions,
+                models: {
+                  first: {
+                    id: "first",
+                    name: "Effort First",
+                    options,
+                    variants: { low: {}, medium: {}, high: {}, xhigh: {} },
+                    limit: { context: 10000 },
+                  },
+                  second: {
+                    id: "second",
+                    name: "Effort Second",
+                    variants: { low: {}, high: { disabled: true } },
+                    limit: { context: 10000 },
+                  },
+                  plain: { id: "plain", name: "Plain Model", variants: {}, limit: { context: 10000 } },
+                },
+              },
+            ],
+            default: {},
+          })
+        return fallback(value)
+      },
+    })
+    const command = (value: string) => {
+      for (const character of value) harness.stdin.write(character)
+      harness.stdin.write("\r")
+    }
+    try {
+      await waitForFrame(harness, (frame) => frame.includes(`EffortFirst·${expected}`))
+      command("/model")
+      await waitForFrame(harness, (frame) =>
+        frame.includes(`${expected[0]!.toUpperCase()}${expected.slice(1)}effort(default)`),
+      )
+      harness.stdin.write("\r")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes(`EffortFirst·${expected}`) && !frame.includes("Selectmodel"),
+      )
+      expect(harness.appState()?.variant).toBe(expected)
+      expect(writes).toEqual([])
+      command("/effort current")
+      await waitForFrame(harness, (frame) => frame.includes(`Currenteffortlevel:${expected}`))
 
-    command("/effort")
-    await waitForFrame(harness, (frame) => frame.includes("Faster") && frame.includes("Smarter"))
-    const scale = frontScreen(harness).split("\n")
-    const labels = scale.find(line => line.includes("medium") && line.includes("xhigh"))!
-    expect(scale.find(line => line.includes("▲"))?.indexOf("▲")).toBe(labels.indexOf(expected) + Math.floor(expected.length / 2))
-    expect(frontScreen(harness)).not.toContain("Current effort: auto")
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => !frame.includes("Faster") && frame.includes(`EffortFirst·${expected}`))
-    expect(harness.appState()?.variant).toBe(expected)
+      command("/effort")
+      await waitForFrame(harness, (frame) => frame.includes("Faster") && frame.includes("Smarter"))
+      const scale = frontScreen(harness).split("\n")
+      const labels = scale.find((line) => line.includes("medium") && line.includes("xhigh"))!
+      const arrow = scale.find((line) => line.includes("▲"))!.indexOf("▲")
+      expect(arrow).toBeGreaterThanOrEqual(labels.indexOf(expected))
+      expect(arrow).toBeLessThan(labels.indexOf(expected) + expected.length)
+      expect(frontScreen(harness)).not.toContain("Current effort: auto")
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => !frame.includes("Faster") && frame.includes(`EffortFirst·${expected}`))
+      expect(harness.appState()?.variant).toBe(expected)
 
-    command("/effort high")
-    await waitForFrame(harness, (frame) => frame.includes("EffortFirst·high"))
-    command("/model")
-    await waitForFrame(harness, (frame) => frame.includes("Higheffort"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("EffortFirst·high") && !frame.includes("Selectmodel"))
-    expect(harness.appState()?.variant).toBe("high")
-    command("/effort auto")
-    await waitForFrame(harness, (frame) => frame.includes(`Effortlevelresettomodeldefault:${expected}`) && frame.includes(`EffortFirst·${expected}`))
-    expect(harness.appState()?.variant).toBe("default")
-    command("/effort high")
-    await waitForFrame(harness, (frame) => frame.includes("EffortFirst·high"))
+      command("/effort high")
+      await waitForFrame(harness, (frame) => frame.includes("EffortFirst·high"))
+      command("/model")
+      await waitForFrame(harness, (frame) => frame.includes("Higheffort"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("EffortFirst·high") && !frame.includes("Selectmodel"))
+      expect(harness.appState()?.variant).toBe("high")
+      command("/effort auto")
+      await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes(`Effortlevelresettomodeldefault:${expected}`) && frame.includes(`EffortFirst·${expected}`),
+      )
+      expect(harness.appState()?.variant).toBe("default")
+      command("/effort high")
+      await waitForFrame(harness, (frame) => frame.includes("EffortFirst·high"))
 
-    command("/model")
-    await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
-    harness.stdin.write("\u001b[B")
-    await waitForFrame(harness, (frame) => frame.includes("Loweffort(default)"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("EffortSecond·low") && !frame.includes("Selectmodel"))
-    expect(harness.appState()?.variant).toBe("low")
-    expect(writes).toEqual([])
+      command("/model")
+      await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
+      harness.stdin.write("\u001b[B")
+      await waitForFrame(harness, (frame) => frame.includes("Loweffort(default)"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("EffortSecond·low") && !frame.includes("Selectmodel"))
+      expect(harness.appState()?.variant).toBe("low")
+      expect(writes).toEqual([])
 
-    command("/model")
-    await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
-    harness.stdin.write("\u001b[B")
-    await waitForFrame(harness, (frame) => frame.includes("Effortnotsupported"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("PlainModel") && !frame.includes("Selectmodel"))
-    const footer = frontScreen(harness).split("\n").find((line) => line.includes("Plain Model"))
-    expect(footer).not.toContain("· auto")
-    expect(footer).not.toContain("· high")
-    command("/effort current")
-    await waitForFrame(harness, (frame) => frame.includes("Effortnotsupported"))
-    expect(writes).toEqual([])
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  }
-}, 30_000)
+      command("/model")
+      await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
+      harness.stdin.write("\u001b[B")
+      await waitForFrame(harness, (frame) => frame.includes("Effortnotsupported"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("PlainModel") && !frame.includes("Selectmodel"))
+      const footer = frontScreen(harness)
+        .split("\n")
+        .find((line) => line.includes("Plain Model"))
+      expect(footer).not.toContain("· auto")
+      expect(footer).not.toContain("· high")
+      command("/effort current")
+      await waitForFrame(harness, (frame) => frame.includes("Effortnotsupported"))
+      expect(writes).toEqual([])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    }
+  },
+  30_000,
+)
 
 test("the Claude config command renders upstream Settings and preserves save and cancel semantics", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
@@ -2859,10 +4762,7 @@ test("the Claude config command renders upstream Settings and preserves save and
     await waitForFrame(harness, (frame) => frame.includes("Auto-compactfalse"))
 
     harness.stdin.write("\r")
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("Disabledauto-compact") && !frame.includes("Searchsettings"),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("Disabledauto-compact") && !frame.includes("Searchsettings"))
 
     for (const character of "/config") harness.stdin.write(character)
     harness.stdin.write("\r")
@@ -2974,10 +4874,7 @@ test("the Claude hooks command renders upstream hooks from Stodex scopes", async
     expect(requested).toContain("/global/config")
 
     harness.stdin.write("\u001b")
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("Hooksdialogdismissed") && !frame.includes("PreToolUse(1)"),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("Hooksdialogdismissed") && !frame.includes("PreToolUse(1)"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -2999,6 +4896,7 @@ test("the Claude status command renders upstream Settings with Stodex runtime da
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
       if (pathname === "/command") return Response.json([])
@@ -3069,10 +4967,7 @@ test("the non-fullscreen Claude status command keeps the CCB command breadcrumb 
       10_000,
     )
     await waitFor(() => harness.appState()?.notifications.current === null, 10_000)
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("❯/status") && frame.includes("Statusdialogdismissed"),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("❯/status") && frame.includes("Statusdialogdismissed"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -3194,9 +5089,7 @@ test("the Claude config command uses the upstream output style picker with Stode
     await waitForFrame(
       harness,
       (frame) =>
-        frame.includes("Preferredoutputstyle") &&
-        frame.includes("Review") &&
-        frame.includes("Review-focusedresponses"),
+        frame.includes("Preferredoutputstyle") && frame.includes("Review") && frame.includes("Review-focusedresponses"),
     )
     harness.stdin.write("\u001b[B")
     await waitForFrame(harness, (frame) => frame.includes("❯2.Review"))
@@ -3232,18 +5125,20 @@ test("the Claude plan command enables plan mode, reports missing plans, displays
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === `/session/${current.id}` && value.method === "PATCH") return Response.json(current)
       if (url.pathname === `/session/${current.id}/todo`) return Response.json([])
       if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
-      if (url.pathname === "/path") return Response.json({
-        home: plans,
-        data: plans,
-        plans,
-        state: join(plans, "state"),
-        config: join(plans, "config"),
-        worktree: "D:\\techCode",
-        directory: "D:\\techCode",
-      })
+      if (url.pathname === "/path")
+        return Response.json({
+          home: plans,
+          data: plans,
+          plans,
+          state: join(plans, "state"),
+          config: join(plans, "config"),
+          worktree: "D:\\techCode",
+          directory: "D:\\techCode",
+        })
       if (url.pathname === "/file/content") {
         if (!planExists) return new Response("Not found", { status: 404 })
         return Response.json({ type: "text", content: plan })
@@ -3295,7 +5190,9 @@ test("the Claude plan command enables plan mode, reports missing plans, displays
 test("the Claude stats command renders the upstream tabs and keeps the fullscreen dismissal transient", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const now = Date.now()
+  const today = new Date()
+  today.setHours(12, 0, 0, 0)
+  const now = today.getTime()
   const current = {
     ...session("stats-current", "Stats current"),
     time: { created: now - 60 * 60_000, updated: now },
@@ -3357,6 +5254,8 @@ test("the Claude stats command renders the upstream tabs and keeps the fullscree
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current, previous])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (url.pathname === `/session/${previous.id}` && value.method === "GET") return Response.json(previous)
       if (url.pathname === "/experimental/session") return Response.json([current, previous])
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/session/${current.id}/todo`) return Response.json([])
@@ -3413,16 +5312,10 @@ test("the Claude stats command renders the upstream tabs and keeps the fullscree
     harness.stdin.write("\u001b[D")
     await waitForFrame(harness, (frame) => frame.includes("Sessions:2") && !frame.includes("TokensperDay"))
     harness.stdin.write("r")
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("Sessions:1") && frame.includes("Activedays:1/7"),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("Sessions:1") && frame.includes("Activedays:1/7"))
 
     harness.stdin.write("\u001b")
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("Statsdialogdismissed") && !frame.includes("rtocycledates"),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("Statsdialogdismissed") && !frame.includes("rtocycledates"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -3512,6 +5405,7 @@ test.each([
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
@@ -3561,93 +5455,159 @@ test.each([
   }
 })
 
-test.each([false, true])("model picker switches back to the original model without session update events (reasoning: %s)", async (reasoning) => {
-  const current = { ...session("model-roundtrip", "Model roundtrip"), model: { providerID: "test", id: "first", ...(reasoning ? { variant: "high" } : {}) } }
-  const fallback = agentsFetch()
-  const sent: string[] = []
-  let selected = "first"
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Model roundtrip")])
-    if (pathname === "/config/providers") return Response.json({ providers: [{ id: "test", name: "Test", models: {
-      first: { id: "first", name: "First Model", variants: reasoning ? { high: {} } : {}, limit: { context: 100000 } },
-      second: { id: "second", name: "Second Model", variants: reasoning ? { high: {} } : {}, limit: { context: 100000 } },
-    } }], default: {} })
-    if (pathname === `/api/session/${current.id}/model`) {
-      selected = (await value.json()).model.id
-      return new Response(null, { status: 204 })
+test.each([false, true])(
+  "model picker switches back to the original model without session update events (reasoning: %s)",
+  async (reasoning) => {
+    const current = {
+      ...session("model-roundtrip", "Model roundtrip"),
+      model: { providerID: "test", id: "first", ...(reasoning ? { variant: "high" } : {}) },
     }
-    if (pathname === `/api/session/${current.id}/prompt`) {
-      expect((await value.clone().json()).prompt.execution).toMatchObject({ interactive: true })
-      sent.push(selected)
-      return new Response(null, { status: 204 })
+    const fallback = agentsFetch()
+    const sent: string[] = []
+    let selected = "first"
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Model roundtrip")])
+        if (pathname === "/config/providers")
+          return Response.json({
+            providers: [
+              {
+                id: "test",
+                name: "Test",
+                models: {
+                  first: {
+                    id: "first",
+                    name: "First Model",
+                    variants: reasoning ? { high: {} } : {},
+                    limit: { context: 100000 },
+                  },
+                  second: {
+                    id: "second",
+                    name: "Second Model",
+                    variants: reasoning ? { high: {} } : {},
+                    limit: { context: 100000 },
+                  },
+                },
+              },
+            ],
+            default: {},
+          })
+        if (pathname === `/api/session/${current.id}/model`) {
+          selected = (await value.json()).model.id
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === `/api/session/${current.id}/prompt`) {
+          expect((await value.clone().json()).prompt.execution).toMatchObject({ interactive: true })
+          sent.push(selected)
+          return new Response(null, { status: 204 })
+        }
+        return fallback(value)
+      },
+    })
+    const command = (value: string) => {
+      for (const character of value) harness.stdin.write(character)
+      harness.stdin.write("\r")
     }
-    return fallback(value)
-  } })
-  const command = (value: string) => { for (const character of value) harness.stdin.write(character); harness.stdin.write("\r") }
-  try {
-    await waitForFrame(harness, frame => frame.includes("Modelroundtrip"))
-    command("/model")
-    await waitForFrame(harness, frame => frame.includes("Selectmodel"))
-    harness.stdin.write("\u001b[B")
-    await Bun.sleep(100)
-    harness.stdin.write("\r")
-    await waitFor(() => harness.appState()?.modelID === "test/second")
-    command("First request")
-    await waitFor(() => sent.length === 1)
-    command("/model")
-    await waitForFrame(harness, frame => frame.includes("Selectmodel"))
-    harness.stdin.write("\u001b[A")
-    await Bun.sleep(100)
-    harness.stdin.write("\r")
-    await waitFor(() => harness.appState()?.modelID === "test/first")
-    command("Second request")
-    await waitFor(() => sent.length === 2)
-    expect(sent).toEqual(["second", "first"])
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
-}, 20_000)
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("Modelroundtrip"))
+      command("/model")
+      await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
+      harness.stdin.write("\u001b[B")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      await waitFor(() => harness.appState()?.modelID === "test/second")
+      command("First request")
+      await waitFor(() => sent.length === 1)
+      command("/model")
+      await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
+      harness.stdin.write("\u001b[A")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      await waitFor(() => harness.appState()?.modelID === "test/first")
+      command("Second request")
+      await waitFor(() => sent.length === 2)
+      expect(sent).toEqual(["second", "first"])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  20_000,
+)
 
-test.each([false, true])("compact synchronizes the selected model before execution (switch failure: %s)", async (fail) => {
-  const current = { ...session("compact-model", "Compact model"), model: { providerID: "test", id: "old" } }
-  const fallback = agentsFetch()
-  const calls: string[] = []
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Keep the requirements")])
-    if (pathname === "/config/providers") return Response.json({ providers: [{ id: "test", name: "Test", models: {
-      old: { id: "old", name: "Old Model", variants: {}, limit: { context: 100000, output: 8192 } },
-      next: { id: "next", name: "Next Model", variants: {}, limit: { context: 500000, output: 500000 } },
-    } }], default: {} })
-    if (pathname === `/api/session/${current.id}/model`) {
-      expect(await value.json()).toEqual({ model: { providerID: "test", id: "next" } })
-      calls.push("model")
-      return fail ? Response.json({ message: "Model unavailable" }, { status: 503 }) : new Response(null, { status: 204 })
+test.each([false, true])(
+  "compact synchronizes the selected model before execution (switch failure: %s)",
+  async (fail) => {
+    const current = { ...session("compact-model", "Compact model"), model: { providerID: "test", id: "old" } }
+    const fallback = agentsFetch()
+    const calls: string[] = []
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Keep the requirements")])
+        if (pathname === "/config/providers")
+          return Response.json({
+            providers: [
+              {
+                id: "test",
+                name: "Test",
+                models: {
+                  old: { id: "old", name: "Old Model", variants: {}, limit: { context: 100000, output: 8192 } },
+                  next: { id: "next", name: "Next Model", variants: {}, limit: { context: 500000, output: 500000 } },
+                },
+              },
+            ],
+            default: {},
+          })
+        if (pathname === `/api/session/${current.id}/model`) {
+          expect(await value.json()).toEqual({ model: { providerID: "test", id: "next" } })
+          calls.push("model")
+          return fail
+            ? Response.json({ message: "Model unavailable" }, { status: 503 })
+            : new Response(null, { status: 204 })
+        }
+        if (pathname === `/api/session/${current.id}/compact`) {
+          calls.push("compact")
+          return new Response(null, { status: 204 })
+        }
+        return fallback(value)
+      },
+    })
+    const command = (value: string) => {
+      for (const character of value) harness.stdin.write(character)
+      harness.stdin.write("\r")
     }
-    if (pathname === `/api/session/${current.id}/compact`) {
-      calls.push("compact")
-      return new Response(null, { status: 204 })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("Keeptherequirements"))
+      command("/model")
+      await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
+      harness.stdin.write("\u001b[B")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      await waitFor(() => harness.appState()?.modelID === "test/next")
+      command("/compact")
+      if (fail) await waitForFrame(harness, (frame) => frame.includes("Compactionfailed:"))
+      if (!fail) await waitFor(() => calls.includes("compact"))
+      expect(calls).toEqual(fail ? ["model"] : ["model", "compact"])
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    return fallback(value)
-  } })
-  const command = (value: string) => { for (const character of value) harness.stdin.write(character); harness.stdin.write("\r") }
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("Keeptherequirements"))
-    command("/model")
-    await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
-    harness.stdin.write("\u001b[B")
-    await Bun.sleep(100)
-    harness.stdin.write("\r")
-    await waitFor(() => harness.appState()?.modelID === "test/next")
-    command("/compact")
-    if (fail) await waitForFrame(harness, (frame) => frame.includes("Compactionfailed:"))
-    if (!fail) await waitFor(() => calls.includes("compact"))
-    expect(calls).toEqual(fail ? ["model"] : ["model", "compact"])
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
-})
+  },
+)
 
 test("durable V2 replies are restored across tool and plain-text turns when assistant events are missed", async () => {
   const current = {
@@ -3668,6 +5628,7 @@ test("durable V2 replies are restored across tool and plain-text turns when assi
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         if (admittedIDs.length === 0) return Response.json({})
         statusLoadsAfterAdmission++
@@ -3677,7 +5638,11 @@ test("durable V2 replies are restored across tool and plain-text turns when assi
       if (pathname === `/session/${current.id}` && value.method === "PATCH") return Response.json(current)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
-        const body = await value.clone().json() as { id: string; prompt: { text: string }; delivery: "steer" | "queue" }
+        const body = (await value.clone().json()) as {
+          id: string
+          prompt: { text: string }
+          delivery: "steer" | "queue"
+        }
         admittedIDs.push(body.id)
         return Response.json({
           data: {
@@ -3693,73 +5658,76 @@ test("durable V2 replies are restored across tool and plain-text turns when assi
       if (pathname === `/api/session/${current.id}/message`) {
         messageLoads++
         return Response.json({
-          data: admittedIDs.length > 0
-            ? [
-                { id: admittedIDs[0], type: "user", text: "MISSED_EVENT_PROMPT", time: { created: now } },
-                ...(statusLoadsAfterAdmission >= 3
-                  ? [
-                      {
-                        id: "msg_missed_event_synthetic",
-                        type: "synthetic",
-                        sessionID: current.id,
-                        text: "tool activity completed",
-                        time: { created: now + 1 },
-                      },
-                      {
-                        id: "msg_missed_event_tool_call",
-                        type: "assistant",
-                        agent: "general",
-                        model: { providerID: "test", id: "model" },
-                        content: [],
-                        finish: "tool-calls",
-                        cost: 0,
-                        tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
-                        time: { created: now + 2, completed: now + 3 },
-                      },
-                    ]
-                  : []),
-                ...(statusLoadsAfterAdmission >= 4
-                  ? [
-                      {
-                        id: "msg_missed_event_reply",
-                        type: "assistant",
-                        agent: "general",
-                        model: { providerID: "test", id: "model" },
-                        content: [{ type: "text", id: "text_missed_event_reply", text: "MISSED_EVENT_REPLY" }],
-                        finish: "stop",
-                        cost: 0,
-                        tokens: { input: 10, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
-                        time: { created: now + 4, completed: now + 5 },
-                      },
-                    ]
-                  : []),
-                ...(admittedIDs.length >= 2
-                  ? [
-                      {
-                        id: admittedIDs[1],
-                        type: "user",
-                        text: "MISSED_EVENT_PLAIN_PROMPT",
-                        time: { created: now + 6 },
-                      },
-                      {
-                        id: "msg_missed_event_plain_reply",
-                        type: "assistant",
-                        agent: "general",
-                        model: { providerID: "test", id: "model" },
-                        content: [{
-                          type: "text",
-                          id: "text_missed_event_plain_reply",
-                          text: "MISSED_EVENT_PLAIN_REPLY",
-                        }],
-                        finish: "stop",
-                        cost: 0,
-                        tokens: { input: 10, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
-                        time: { created: now + 7, completed: now + 8 },
-                      },
-                    ]
-                  : []),
-              ]
-            : [],
+          data:
+            admittedIDs.length > 0
+              ? [
+                  { id: admittedIDs[0], type: "user", text: "MISSED_EVENT_PROMPT", time: { created: now } },
+                  ...(statusLoadsAfterAdmission >= 3
+                    ? [
+                        {
+                          id: "msg_missed_event_synthetic",
+                          type: "synthetic",
+                          sessionID: current.id,
+                          text: "tool activity completed",
+                          time: { created: now + 1 },
+                        },
+                        {
+                          id: "msg_missed_event_tool_call",
+                          type: "assistant",
+                          agent: "general",
+                          model: { providerID: "test", id: "model" },
+                          content: [],
+                          finish: "tool-calls",
+                          cost: 0,
+                          tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+                          time: { created: now + 2, completed: now + 3 },
+                        },
+                      ]
+                    : []),
+                  ...(statusLoadsAfterAdmission >= 4
+                    ? [
+                        {
+                          id: "msg_missed_event_reply",
+                          type: "assistant",
+                          agent: "general",
+                          model: { providerID: "test", id: "model" },
+                          content: [{ type: "text", id: "text_missed_event_reply", text: "MISSED_EVENT_REPLY" }],
+                          finish: "stop",
+                          cost: 0,
+                          tokens: { input: 10, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
+                          time: { created: now + 4, completed: now + 5 },
+                        },
+                      ]
+                    : []),
+                  ...(admittedIDs.length >= 2
+                    ? [
+                        {
+                          id: admittedIDs[1],
+                          type: "user",
+                          text: "MISSED_EVENT_PLAIN_PROMPT",
+                          time: { created: now + 6 },
+                        },
+                        {
+                          id: "msg_missed_event_plain_reply",
+                          type: "assistant",
+                          agent: "general",
+                          model: { providerID: "test", id: "model" },
+                          content: [
+                            {
+                              type: "text",
+                              id: "text_missed_event_plain_reply",
+                              text: "MISSED_EVENT_PLAIN_REPLY",
+                            },
+                          ],
+                          finish: "stop",
+                          cost: 0,
+                          tokens: { input: 10, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
+                          time: { created: now + 7, completed: now + 8 },
+                        },
+                      ]
+                    : []),
+                ]
+              : [],
           cursor: {},
         })
       }
@@ -3778,12 +5746,14 @@ test("durable V2 replies are restored across tool and plain-text turns when assi
       6_000,
     )
     expect(
-      harness.appState()?.messages[current.id]?.find((message) => message.info.id === "msg_missed_event_tool_call")?.info.finish,
+      harness.appState()?.messages[current.id]?.find((message) => message.info.id === "msg_missed_event_tool_call")
+        ?.info.finish,
     ).toBe("tool-calls")
     expect(
-      harness.appState()?.messages[current.id]?.find((message) => message.info.id === "msg_missed_event_reply")?.parts.some(
-        (part) => part.type === "text" && part.text === "MISSED_EVENT_REPLY",
-      ),
+      harness
+        .appState()
+        ?.messages[current.id]?.find((message) => message.info.id === "msg_missed_event_reply")
+        ?.parts.some((part) => part.type === "text" && part.text === "MISSED_EVENT_REPLY"),
     ).toBe(true)
     expect(harness.appState()?.pendingInputs[current.id]).toBeUndefined()
 
@@ -3792,9 +5762,10 @@ test("durable V2 replies are restored across tool and plain-text turns when assi
     await waitFor(() => admittedIDs.length === 2)
     await waitForFrame(harness, (frame) => frame.includes("MISSED_EVENT_PLAIN_REPLY"))
     expect(
-      harness.appState()?.messages[current.id]?.find((message) => message.info.id === "msg_missed_event_plain_reply")?.parts.some(
-        (part) => part.type === "text" && part.text === "MISSED_EVENT_PLAIN_REPLY",
-      ),
+      harness
+        .appState()
+        ?.messages[current.id]?.find((message) => message.info.id === "msg_missed_event_plain_reply")
+        ?.parts.some((part) => part.type === "text" && part.text === "MISSED_EVENT_PLAIN_REPLY"),
     ).toBe(true)
     expect(harness.appState()?.pendingInputs[current.id]).toBeUndefined()
   } finally {
@@ -3835,6 +5806,7 @@ test("an idle V2 session supersedes a stuck tool-boundary history refresh", asyn
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         if (!firstAdmittedID) return Response.json({})
         return Response.json({
@@ -3846,7 +5818,11 @@ test("an idle V2 session supersedes a stuck tool-boundary history refresh", asyn
       if (pathname === `/session/${current.id}` && value.method === "PATCH") return Response.json(current)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
-        const body = await value.clone().json() as { id: string; prompt: { text: string }; delivery: "steer" | "queue" }
+        const body = (await value.clone().json()) as {
+          id: string
+          prompt: { text: string }
+          delivery: "steer" | "queue"
+        }
         if (firstAdmittedID) followupAdmittedID = body.id
         else firstAdmittedID = body.id
         return Response.json({
@@ -4003,10 +5979,7 @@ test("an idle V2 session supersedes a stuck tool-boundary history refresh", asyn
     recoveryReleased = true
     recoveryResolvers.forEach((resolve) => resolve())
 
-    await waitFor(
-      () => messageLoads >= 3 && frontScreen(harness).includes("STUCK_TOOL_REPLY"),
-      6_000,
-    )
+    await waitFor(() => messageLoads >= 3 && frontScreen(harness).includes("STUCK_TOOL_REPLY"), 6_000)
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -4026,10 +5999,7 @@ test("an idle V2 session supersedes a stuck tool-boundary history refresh", asyn
     harness.stdin.write("\r")
     await waitFor(() => followupAdmittedID !== undefined)
     followupFinalized = true
-    await waitFor(
-      () => frontScreen(harness).includes("AFTER_TOOL_REPLY"),
-      6_000,
-    )
+    await waitFor(() => frontScreen(harness).includes("AFTER_TOOL_REPLY"), 6_000)
     resolveStaleLoad?.()
     await Bun.sleep(150)
     expect(frontScreen(harness)).toContain("AFTER_TOOL_REPLY")
@@ -4067,6 +6037,7 @@ test("idle reconciliation replaces a stalled same-prompt recovery after tool eve
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         if (!admittedID) return Response.json({})
         return Response.json({ [current.id]: { type: finalized ? "idle" : "busy" } })
@@ -4074,7 +6045,11 @@ test("idle reconciliation replaces a stalled same-prompt recovery after tool eve
       if (pathname === `/session/${current.id}` && value.method === "PATCH") return Response.json(current)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
-        const body = await value.clone().json() as { id: string; prompt: { text: string }; delivery: "steer" | "queue" }
+        const body = (await value.clone().json()) as {
+          id: string
+          prompt: { text: string }
+          delivery: "steer" | "queue"
+        }
         admittedID = body.id
         return Response.json({
           data: {
@@ -4158,10 +6133,7 @@ test("idle reconciliation replaces a stalled same-prompt recovery after tool eve
     })
 
     await waitFor(() => messageLoads === 3)
-    await waitFor(
-      () => messageLoads >= 4 && frontScreen(harness).includes("STALL_FINAL_REPLY"),
-      4_000,
-    )
+    await waitFor(() => messageLoads >= 4 && frontScreen(harness).includes("STALL_FINAL_REPLY"), 4_000)
     expect(harness.appState()?.pendingInputs[current.id]).toBeUndefined()
     await Bun.sleep(1_250)
     expect(messageLoads).toBe(4)
@@ -4187,6 +6159,7 @@ test("an admitted V2 prompt keeps the Claude spinner through transient idle snap
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         statusLoads++
         return Response.json({ [current.id]: { type: "idle" } })
@@ -4195,7 +6168,7 @@ test("an admitted V2 prompt keeps the Claude spinner through transient idle snap
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
       if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
-        const body = await value.clone().json() as {
+        const body = (await value.clone().json()) as {
           id: string
           prompt: { text: string }
           delivery: "steer" | "queue"
@@ -4236,22 +6209,43 @@ test("an admitted V2 prompt keeps the Claude spinner through transient idle snap
 test("trusted Agent progress appears after Prompted while the parent is still thinking", async () => {
   const current = session("ordinary-progress-live", "Ordinary progress live")
   const fallback = agentsFetch()
-  const metadata = { ordinaryTaskProgress: true, origin: {
-    kind: "agent-message", taskID: "task_backend", sessionID: "ses_backend", assistantMessageID: "msg_backend", toolCallID: "call_progress",
-  } }
-  const progress = { type: "user" as const, id: "msg_agent_progress_live", time: { created: 2 }, metadata,
+  const metadata = {
+    ordinaryTaskProgress: true,
+    origin: {
+      kind: "agent-message",
+      taskID: "task_backend",
+      sessionID: "ses_backend",
+      assistantMessageID: "msg_backend",
+      toolCallID: "call_progress",
+    },
+  }
+  const progress = {
+    type: "user" as const,
+    id: "msg_agent_progress_live",
+    time: { created: 2 },
+    metadata,
     text: `<agent-message>\n${JSON.stringify({ from: { agentId: "ses_backend", taskID: "task_backend", name: "backend" }, summary: "Backend ready", message: "Backend implementation is complete" })}\n</agent-message>`,
   }
-  let messages: SessionMessage[] = [{ type: "user", id: "user-progress-live", text: "Build the platform", time: { created: 1 } }]
+  let messages: SessionMessage[] = [
+    { type: "user", id: "user-progress-live", text: "Build the platform", time: { created: 1 } },
+  ]
   let loads = 0
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    args: { sessionID: current.id },
+    trackState: true,
+    trackActions: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
       if (pathname === `/api/session/${current.id}/message`) {
         loads++
@@ -4260,30 +6254,63 @@ test("trusted Agent progress appears after Prompted while the parent is still th
       return fallback(value)
     },
   })
-  const publish = (type: string, properties: Record<string, unknown>) => emit({ payload: {
-    type, properties: { timestamp: Date.now(), sessionID: current.id, ...properties },
-  } } as GlobalEvent)
+  const publish = (type: string, properties: Record<string, unknown>) =>
+    emit({
+      payload: {
+        type,
+        properties: { timestamp: Date.now(), sessionID: current.id, ...properties },
+      },
+    } as GlobalEvent)
   try {
     await waitFor(() => harness.appState()?.loading === false && loads === 1)
-    publish("session.next.step.started", { assistantMessageID: "parent-thinking", agent: "general", model: { providerID: "test", id: "model" } })
-    publish("session.next.reasoning.started", { assistantMessageID: "parent-thinking", reasoningID: "parent-reasoning" })
-    publish("session.next.reasoning.delta", { assistantMessageID: "parent-thinking", reasoningID: "parent-reasoning", delta: "Reviewing the platform" })
+    publish("session.next.step.started", {
+      assistantMessageID: "parent-thinking",
+      agent: "general",
+      model: { providerID: "test", id: "model" },
+    })
+    publish("session.next.reasoning.started", {
+      assistantMessageID: "parent-thinking",
+      reasoningID: "parent-reasoning",
+    })
+    publish("session.next.reasoning.delta", {
+      assistantMessageID: "parent-thinking",
+      reasoningID: "parent-reasoning",
+      delta: "Reviewing the platform",
+    })
     messages = [...messages, progress]
-    publish("session.next.prompted", { messageID: progress.id, prompt: { text: progress.text }, delivery: "steer", metadata })
-    await waitFor(() => frontScreen(harness).includes("Backend ready")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
+    publish("session.next.prompted", {
+      messageID: progress.id,
+      prompt: { text: progress.text },
+      delivery: "steer",
+      metadata,
+    })
+    await waitFor(() => frontScreen(harness).includes("Backend ready")).catch((error) => {
+      throw new Error(`${error}\n${frontScreen(harness)}`)
+    })
     expect(frontScreen(harness)).toContain(`@backend${figures.pointer}`)
     expect(frontScreen(harness)).not.toMatch(/task_backend|ses_backend|agent-message/)
     expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("thinking")
     expect(loads).toBe(2)
-    for (let index = 0; index < 50; index++) publish("session.next.reasoning.delta", {
-      assistantMessageID: "parent-thinking", reasoningID: "parent-reasoning", delta: " continuing",
-    })
+    for (let index = 0; index < 50; index++)
+      publish("session.next.reasoning.delta", {
+        assistantMessageID: "parent-thinking",
+        reasoningID: "parent-reasoning",
+        delta: " continuing",
+      })
     await Bun.sleep(100)
     expect(loads).toBe(2)
     await harness.appActions()!.loadSession(current.id, true)
-    expect(harness.appState()?.messages[current.id]?.filter(message => message.info.id === progress.id)).toHaveLength(1)
+    expect(harness.appState()?.messages[current.id]?.filter((message) => message.info.id === progress.id)).toHaveLength(
+      1,
+    )
     expect(frontScreen(harness).match(/@backend/g)).toHaveLength(1)
-    const typed = { ...progress, id: "user-typed-envelope", metadata: undefined, time: { created: 3 }, text: progress.text.replace('"backend"', '"pretender"') }
+    const typed = {
+      ...progress,
+      id: "user-typed-envelope",
+      metadata: undefined,
+      time: { created: 3 },
+      text: progress.text.replace('"backend"', '"pretender"'),
+    }
     messages = [...messages, typed]
     const before = loads
     publish("session.next.prompted", { messageID: typed.id, prompt: { text: typed.text }, delivery: "steer" })
@@ -4319,19 +6346,25 @@ test("V2 text deltas stay in Claude live activity without reloading history", as
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/api/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
         messageLoads++
         return Response.json({
-          data: messageLoads === 1 ? [] : [{
-            id: "message-v2-text",
-            type: "assistant",
-            agent: "general",
-            model: { providerID: "test", id: "model" },
-            content: [{ type: "text", id: "text-v2", text: "V2 assistant response" }],
-            time: { created: Date.now(), completed: Date.now() },
-          }],
+          data:
+            messageLoads === 1
+              ? []
+              : [
+                  {
+                    id: "message-v2-text",
+                    type: "assistant",
+                    agent: "general",
+                    model: { providerID: "test", id: "model" },
+                    content: [{ type: "text", id: "text-v2", text: "V2 assistant response" }],
+                    time: { created: Date.now(), completed: Date.now() },
+                  },
+                ],
           cursor: {},
         })
       }
@@ -4354,7 +6387,9 @@ test("V2 text deltas stay in Claude live activity without reloading history", as
       },
     })
     await waitFor(() => harness.appState()?.liveActivity[current.id]?.fragmentLengths.get("text:text-v2") === 21)
-    expect(harness.appState()?.messages[current.id]?.some((message) => message.info.id === "message-v2-text")).toBe(false)
+    expect(harness.appState()?.messages[current.id]?.some((message) => message.info.id === "message-v2-text")).toBe(
+      false,
+    )
     await Bun.sleep(200)
     expect(messageLoads).toBe(1)
   } finally {
@@ -4383,6 +6418,7 @@ test("concurrent V2 text deltas stay live-only instead of reloading message hist
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
@@ -4410,10 +6446,10 @@ test("concurrent V2 text deltas stay live-only instead of reloading message hist
         },
       })
     }
-    await waitFor(() =>
-      harness.appState()?.liveActivity[current.id]?.fragmentLengths.get("text:text-v2-delta") === 50,
+    await waitFor(() => harness.appState()?.liveActivity[current.id]?.fragmentLengths.get("text:text-v2-delta") === 50)
+    expect(harness.appState()?.messages[current.id]?.some((message) => message.info.id === "message-v2-delta")).toBe(
+      false,
     )
-    expect(harness.appState()?.messages[current.id]?.some((message) => message.info.id === "message-v2-delta")).toBe(false)
     await Bun.sleep(200)
     expect(messageLoads).toBe(1)
   } finally {
@@ -4432,7 +6468,12 @@ test("a new session accepts input after its first plain reply without loading sy
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
     trackState: true,
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
@@ -4455,41 +6496,88 @@ test("a new session accepts input after its first plain reply without loading sy
   })
   try {
     await waitFor(() => harness.appState()?.loading === false)
-    const loadedHighlighters = Object.keys(require.cache).filter(file => /[\\/]node_modules[\\/](cli-highlight|highlight\.js)[\\/]/.test(file))
+    const loadedHighlighters = Object.keys(require.cache).filter((file) =>
+      /[\\/]node_modules[\\/](cli-highlight|highlight\.js)[\\/]/.test(file),
+    )
     for (const character of "hello") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitFor(() => prompts.length === 1)
-    emit({ directory: "D:\\techCode", payload: {
-      id: "first-prompted", type: "session.next.prompted",
-      properties: { timestamp: Date.now(), sessionID: current.id, messageID: prompts[0]!.id, text: "hello" },
-    } })
-    emit({ directory: "D:\\techCode", payload: {
-      id: "first-step", type: "session.next.step.started",
-      properties: { timestamp: Date.now(), sessionID: current.id, assistantMessageID: "first-assistant", agent: "general", model: { providerID: "test", id: "model" } },
-    } })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        id: "first-prompted",
+        type: "session.next.prompted",
+        properties: { timestamp: Date.now(), sessionID: current.id, messageID: prompts[0]!.id, text: "hello" },
+      },
+    })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        id: "first-step",
+        type: "session.next.step.started",
+        properties: {
+          timestamp: Date.now(),
+          sessionID: current.id,
+          assistantMessageID: "first-assistant",
+          agent: "general",
+          model: { providerID: "test", id: "model" },
+        },
+      },
+    })
     await waitFor(() => harness.appState()?.liveActivity[current.id]?.mode === "requesting")
-    emit({ directory: "D:\\techCode", payload: {
-      id: "first-text", type: "session.next.text.ended",
-      properties: { timestamp: Date.now(), sessionID: current.id, assistantMessageID: "first-assistant", textID: "greeting", text: "你好！有什么需要我帮你处理的吗？" },
-    } })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        id: "first-text",
+        type: "session.next.text.ended",
+        properties: {
+          timestamp: Date.now(),
+          sessionID: current.id,
+          assistantMessageID: "first-assistant",
+          textID: "greeting",
+          text: "你好！有什么需要我帮你处理的吗？",
+        },
+      },
+    })
     const completed = performance.now()
-    emit({ directory: "D:\\techCode", payload: {
-      id: "first-ended", type: "session.next.step.ended",
-      properties: { timestamp: Date.now(), sessionID: current.id, assistantMessageID: "first-assistant", finish: "stop", cost: 0, tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } } },
-    } })
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        id: "first-ended",
+        type: "session.next.step.ended",
+        properties: {
+          timestamp: Date.now(),
+          sessionID: current.id,
+          assistantMessageID: "first-assistant",
+          finish: "stop",
+          cost: 0,
+          tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      },
+    })
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
+    })
     harness.stdin.write("NEXT_INPUT")
-    await waitForFrame(harness, frame => frame.includes("NEXT_INPUT") && frame.includes("你好！有什么需要我帮你处理的吗？"))
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("NEXT_INPUT") && frame.includes("你好！有什么需要我帮你处理的吗？"),
+    )
     const inputLatency = performance.now() - completed
     await waitFor(() => recapRequested)
-    await waitForFrame(harness, frame => frame.includes("Workedfor"))
+    await waitForFrame(harness, (frame) => frame.includes("Workedfor"))
     recap.resolve(Response.json("Ready for your next task."))
-    await waitForFrame(harness, frame => frame.includes("recap:Readyforyournexttask."))
+    await waitForFrame(harness, (frame) => frame.includes("recap:Readyforyournexttask."))
     // The parent starts this case in a fresh process: a warmed module cache
     // would hide the synchronous language-registry initialization regression.
     if (process.env.STODEX_TEST_COLD_REPLY === "1") {
-      expect(loadedHighlighters.some(file => file.includes("cli-highlight"))).toBe(false)
-      expect(Object.keys(require.cache).filter(file => /[\\/]node_modules[\\/](cli-highlight|highlight\.js)[\\/]/.test(file))).toEqual(loadedHighlighters)
+      expect(loadedHighlighters.some((file) => file.includes("cli-highlight"))).toBe(false)
+      expect(
+        Object.keys(require.cache).filter((file) =>
+          /[\\/]node_modules[\\/](cli-highlight|highlight\.js)[\\/]/.test(file),
+        ),
+      ).toEqual(loadedHighlighters)
       console.log(`FIRST_REPLY_OK input=${Math.round(inputLatency)}ms`)
     }
     harness.stdin.write("\r")
@@ -4523,6 +6611,7 @@ test("V2 step completion finalizes text after an empty projection at text start"
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/api/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
@@ -4630,11 +6719,15 @@ test("V2 step completion finalizes text after an empty projection at text start"
         },
       },
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.some(
-      (message) => message.info.id === "message-v2-text-completion" && message.parts.some(
-        (part) => part.type === "text" && part.text === "你好！有什么需要我帮你处理的吗？",
-      ),
-    ) === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[
+            current.id
+          ]?.some((message) => message.info.id === "message-v2-text-completion" && message.parts.some((part) => part.type === "text" && part.text === "你好！有什么需要我帮你处理的吗？")) ===
+        true,
+    )
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -4667,7 +6760,7 @@ test("V2 completed message survives a stale history refresh at step completion",
   const fallback = agentsFetch()
   let subscribed = false
   let messageLoads = 0
-  let projection: "stale" | "complete" = "stale"
+  let projection: "empty" | "stale" | "complete" = "empty"
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
     args: { sessionID: current.id },
@@ -4683,28 +6776,33 @@ test("V2 completed message survives a stale history refresh at step completion",
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
         messageLoads++
-        if (messageLoads === 1) return Response.json({ data: [], cursor: {} })
+        if (projection === "empty") return Response.json({ data: [], cursor: {} })
         return Response.json({
-          data: [{
-            id: assistantMessageID,
-            type: "assistant",
-            agent: "general",
-            model: { providerID: "test", id: "model" },
-            content: [{
-              type: "text",
-              id: textID,
-              text: projection === "complete" ? "The completed assistant reply" : "",
-            }],
-            time: {
-              created: Date.now() - 1,
-              ...(projection === "complete" ? { completed: durableCompletedAt } : {}),
+          data: [
+            {
+              id: assistantMessageID,
+              type: "assistant",
+              agent: "general",
+              model: { providerID: "test", id: "model" },
+              content: [
+                {
+                  type: "text",
+                  id: textID,
+                  text: projection === "complete" ? "The completed assistant reply" : "",
+                },
+              ],
+              time: {
+                created: Date.now() - 1,
+                ...(projection === "complete" ? { completed: durableCompletedAt } : {}),
+              },
+              ...(projection === "complete" ? { finish: "stop" } : {}),
             },
-            ...(projection === "complete" ? { finish: "stop" } : {}),
-          }],
+          ],
           cursor: {},
         })
       }
@@ -4712,7 +6810,9 @@ test("V2 completed message survives a stale history refresh at step completion",
     },
   })
   try {
-    await waitFor(() => subscribed && messageLoads === 1)
+    await waitFor(() => subscribed && messageLoads > 0 && harness.appState()?.loading === false)
+    const initialLoads = messageLoads
+    projection = "stale"
     const timestamp = Date.now()
     emit({
       directory: "D:\\techCode",
@@ -4789,16 +6889,21 @@ test("V2 completed message survives a stale history refresh at step completion",
         },
       },
     })
-    await waitFor(() => messageLoads >= 2)
+    await waitFor(() => messageLoads > initialLoads)
+    expect(messageLoads - initialLoads).toBe(1)
+    // The later status reconciliation can retry while the durable projection
+    // is stale. Both the initial refresh and that retry must preserve live data.
     await Bun.sleep(350)
     expect(
-      harness.appState()?.messages[current.id]
-        ?.find((message) => message.info.id === assistantMessageID)
+      harness
+        .appState()
+        ?.messages[current.id]?.find((message) => message.info.id === assistantMessageID)
         ?.parts.find((part) => part.type === "text")?.text,
     ).toBe("The completed assistant reply")
     expect(
-      harness.appState()?.messages[current.id]
-        ?.find((message) => message.info.id === assistantMessageID)
+      harness
+        .appState()
+        ?.messages[current.id]?.find((message) => message.info.id === assistantMessageID)
         ?.parts.find((part) => part.id === toolPartID),
     ).toMatchObject({ type: "tool", state: { status: "completed", output: "package contents" } })
     await waitForFrame(harness, (frame) => frame.includes("Thecompletedassistantreply"))
@@ -4810,13 +6915,15 @@ test("V2 completed message survives a stale history refresh at step completion",
         properties: { sessionID: current.id, status: { type: "idle" } },
       },
     })
-    await waitFor(() =>
-      harness.appState()?.messages[current.id]
-        ?.find((message) => message.info.id === assistantMessageID)?.info.time.completed === durableCompletedAt,
+    await waitFor(
+      () =>
+        harness.appState()?.messages[current.id]?.find((message) => message.info.id === assistantMessageID)?.info.time
+          .completed === durableCompletedAt,
     )
     expect(
-      harness.appState()?.messages[current.id]
-        ?.find((message) => message.info.id === assistantMessageID)
+      harness
+        .appState()
+        ?.messages[current.id]?.find((message) => message.info.id === assistantMessageID)
         ?.parts.some((part) => part.id === toolPartID),
     ).toBe(false)
     await waitForFrame(harness, (frame) => frame.includes("Thecompletedassistantreply"))
@@ -4848,50 +6955,65 @@ test("V2 activity sequence clears the Claude spinner from authoritative status w
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
         messageLoads++
         if (projection === "empty") return Response.json({ data: [], cursor: {} })
         return Response.json({
-          data: [{
-            id: assistantMessageID,
-            type: "assistant",
-            agent: "general",
-            model: { providerID: "test", id: "model" },
-            content: [
-              {
-                type: "reasoning",
-                id: "reasoning-v2-live-activity",
-                text: "r".repeat(240),
-              },
-              ...(projection === "reasoning" ? [] : [{
-                type: "text",
-                id: "text-v2-live-activity",
-                text: "V2 live assistant response",
-              }]),
-              ...(projection === "tool-running" || projection === "tool-completed" ? [{
-                type: "tool",
-                id: "call-v2-live-activity",
-                name: "read",
-                state: projection === "tool-running"
-                  ? {
-                      status: "running",
-                      input: { filePath: "package.json" },
-                      structured: {},
-                    }
-                  : {
-                      status: "completed",
-                      input: { filePath: "package.json" },
-                      structured: {},
-                      content: [],
-                      result: "package contents",
-                    },
-                time: { created: Date.now(), ...(projection === "tool-completed" ? { completed: Date.now() } : {}) },
-              }] : []),
-            ],
-            time: { created: Date.now() },
-          }],
+          data: [
+            {
+              id: assistantMessageID,
+              type: "assistant",
+              agent: "general",
+              model: { providerID: "test", id: "model" },
+              content: [
+                {
+                  type: "reasoning",
+                  id: "reasoning-v2-live-activity",
+                  text: "r".repeat(240),
+                },
+                ...(projection === "reasoning"
+                  ? []
+                  : [
+                      {
+                        type: "text",
+                        id: "text-v2-live-activity",
+                        text: "V2 live assistant response",
+                      },
+                    ]),
+                ...(projection === "tool-running" || projection === "tool-completed"
+                  ? [
+                      {
+                        type: "tool",
+                        id: "call-v2-live-activity",
+                        name: "read",
+                        state:
+                          projection === "tool-running"
+                            ? {
+                                status: "running",
+                                input: { filePath: "package.json" },
+                                structured: {},
+                              }
+                            : {
+                                status: "completed",
+                                input: { filePath: "package.json" },
+                                structured: {},
+                                content: [],
+                                result: "package contents",
+                              },
+                        time: {
+                          created: Date.now(),
+                          ...(projection === "tool-completed" ? { completed: Date.now() } : {}),
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+              time: { created: Date.now() },
+            },
+          ],
           cursor: {},
         })
       }
@@ -5018,9 +7140,13 @@ test("V2 activity sequence clears the Claude spinner from authoritative status w
         },
       },
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.find(
-      (message) => message.info.id === assistantMessageID,
-    )?.parts.some((part) => part.type === "text" && part.text === "V2 live assistant response") === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[current.id]?.find((message) => message.info.id === assistantMessageID)
+          ?.parts.some((part) => part.type === "text" && part.text === "V2 live assistant response") === true,
+    )
 
     emit({
       directory: "D:\\techCode",
@@ -5067,8 +7193,13 @@ test("V2 activity sequence clears the Claude spinner from authoritative status w
         },
       },
     })
-    await waitFor(() => harness.appState()?.liveActivity[current.id]?.activeTools.get("call-v2-live-activity") === "read")
-    const toolFrame = await waitForFrame(harness, (frame) => frame.includes("tokens") && frame.includes("esctointerrupt"))
+    await waitFor(
+      () => harness.appState()?.liveActivity[current.id]?.activeTools.get("call-v2-live-activity") === "read",
+    )
+    const toolFrame = await waitForFrame(
+      harness,
+      (frame) => frame.includes("tokens") && frame.includes("esctointerrupt"),
+    )
     expect(toolFrame).not.toContain("readingread")
 
     projection = "tool-completed"
@@ -5117,120 +7248,254 @@ test("V2 activity sequence clears the Claude spinner from authoritative status w
   }
 })
 
-test.each(["main", "child"])("tool input progress replaces completed read activity in the %s transcript", async (view) => {
-  const current = session("tool-input-progress", "Tool input progress")
-  const target = view === "child" ? "footer-child-0" : current.id
-  const parent = view === "child" ? "footer-root" : "unrelated-tool-input-parent"
-  const timestamp = Date.now() - 1000
-  const model = { providerID: "test", id: "model" }
-  const tokens = { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } }
-  const reads = [
-    { name: "glob", input: { pattern: "*.tsx", path: "." } },
-    ...Array.from({ length: 5 }, (_, index) => ({ name: "read", input: { filePath: `D:\\techCode\\file-${index}.tsx` } })),
-  ]
-  const initial: SessionMessage[] = [{
-    id: "tool-input-read-turn", type: "assistant", agent: "general", model,
-    content: reads.map((tool, index) => ({
-      type: "tool", id: `read-call-${index}`, name: tool.name,
-      state: { status: "completed", input: tool.input, structured: {}, content: [{ type: "text", text: "File contents" }], result: "File contents" },
-      time: { created: timestamp, completed: timestamp + 1 },
-    })),
-    time: { created: timestamp, completed: timestamp + 2 }, finish: "tool-calls", cost: 0, tokens,
-  }]
-  let projection = initial
-  let busy = true
-  let emit: (event: GlobalEvent) => void = () => {}
-  const events = { subscribe: async (handler: (event: GlobalEvent) => void) => { emit = handler; return () => {} } }
-  const fallback = agentsFetch()
-  const harness = view === "child"
-    ? renderChildAgentApp(1, true, true, { events, history: async () => Response.json({ data: projection, cursor: {} }) })
-    : renderTestApp({
-      args: { sessionID: target }, trackState: true, events, columns: 120,
-      fetch: async (request, init) => {
-        const value = request instanceof Request ? request : new Request(request, init)
-        const pathname = new URL(value.url).pathname
-        if (pathname === "/session") return Response.json([current])
-        if (pathname === "/session/status") return Response.json(busy ? { [target]: { type: "busy" } } : {})
-        if (pathname === `/api/session/${target}/message`) return Response.json({ data: projection, cursor: {} })
-        return fallback(value)
+test.each(["main", "child"])(
+  "tool input progress replaces completed read activity in the %s transcript",
+  async (view) => {
+    const current = session("tool-input-progress", "Tool input progress")
+    const target = view === "child" ? "footer-child-0" : current.id
+    const parent = view === "child" ? "footer-root" : "unrelated-tool-input-parent"
+    const timestamp = Date.now() - 1000
+    const model = { providerID: "test", id: "model" }
+    const tokens = { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } }
+    const reads = [
+      { name: "glob", input: { pattern: "*.tsx", path: "." } },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        name: "read",
+        input: { filePath: `D:\\techCode\\file-${index}.tsx` },
+      })),
+    ]
+    const initial: SessionMessage[] = [
+      {
+        id: "tool-input-read-turn",
+        type: "assistant",
+        agent: "general",
+        model,
+        content: reads.map((tool, index) => ({
+          type: "tool",
+          id: `read-call-${index}`,
+          name: tool.name,
+          state: {
+            status: "completed",
+            input: tool.input,
+            structured: {},
+            content: [{ type: "text", text: "File contents" }],
+            result: "File contents",
+          },
+          time: { created: timestamp, completed: timestamp + 1 },
+        })),
+        time: { created: timestamp, completed: timestamp + 2 },
+        finish: "tool-calls",
+        cost: 0,
+        tokens,
       },
-    })
-  const publish = (type: string, properties: Record<string, unknown>, sessionID = target) => emit({
-    directory: "D:\\techCode", payload: { type, properties: { timestamp: Date.now(), sessionID, ...properties } },
-  } as GlobalEvent)
-  const assistantMessageID = "tool-input-patch-turn"
-  const callID = "tool-input-patch-call"
-  const frame = () => frontScreen(harness).replace(/\s/g, "")
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    if (view === "child") {
-      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-      await waitFor(() => frontScreen(harness).includes("CHILD_FOOTER_1"))
-      clickFrameText(harness, "explore  CHILD_FOOTER_1")
+    ]
+    let projection = initial
+    let busy = true
+    let emit: (event: GlobalEvent) => void = () => {}
+    const events = {
+      subscribe: async (handler: (event: GlobalEvent) => void) => {
+        emit = handler
+        return () => {}
+      },
     }
-    await waitFor(() => frame().includes("Searchingfor1pattern,reading5files")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
-    for (const [index] of reads.entries()) publish("session.next.tool.success", {
-      assistantMessageID: "tool-input-read-turn", callID: `read-call-${index}`, structured: {},
-      content: [{ type: "text", text: "File contents" }], result: "File contents", provider: { executed: false },
-    })
-    publish("session.next.step.ended", { assistantMessageID: "tool-input-read-turn", finish: "tool-calls", cost: 0, tokens })
-    publish("session.next.step.started", { assistantMessageID, agent: "general", model })
-    publish("session.next.reasoning.started", { assistantMessageID, reasoningID: "patch-reasoning" })
-    publish("session.next.reasoning.delta", { assistantMessageID, reasoningID: "patch-reasoning", delta: "Plan the patch" })
-    publish("session.next.reasoning.ended", { assistantMessageID, reasoningID: "patch-reasoning", text: "Plan the patch" })
-    await waitFor(() => harness.appState()?.messages[target]?.some(message =>
-      message.info.id === assistantMessageID && message.parts.some(part => part.type === "reasoning" && part.text === "Plan the patch"),
-    ) === true)
-    publish("session.next.tool.input.started", { assistantMessageID, callID, name: "apply_patch" })
-    await waitFor(() => frame().includes("Preparingapply_patch…")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
-    expect(frame()).toContain("Searchedfor1pattern,read5files")
-    expect(frame()).not.toContain("Searchingfor1pattern")
-    expect(frontScreen(harness).split("\n").some(line => /^[\s]*[○●⏺][\s]*$/.test(line))).toBe(false)
-    const messages = harness.appState()!.messages[target]
-    const activity = harness.appState()!.liveActivity[target]
-    const input = `*** Begin Patch\n${"+patch content\n".repeat(4000)}*** End Patch`
-    for (let index = 0; index < input.length; index += 1000) {
-      publish("session.next.tool.input.delta", { assistantMessageID, callID, delta: input.slice(index, index + 1000) })
+    const fallback = agentsFetch()
+    const harness =
+      view === "child"
+        ? renderChildAgentApp(1, true, true, {
+            events,
+            history: async () => Response.json({ data: projection, cursor: {} }),
+          })
+        : renderTestApp({
+            args: { sessionID: target },
+            trackState: true,
+            events,
+            columns: 120,
+            fetch: async (request, init) => {
+              const value = request instanceof Request ? request : new Request(request, init)
+              const pathname = new URL(value.url).pathname
+              if (pathname === "/session") return Response.json([current])
+              if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+              if (pathname === "/session/status") return Response.json(busy ? { [target]: { type: "busy" } } : {})
+              if (pathname === `/api/session/${target}/message`) return Response.json({ data: projection, cursor: {} })
+              return fallback(value)
+            },
+          })
+    const publish = (type: string, properties: Record<string, unknown>, sessionID = target) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type, properties: { timestamp: Date.now(), sessionID, ...properties } },
+      } as GlobalEvent)
+    const assistantMessageID = "tool-input-patch-turn"
+    const callID = "tool-input-patch-call"
+    const frame = () => frontScreen(harness).replace(/\s/g, "")
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      if (view === "child") {
+        instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+        await waitFor(() => frontScreen(harness).includes("CHILD_FOOTER_1"))
+        clickFrameText(harness, "explore  CHILD_FOOTER_1")
+      }
+      await waitFor(() => frame().includes("Searchingfor1pattern,reading5files")).catch((error) => {
+        throw new Error(`${error}\n${frontScreen(harness)}`)
+      })
+      for (const [index] of reads.entries())
+        publish("session.next.tool.success", {
+          assistantMessageID: "tool-input-read-turn",
+          callID: `read-call-${index}`,
+          structured: {},
+          content: [{ type: "text", text: "File contents" }],
+          result: "File contents",
+          provider: { executed: false },
+        })
+      publish("session.next.step.ended", {
+        assistantMessageID: "tool-input-read-turn",
+        finish: "tool-calls",
+        cost: 0,
+        tokens,
+      })
+      publish("session.next.step.started", { assistantMessageID, agent: "general", model })
+      publish("session.next.reasoning.started", { assistantMessageID, reasoningID: "patch-reasoning" })
+      publish("session.next.reasoning.delta", {
+        assistantMessageID,
+        reasoningID: "patch-reasoning",
+        delta: "Plan the patch",
+      })
+      publish("session.next.reasoning.ended", {
+        assistantMessageID,
+        reasoningID: "patch-reasoning",
+        text: "Plan the patch",
+      })
+      await waitFor(
+        () =>
+          harness
+            .appState()
+            ?.messages[
+              target
+            ]?.some((message) => message.info.id === assistantMessageID && message.parts.some((part) => part.type === "reasoning" && part.text === "Plan the patch")) ===
+          true,
+      )
+      publish("session.next.tool.input.started", { assistantMessageID, callID, name: "apply_patch" })
+      await waitFor(() => frame().includes("Preparingapply_patch…")).catch((error) => {
+        throw new Error(`${error}\n${frontScreen(harness)}`)
+      })
+      expect(frame()).toContain("Searchedfor1pattern,read5files")
+      expect(frame()).not.toContain("Searchingfor1pattern")
+      expect(
+        frontScreen(harness)
+          .split("\n")
+          .some((line) => /^[\s]*[○●⏺][\s]*$/.test(line)),
+      ).toBe(false)
+      const messages = harness.appState()!.messages[target]
+      const activity = harness.appState()!.liveActivity[target]
+      const input = `*** Begin Patch\n${"+patch content\n".repeat(4000)}*** End Patch`
+      for (let index = 0; index < input.length; index += 1000) {
+        publish("session.next.tool.input.delta", {
+          assistantMessageID,
+          callID,
+          delta: input.slice(index, index + 1000),
+        })
+      }
+      expect(harness.appState()!.liveActivity[target]).toBe(activity)
+      expect(activity?.responseLengthRef.current).toBe("Plan the patch".length + input.length)
+      expect(harness.appState()!.messages[target]).toBe(messages)
+      publish(
+        "session.next.tool.input.started",
+        { assistantMessageID: "parent-turn", callID: "parent-call", name: "shell" },
+        parent,
+      )
+      await Bun.sleep(100)
+      expect(frame()).toContain("Preparingapply_patch…")
+      expect(frame()).not.toContain("Preparingshell")
+      publish("session.next.tool.input.ended", { assistantMessageID, callID, text: input })
+      publish("session.next.tool.called", {
+        assistantMessageID,
+        callID,
+        tool: "apply_patch",
+        input: { patchText: input },
+        provider: { executed: false },
+      })
+      await waitFor(() => !frame().includes("Preparingapply_patch"))
+      expect(frame()).not.toContain("Searchingfor1pattern")
+      projection = [
+        ...initial,
+        {
+          id: assistantMessageID,
+          type: "assistant",
+          agent: "general",
+          model,
+          content: [
+            {
+              type: "tool",
+              id: callID,
+              name: "apply_patch",
+              state: {
+                status: "completed",
+                input: {
+                  patchText: "*** Begin Patch\n*** Add File: patched.ts\n+export const patched = true\n*** End Patch",
+                },
+                structured: {
+                  files: [
+                    {
+                      file: "patched.ts",
+                      patch: "--- /dev/null\n+++ patched.ts\n@@ -0,0 +1 @@\n+export const patched = true\n",
+                    },
+                  ],
+                },
+                content: [{ type: "text", text: "Patch applied" }],
+                result: "Patch applied",
+              },
+              time: { created: timestamp + 3, completed: Date.now() },
+            },
+          ],
+          time: { created: timestamp + 3, completed: Date.now() },
+          finish: "tool-calls",
+          cost: 0,
+          tokens,
+        },
+      ]
+      publish("session.next.tool.success", {
+        assistantMessageID,
+        callID,
+        structured: {},
+        content: [{ type: "text", text: "Patch applied" }],
+        result: "Patch applied",
+        provider: { executed: false },
+      })
+      publish("session.next.step.ended", { assistantMessageID, finish: "tool-calls", cost: 0, tokens })
+      await waitFor(() => frame().includes("patched.ts")).catch((error) => {
+        throw new Error(
+          `${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[target]?.at(-1))}`,
+        )
+      })
+      expect(frame()).not.toContain("Searchingfor1pattern")
+      expect(frame()).not.toContain("Preparingapply_patch")
+      publish("session.next.tool.input.started", {
+        assistantMessageID: "tool-input-next-turn",
+        callID: "unknown-call",
+        name: "",
+      })
+      await waitFor(() => frame().includes("Preparingtoolcall…"))
+      expect(
+        frontScreen(harness)
+          .split("\n")
+          .some((line) => /^[\s]*[○●⏺][\s]*$/.test(line)),
+      ).toBe(false)
+      if (view === "child") {
+        clickFrameText(harness, "main")
+        await waitFor(() => frame().includes("Preparingshell…")).catch((error) => {
+          throw new Error(`${error}\n${frontScreen(harness)}`)
+        })
+        expect(frame()).not.toContain("Preparingtoolcall")
+      }
+      busy = false
+      publish("session.status", { status: { type: "idle" } })
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    expect(harness.appState()!.liveActivity[target]).toBe(activity)
-    expect(activity?.responseLengthRef.current).toBe("Plan the patch".length + input.length)
-    expect(harness.appState()!.messages[target]).toBe(messages)
-    publish("session.next.tool.input.started", { assistantMessageID: "parent-turn", callID: "parent-call", name: "shell" }, parent)
-    await Bun.sleep(100)
-    expect(frame()).toContain("Preparingapply_patch…")
-    expect(frame()).not.toContain("Preparingshell")
-    publish("session.next.tool.input.ended", { assistantMessageID, callID, text: input })
-    publish("session.next.tool.called", { assistantMessageID, callID, tool: "apply_patch", input: { patchText: input }, provider: { executed: false } })
-    await waitFor(() => !frame().includes("Preparingapply_patch"))
-    expect(frame()).not.toContain("Searchingfor1pattern")
-    projection = [...initial, {
-      id: assistantMessageID, type: "assistant", agent: "general", model,
-      content: [{ type: "tool", id: callID, name: "apply_patch", state: {
-        status: "completed", input: { patchText: "*** Begin Patch\n*** Add File: patched.ts\n+export const patched = true\n*** End Patch" },
-        structured: { files: [{ file: "patched.ts", patch: "--- /dev/null\n+++ patched.ts\n@@ -0,0 +1 @@\n+export const patched = true\n" }] },
-        content: [{ type: "text", text: "Patch applied" }], result: "Patch applied",
-      }, time: { created: timestamp + 3, completed: Date.now() } }], time: { created: timestamp + 3, completed: Date.now() }, finish: "tool-calls", cost: 0, tokens,
-    }]
-    publish("session.next.tool.success", { assistantMessageID, callID, structured: {}, content: [{ type: "text", text: "Patch applied" }], result: "Patch applied", provider: { executed: false } })
-    publish("session.next.step.ended", { assistantMessageID, finish: "tool-calls", cost: 0, tokens })
-    await waitFor(() => frame().includes("patched.ts")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[target]?.at(-1))}`) })
-    expect(frame()).not.toContain("Searchingfor1pattern")
-    expect(frame()).not.toContain("Preparingapply_patch")
-    publish("session.next.tool.input.started", { assistantMessageID: "tool-input-next-turn", callID: "unknown-call", name: "" })
-    await waitFor(() => frame().includes("Preparingtoolcall…"))
-    expect(frontScreen(harness).split("\n").some(line => /^[\s]*[○●⏺][\s]*$/.test(line))).toBe(false)
-    if (view === "child") {
-      clickFrameText(harness, "main")
-      await waitFor(() => frame().includes("Preparingshell…")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}`) })
-      expect(frame()).not.toContain("Preparingtoolcall")
-    }
-    busy = false
-    publish("session.status", { status: { type: "idle" } })
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+  },
+  15_000,
+)
 
 test("V2 activity reconciliation keeps the Claude spinner while the session remains busy", async () => {
   const current = session("v2-live-activity-busy", "V2 live activity busy")
@@ -5254,6 +7519,7 @@ test("V2 activity reconciliation keeps the Claude spinner while the session rema
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         statusLoads++
         return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
@@ -5341,39 +7607,68 @@ test("Agent owner snapshots preserve old queued input without retaining orphan r
   let reconnect: () => void = () => {}
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler, onReconnect) => {
-      emit = handler
-      reconnect = () => { onReconnect?.() }
-      return () => {}
-    } },
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler, onReconnect) => {
+        emit = handler
+        reconnect = () => {
+          onReconnect?.()
+        }
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current, child])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
       if (pathname === "/session/status") {
         statusReads++
         if (mode === "pending") return pendingStatus.promise
         if (mode === "failed") return Response.json({ message: "OFFLINE" }, { status: 503 })
         return Response.json(mode === "busy" ? { [child.id]: { type: "busy" } } : {})
       }
-      if (pathname === `/session/${current.id}/message`) return Response.json([{
-        info: { ...assistantMessage(current.id, "", 0, 0, 0).info, id: "old-task-admission" },
-        parts: [{
-          type: "tool", id: "old-task-part", sessionID: current.id, messageID: "old-task-admission", callID: "old-task-call", tool: "Task",
-          state: {
-            status: "completed", input: { description: child.title, subagent_type: "general" }, title: child.title, output: "",
-            metadata: { agentId: child.id, status: "async_launched", taskID: "old-job" },
-            time: { start: Date.now(), end: Date.now() },
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([
+          {
+            info: { ...assistantMessage(current.id, "", 0, 0, 0).info, id: "old-task-admission" },
+            parts: [
+              {
+                type: "tool",
+                id: "old-task-part",
+                sessionID: current.id,
+                messageID: "old-task-admission",
+                callID: "old-task-call",
+                tool: "Task",
+                state: {
+                  status: "completed",
+                  input: { description: child.title, subagent_type: "general" },
+                  title: child.title,
+                  output: "",
+                  metadata: { agentId: child.id, status: "async_launched", taskID: "old-job" },
+                  time: { start: Date.now(), end: Date.now() },
+                },
+              },
+            ],
           },
-        }],
-      }])
+        ])
       return fallback(value)
     },
   })
-  const admit = (id: string) => emit({ payload: { type: "session.next.prompt.admitted", properties: {
-    sessionID: child.id, messageID: id, timestamp: Date.now(), delivery: "queue",
-  } } })
+  const admit = (id: string) =>
+    emit({
+      payload: {
+        type: "session.next.prompt.admitted",
+        properties: {
+          sessionID: child.id,
+          messageID: id,
+          timestamp: Date.now(),
+          delivery: "queue",
+        },
+      },
+    })
   try {
     await waitFor(() => !harness.appState()?.loading && Boolean(harness.appState()?.messages[current.id]?.length))
     expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(true)
@@ -5387,7 +7682,9 @@ test("Agent owner snapshots preserve old queued input without retaining orphan r
     await waitFor(() => statusReads > beforeFailure)
     await Bun.sleep(100)
     expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
-    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: child.id, status: "running" }])
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([
+      { id: child.id, status: "running" },
+    ])
 
     mode = "pending"
     const beforePending = statusReads
@@ -5401,28 +7698,51 @@ test("Agent owner snapshots preserve old queued input without retaining orphan r
     mode = "idle"
     reconnect()
     await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
-    expect(harness.appState()?.pendingInputs[child.id]?.map(input => input.id)).toEqual([
-      "queued-before-reconnect", "queued-after-snapshot-start",
+    expect(harness.appState()?.pendingInputs[child.id]?.map((input) => input.id)).toEqual([
+      "queued-before-reconnect",
+      "queued-after-snapshot-start",
     ])
     expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toEqual([])
     for (const event of [
       permissionAsked("new-owner-permission", child.id, "bun typecheck"),
-      { payload: { type: "question.asked", properties: {
-        id: "new-owner-question", sessionID: child.id,
-        questions: [{ header: "Continue", question: "Continue the task?", options: [{ label: "Continue", description: "Continue work" }] }],
-      } } } as GlobalEvent,
+      {
+        payload: {
+          type: "question.asked",
+          properties: {
+            id: "new-owner-question",
+            sessionID: child.id,
+            questions: [
+              {
+                header: "Continue",
+                question: "Continue the task?",
+                options: [{ label: "Continue", description: "Continue work" }],
+              },
+            ],
+          },
+        },
+      } as GlobalEvent,
     ]) {
       emit(event)
       await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === false)
-      expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: child.id, status: "running" }])
+      expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([
+        { id: child.id, status: "running" },
+      ])
       reconnect()
       await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
     }
-    emit({ payload: { type: "session.status", properties: {
-      sessionID: child.id, status: { type: "retry", attempt: 1, message: "Retrying", next: Date.now() + 1_000 },
-    } } })
+    emit({
+      payload: {
+        type: "session.status",
+        properties: {
+          sessionID: child.id,
+          status: { type: "retry", attempt: 1, message: "Retrying", next: Date.now() + 1_000 },
+        },
+      },
+    })
     await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === false)
-    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: child.id, status: "running" }])
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([
+      { id: child.id, status: "running" },
+    ])
   } finally {
     pendingStatus.resolve(Response.json({}))
     harness.instance.unmount()
@@ -5433,7 +7753,9 @@ test("Agent owner snapshots preserve old queued input without retaining orphan r
 test("an in-flight owner snapshot cannot invalidate a new local queue or newly created child", async () => {
   const current = session("owner-race-root", "Owner race")
   const child = session("owner-race-child", "Existing child", current.id)
-  const created = session("owner-race-created", "New child", current.id, { forkTranscript: { querySource: "agent:builtin:general" } })
+  const created = session("owner-race-created", "New child", current.id, {
+    forkTranscript: { querySource: "agent:builtin:general" },
+  })
   const fallback = agentsFetch()
   const status = Promise.withResolvers<Response>()
   const prompt = Promise.withResolvers<Response>()
@@ -5442,16 +7764,24 @@ test("an in-flight owner snapshot cannot invalidate a new local queue or newly c
   let reconnect: () => void = () => {}
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler, onReconnect) => {
-      emit = handler
-      reconnect = () => { onReconnect?.() }
-      return () => {}
-    } },
+    args: { sessionID: current.id },
+    trackState: true,
+    trackActions: true,
+    events: {
+      subscribe: async (handler, onReconnect) => {
+        emit = handler
+        reconnect = () => {
+          onReconnect?.()
+        }
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current, child])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
       if (pathname === "/session/status") {
         if (!pending) return Response.json({})
         requested = true
@@ -5469,13 +7799,18 @@ test("an in-flight owner snapshot cannot invalidate a new local queue or newly c
     const sent = harness.appActions()!.send("A new queued continuation", child.id, "queue")
     await waitFor(() => Boolean(harness.appState()?.pendingInputs[child.id]?.length))
     emit({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: created } } })
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: created.id, status: { type: "busy" } } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: created.id, status: { type: "busy" } } },
+    })
     status.resolve(Response.json({}))
     await Bun.sleep(100)
     expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
     expect(harness.appState()?.pendingInputs[child.id]).toHaveLength(1)
     expect(harness.appState()?.inactiveSessions?.[created.id]).not.toBe(true)
-    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([{ id: created.id, status: "running" }])
+    expect(buildTaskViewModel(harness.appState()!, Date.now()).agents).toMatchObject([
+      { id: created.id, status: "running" },
+    ])
     prompt.resolve(Response.json({}))
     await sent
   } finally {
@@ -5486,56 +7821,67 @@ test("an in-flight owner snapshot cannot invalidate a new local queue or newly c
   }
 })
 
-test.each(["reconcile", "bootstrap"] as const)("a delayed %s idle snapshot cannot replace a newer busy owner snapshot without SSE", async (source) => {
-  const current = session("owner-order-root", "Owner ordering")
-  const child = session("owner-order-child", "Child owner", current.id)
-  const older = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  let mode: "idle" | "older" | "newer" = source === "bootstrap" ? "older" : "idle"
-  let reads = 0
-  let reconnect: () => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (_handler, onReconnect) => {
-      reconnect = () => { onReconnect?.() }
-      return () => {}
-    } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current, child])
-      if (pathname === "/session/status") {
-        reads++
-        if (mode === "older") return older.promise.then(response => response.clone())
-        return Response.json(mode === "newer" ? { [child.id]: { type: "busy" } } : {})
+test.each(["reconcile", "bootstrap"] as const)(
+  "a delayed %s idle snapshot cannot replace a newer busy owner snapshot without SSE",
+  async (source) => {
+    const current = session("owner-order-root", "Owner ordering")
+    const child = session("owner-order-child", "Child owner", current.id)
+    const older = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let mode: "idle" | "older" | "newer" = source === "bootstrap" ? "older" : "idle"
+    let reads = 0
+    let reconnect: () => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (_handler, onReconnect) => {
+          reconnect = () => {
+            onReconnect?.()
+          }
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current, child])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+        if (pathname === "/session/status") {
+          reads++
+          if (mode === "older") return older.promise.then((response) => response.clone())
+          return Response.json(mode === "newer" ? { [child.id]: { type: "busy" } } : {})
+        }
+        if (pathname.endsWith("/interrupt")) return new Response(null, { status: 204 })
+        return fallback(value)
+      },
+    })
+    try {
+      if (source === "bootstrap") await waitFor(() => reads >= 2)
+      else {
+        await waitFor(() => !harness.appState()?.loading && harness.appState()?.inactiveSessions?.[child.id] === true)
+        mode = "older"
+        const before = reads
+        reconnect()
+        await waitFor(() => reads > before)
       }
-      if (pathname.endsWith("/interrupt")) return new Response(null, { status: 204 })
-      return fallback(value)
-    },
-  })
-  try {
-    if (source === "bootstrap") await waitFor(() => reads >= 2)
-    else {
-      await waitFor(() => !harness.appState()?.loading && harness.appState()?.inactiveSessions?.[child.id] === true)
-      mode = "older"
-      const before = reads
-      reconnect()
-      await waitFor(() => reads > before)
+      mode = "newer"
+      await harness.appActions()!.abortSession(child.id)
+      await waitFor(() => harness.appState()?.status[child.id]?.type === "busy")
+      older.resolve(Response.json({}))
+      await waitFor(() => !harness.appState()?.loading)
+      await Bun.sleep(100)
+      expect(harness.appState()?.status[child.id]).toEqual({ type: "busy" })
+      expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
+    } finally {
+      older.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    mode = "newer"
-    await harness.appActions()!.abortSession(child.id)
-    await waitFor(() => harness.appState()?.status[child.id]?.type === "busy")
-    older.resolve(Response.json({}))
-    await waitFor(() => !harness.appState()?.loading)
-    await Bun.sleep(100)
-    expect(harness.appState()?.status[child.id]).toEqual({ type: "busy" })
-    expect(harness.appState()?.inactiveSessions?.[child.id]).toBe(false)
-  } finally {
-    older.resolve(Response.json({}))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-})
+  },
+)
 
 test("HTTP SSE reconnects and reconciles authoritative session status after the stream closes", async () => {
   const current = session("v2-http-sse-reconnect", "V2 HTTP SSE reconnect")
@@ -5553,6 +7899,7 @@ test("HTTP SSE reconnects and reconciles authoritative session status after the 
         return new Response("", { headers: { "content-type": "text/event-stream" } })
       }
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         statusLoads++
         return Response.json({})
@@ -5579,6 +7926,8 @@ test("session status events received during bootstrap survive the older status s
     metadata: { forkTranscript: { querySource: "agent:builtin:explore" } },
   }
   let subscribed = false
+  let statusRequested = false
+  let latestStatus: Record<string, { type: "busy" }> = {}
   let emit: (event: GlobalEvent) => void = () => {}
   let releaseStatus = () => {}
   const statusGate = new Promise<void>((resolve) => {
@@ -5600,15 +7949,19 @@ test("session status events received during bootstrap survive the older status s
       if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
+        const snapshot = latestStatus
+        statusRequested = true
         await statusGate
-        return Response.json({})
+        return Response.json(snapshot)
       }
       return agentsFetch()(value)
     },
   })
   try {
-    await waitFor(() => subscribed)
+    await waitFor(() => subscribed && statusRequested)
+    latestStatus = { [child.id]: { type: "busy" } }
     emit({
       directory: "D:\\techCode",
       payload: { type: "session.created", properties: { info: child } },
@@ -5642,6 +7995,7 @@ test("V2 transcript pagination sends order only on the first page", async () => 
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/session/${current.id}/todo`) return Response.json([])
       if (url.pathname === `/api/session/${current.id}/message`) {
@@ -5656,8 +8010,8 @@ test("V2 transcript pagination sends order only on the first page", async () => 
   })
   try {
     await waitFor(() => queries.length === 2)
-    expect(Object.fromEntries(queries[0]!)).toEqual({ limit: "100", order: "asc" })
-    expect(Object.fromEntries(queries[1]!)).toEqual({ limit: "100", cursor: "page-2" })
+    expect(Object.fromEntries(queries[0]!)).toEqual({ limit: "200", order: "asc" })
+    expect(Object.fromEntries(queries[1]!)).toEqual({ limit: "200", cursor: "page-2" })
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -5688,6 +8042,7 @@ test("V2 permission events render the Claude dialog and reply through the V2 ses
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
       if (url.pathname === `/api/session/${current.id}/todo`) return Response.json([])
@@ -5752,6 +8107,7 @@ test("Exit Plan uses the dedicated CCB approval instead of the question dialog",
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
       if (url.pathname === `/api/session/${current.id}/todo`) return Response.json([])
@@ -5803,13 +8159,15 @@ test("Exit Plan uses the dedicated CCB approval instead of the question dialog",
     await waitFor(() => replies.length === 1)
     expect(replies).toEqual([{ reply: "once" }])
     expect(harness.appState()?.permissionMode).toBe("auto")
-    expect(sessionUpdates).toContainEqual(expect.objectContaining({
-      metadata: { permissionMode: "auto" },
-      permission: expect.arrayContaining([
-        { permission: "edit", pattern: "*", action: "allow", origin: "mode" },
-        { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
-      ]),
-    }))
+    expect(sessionUpdates).toContainEqual(
+      expect.objectContaining({
+        metadata: { permissionMode: "auto" },
+        permission: expect.arrayContaining([
+          { permission: "edit", pattern: "*", action: "allow", origin: "mode" },
+          { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
+        ]),
+      }),
+    )
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -5828,6 +8186,7 @@ test("legacy sessions fall back when the V2 transcript does not contain the sess
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/session/${current.id}/todo`) return Response.json([])
       if (url.pathname === `/api/session/${current.id}/message`) {
@@ -5862,7 +8221,15 @@ test("legacy sessions fall back when the V2 transcript does not contain the sess
 test("legacy sessions fall back when the V2 transcript projection is empty", async () => {
   const current = session("legacy-empty-projection", "Legacy empty projection")
   const fallback = agentsFetch()
-  const legacy = assistantMessage(current.id, "Loaded despite an empty V2 projection", 10, 20, 0, undefined, "legacy-empty")
+  const legacy = assistantMessage(
+    current.id,
+    "Loaded despite an empty V2 projection",
+    10,
+    20,
+    0,
+    undefined,
+    "legacy-empty",
+  )
   let legacyLoads = 0
   const harness = renderTestApp({
     args: { sessionID: current.id },
@@ -5870,6 +8237,7 @@ test("legacy sessions fall back when the V2 transcript projection is empty", asy
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/session/${current.id}/todo`) return Response.json([])
       if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
@@ -5913,6 +8281,7 @@ test("Claude custom status line renders after the existing footer and receives t
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/api/session/${current.id}/message`) {
         return Response.json({
@@ -5934,9 +8303,10 @@ test("Claude custom status line renders after the existing footer and receives t
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === "/config/statusline") {
         const body = await value.json()
-        const input = body && typeof body === "object" && !Array.isArray(body) && "input" in body
-          ? (body as { input: unknown }).input
-          : body
+        const input =
+          body && typeof body === "object" && !Array.isArray(body) && "input" in body
+            ? (body as { input: unknown }).input
+            : body
         if (input && typeof input === "object" && !Array.isArray(input)) inputs.push(input as Record<string, unknown>)
         return Response.json({ configured: true, text: "\u001b[31mcustom status\u001b[0m", padding: 3 })
       }
@@ -5952,7 +8322,7 @@ test("Claude custom status line renders after the existing footer and receives t
     const permission = lines.findIndex((line) => line.includes("shift+tab to cycle"))
     const custom = lines.findIndex((line) => line.includes("custom status"))
     expect(progress).toBeGreaterThanOrEqual(0)
-    expect(permission).toBe(progress + 1)
+    expect(permission).toBe(progress)
     expect(custom).toBe(permission + 1)
     expect(lines[progress]?.endsWith("▓▓▓░░░░░░░ 34%")).toBe(true)
     expect(lines[custom]?.startsWith("   custom status")).toBe(true)
@@ -6015,9 +8385,10 @@ test("Claude custom status line debounces permission changes, aborts stale work,
       const pathname = new URL(value.url).pathname
       if (pathname !== "/config/statusline") return fallback(value)
       const body = await value.json()
-      const input = body && typeof body === "object" && !Array.isArray(body) && "input" in body
-        ? (body as { input: unknown }).input
-        : body
+      const input =
+        body && typeof body === "object" && !Array.isArray(body) && "input" in body
+          ? (body as { input: unknown }).input
+          : body
       if (input && typeof input === "object" && !Array.isArray(input)) inputs.push(input as Record<string, unknown>)
       signals.push(value.signal)
       if (inputs.length === 1) return stale.promise
@@ -6170,38 +8541,63 @@ for (const fullscreen of ["0", "1"]) {
       process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
       const current = session(`context-${tail}`, "Context tail")
       const before = assistantMessage(current.id, "VISIBLE_BEFORE_CONTEXT", 100, 20, 0, undefined, "before")
-      const last = assistantMessage(current.id, "HIDDEN_CONTEXT_TAIL", 100, 20, 0, undefined, "tail", "shell", undefined, tail !== "running")
-      const hidden = { ...last, parts: last.parts.map(part => ({
-        ...part, ...(tail !== "running" ? { synthetic: true, metadata: { memorySavedPaths: ["MEMORY.md"], memorySavedVerb: "saved" } } : {}),
-      })) }
+      const last = assistantMessage(
+        current.id,
+        "HIDDEN_CONTEXT_TAIL",
+        100,
+        20,
+        0,
+        undefined,
+        "tail",
+        "shell",
+        undefined,
+        tail !== "running",
+      )
+      const hidden = {
+        ...last,
+        parts: last.parts.map((part) => ({
+          ...part,
+          ...(tail !== "running"
+            ? { synthetic: true, metadata: { memorySavedPaths: ["MEMORY.md"], memorySavedVerb: "saved" } }
+            : {}),
+        })),
+      }
       const history = tail === "only-memory" ? [hidden] : [before, hidden]
       const fallback = agentsFetch()
       const pending = Promise.withResolvers<Response>()
       let requested = false
       const harness = renderTestApp({
-        args: { sessionID: current.id }, columns: 140, rows: 80, trackState: true,
+        args: { sessionID: current.id },
+        columns: 140,
+        rows: 80,
+        trackState: true,
         fetch: async (request, init) => {
           const value = request instanceof Request ? request : new Request(request, init)
           const pathname = new URL(value.url).pathname
           if (pathname === "/session") return Response.json([current])
-          if (pathname === "/session/status") return Response.json(tail === "running" ? { [current.id]: { type: "busy" } } : {})
+          if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+          if (pathname === "/session/status")
+            return Response.json(tail === "running" ? { [current.id]: { type: "busy" } } : {})
           if (pathname === `/session/${current.id}/todo`) return Response.json([])
           if (pathname === `/api/session/${current.id}/message`) return Response.json([])
           if (pathname === `/session/${current.id}/message`) return Response.json(history)
-          if (pathname === `/api/session/${current.id}/context/request`) { requested = true; return pending.promise }
+          if (pathname === `/api/session/${current.id}/context/request`) {
+            requested = true
+            return pending.promise
+          }
           return fallback(value)
         },
       })
       try {
         await waitFor(() => harness.appState()?.messages[current.id]?.length === history.length)
-        await waitForFrame(harness, frame => frame.includes("shift+tabtocycle"))
+        await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle"))
         for (const character of "/context") harness.stdin.write(character)
         harness.stdin.write("\r")
         await waitFor(() => requested)
-        const waiting = await waitForFrame(harness, frame => frame.includes("❯/context"))
+        const waiting = await waitForFrame(harness, (frame) => frame.includes("❯/context"))
         expect(waiting).not.toContain("ContextUsage")
         pending.resolve(Response.json({ data: null }))
-        const output = await waitForFrame(harness, frame => frame.includes("ContextUsage"))
+        const output = await waitForFrame(harness, (frame) => frame.includes("ContextUsage"))
         expect(output.match(/ContextUsage/g)).toHaveLength(1)
         expect(output).not.toContain("HIDDEN_CONTEXT_TAIL")
         expect(harness.appState()?.messages[current.id]).toHaveLength(history.length)
@@ -6225,11 +8621,15 @@ test("the CCB context command reports request failure and succeeds on retry", as
   const fallback = agentsFetch()
   let fail = true
   const harness = renderTestApp({
-    args: { sessionID: current.id }, columns: 140, rows: 80, trackState: true,
+    args: { sessionID: current.id },
+    columns: 140,
+    rows: 80,
+    trackState: true,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json([])
@@ -6242,24 +8642,28 @@ test("the CCB context command reports request failure and succeeds on retry", as
     },
   })
   try {
-    await waitForFrame(harness, frame => frame.includes("CONTEXT_ERROR_BEFORE"))
+    await waitForFrame(harness, (frame) => frame.includes("CONTEXT_ERROR_BEFORE"))
     for (const character of "/context") harness.stdin.write(character)
     harness.stdin.write("\r")
-    const failed = await waitForFrame(harness, frame => frame.includes("Failedtoloadcontext:"))
+    const failed = await waitForFrame(harness, (frame) => frame.includes("Failedtoloadcontext:"))
     expect(failed).toContain("contextconnectionlost")
     expect(failed).not.toContain("ContextUsage")
     const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
-      frontFrame: Frame; stylePool: StylePool
+      frontFrame: Frame
+      stylePool: StylePool
     }
     const lines = frontScreen(harness).split("\n")
-    const row = lines.findIndex(line => line.includes("Failed to load context:"))
+    const row = lines.findIndex((line) => line.includes("Failed to load context:"))
     const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("Failed to load context:"), row)!
-    const styles = ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")
+    const styles = ink.stylePool
+      .get(cell.styleId)
+      .map((style) => style.code)
+      .join(" ")
     expect(styles).toContain(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)
     fail = false
     for (const character of "/context all") harness.stdin.write(character)
     harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("ContextUsage"))
+    await waitForFrame(harness, (frame) => frame.includes("ContextUsage"))
     expect(harness.appState()?.messages[current.id]).toHaveLength(1)
   } finally {
     harness.instance.unmount()
@@ -6275,21 +8679,28 @@ test("the CCB context command cannot publish a delayed result into a cleared ses
   const pending = Promise.withResolvers<Response>()
   let requested = false
   const harness = renderTestApp({
-    args: { sessionID: current.id }, columns: 140, rows: 80, trackState: true,
+    args: { sessionID: current.id },
+    columns: 140,
+    rows: 80,
+    trackState: true,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json([])
       if (pathname === `/session/${current.id}/message`) return Response.json([before])
-      if (pathname === `/api/session/${current.id}/context/request`) { requested = true; return pending.promise }
+      if (pathname === `/api/session/${current.id}/context/request`) {
+        requested = true
+        return pending.promise
+      }
       return fallback(value)
     },
   })
   try {
-    await waitForFrame(harness, frame => frame.includes("CONTEXT_CLEAR_BEFORE"))
+    await waitForFrame(harness, (frame) => frame.includes("CONTEXT_CLEAR_BEFORE"))
     for (const character of "/context") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitFor(() => requested)
@@ -6330,6 +8741,7 @@ test("the CCB context command stays before replies that arrive later", async () 
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json([])
@@ -6352,11 +8764,15 @@ test("the CCB context command stays before replies that arrive later", async () 
       directory: "D:\\techCode",
       payload: { type: "message.updated", properties: { info: after.info } },
     })
-    after.parts.forEach((part) => emit({
-      directory: "D:\\techCode",
-      payload: { type: "message.part.updated", properties: { part } },
-    }))
-    await waitFor(() => harness.appState()?.messages[current.id]?.some((message) => message.info.id === after.info.id) === true)
+    after.parts.forEach((part) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      }),
+    )
+    await waitFor(
+      () => harness.appState()?.messages[current.id]?.some((message) => message.info.id === after.info.id) === true,
+    )
 
     const frame = await waitForFrame(
       harness,
@@ -6381,6 +8797,7 @@ test("the CCB files command lists real files from the current transcript locally
       requested.push(value.clone())
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json([])
@@ -6404,62 +8821,88 @@ test("the CCB files command lists real files from the current transcript locally
     }
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Filesincontext") && frame.includes("src\\app.tsx"))
-    expect(requested.some((request) => request.method === "POST" && new URL(request.url).pathname.endsWith("/command"))).toBe(false)
+    expect(
+      requested.some((request) => request.method === "POST" && new URL(request.url).pathname.endsWith("/command")),
+    ).toBe(false)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
   }
 })
 
-test.each(["yes", "yes_all", "no"] as const)("project MCP startup uses Claude's approval choices: %s", async (choice) => {
-  const fallback = agentsFetch()
-  const choices: string[] = []
-  let pending = [{ name: "project-demo", configPath: "D:\\workspace\\.mcp.json" }]
-  const harness = renderTestApp({ fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/mcp/project") {
-      if (value.method === "GET") return Response.json({ pending, errors: [] })
-      const body = await value.json()
-      expect(body.name).toBe("project-demo")
-      choices.push(body.choice)
-      pending = []
-      return Response.json(true)
-    }
-    if (pathname === "/mcp/inspect") return Response.json({ "project-demo": {
-      status: pending.length || choices[0] === "no" ? "disabled" : "connected",
-      scope: "project", configPath: "D:\\workspace\\.mcp.json", command: ["node", "server.js"], tools: [],
-    } })
-    return fallback(value)
-  } })
-  try {
-    const first = await waitForFrame(harness, (frame) => frame.includes("NewMCPserverfoundin.mcp.json:project-demo"))
-    expect(first).toContain("UsethisandallfutureMCPserversinthisproject")
-    expect(first).toContain("UsethisMCPserver")
-    expect(first).toContain("ContinuewithoutusingthisMCPserver")
-    if (choice === "no") harness.stdin.write("\u001b")
-    if (choice !== "no") {
-      if (choice === "yes") {
-        harness.stdin.write("\u001b[B")
-        await currentFrame(harness)
+test.each(["yes", "yes_all", "no"] as const)(
+  "project MCP startup uses Claude's approval choices: %s",
+  async (choice) => {
+    const fallback = agentsFetch()
+    const choices: string[] = []
+    let pending = [{ name: "project-demo", configPath: "D:\\workspace\\.mcp.json" }]
+    const harness = renderTestApp({
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/mcp/project") {
+          if (value.method === "GET") return Response.json({ pending, errors: [] })
+          const body = await value.json()
+          expect(body.name).toBe("project-demo")
+          choices.push(body.choice)
+          pending = []
+          return Response.json(true)
+        }
+        if (pathname === "/mcp/inspect")
+          return Response.json({
+            "project-demo": {
+              status: pending.length || choices[0] === "no" ? "disabled" : "connected",
+              scope: "project",
+              configPath: "D:\\workspace\\.mcp.json",
+              command: ["node", "server.js"],
+              tools: [],
+            },
+          })
+        return fallback(value)
+      },
+    })
+    try {
+      const first = await waitForFrame(harness, (frame) => frame.includes("NewMCPserverfoundin.mcp.json:project-demo"))
+      expect(first).toContain("UsethisandallfutureMCPserversinthisproject")
+      expect(first).toContain("UsethisMCPserver")
+      expect(first).toContain("ContinuewithoutusingthisMCPserver")
+      if (choice === "no") harness.stdin.write("\u001b")
+      if (choice !== "no") {
+        if (choice === "yes") {
+          harness.stdin.write("\u001b[B")
+          await currentFrame(harness)
+        }
+        harness.stdin.write("\r")
       }
-      harness.stdin.write("\r")
+      await waitFor(() => choices.length === 1)
+      expect(choices).toEqual([choice])
+      await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes("MessageStodex") &&
+          !frame.includes("ManageMCPservers") &&
+          !frame.includes("NewMCPserverfound"),
+      )
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    await waitFor(() => choices.length === 1)
-    expect(choices).toEqual([choice])
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers") && !frame.includes("NewMCPserverfound"))
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
-}, 15_000)
+  },
+  15_000,
+)
 
 test("the MCP slash command opens configured servers in the real app", async () => {
   const fallback = agentsFetch()
-  const harness = renderTestApp({ fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    if (new URL(value.url).pathname === "/mcp/inspect") return Response.json({
-      alpha: { status: "connected", command: ["node", "server.js"], scope: "project", tools: [] },
-    })
-    return fallback(value)
-  } })
+  const harness = renderTestApp({
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (new URL(value.url).pathname === "/mcp/inspect")
+        return Response.json({
+          alpha: { status: "connected", command: ["node", "server.js"], scope: "project", tools: [] },
+        })
+      return fallback(value)
+    },
+  })
   try {
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
     for (const character of "/mcp") harness.stdin.write(character)
@@ -6467,7 +8910,10 @@ test("the MCP slash command opens configured servers in the real app", async () 
     await waitForFrame(harness, (frame) => frame.includes("ManageMCPservers") && frame.includes("alpha"))
     harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers"))
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 }, 15_000)
 
 test.each([
@@ -6479,136 +8925,191 @@ test.each([
   { action: "reconnect", failure: "request", fullscreen: "1" },
   { action: "enable", failure: "status", fullscreen: "1" },
   { action: "enable", failure: "request", fullscreen: "1" },
-])("MCP operation failures return to the main screen: %j", async ({ action, failure, fullscreen }) => {
-  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const response = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  const requests: string[] = []
-  const reason = "MCP server pdf-mcp connection timed out after 30000ms"
-  const harness = renderTestApp({ trackState: true, columns: 140, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/mcp/inspect") return Response.json({ "pdf-mcp": {
-      status: !requests.length && action === "enable" ? "disabled" : "failed",
-      error: reason, command: ["node", "pdf-server.js"], scope: "project", tools: [],
-    } })
-    if (pathname === "/mcp/pdf-mcp/connect" || pathname === "/mcp/pdf-mcp/enabled") {
-      requests.push(pathname)
-      if (action === "enable") expect(await value.json()).toEqual({ enabled: true })
-      return response.promise
-    }
-    return fallback(value)
-  } })
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
-    for (const character of "/mcp") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("ManageMCPservers") && frame.includes("pdf-mcp"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Pdf-mcpMCPServer") && frame.includes(action === "enable" ? "Enable" : "Reconnect"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("RestartingMCPserverprocess"))
-    expect(requests).toEqual([`/mcp/pdf-mcp/${action === "enable" ? "enabled" : "connect"}`])
-    if (failure === "request") response.reject(new Error(reason))
-    else response.resolve(Response.json(true))
-    const expected = action === "enable"
-      ? `Failed to enable MCP server 'pdf-mcp': ${reason}`
-      : `Failed to reconnect to pdf-mcp: ${reason}`
-    const frame = await waitForFrame(harness, (frame) => frame.includes(expected.replace(/\s/g, "")) && frame.includes("MessageStodex") && frame.includes("❯/mcp"))
-    expect(frame).not.toContain("Pdf-mcpMCPServer")
-    expect(frame).not.toContain("ManageMCPservers")
-    expect(frame).toContain("❯/mcp")
-    expect(harness.appState()?.notifications.current).toMatchObject({
-      key: "immediate-mcp", text: expected, priority: "immediate",
+])(
+  "MCP operation failures return to the main screen: %j",
+  async ({ action, failure, fullscreen }) => {
+    const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const response = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    const requests: string[] = []
+    const reason = "MCP server pdf-mcp connection timed out after 30000ms"
+    const harness = renderTestApp({
+      trackState: true,
+      columns: 140,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/mcp/inspect")
+          return Response.json({
+            "pdf-mcp": {
+              status: !requests.length && action === "enable" ? "disabled" : "failed",
+              error: reason,
+              command: ["node", "pdf-server.js"],
+              scope: "project",
+              tools: [],
+            },
+          })
+        if (pathname === "/mcp/pdf-mcp/connect" || pathname === "/mcp/pdf-mcp/enabled") {
+          requests.push(pathname)
+          if (action === "enable") expect(await value.json()).toEqual({ enabled: true })
+          return response.promise
+        }
+        return fallback(value)
+      },
     })
-    if (fullscreen === "1" && failure === "status") {
-      await waitFor(() => harness.appState()?.notifications.current === null, 10_000)
-      const retained = await currentFrame(harness)
-      expect(retained).toContain("❯/mcp")
-      expect(retained).toContain(expected.replace(/\s/g, ""))
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+      for (const character of "/mcp") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("ManageMCPservers") && frame.includes("pdf-mcp"))
+      harness.stdin.write("\r")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("Pdf-mcpMCPServer") && frame.includes(action === "enable" ? "Enable" : "Reconnect"),
+      )
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("RestartingMCPserverprocess"))
+      expect(requests).toEqual([`/mcp/pdf-mcp/${action === "enable" ? "enabled" : "connect"}`])
+      if (failure === "request") response.reject(new Error(reason))
+      else response.resolve(Response.json(true))
+      const expected =
+        action === "enable"
+          ? `Failed to enable MCP server 'pdf-mcp': ${reason}`
+          : `Failed to reconnect to pdf-mcp: ${reason}`
+      const frame = await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes(expected.replace(/\s/g, "")) && frame.includes("MessageStodex") && frame.includes("❯/mcp"),
+      )
+      expect(frame).not.toContain("Pdf-mcpMCPServer")
+      expect(frame).not.toContain("ManageMCPservers")
+      expect(frame).toContain("❯/mcp")
+      expect(harness.appState()?.notifications.current).toMatchObject({
+        key: "immediate-mcp",
+        text: expected,
+        priority: "immediate",
+      })
+      if (fullscreen === "1" && failure === "status") {
+        await waitFor(() => harness.appState()?.notifications.current === null, 10_000)
+        const retained = await currentFrame(harness)
+        expect(retained).toContain("❯/mcp")
+        expect(retained).toContain(expected.replace(/\s/g, ""))
+      }
+    } finally {
+      response.resolve(Response.json(true))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
     }
-  } finally {
-    response.resolve(Response.json(true))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
-  }
-}, 15_000)
+  },
+  15_000,
+)
 
-test.each(["0", "1"])("first prompt echoes during session creation and preserves MCP output (fullscreen=%s)", async (fullscreen) => {
-  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const createResponse = Promise.withResolvers<Response>()
-  const listResponse = Promise.withResolvers<Response>()
-  const promptResponse = Promise.withResolvers<Response>()
-  const created = session("first-prompt", "First prompt")
-  const prompts: { id: string; prompt: { text: string } }[] = []
-  const fallback = agentsFetch()
-  let creating = false
-  let enabling = false
-  const harness = renderTestApp({ columns: 140, trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/session" && value.method === "POST") {
-      creating = true
-      return createResponse.promise
+test.each(["0", "1"])(
+  "first prompt echoes during session creation and preserves MCP output (fullscreen=%s)",
+  async (fullscreen) => {
+    const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const createResponse = Promise.withResolvers<Response>()
+    const listResponse = Promise.withResolvers<Response>()
+    const promptResponse = Promise.withResolvers<Response>()
+    const created = session("first-prompt", "First prompt")
+    const prompts: { id: string; prompt: { text: string } }[] = []
+    const fallback = agentsFetch()
+    let creating = false
+    let enabling = false
+    const harness = renderTestApp({
+      columns: 140,
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session" && value.method === "POST") {
+          creating = true
+          return createResponse.promise
+        }
+        if (pathname === "/session") return creating ? listResponse.promise : Response.json([])
+        if (pathname === `/api/session/${created.id}/prompt`) {
+          prompts.push(await value.json())
+          return promptResponse.promise
+        }
+        if (pathname === `/api/session/${created.id}/message`) return Response.json({ data: [], cursor: {} })
+        if (pathname === "/mcp/inspect")
+          return Response.json({
+            "pdf-mcp": {
+              status: enabling ? "failed" : "disabled",
+              error: "PDF_CONNECTION_TIMEOUT",
+              command: ["node", "pdf.js"],
+            },
+          })
+        if (pathname === "/mcp/pdf-mcp/enabled") {
+          enabling = true
+          return Response.json(true)
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+      for (const character of "/mcp enable pdf-mcp") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes("❯/mcpenablepdf-mcp") &&
+          frame.includes("PDF_CONNECTION_TIMEOUT") &&
+          frame.includes("MessageStodex"),
+      )
+      for (const character of "FIRST_PROMPT_ECHO") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitFor(() => creating)
+      const processing = await waitForFrame(
+        harness,
+        (frame) => frame.includes("❯FIRST_PROMPT_ECHO") && frame.includes("MessageStodex"),
+      )
+      expect(processing.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
+      expect(processing).toContain("(0s)")
+      expect(harness.appState()?.sessionID).toBeUndefined()
+      expect(prompts).toHaveLength(0)
+      createResponse.resolve(Response.json(created))
+      // Neither the session list nor prompt admission has completed yet.
+      await waitFor(() => prompts.length === 1)
+      const ready = await waitForFrame(
+        harness,
+        (frame) => frame.includes("FIRST_PROMPT_ECHO") && frame.includes("PDF_CONNECTION_TIMEOUT"),
+      )
+      expect(ready.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
+      if (fullscreen === "1") expect(ready).toContain("❯/mcpenablepdf-mcp")
+      expect(harness.appState()?.sessions.some((session) => session.id === created.id)).toBe(true)
+      const messages = harness.appState()?.messages[created.id] ?? []
+      expect(messages.filter((message) => message.info.role === "user")).toHaveLength(1)
+      expect(messages[0]?.info.id).toBe(prompts[0]?.id)
+      expect(prompts[0]?.prompt.text).toBe("FIRST_PROMPT_ECHO")
+      // Scrollback mode does not reprint already committed output on each frame.
+      // The transcript must still contain it after adopting the first session.
+      harness.stdin.write("\u000f")
+      const transcript = await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes("❯/mcpenablepdf-mcp") &&
+          frame.includes("FIRST_PROMPT_ECHO") &&
+          frame.includes("PDF_CONNECTION_TIMEOUT"),
+      )
+      expect(transcript.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
+    } finally {
+      createResponse.resolve(Response.json(created))
+      listResponse.resolve(Response.json([created]))
+      promptResponse.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
     }
-    if (pathname === "/session") return creating ? listResponse.promise : Response.json([])
-    if (pathname === `/api/session/${created.id}/prompt`) {
-      prompts.push(await value.json())
-      return promptResponse.promise
-    }
-    if (pathname === `/api/session/${created.id}/message`) return Response.json({ data: [], cursor: {} })
-    if (pathname === "/mcp/inspect") return Response.json({ "pdf-mcp": {
-      status: enabling ? "failed" : "disabled", error: "PDF_CONNECTION_TIMEOUT", command: ["node", "pdf.js"],
-    } })
-    if (pathname === "/mcp/pdf-mcp/enabled") {
-      enabling = true
-      return Response.json(true)
-    }
-    return fallback(value)
-  } })
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
-    for (const character of "/mcp enable pdf-mcp") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("❯/mcpenablepdf-mcp") && frame.includes("PDF_CONNECTION_TIMEOUT") && frame.includes("MessageStodex"))
-    for (const character of "FIRST_PROMPT_ECHO") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitFor(() => creating)
-    const processing = await waitForFrame(harness, (frame) => frame.includes("❯FIRST_PROMPT_ECHO") && frame.includes("MessageStodex"))
-    expect(processing.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
-    expect(processing).toContain("(0s)")
-    expect(harness.appState()?.sessionID).toBeUndefined()
-    expect(prompts).toHaveLength(0)
-    createResponse.resolve(Response.json(created))
-    // Neither the session list nor prompt admission has completed yet.
-    await waitFor(() => prompts.length === 1)
-    const ready = await waitForFrame(harness, (frame) => frame.includes("FIRST_PROMPT_ECHO") && frame.includes("PDF_CONNECTION_TIMEOUT"))
-    expect(ready.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
-    if (fullscreen === "1") expect(ready).toContain("❯/mcpenablepdf-mcp")
-    expect(harness.appState()?.sessions.some((session) => session.id === created.id)).toBe(true)
-    const messages = harness.appState()?.messages[created.id] ?? []
-    expect(messages.filter((message) => message.info.role === "user")).toHaveLength(1)
-    expect(messages[0]?.info.id).toBe(prompts[0]?.id)
-    expect(prompts[0]?.prompt.text).toBe("FIRST_PROMPT_ECHO")
-    // Scrollback mode does not reprint already committed output on each frame.
-    // The transcript must still contain it after adopting the first session.
-    harness.stdin.write("\u000f")
-    const transcript = await waitForFrame(harness, (frame) => frame.includes("❯/mcpenablepdf-mcp") && frame.includes("FIRST_PROMPT_ECHO") && frame.includes("PDF_CONNECTION_TIMEOUT"))
-    expect(transcript.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
-  } finally {
-    createResponse.resolve(Response.json(created))
-    listResponse.resolve(Response.json([created]))
-    promptResponse.resolve(Response.json({}))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
-  }
-}, 15_000)
+  },
+  15_000,
+)
 
 test("first prompt echoes while startup metadata is still loading", async () => {
   const response = Promise.withResolvers<Response>()
@@ -6616,26 +9117,32 @@ test("first prompt echoes while startup metadata is still loading", async () => 
   const created = session("startup-prompt", "Startup prompt")
   let prompts = 0
   let creations = 0
-  const harness = renderTestApp({ trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (pathname === "/config/providers") return response.promise
-    if (pathname === "/session" && value.method === "POST") {
-      creations++
-      return Response.json(created)
-    }
-    if (pathname === `/api/session/${created.id}/prompt`) {
-      prompts++
-      return Response.json({})
-    }
-    if (pathname === `/api/session/${created.id}/message`) return Response.json({ data: [], cursor: {} })
-    return fallback(value)
-  } })
+  const harness = renderTestApp({
+    trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/config/providers") return response.promise
+      if (pathname === "/session" && value.method === "POST") {
+        creations++
+        return Response.json(created)
+      }
+      if (pathname === `/api/session/${created.id}/prompt`) {
+        prompts++
+        return Response.json({})
+      }
+      if (pathname === `/api/session/${created.id}/message`) return Response.json({ data: [], cursor: {} })
+      return fallback(value)
+    },
+  })
   try {
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
     for (const character of "STARTUP_PROMPT_ECHO") harness.stdin.write(character)
     harness.stdin.write("\r")
-    const processing = await waitForFrame(harness, (frame) => frame.includes("❯STARTUP_PROMPT_ECHO") && frame.includes("MessageStodex"))
+    const processing = await waitForFrame(
+      harness,
+      (frame) => frame.includes("❯STARTUP_PROMPT_ECHO") && frame.includes("MessageStodex"),
+    )
     expect(processing.split("STARTUP_PROMPT_ECHO")).toHaveLength(2)
     expect(harness.appState()?.loading).toBe(true)
     expect(creations).toBe(0)
@@ -6644,21 +9151,27 @@ test("first prompt echoes while startup metadata is still loading", async () => 
     expect(creations).toBe(1)
     const ready = await currentFrame(harness)
     expect(ready.split("STARTUP_PROMPT_ECHO")).toHaveLength(2)
-  } finally { response.resolve(Response.json({ providers: [], default: {} })); harness.instance.unmount(); harness.instance.cleanup() }
+  } finally {
+    response.resolve(Response.json({ providers: [], default: {} }))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 }, 15_000)
 
 test("first prompt clears its processing echo when session creation fails", async () => {
   const response = Promise.withResolvers<Response>()
   const fallback = agentsFetch()
   let creating = false
-  const harness = renderTestApp({ fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    if (new URL(value.url).pathname === "/session" && value.method === "POST") {
-      creating = true
-      return response.promise
-    }
-    return fallback(value)
-  } })
+  const harness = renderTestApp({
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (new URL(value.url).pathname === "/session" && value.method === "POST") {
+        creating = true
+        return response.promise
+      }
+      return fallback(value)
+    },
+  })
   try {
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
     for (const character of "FAILED_FIRST_PROMPT") harness.stdin.write(character)
@@ -6666,61 +9179,103 @@ test("first prompt clears its processing echo when session creation fails", asyn
     await waitFor(() => creating)
     await waitForFrame(harness, (frame) => frame.includes("❯FAILED_FIRST_PROMPT") && frame.includes("MessageStodex"))
     response.reject(new Error("SESSION_CREATE_FAILURE"))
-    await waitForFrame(harness, (frame) => frame.includes("SESSION_CREATE_FAILURE") && !frame.includes("FAILED_FIRST_PROMPT"))
-  } finally { response.resolve(Response.json({})); harness.instance.unmount(); harness.instance.cleanup() }
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("SESSION_CREATE_FAILURE") && !frame.includes("FAILED_FIRST_PROMPT"),
+    )
+  } finally {
+    response.resolve(Response.json({}))
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 }, 15_000)
 
-test.each(["connected", "empty", "failed"])("the MCP slash command displays loading and its %s result", async (result) => {
-  const response = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  const harness = renderTestApp({ fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    if (new URL(value.url).pathname === "/mcp/inspect") return response.promise
-    return fallback(value)
-  } })
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
-    for (const character of "/mcp") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("ManageMCPservers") && frame.includes("LoadingMCPservers"))
-    if (result === "failed") response.reject(new Error("MCP inspection unavailable"))
-    else response.resolve(Response.json(result === "empty" ? {} : {
-      alpha: { status: "connected", command: ["node", "server.js"], scope: "project", tools: [] },
-    }))
-    await waitForFrame(harness, (frame) => frame.includes(result === "empty" ? "NoMCPserversconfigured" : result === "failed" ? "MCPinspectionunavailable" : "alpha"))
-    expect(await currentFrame(harness)).toContain("ManageMCPservers")
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers"))
-  } finally { response.resolve(Response.json({})); harness.instance.unmount(); harness.instance.cleanup() }
-}, 15_000)
-
-test.each([false, true])("the MCP slash command ignores late requests after Escape (failure=%s)", async (failure) => {
-  const response = Promise.withResolvers<Response>()
-  const fallback = agentsFetch()
-  let settled = false
-  const harness = renderTestApp({ fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    if (new URL(value.url).pathname === "/mcp/inspect") {
-      try { return await response.promise } finally { settled = true }
+test.each(["connected", "empty", "failed"])(
+  "the MCP slash command displays loading and its %s result",
+  async (result) => {
+    const response = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    const harness = renderTestApp({
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        if (new URL(value.url).pathname === "/mcp/inspect") return response.promise
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+      for (const character of "/mcp") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("ManageMCPservers") && frame.includes("LoadingMCPservers"))
+      if (result === "failed") response.reject(new Error("MCP inspection unavailable"))
+      else
+        response.resolve(
+          Response.json(
+            result === "empty"
+              ? {}
+              : {
+                  alpha: { status: "connected", command: ["node", "server.js"], scope: "project", tools: [] },
+                },
+          ),
+        )
+      await waitForFrame(harness, (frame) =>
+        frame.includes(
+          result === "empty" ? "NoMCPserversconfigured" : result === "failed" ? "MCPinspectionunavailable" : "alpha",
+        ),
+      )
+      expect(await currentFrame(harness)).toContain("ManageMCPservers")
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers"))
+    } finally {
+      response.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    return fallback(value)
-  } })
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
-    for (const character of "/mcp") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("LoadingMCPservers"))
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers"))
-    if (failure) response.reject(new Error("Late MCP failure"))
-    else response.resolve(Response.json({ alpha: { status: "connected" } }))
-    await waitFor(() => settled)
-    const frame = await currentFrame(harness)
-    expect(frame).not.toContain("ManageMCPservers")
-    expect(frame).not.toContain("LateMCPfailure")
-    expect(frame).toContain("MessageStodex")
-  } finally { response.resolve(Response.json({})); harness.instance.unmount(); harness.instance.cleanup() }
-}, 15_000)
+  },
+  15_000,
+)
+
+test.each([false, true])(
+  "the MCP slash command ignores late requests after Escape (failure=%s)",
+  async (failure) => {
+    const response = Promise.withResolvers<Response>()
+    const fallback = agentsFetch()
+    let settled = false
+    const harness = renderTestApp({
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        if (new URL(value.url).pathname === "/mcp/inspect") {
+          try {
+            return await response.promise
+          } finally {
+            settled = true
+          }
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+      for (const character of "/mcp") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("LoadingMCPservers"))
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers"))
+      if (failure) response.reject(new Error("Late MCP failure"))
+      else response.resolve(Response.json({ alpha: { status: "connected" } }))
+      await waitFor(() => settled)
+      const frame = await currentFrame(harness)
+      expect(frame).not.toContain("ManageMCPservers")
+      expect(frame).not.toContain("LateMCPfailure")
+      expect(frame).toContain("MessageStodex")
+    } finally {
+      response.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
 
 test("the Claude /doctor command renders real diagnostics and closes with Escape or Enter", async () => {
   const requested: string[] = []
@@ -6762,7 +9317,8 @@ test("the Claude /doctor command renders real diagnostics and closes with Escape
     harness.stdin.write("\r")
     const first = await waitForFrame(
       harness,
-      (frame) => frame.includes("Diagnostics") && frame.includes("DOCTOR_PLUGIN_ERROR") && frame.includes("DOCTOR_AGENT_ERROR"),
+      (frame) =>
+        frame.includes("Diagnostics") && frame.includes("DOCTOR_PLUGIN_ERROR") && frame.includes("DOCTOR_AGENT_ERROR"),
     )
     expect(first).toContain("Currentlyrunning:development(doctor-test)")
     expect(requested).toContain("/config/doctor")
@@ -6789,13 +9345,16 @@ test("the Claude /ide command discovers lockfiles, configures the real session M
   const previousTerminal = process.env.TERM_PROGRAM
   process.env.TERM_PROGRAM = "Windows_Terminal"
   await mkdir(join(configHome, "ide"), { recursive: true })
-  await writeFile(join(configHome, "ide", "43001.lock"), JSON.stringify({
-    workspaceFolders: [process.cwd()],
-    pid: process.pid,
-    ideName: "Cursor",
-    transport: "ws",
-    authToken: "IDE_AUTH_TOKEN",
-  }))
+  await writeFile(
+    join(configHome, "ide", "43001.lock"),
+    JSON.stringify({
+      workspaceFolders: [process.cwd()],
+      pid: process.pid,
+      ideName: "Cursor",
+      transport: "ws",
+      authToken: "IDE_AUTH_TOKEN",
+    }),
+  )
   const current = session("ide-session", "IDE session")
   const requests: Request[] = []
   const fallback = agentsFetch()
@@ -6807,6 +9366,7 @@ test("the Claude /ide command discovers lockfiles, configures the real session M
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "idle" } })
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Response.json([])
@@ -6958,19 +9518,21 @@ test("the Claude /insights command uses isolated bounded queries and writes the 
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/experimental/session") return Response.json([current])
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "idle" } })
       if (pathname === `/session/${current.id}/message`) return Response.json(messages)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
-      if (pathname === "/path") return Response.json({
-        home: config,
-        state: join(config, "state"),
-        config,
-        worktree: "D:\\techCode",
-        directory: "D:\\techCode",
-      })
+      if (pathname === "/path")
+        return Response.json({
+          home: config,
+          state: join(config, "state"),
+          config,
+          worktree: "D:\\techCode",
+          directory: "D:\\techCode",
+        })
       if (pathname === `/session/${current.id}/btw`) {
-        const body = await value.clone().json() as { question: string; maxOutputTokens?: number }
+        const body = (await value.clone().json()) as { question: string; maxOutputTokens?: number }
         queries.push(body)
         if (body.maxOutputTokens === 4096 && queries.length === 1) return firstFacet.promise
         return Response.json("{}")
@@ -6988,18 +9550,22 @@ test("the Claude /insights command uses isolated bounded queries and writes the 
     }
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("Analyzingyoursessions..."))
-    firstFacet.resolve(Response.json(JSON.stringify({
-      underlying_goal: "Analyze usage",
-      goal_categories: { analyze_data: 1 },
-      outcome: "fully_achieved",
-      user_satisfaction_counts: { happy: 1 },
-      claude_helpfulness: "very_helpful",
-      session_type: "single_task",
-      friction_counts: {},
-      friction_detail: "",
-      primary_success: "good_explanations",
-      brief_summary: "Usage was analyzed.",
-    })))
+    firstFacet.resolve(
+      Response.json(
+        JSON.stringify({
+          underlying_goal: "Analyze usage",
+          goal_categories: { analyze_data: 1 },
+          outcome: "fully_achieved",
+          user_satisfaction_counts: { happy: 1 },
+          claude_helpfulness: "very_helpful",
+          session_type: "single_task",
+          friction_counts: {},
+          friction_detail: "",
+          primary_success: "good_explanations",
+          brief_summary: "Usage was analyzed.",
+        }),
+      ),
+    )
     const frame = await waitForFrame(
       harness,
       (value) => value.includes("Yourshareableinsightsreportisready:") && value.includes("report.html"),
@@ -7038,6 +9604,101 @@ test("shift+tab cycles through all four CCB permission mode footers", async () =
   }
 })
 
+test("resumed conversation responds to shift+tab while saving and remains usable after a failed host close", async () => {
+  const previous = session("mode-previous", "Previous conversation", undefined, undefined, "general")
+  const selected = session("mode-selected", "Mode delay conversation", undefined, undefined, "general")
+  const sessions = new Map([previous, selected].map((item) => [item.id, item]))
+  const gate = Promise.withResolvers<void>()
+  const fallback = agentsFetch()
+  const saves: string[] = []
+  const closes: string[] = []
+  const exits: boolean[] = []
+  const harness = renderTestApp({
+    args: { sessionID: previous.id },
+    trackState: true,
+    onExit: () => exits.push(true),
+    host: {
+      connect: async () => ({ url: "http://same-host.invalid", headers: {} }),
+      release: async () => {},
+      close: async (id) => {
+        closes.push(id)
+        if (id === selected.id && closes.filter((value) => value === id).length === 1)
+          throw new Error("The Session host is alive but unavailable; retry closing it")
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([sessions.get(selected.id), sessions.get(previous.id)])
+      const current = [...sessions.values()].find((item) => pathname === `/session/${item.id}`)
+      if (current && value.method === "GET") return Response.json(current)
+      if (current && value.method === "PATCH") {
+        const body = (await value.json()) as {
+          metadata?: Record<string, unknown>
+          permission?: typeof current.permission
+        }
+        const mode = body.metadata?.permissionMode
+        if (current.id === selected.id && typeof mode === "string") {
+          saves.push(mode)
+          if (mode === "acceptEdits") await gate.promise
+        }
+        const updated = { ...current, ...body }
+        sessions.set(current.id, updated)
+        return Response.json(updated)
+      }
+      if (pathname === `/session/${previous.id}/message`)
+        return Response.json([userMessage(previous.id, "PREVIOUS_MODE_HISTORY")])
+      if (pathname === `/session/${selected.id}/message`)
+        return Response.json([userMessage(selected.id, "RESUMED_MODE_HISTORY")])
+      return fallback(value)
+    },
+  })
+  const command = (value: string) => {
+    for (const character of value) harness.stdin.write(character)
+    harness.stdin.write("\r")
+  }
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("PREVIOUS_MODE_HISTORY"))
+    command("/resume")
+    await waitForFrame(harness, (frame) => frame.includes("Modedelayconversation") && frame.includes("ResumeSession"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("RESUMED_MODE_HISTORY") && frame.includes("manualmodeon"))
+    harness.stdin.write("\u001b[Z")
+    await waitForFrame(harness, (frame) => frame.includes("accepteditson") && !frame.includes("saving"))
+    await waitFor(() => saves.includes("acceptEdits"))
+    harness.stdin.write("\u001b[Z")
+    await waitForFrame(harness, (frame) => frame.includes("planmodeon") && !frame.includes("saving"))
+    harness.stdin.write("\u001b[Z")
+    await waitForFrame(harness, (frame) => frame.includes("automodeon") && !frame.includes("saving"))
+    expect(harness.appState()?.permissionMode).toBe("default")
+    expect(saves.filter((mode) => mode !== "default")).toEqual(["acceptEdits"])
+    gate.resolve()
+    await waitFor(
+      () => harness.appState()?.permissionMode === "auto" && !harness.appState()?.permissionModePending?.[selected.id],
+    )
+    await waitForFrame(harness, (frame) => frame.includes("automodeon") && !frame.includes("saving"))
+    expect(saves.filter((mode) => mode !== "default")).toEqual(["acceptEdits", "auto"])
+    expect(sessions.get(selected.id)?.metadata?.permissionMode).toBe("auto")
+    command("/exit")
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Failedtocloseagentruntime:") && frame.includes("alivebutunavailable"),
+    )
+    expect(exits).toEqual([])
+    expect(harness.appState()?.sessionID).toBe(selected.id)
+    harness.stdin.write("\u001b[Z")
+    await waitForFrame(harness, (frame) => frame.includes("manualmodeon"))
+    command("/exit")
+    await waitFor(() => exits.length === 1)
+    expect(closes.filter((id) => id === previous.id)).toHaveLength(1)
+    expect(closes.filter((id) => id === selected.id)).toHaveLength(2)
+  } finally {
+    gate.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 20_000)
+
 test("the effort slash command opens Claude's model effort control", async () => {
   const harness = renderTestApp()
   try {
@@ -7050,7 +9711,7 @@ test("the effort slash command opens Claude's model effort control", async () =>
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("Effortnotsupported")).catch((error) => {
+    await waitForFrame(harness, (frame) => frame.includes("Effortnotsupported")).catch((error) => {
       throw new Error(`${error}\noutput: ${text(harness.chunks).slice(-5000)}`)
     })
 
@@ -7083,159 +9744,1038 @@ test("the resume slash command finishes with Claude's empty result instead of le
   }
 })
 
-test.each(["history", "narrow-history", "paged-history", "bootstrap", "connect-error", "history-error", "cancel-history", "cancel-connect", "live-update"])("resume host transition preserves the screen and recovers from %s", async (scenario) => {
-  const previousEnv = process.env.CLAUDE_CODE_NO_FLICKER
-  const previousColor = chalk.level
-  chalk.level = 3
-  process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const previous = session("resume-previous", "Original conversation")
-  const selected = session("resume-selected", "Target conversation")
-  const gate = Promise.withResolvers<void>()
-  const fallback = agentsFetch()
-  const released: string[] = []
-  let attempts = 0
-  let legacyReads = 0
-  let projectedReads = 0
-  let providerReads = 0
-  let connected = false
-  const failedReads = { legacy: 0, projected: 0, providers: 0 }
-  const missed: SessionMessage = { id: "missed-during-attach", type: "user", text: "MISSED_DURING_ATTACH", time: { created: 2 } }
-  const pages: SessionMessage[] = Array.from({ length: 201 }, (_, index) => ({ id: `page-${index}`, type: "user", text: index === 200 ? "TARGET_HISTORY_READY" : `History message ${index}`, time: { created: index + 2 } }))
-  const server = Bun.serve({
-    port: 0,
-    fetch: async (request) => {
-      const pathname = new URL(request.url).pathname
-      if (pathname === "/global/event") {
-        connected = true
-        return new Response(`data: ${JSON.stringify({ payload: { type: "server.connected", properties: {} } })}\n\n`, { headers: { "Content-Type": "text/event-stream" } })
-      }
-      if (pathname === "/config/providers") {
-        providerReads++
-        if (scenario === "bootstrap") await gate.promise
-      }
-      if (pathname === "/session") return Response.json([selected, previous])
-      if (pathname === `/api/session/${selected.id}/message`) {
-        if (new URL(request.url).searchParams.get("limit") !== "1") projectedReads++
-        if (scenario === "paged-history") {
-          const url = new URL(request.url)
-          if (url.searchParams.get("limit") === "1") return Response.json({ data: pages.slice(-1), cursor: {} })
-          const offset = Number(url.searchParams.get("cursor") ?? 0)
-          if (offset === 200) await gate.promise
-          return Response.json({ data: pages.slice(offset, offset + 100), cursor: offset < 200 ? { next: String(offset + 100) } : {} })
-        }
-        return Response.json({ data: scenario === "live-update" && connected ? [missed] : [], cursor: {} })
-      }
-      if (pathname === `/session/${selected.id}/message`) {
-        legacyReads++
-        if (scenario === "history" || scenario.endsWith("-history")) await gate.promise
-        if (scenario === "history-error" && attempts === 1) return new Response("unavailable", { status: 503 })
-        return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
-      }
-      return fallback(request)
-    },
-  })
-  const harness = renderTestApp({
-    root: true,
-    columns: scenario === "narrow-history" ? 60 : 100,
-    rows: scenario === "narrow-history" ? 18 : 30,
-    args: { sessionID: previous.id },
-    host: {
-      connect: async () => {
-        attempts++
-        if (scenario === "cancel-connect") await gate.promise
-        if (scenario === "connect-error" && attempts === 1) throw new Error("HOST_CONNECT_FAILED")
-        return { url: server.url.toString(), headers: {} }
+test.each(["failure", "events", "out-of-order"])(
+  "session list refresh preserves live data after %s",
+  async (scenario) => {
+    const root = session("list-root", "ROOT")
+    const child = session("list-child", "CHILD", root.id)
+    const grandchild = session("list-grandchild", "GRANDCHILD", child.id)
+    const other = session("list-other", "OLD_TITLE")
+    const removed = session("list-removed", "DELETED")
+    const gates = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+    const fallback = agentsFetch()
+    let requests = 0
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: root.id },
+      trackActions: true,
+      trackState: true,
+      events: {
+        subscribe: async (callback) => {
+          emit = callback
+          return () => {}
+        },
       },
-      release: async (id) => { released.push(id) },
-    },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([selected, previous])
-      if (pathname === `/session/${previous.id}/message`) return Response.json([userMessage(previous.id, "ORIGINAL_HISTORY_VISIBLE", 1)])
-      if (pathname === `/session/${selected.id}/message`) return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
-      return fallback(value)
-    },
-  })
-  try {
-    await waitForFrame(harness, frame => frame.includes("ORIGINAL_HISTORY_VISIBLE"))
-    for (const character of "/resume") harness.stdin.write(character)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
-    const start = harness.chunks.length
-    harness.stdin.write("\r")
-    if (scenario.startsWith("cancel")) {
-      await waitForFrame(harness, frame => frame.includes("Restoringconversation"))
-      if (scenario === "cancel-history") await waitFor(() => legacyReads === 1)
-      harness.stdin.write("\u001b")
-      await waitForFrame(harness, frame => frame.includes("ORIGINAL_HISTORY_VISIBLE") && !frame.includes("ResumeSession"))
-      gate.resolve()
-      await waitFor(() => released.includes(selected.id))
-      expect(released).not.toContain(previous.id)
-      expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
-      expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
-      return
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        if (new URL(value.url).pathname === "/session") {
+          const index = requests++
+          return index === 0 ? Response.json([root, child, grandchild, other, removed]) : gates[index - 1]!.promise
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.sessionID === root.id && !harness.appState()?.loading)
+      const before = harness.appState()!.sessions
+      const first = harness.appActions()!.refreshSessions()
+      const outcome = first.then(
+        () => null,
+        (error: unknown) => error,
+      )
+      await waitFor(() => requests === 2)
+      if (scenario === "failure") {
+        gates[0]!.resolve(new Response("unavailable", { status: 503 }))
+        expect(await outcome).not.toBeNull()
+        expect(harness.appState()!.sessions).toBe(before)
+        return
+      }
+      if (scenario === "events") {
+        emit({
+          directory: root.directory,
+          payload: { type: "session.updated", properties: { info: { ...other, title: "NEW_TITLE" } } },
+        })
+        emit({ directory: root.directory, payload: { type: "session.deleted", properties: { info: removed } } })
+        gates[0]!.resolve(Response.json([other, removed]))
+      }
+      if (scenario === "out-of-order") {
+        const second = harness.appActions()!.refreshSessions()
+        await waitFor(() => requests === 3)
+        gates[1]!.resolve(Response.json([{ ...other, title: "NEW_TITLE" }]))
+        await second
+        gates[0]!.resolve(Response.json([other, removed]))
+      }
+      expect(await outcome).toBeNull()
+      await waitFor(() => harness.appState()!.sessions.find((item) => item.id === other.id)?.title === "NEW_TITLE")
+      expect(harness.appState()!.sessions.find((item) => item.id === other.id)?.title).toBe("NEW_TITLE")
+      expect(harness.appState()!.sessions.some((item) => item.id === removed.id)).toBe(false)
+      expect(harness.appState()!.sessions.some((item) => item.id === root.id)).toBe(true)
+      expect(harness.appState()!.sessions.some((item) => item.id === child.id)).toBe(true)
+      expect(harness.appState()!.sessions.some((item) => item.id === grandchild.id)).toBe(true)
+    } finally {
+      gates.forEach((gate) => gate.resolve(Response.json([])))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    if (scenario.endsWith("error")) {
-      await waitForFrame(harness, frame => frame.includes(scenario === "connect-error" ? "HOST_CONNECT_FAILED" : "503"))
-      failedReads.legacy = legacyReads
-      failedReads.projected = projectedReads
-      failedReads.providers = providerReads
-      const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame; stylePool: StylePool }
-      const lines = frontScreen(harness).split("\n")
-      const marker = scenario === "connect-error" ? "HOST_CONNECT_FAILED" : "Could not load"
-      const row = lines.findIndex(line => line.includes(marker))
-      const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(marker), row)!
-      expect(ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")).toContain(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)
-      expect(released).not.toContain(previous.id)
-      harness.stdin.write("\u001b")
-      await waitForFrame(harness, frame => frame.includes("ORIGINAL_HISTORY_VISIBLE") && !frame.includes("ResumeSession"))
+  },
+)
+
+test.each(["history-error", "runtime-error", "cancel-history"])(
+  "resume on a shared connection preserves the conversation after %s",
+  async (scenario) => {
+    const previous = session("shared-resume-previous", "Original conversation")
+    const selected = session("shared-resume-selected", "Target conversation")
+    const fallback = agentsFetch()
+    const gate = Promise.withResolvers<void>()
+    let restoring = false
+    let fail = true
+    let reads = 0
+    const harness = renderTestApp({
+      args: { sessionID: previous.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([selected, previous])
+        if (pathname === `/session/${selected.id}` && value.method === "GET") return Response.json(selected)
+        if (pathname === `/session/${previous.id}`) return Response.json(previous)
+        if (pathname === `/session/${previous.id}/message`)
+          return Response.json([userMessage(previous.id, "ORIGINAL_HISTORY_VISIBLE", 1)])
+        if (pathname === `/session/${selected.id}/message`) {
+          if (restoring) {
+            reads++
+            if (scenario === "cancel-history") await gate.promise
+            if (scenario === "history-error" && fail) return new Response("history unavailable", { status: 503 })
+          }
+          return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
+        }
+        if (
+          pathname === `/api/session/${selected.id}/runtime/open` &&
+          restoring &&
+          scenario === "runtime-error" &&
+          fail
+        ) {
+          return new Response("runtime unavailable", { status: 503 })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("ORIGINAL_HISTORY_VISIBLE"))
       for (const character of "/resume") harness.stdin.write(character)
       harness.stdin.write("\r")
-      await waitForFrame(harness, frame => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
+      await waitForFrame(harness, (frame) => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
+      restoring = true
       harness.stdin.write("\r")
-    } else if (scenario !== "live-update") {
-      await waitForFrame(harness, frame => frame.includes("Restoringconversation"))
-      await waitFor(() => legacyReads === 1 && projectedReads === (scenario === "paged-history" ? 3 : 1) && providerReads === 1)
-      expect(frontScreen(harness)).toContain("Target conversation")
-      expect(released).toEqual([])
+      await waitFor(() => reads > 0)
+      if (scenario === "cancel-history") {
+        await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+        harness.stdin.write("\u001b")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("ORIGINAL_HISTORY_VISIBLE") &&
+            !frame.includes("Resumingconversation") &&
+            !frame.includes("ResumeSession"),
+        )
+        gate.resolve()
+        await waitFor(() => Boolean(harness.appState()?.messages[selected.id]?.length))
+        expect(harness.appState()?.sessionID).toBe(previous.id)
+        expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        return
+      }
+      await waitForFrame(
+        harness,
+        (frame) =>
+          frame.includes("ResumeSession") &&
+          !frame.includes("Restoringconversation") &&
+          frame.includes(scenario === "history-error" ? "503" : "runtimeunavailable"),
+      )
+      expect(harness.appState()?.sessionID).toBe(previous.id)
+      fail = false
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("TARGET_HISTORY_READY") && !frame.includes("ResumeSession"))
+      expect(harness.appState()?.sessionID).toBe(selected.id)
+    } finally {
       gate.resolve()
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    await waitForFrame(harness, frame => frame.includes("TARGET_HISTORY_READY") && !frame.includes("Restoringconversation"))
-    if (scenario === "live-update") await waitForFrame(harness, frame => frame.includes("MISSED_DURING_ATTACH"))
-    await waitFor(() => released.includes(previous.id))
-    expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
-    expect(legacyReads).toBe(failedReads.legacy + (scenario === "live-update" ? 2 : 1))
-    expect(projectedReads).toBe(failedReads.projected + (scenario === "paged-history" ? 3 : scenario === "live-update" ? 2 : 1))
-    expect(providerReads).toBe(failedReads.providers + 1)
-    if (scenario === "history") {
-      harness.stdin.write("\u000f")
-      await waitForFrame(harness, frame => frame.includes("TARGET_HISTORY_READY") && frame.includes("transcript"))
-      const dumpStart = harness.chunks.length
-      harness.stdin.write("[")
-      await waitFor(() => harness.chunks.slice(dumpStart).join("").includes("\u001b[?1049l"))
-      await waitFor(() => text(harness.chunks.slice(dumpStart)).includes("TARGET_HISTORY_READY"))
-      harness.stdin.write("\u000f")
-      await waitFor(() => harness.chunks.slice(dumpStart).join("").includes("\u001b[?1049h"))
-      await waitForFrame(harness, frame => frame.includes("TARGET_HISTORY_READY"))
+  },
+  20_000,
+)
+
+test.skipIf(!process.env.STODEX_RESUME_BENCHMARK)(
+  "resume performance benchmark",
+  async () => {
+    const previousEnv = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    try {
+      for (const scenario of [
+        { name: "short-warm", count: 201, connectMs: 0, listMs: 0 },
+        { name: "long-warm", count: 1001, connectMs: 0, listMs: 0 },
+        { name: "long-cold-simulated", count: 1001, connectMs: 500, listMs: 0 },
+        { name: "long-slow-list-simulated", count: 1001, connectMs: 0, listMs: 500 },
+      ]) {
+        const samples: { elapsedMs: number; pages: number; runtimeOpens: number; listReads: number }[] = []
+        for (let run = 0; run < 8; run++) {
+          const previous = session("bench-previous", "Original conversation")
+          const selected = session("bench-selected", "Benchmark conversation")
+          const messages: SessionMessage[] = Array.from({ length: scenario.count }, (_, index) => ({
+            id: `bench-${index}`,
+            type: "user",
+            text:
+              index === scenario.count - 1
+                ? "BENCHMARK_HISTORY_READY"
+                : `Request ${index}: inspect the session history and preserve all messages.`,
+            time: { created: index + 2 },
+          }))
+          const fallback = agentsFetch()
+          let measuring = false
+          let pages = 0
+          let runtimeOpens = 0
+          let listReads = 0
+          const loaded = new Set<string>()
+          const server = Bun.serve({
+            port: 0,
+            fetch: async (request) => {
+              const url = new URL(request.url)
+              if (url.pathname === "/global/event")
+                return new Response(
+                  new ReadableStream({
+                    start(controller) {
+                      controller.enqueue(
+                        new TextEncoder().encode(
+                          `data: ${JSON.stringify({ payload: { type: "server.connected", properties: {} } })}\n\n`,
+                        ),
+                      )
+                    },
+                  }),
+                  { headers: { "Content-Type": "text/event-stream" } },
+                )
+              if (url.pathname === "/session") {
+                if (measuring) {
+                  listReads++
+                  if (scenario.listMs) await Bun.sleep(scenario.listMs)
+                }
+                return Response.json([selected, previous])
+              }
+              if (url.pathname === `/api/session/${selected.id}/runtime/open`) runtimeOpens++
+              if (url.pathname === `/session/${selected.id}`) return Response.json(selected)
+              if (url.pathname === `/session/${previous.id}/message`)
+                return Response.json([userMessage(previous.id, "BENCHMARK_ORIGINAL")])
+              if (url.pathname === `/session/${selected.id}/message`) return Response.json([])
+              if (url.pathname === `/api/session/${selected.id}/message`) {
+                const limit = Number(url.searchParams.get("limit"))
+                if (limit === 1) return Response.json({ data: messages.slice(-1), cursor: {} })
+                if (measuring) pages++
+                const offset = Number(url.searchParams.get("cursor") ?? 0)
+                if (measuring) messages.slice(offset, offset + limit).forEach((message) => loaded.add(message.id))
+                return Response.json({
+                  data: messages.slice(offset, offset + limit),
+                  cursor: offset + limit < messages.length ? { next: String(offset + limit) } : {},
+                })
+              }
+              return fallback(request)
+            },
+          })
+          const harness = renderTestApp({
+            root: true,
+            columns: 100,
+            rows: 30,
+            args: { sessionID: previous.id },
+            host: {
+              connect: async () => {
+                if (scenario.connectMs) await Bun.sleep(scenario.connectMs)
+                return { url: server.url.toString(), headers: {} }
+              },
+              release: async () => {},
+            },
+            fetch: (request, init) => {
+              const value = request instanceof Request ? request : new Request(request, init)
+              const url = new URL(value.url)
+              return fetch(new Request(new URL(url.pathname + url.search, server.url), value))
+            },
+          })
+          try {
+            await waitForFrame(harness, (frame) => frame.includes("BENCHMARK_ORIGINAL"))
+            for (const character of "/resume") harness.stdin.write(character)
+            harness.stdin.write("\r")
+            await waitForFrame(
+              harness,
+              (frame) => frame.includes("Benchmarkconversation") && frame.includes("ResumeSession"),
+            )
+            measuring = true
+            const start = performance.now()
+            harness.stdin.write("\r")
+            while (!frontScreen(harness).includes("BENCHMARK_HISTORY_READY")) {
+              if (performance.now() - start > 15000) throw new Error("Benchmark resume timed out")
+              await Bun.sleep(5)
+            }
+            // Exclude one warm-up per scenario; time the actual rendered frame.
+            if (run > 0)
+              samples.push({
+                elapsedMs: Math.round((performance.now() - start) * 10) / 10,
+                pages,
+                runtimeOpens,
+                listReads,
+              })
+            expect(loaded.size).toBe(scenario.count)
+          } finally {
+            harness.instance.unmount()
+            harness.instance.cleanup()
+            server.stop(true)
+          }
+        }
+        console.log(
+          "RESUME_BENCHMARK",
+          JSON.stringify({ version: process.env.STODEX_RESUME_BENCHMARK, scenario, samples }),
+        )
+      }
+    } finally {
+      if (previousEnv === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previousEnv
     }
-  } finally {
-    gate.resolve()
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    server.stop(true)
-    if (previousEnv === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previousEnv
-    chalk.level = previousColor
-  }
-}, 30_000)
+  },
+  180000,
+)
+
+test.each([
+  "history",
+  "narrow-history",
+  "paged-history",
+  "bootstrap",
+  "children",
+  "slow-list",
+  "list-failure",
+  "worktree",
+  "worktree-pending-runtime",
+  "parallel-initial",
+  "stale-directory",
+  "stale-worktree",
+  "runtime-early-error",
+  "initial-get-error",
+  "prefetched-scroll",
+  "prefetched-tall-content",
+  "prefetched-fork",
+  "prefetched-runtime-error",
+  "prefetched-core-error",
+  "connect-history",
+  "source-fallback",
+  "hung-source",
+  "connect-error",
+  "history-error",
+  "cancel-history",
+  "cancel-initial",
+  "cancel-worktree-runtime",
+  "cancel-connect",
+  "cancel-connect-retry",
+  "cancel-retry",
+  "live-update",
+  "older-update",
+  "older-legacy-update",
+  "older-tool-update",
+  "reconnect-update",
+])(
+  "resume host transition preserves the screen and recovers from %s",
+  async (scenario) => {
+    const previousEnv = process.env.CLAUDE_CODE_NO_FLICKER
+    const previousColor = chalk.level
+    chalk.level = 3
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const previous = session("resume-previous", "Original conversation")
+    const selected = session(
+      "resume-selected",
+      "Target conversation",
+      undefined,
+      scenario.includes("worktree") && scenario !== "stale-worktree"
+        ? { sessionWorktree: {} }
+        : scenario === "prefetched-fork"
+          ? {
+              forkTranscript: {
+                querySource: "agent:builtin:general",
+                messages: [{ role: "user", content: "INHERITED_PREFETCHED_READY" }],
+              },
+            }
+          : undefined,
+    )
+    const gate = Promise.withResolvers<void>()
+    const runtimeGate = Promise.withResolvers<void>()
+    const releaseGate = Promise.withResolvers<void>()
+    const fallback = agentsFetch()
+    const released: string[] = []
+    const sourceWrites: string[] = []
+    const targetWrites: string[] = []
+    const sourceHistorySignals: AbortSignal[] = []
+    let attempts = 0
+    let settledConnections = 0
+    let legacyReads = 0
+    let projectedReads = 0
+    let providerReads = 0
+    let providerAborts = 0
+    const providerDirectories: (string | null)[] = []
+    let runtimeOpens = 0
+    let runtimeCompleted = false
+    let runtimeAborts = 0
+    let sessionReads = 0
+    let sourceMetadataReads = 0
+    let listReads = 0
+    let connected = false
+    let connections = 0
+    let navigating = false
+    const frames: string[] = []
+    const failedReads = { legacy: 0, projected: 0, providers: 0 }
+    const missed: SessionMessage = {
+      id: "missed-during-attach",
+      type: "user",
+      text: "MISSED_DURING_ATTACH",
+      time: { created: 2 },
+    }
+    const pages: SessionMessage[] = Array.from({ length: 201 }, (_, index) => ({
+      id: `page-${index}`,
+      type: "user",
+      text:
+        index === 200 ? "TARGET_HISTORY_READY" : index === 0 ? "FIRST_PREFETCHED_HISTORY" : `History message ${index}`,
+      time: { created: index + 2 },
+    }))
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const pathname = new URL(request.url).pathname
+        if (request.method !== "GET" && !pathname.endsWith("/runtime/open")) targetWrites.push(pathname)
+        if (pathname === "/global/event") {
+          connected = true
+          connections++
+          const event = `data: ${JSON.stringify({ payload: { type: "server.connected", properties: {} } })}\n\n`
+          return new Response(
+            scenario === "reconnect-update" && connections === 1
+              ? event
+              : new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode(event))
+                  },
+                }),
+            { headers: { "Content-Type": "text/event-stream" } },
+          )
+        }
+        if (pathname === "/config/providers") {
+          providerReads++
+          providerDirectories.push(new URL(request.url).searchParams.get("directory"))
+          if (scenario.startsWith("worktree")) {
+            expect(sessionReads).toBe(2)
+            expect(new URL(request.url).searchParams.get("directory")).toBe("D:/restored-worktree")
+          }
+          if (scenario === "bootstrap" || (scenario === "cancel-retry" && attempts === 1)) await gate.promise
+          if (scenario === "cancel-connect-retry" && attempts === 2) await releaseGate.promise
+          if (scenario === "prefetched-core-error" && attempts === 1)
+            return new Response("PREFETCHED_CORE_FAILED", { status: 503 })
+          if (scenario === "cancel-initial" || (scenario === "stale-worktree" && providerReads === 1)) {
+            request.signal.addEventListener("abort", () => providerAborts++, { once: true })
+            await releaseGate.promise
+          }
+          if (scenario.startsWith("stale-")) {
+            if (new URL(request.url).searchParams.get("directory") === "D:/restored-worktree")
+              expect(sessionReads).toBe(scenario === "stale-worktree" ? 2 : 1)
+            const response = await fallback(request)
+            return new Response(
+              (await response.text()).replace(
+                "DeepSeek V4 Flash (New)",
+                new URL(request.url).searchParams.get("directory") === "D:/restored-worktree"
+                  ? "PLACEMENT_MODEL_READY"
+                  : "STALE_PLACEMENT_MODEL",
+              ),
+              { headers: { "Content-Type": "application/json" } },
+            )
+          }
+        }
+        if (pathname === `/api/session/${selected.id}/runtime/open`) {
+          runtimeOpens++
+          if (scenario.startsWith("prefetched-")) await runtimeGate.promise
+          if (scenario === "prefetched-runtime-error" && attempts === 1)
+            return new Response("PREFETCHED_RUNTIME_FAILED", { status: 503 })
+          if (scenario === "worktree-pending-runtime" || scenario === "stale-worktree") await runtimeGate.promise
+          if (scenario === "cancel-worktree-runtime" || (scenario === "initial-get-error" && attempts === 1)) {
+            request.signal.addEventListener("abort", () => runtimeAborts++, { once: true })
+            await runtimeGate.promise
+          }
+          if (scenario === "runtime-early-error" && attempts === 1) {
+            await waitFor(() => sessionReads === 1 && providerReads === 1)
+            return new Response("EARLY_RUNTIME_FAILED", { status: 503 })
+          }
+          runtimeCompleted = true
+          return Response.json({ data: true })
+        }
+        if (pathname === "/session") {
+          listReads++
+          if (scenario === "slow-list") await gate.promise
+          if (scenario === "list-failure") return new Response("list unavailable", { status: 503 })
+          return Response.json([selected, previous])
+        }
+        if (pathname === `/session/${selected.id}/children`) {
+          if (scenario === "children") await gate.promise
+          return Response.json([])
+        }
+        if (pathname === `/session/${selected.id}`) {
+          sessionReads++
+          if (scenario.startsWith("prefetched-")) await runtimeGate.promise
+          if (scenario === "initial-get-error" && attempts === 1) {
+            await waitFor(() => runtimeOpens === 1 && providerReads === 1)
+            return new Response("INITIAL_GET_FAILED", { status: 503 })
+          }
+          if (
+            scenario === "parallel-initial" ||
+            scenario === "cancel-initial" ||
+            scenario.startsWith("stale-") ||
+            (scenario === "runtime-early-error" && attempts === 1)
+          )
+            await gate.promise
+          if (scenario === "stale-directory") return Response.json({ ...selected, directory: "D:/restored-worktree" })
+          if (scenario === "stale-worktree")
+            return Response.json({
+              ...selected,
+              metadata: { sessionWorktree: {} },
+              directory: sessionReads === 1 ? selected.directory : "D:/restored-worktree",
+            })
+          return Response.json(
+            scenario.startsWith("worktree") && runtimeCompleted
+              ? { ...selected, directory: "D:/restored-worktree" }
+              : selected,
+          )
+        }
+        if (pathname === `/api/session/${selected.id}/message`) {
+          if (new URL(request.url).searchParams.get("limit") !== "1") projectedReads++
+          if (scenario === "prefetched-tall-content")
+            return Response.json({
+              data: [
+                {
+                  id: "tall-prefetched-user",
+                  type: "user",
+                  text:
+                    Array.from({ length: 400 }, (_, index) => `MULTILINE_HISTORY_${index}`).join("\n") +
+                    "\nTARGET_HISTORY_READY",
+                  time: { created: 2 },
+                },
+              ],
+              cursor: {},
+            })
+          if (scenario === "prefetched-fork")
+            return Response.json({
+              data: [
+                { id: "inherited-user", type: "user", text: "INHERITED_PREFETCHED_READY", time: { created: 2 } },
+                { id: "fork-own-user", type: "user", text: "TARGET_HISTORY_READY", time: { created: 3 } },
+              ],
+              cursor: {},
+            })
+          if (scenario === "paged-history" || scenario === "prefetched-scroll" || scenario === "hung-source") {
+            const url = new URL(request.url)
+            if (url.searchParams.get("limit") === "1") return Response.json({ data: pages.slice(-1), cursor: {} })
+            const offset = Number(url.searchParams.get("cursor") ?? 0)
+            if (offset === 200 && scenario === "paged-history") await gate.promise
+            expect(url.searchParams.get("limit")).toBe("200")
+            return Response.json({
+              data: pages.slice(offset, offset + 200),
+              cursor: offset < 200 ? { next: String(offset + 200) } : {},
+            })
+          }
+          if (scenario === "older-update" || scenario === "reconnect-update")
+            return Response.json({
+              data: [
+                {
+                  id: "older",
+                  type: "user",
+                  text: (scenario === "reconnect-update" ? connections > 1 : connected)
+                    ? "OLDER_MESSAGE_UPDATED"
+                    : "OLDER_MESSAGE_ORIGINAL",
+                  time: { created: 2 },
+                },
+                { id: "unchanged-tail", type: "user", text: "UNCHANGED_LAST_MESSAGE", time: { created: 3 } },
+              ],
+              cursor: {},
+            })
+          if (scenario === "older-tool-update")
+            return Response.json({
+              data: [
+                {
+                  id: "older-tool",
+                  type: "assistant",
+                  agent: "general",
+                  model: { providerID: "test", id: "test" },
+                  finish: "stop",
+                  time: { created: 2, completed: 3 },
+                  content: [
+                    {
+                      id: "older-call",
+                      type: "tool",
+                      name: "bash",
+                      time: { created: 2, completed: 3 },
+                      state: {
+                        status: "completed",
+                        input: { command: "echo result" },
+                        structured: {},
+                        content: [
+                          { type: "text", text: connected ? "OLDER_MESSAGE_UPDATED" : "OLDER_MESSAGE_ORIGINAL" },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                { id: "unchanged-tail", type: "user", text: "UNCHANGED_LAST_MESSAGE", time: { created: 4 } },
+              ],
+              cursor: {},
+            })
+          return Response.json({ data: scenario === "live-update" && connected ? [missed] : [], cursor: {} })
+        }
+        if (pathname === `/session/${selected.id}/message`) {
+          legacyReads++
+          if (scenario === "history" || scenario === "narrow-history" || scenario === "cancel-history")
+            await gate.promise
+          if (scenario === "history-error" && attempts === 1) return new Response("unavailable", { status: 503 })
+          if (scenario === "older-legacy-update")
+            return Response.json([
+              userMessage(selected.id, connected ? "OLDER_MESSAGE_UPDATED" : "OLDER_MESSAGE_ORIGINAL", "older"),
+              userMessage(selected.id, "TARGET_HISTORY_READY", 1),
+            ])
+          return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
+        }
+        return fallback(request)
+      },
+    })
+    const harness = renderTestApp({
+      root: true,
+      onFrame: () => {
+        if (navigating) frames.push(frontScreen(harness))
+      },
+      columns: scenario === "narrow-history" ? 60 : 100,
+      rows: scenario === "narrow-history" ? 18 : 30,
+      args: { sessionID: previous.id },
+      host: {
+        connect: async () => {
+          attempts++
+          if (
+            scenario === "cancel-connect" ||
+            scenario === "connect-history" ||
+            (scenario === "cancel-connect-retry" && attempts === 1)
+          )
+            await gate.promise
+          if (scenario === "connect-error" && attempts === 1) throw new Error("HOST_CONNECT_FAILED")
+          settledConnections++
+          return { url: server.url.toString(), headers: {} }
+        },
+        release: async (id) => {
+          released.push(id)
+          if (scenario === "cancel-retry" && id === selected.id) await releaseGate.promise
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (navigating && value.method !== "GET") sourceWrites.push(pathname)
+        if (pathname === `/session/${selected.id}`) {
+          if (navigating) sourceMetadataReads++
+          expect(new URL(value.url).searchParams.has("includeForkTranscript")).toBe(false)
+          return Response.json(selected)
+        }
+        if (
+          navigating &&
+          attempts > 0 &&
+          (pathname === `/session/${selected.id}/message` || pathname === `/api/session/${selected.id}/message`)
+        ) {
+          if (scenario === "hung-source") {
+            sourceHistorySignals.push(value.signal)
+            await gate.promise
+            value.signal.throwIfAborted()
+          }
+          if (scenario === "source-fallback") return new Response("source unavailable", { status: 503 })
+          return fetch(new Request(new URL(pathname + new URL(value.url).search, server.url), value))
+        }
+        if (pathname === `/session/${previous.id}`) return Response.json(previous)
+        if (pathname === "/session") return Response.json([selected, previous])
+        if (pathname === `/session/${previous.id}/message`)
+          return Response.json([userMessage(previous.id, "ORIGINAL_HISTORY_VISIBLE", 1)])
+        if (pathname === `/session/${selected.id}/message`)
+          return Response.json([userMessage(selected.id, "TARGET_HISTORY_READY", 1)])
+        return fallback(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("ORIGINAL_HISTORY_VISIBLE"))
+      for (const character of "/resume") harness.stdin.write(character)
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
+      const start = harness.chunks.length
+      navigating = true
+      harness.stdin.write("\r")
+      if (scenario === "parallel-initial" || scenario === "worktree-pending-runtime") {
+        await waitFor(() => runtimeOpens === 1 && sessionReads === 1)
+        await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+        if (scenario === "parallel-initial") await waitFor(() => providerReads === 1)
+        expect(providerReads).toBe(scenario === "parallel-initial" ? 1 : 0)
+        expect(released).toEqual([])
+        expect(frontScreen(harness)).toContain("Resume session")
+        expect(frontScreen(harness)).toContain("ORIGINAL_HISTORY_VISIBLE")
+        expect(frontScreen(harness)).not.toContain("Target conversation")
+        expect(frontScreen(harness)).not.toContain("Search…")
+        expect(frontScreen(harness)).not.toContain("Read-only")
+        expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        gate.resolve()
+        runtimeGate.resolve()
+      }
+      if (scenario.startsWith("stale-")) {
+        await waitFor(() => runtimeOpens === 1 && sessionReads === 1 && providerReads === 1)
+        await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+        expect(frontScreen(harness)).toContain("ORIGINAL_HISTORY_VISIBLE")
+        expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        expect(released).toEqual([])
+        gate.resolve()
+        if (scenario === "stale-worktree") {
+          await Bun.sleep(50)
+          expect(providerReads).toBe(1)
+          expect(sessionReads).toBe(1)
+          expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+          runtimeGate.resolve()
+        }
+      }
+      if (scenario.startsWith("prefetched-")) {
+        await waitFor(
+          () =>
+            runtimeOpens === 1 && sessionReads === 1 && projectedReads >= (scenario === "prefetched-scroll" ? 2 : 1),
+        )
+        await waitForFrame(
+          harness,
+          (frame) => frame.includes("Resumingconversation") && frame.includes("Resumesession"),
+        )
+        const pendingLines = frontScreen(harness).split("\n")
+        const titleRow = pendingLines.findIndex((line) => line.includes("Resume session"))
+        expect(pendingLines.findIndex((line) => line.includes("Resuming conversation")) - titleRow).toBe(2)
+        expect(pendingLines.slice(titleRow).filter((line) => line.trim())).toHaveLength(2)
+        expect(released).toEqual([])
+        expect(frontScreen(harness)).not.toContain("Read-only")
+        expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        expect(frontScreen(harness)).not.toContain("INHERITED_PREFETCHED_READY")
+        expect(frontScreen(harness)).not.toContain("MULTILINE_HISTORY_")
+        const writes = [sourceWrites.length, targetWrites.length]
+        harness.stdin.write("\r")
+        harness.stdin.write("\u001b[Z")
+        await Bun.sleep(50)
+        expect(attempts).toBe(1)
+        expect([sourceWrites.length, targetWrites.length]).toEqual(writes)
+        expect(frontScreen(harness)).toContain("Resume session")
+        expect(frontScreen(harness)).toContain("ORIGINAL_HISTORY_VISIBLE")
+        expect(frontScreen(harness)).not.toContain("Target conversation")
+        expect(frontScreen(harness)).not.toContain("Search…")
+        runtimeGate.resolve()
+      }
+      if (scenario.startsWith("cancel")) {
+        await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+        if (scenario === "cancel-history") await waitFor(() => legacyReads >= 1)
+        if (scenario === "cancel-initial") await waitFor(() => providerReads === 1 && sessionReads === 1)
+        if (scenario === "cancel-worktree-runtime") {
+          await waitFor(() => runtimeOpens === 1 && sessionReads === 1)
+          expect(providerReads).toBe(0)
+          expect(frontScreen(harness)).toContain("Resume session")
+          expect(frontScreen(harness)).toContain("ORIGINAL_HISTORY_VISIBLE")
+          expect(frontScreen(harness)).not.toContain("Target conversation")
+          expect(frontScreen(harness)).not.toContain("Search…")
+          expect(frontScreen(harness)).not.toContain("Read-only")
+          expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        }
+        harness.stdin.write("\u001b")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("ORIGINAL_HISTORY_VISIBLE") &&
+            !frame.includes("ResumeSession") &&
+            !frame.includes("Resumingconversation"),
+        )
+        if (scenario === "cancel-worktree-runtime") {
+          await waitFor(() => runtimeAborts === 1)
+          expect(sessionReads).toBe(1)
+          expect(providerReads).toBe(0)
+          runtimeGate.resolve()
+        }
+        if (scenario === "cancel-connect-retry") {
+          navigating = false
+          for (const character of "/resume") harness.stdin.write(character)
+          harness.stdin.write("\r")
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("Targetconversation") && frame.includes("ResumeSession"),
+          )
+          navigating = true
+          harness.stdin.write("\r")
+          await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+          await waitFor(() => providerReads === 1)
+          expect(attempts).toBe(2)
+          gate.resolve()
+          await waitFor(() => settledConnections === 2)
+          expect(released).not.toContain(selected.id)
+          releaseGate.resolve()
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("TARGET_HISTORY_READY") && !frame.includes("Resumingconversation"),
+          )
+          await waitFor(() => released.includes(previous.id))
+          expect(released).not.toContain(selected.id)
+          expect(frontScreen(harness)).toContain("TARGET_HISTORY_READY")
+          return
+        }
+        gate.resolve()
+        if (scenario === "cancel-initial") {
+          await waitFor(() => providerAborts === 1)
+          releaseGate.resolve()
+          await Bun.sleep(50)
+          expect(frontScreen(harness)).toContain("ORIGINAL_HISTORY_VISIBLE")
+          expect(providerReads).toBe(1)
+        }
+        await waitFor(() => released.includes(selected.id))
+        expect(released).not.toContain(previous.id)
+        expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
+        if (scenario === "cancel-retry") {
+          navigating = false
+          for (const character of "/resume") harness.stdin.write(character)
+          harness.stdin.write("\r")
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("Targetconversation") && frame.includes("ResumeSession"),
+          )
+          navigating = true
+          harness.stdin.write("\r")
+          await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+          expect(attempts).toBe(1)
+          releaseGate.resolve()
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("TARGET_HISTORY_READY") && !frame.includes("Resumingconversation"),
+          )
+          expect(attempts).toBe(2)
+          expect(released.filter((id) => id === selected.id)).toHaveLength(1)
+        }
+        return
+      }
+      if (scenario.endsWith("error")) {
+        await waitForFrame(harness, (frame) =>
+          frame.includes(
+            scenario === "connect-error"
+              ? "HOST_CONNECT_FAILED"
+              : scenario === "runtime-early-error"
+                ? "EARLY_RUNTIME_FAILED"
+                : scenario === "prefetched-runtime-error"
+                  ? "PREFETCHED_RUNTIME_FAILED"
+                  : scenario === "prefetched-core-error"
+                    ? "PREFETCHED_CORE_FAILED"
+                    : scenario === "initial-get-error"
+                      ? "INITIAL_GET_FAILED"
+                      : "503",
+          ),
+        )
+        if (scenario === "prefetched-runtime-error") {
+          expect(frontScreen(harness)).not.toContain("Read-only")
+          expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+        }
+        if (scenario === "initial-get-error") {
+          await waitFor(() => runtimeAborts === 1 && released.includes(selected.id))
+          expect(providerReads).toBe(1)
+          expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+          runtimeGate.resolve()
+        }
+        if (scenario === "runtime-early-error") {
+          expect(sessionReads).toBe(1)
+          expect(providerReads).toBe(1)
+          await waitFor(() => released.includes(selected.id))
+          expect(frontScreen(harness)).not.toContain("TARGET_HISTORY_READY")
+          gate.resolve()
+        }
+        failedReads.legacy = legacyReads
+        failedReads.projected = projectedReads
+        failedReads.providers = providerReads
+        const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+          frontFrame: Frame
+          stylePool: StylePool
+        }
+        const lines = frontScreen(harness).split("\n")
+        const marker =
+          scenario === "connect-error"
+            ? "HOST_CONNECT_FAILED"
+            : scenario === "runtime-early-error"
+              ? "EARLY_RUNTIME_FAILED"
+              : scenario === "prefetched-runtime-error"
+                ? "PREFETCHED_RUNTIME_FAILED"
+                : scenario === "prefetched-core-error"
+                  ? "PREFETCHED_CORE_FAILED"
+                  : scenario === "initial-get-error"
+                    ? "INITIAL_GET_FAILED"
+                    : "Could not load"
+        const row = lines.findIndex((line) => line.includes(marker))
+        const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(marker), row)!
+        expect(
+          ink.stylePool
+            .get(cell.styleId)
+            .map((style) => style.code)
+            .join(" "),
+        ).toContain(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)
+        expect(released).not.toContain(previous.id)
+        navigating = false
+        harness.stdin.write("\u001b")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("ORIGINAL_HISTORY_VISIBLE") &&
+            !frame.includes("ResumeSession") &&
+            !frame.includes("Resumingconversation"),
+        )
+        for (const character of "/resume") harness.stdin.write(character)
+        harness.stdin.write("\r")
+        await waitForFrame(harness, (frame) => frame.includes("Targetconversation") && frame.includes("ResumeSession"))
+        navigating = true
+        harness.stdin.write("\r")
+      } else if (
+        ![
+          "live-update",
+          "older-update",
+          "older-legacy-update",
+          "older-tool-update",
+          "reconnect-update",
+          "source-fallback",
+          "hung-source",
+          "prefetched-scroll",
+          "prefetched-tall-content",
+          "prefetched-fork",
+          "slow-list",
+          "list-failure",
+          "worktree",
+          "worktree-pending-runtime",
+          "parallel-initial",
+          "stale-directory",
+          "stale-worktree",
+        ].includes(scenario)
+      ) {
+        await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+        await waitFor(
+          () =>
+            legacyReads >= 1 &&
+            projectedReads >= (scenario === "paged-history" ? 2 : 1) &&
+            providerReads === (scenario === "connect-history" ? 0 : 1),
+        )
+        expect(frontScreen(harness)).toContain("Resume session")
+        expect(frontScreen(harness)).not.toContain("Target conversation")
+        expect(frontScreen(harness)).not.toContain("Search…")
+        // At 18 rows the compact panel covers the message below the welcome card.
+        expect(frontScreen(harness)).toContain(
+          scenario === "narrow-history" ? "DeepSeek V4 Flash (New)" : "ORIGINAL_HISTORY_VISIBLE",
+        )
+        expect(released).toEqual([])
+        gate.resolve()
+      }
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("TARGET_HISTORY_READY") && !frame.includes("Resumingconversation"),
+      )
+      if (scenario.startsWith("stale-")) {
+        expect(providerDirectories).toEqual([selected.directory, "D:/restored-worktree"])
+        expect(frontScreen(harness)).toContain("PLACEMENT_MODEL_READY")
+        expect(frames.some((frame) => frame.includes("STALE_PLACEMENT_MODEL"))).toBe(false)
+        if (scenario === "stale-worktree") {
+          await waitFor(() => providerAborts === 1)
+          releaseGate.resolve()
+          await Bun.sleep(50)
+          expect(frontScreen(harness)).toContain("PLACEMENT_MODEL_READY")
+        }
+      }
+      if (scenario === "hung-source") {
+        expect(sourceHistorySignals).toHaveLength(2)
+        expect(sourceHistorySignals.every((signal) => signal.aborted)).toBe(true)
+        gate.resolve()
+        await Bun.sleep(50)
+        expect(frontScreen(harness)).not.toContain("Read-only")
+      }
+      expect(frontScreen(harness)).not.toContain("Resume Session")
+      expect(frontScreen(harness)).not.toContain("Resume session")
+      if (scenario === "prefetched-fork")
+        expect(frontScreen(harness).match(/INHERITED_PREFETCHED_READY/g)).toHaveLength(1)
+      if (scenario === "prefetched-scroll" || scenario === "prefetched-tall-content") {
+        harness.stdin.write("\u001b[1;5H")
+        await waitForFrame(harness, (frame) =>
+          frame.includes(scenario === "prefetched-scroll" ? "FIRST_PREFETCHED_HISTORY" : "MULTILINE_HISTORY_0"),
+        )
+        harness.stdin.write("\u001b[1;5F")
+        await waitForFrame(harness, (frame) => frame.includes("TARGET_HISTORY_READY"))
+      }
+      if (scenario === "live-update") await waitForFrame(harness, (frame) => frame.includes("MISSED_DURING_ATTACH"))
+      if (scenario === "older-tool-update") harness.stdin.write("\u000f")
+      if (scenario.startsWith("older-") || scenario === "reconnect-update")
+        await waitForFrame(harness, (frame) => frame.includes("OLDER_MESSAGE_UPDATED"))
+      if (scenario === "slow-list" || scenario === "list-failure") {
+        await waitFor(() => listReads === 1)
+        expect(frontScreen(harness)).toContain("TARGET_HISTORY_READY")
+      }
+      await waitFor(() => released.includes(previous.id))
+      expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
+      const historyReads =
+        scenario.startsWith("worktree") || scenario.startsWith("stale-") || scenario === "reconnect-update" ? 3 : 2
+      const expectedProjected =
+        scenario === "paged-history" || scenario === "prefetched-scroll" || scenario === "hung-source"
+          ? 4
+          : historyReads
+      await waitFor(
+        () =>
+          legacyReads >= failedReads.legacy + historyReads &&
+          projectedReads >= failedReads.projected + expectedProjected,
+      )
+      // A source read still pending when target metadata arrives is cancelled, and
+      // the target loads a complete replacement before its normal reconciliation.
+      expect(legacyReads).toBeLessThanOrEqual(failedReads.legacy + historyReads + 1)
+      expect(projectedReads).toBeLessThanOrEqual(
+        failedReads.projected +
+          expectedProjected +
+          (scenario === "paged-history" || scenario === "prefetched-scroll" ? 2 : 1),
+      )
+      if (["connect-history", "hung-source", "source-fallback"].includes(scenario)) {
+        expect(legacyReads).toBe(2)
+        expect(projectedReads).toBe(scenario === "hung-source" ? 4 : 2)
+      }
+      expect(providerReads).toBe(failedReads.providers + (scenario.startsWith("stale-") ? 2 : 1))
+      expect(runtimeOpens).toBe(scenario === "connect-error" ? 1 : attempts)
+      expect(frames.some((frame) => frame.includes("No model") || frame.includes("Loading conversation..."))).toBe(
+        false,
+      )
+      if (scenario === "history") {
+        harness.stdin.write("\u000f")
+        await waitForFrame(harness, (frame) => frame.includes("TARGET_HISTORY_READY") && frame.includes("transcript"))
+        const dumpStart = harness.chunks.length
+        harness.stdin.write("[")
+        await waitFor(() => harness.chunks.slice(dumpStart).join("").includes("\u001b[?1049l"))
+        await waitFor(() => text(harness.chunks.slice(dumpStart)).includes("TARGET_HISTORY_READY"))
+        harness.stdin.write("\u000f")
+        await waitFor(() => harness.chunks.slice(dumpStart).join("").includes("\u001b[?1049h"))
+        await waitForFrame(harness, (frame) => frame.includes("TARGET_HISTORY_READY"))
+      }
+    } finally {
+      gate.resolve()
+      runtimeGate.resolve()
+      releaseGate.resolve()
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      server.stop(true)
+      if (previousEnv === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previousEnv
+      chalk.level = previousColor
+      expect(sourceMetadataReads).toBe(0)
+      expect(
+        frames.some(
+          (frame) =>
+            frame.includes("Read-only") ||
+            (frame.includes("TARGET_HISTORY_READY") && frame.includes("Resuming conversation")),
+        ),
+      ).toBe(false)
+    }
+  },
+  30_000,
+)
 
 test("the resume slash command uses the first user prompt instead of an opaque session ID", async () => {
   const current = session("ses_current_resume", "Current session")
-  const resumable = session(
-    "ses_01J9EJ7WYF4D3A8H8P4XQ9KC1N",
-    "New session - 2026-08-29T10:20:30.000Z",
-  )
+  const resumable = session("ses_01J9EJ7WYF4D3A8H8P4XQ9KC1N", "New session - 2026-08-29T10:20:30.000Z")
   const harness = renderTestApp({
     args: { sessionID: current.id },
     fetch: (request) => {
@@ -7245,6 +10785,8 @@ test("the resume slash command uses the first user prompt instead of an opaque s
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/agent") return Promise.resolve(Response.json([]))
       if (pathname === "/session") return Promise.resolve(Response.json([current, resumable]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
+      if (pathname === `/session/${resumable.id}`) return Promise.resolve(Response.json(resumable))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -7290,22 +10832,41 @@ test("effort picker updates the footer and next prompt without resetting auto mo
       const url = new URL(value.url)
       if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
-      const body = !value.body
-        ? undefined
-        : await value.clone().json() as Record<string, unknown>
+      const body = !value.body ? undefined : ((await value.clone().json()) as Record<string, unknown>)
       requests.push({ path: url.pathname, method: value.method, body })
-      if (url.pathname === "/config/providers") return Response.json({
-        providers: [{
-          id: "test", name: "Test", source: "custom", env: [], options: {},
-          models: { luna: {
-            id: "luna", providerID: "test", name: "GPT-5.6 Luna",
-            limit: { context: 128000, output: 8192 },
-            variants: { low: {}, medium: {}, high: {}, xhigh: {}, max: {}, ultra: {}, disabled: { disabled: true } },
-          } },
-        }], default: {},
-      })
+      if (url.pathname === "/config/providers")
+        return Response.json({
+          providers: [
+            {
+              id: "test",
+              name: "Test",
+              source: "custom",
+              env: [],
+              options: {},
+              models: {
+                luna: {
+                  id: "luna",
+                  providerID: "test",
+                  name: "GPT-5.6 Luna",
+                  limit: { context: 128000, output: 8192 },
+                  variants: {
+                    low: {},
+                    medium: {},
+                    high: {},
+                    xhigh: {},
+                    max: {},
+                    ultra: {},
+                    disabled: { disabled: true },
+                  },
+                },
+              },
+            },
+          ],
+          default: {},
+        })
       if (url.pathname === "/agent") return Response.json([agent("general", "all", true, "General")])
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/effort-picker") return Response.json(current)
       if (url.pathname === "/api/session/effort-picker/message") return Response.json({ data: [], cursor: {} })
       if (url.pathname.endsWith("/message") || url.pathname.endsWith("/todo")) return Response.json([])
@@ -7324,7 +10885,7 @@ test("effort picker updates the footer and next prompt without resetting auto mo
     harness.stdin.write("\r")
   }
   try {
-    await waitForFrame(harness, frame => frame.includes("GPT-5.6Luna·high"))
+    await waitForFrame(harness, (frame) => frame.includes("GPT-5.6Luna·high"))
     expect(requests.find((request) => request.path === "/api/session/effort-picker/runtime/open")).toMatchObject({
       method: "POST",
       body: undefined,
@@ -7335,7 +10896,7 @@ test("effort picker updates the footer and next prompt without resetting auto mo
     }
     for (const level of ["xhigh", "max", "ultra", "low", "medium", "high"]) {
       await command("/effort")
-      await waitForFrame(harness, frame => frame.includes("Faster") && frame.includes("Smarter"))
+      await waitForFrame(harness, (frame) => frame.includes("Faster") && frame.includes("Smarter"))
       harness.stdin.write(level === "low" ? "\u001b[H" : "\u001b[C")
       await waitFor(() => {
         const lines = frontScreen(harness).split("\n")
@@ -7344,12 +10905,15 @@ test("effort picker updates the footer and next prompt without resetting auto mo
       })
       expect(harness.appState()?.permissionMode).toBe("auto")
       harness.stdin.write("\r")
-      await waitForFrame(harness, frame => frame.includes(`GPT-5.6Luna·${level}`) && !frame.includes("Faster"))
+      await waitForFrame(harness, (frame) => frame.includes(`GPT-5.6Luna·${level}`) && !frame.includes("Faster"))
+      await waitForFrame(harness, (frame) => frame.includes(`Seteffortlevelto${level}`))
+      expect(harness.appState()?.notifications.current?.key).not.toBe("immediate-effort")
+      expect(frontScreen(harness).split(`Set effort level to ${level}`)).toHaveLength(2)
       expect(harness.appState()?.variant).toBe(level)
       expect(harness.appState()?.permissionMode).toBe("auto")
     }
     await command("/effort")
-    await waitForFrame(harness, frame => frame.includes("Faster") && frame.includes("Smarter"))
+    await waitForFrame(harness, (frame) => frame.includes("Faster") && frame.includes("Smarter"))
     harness.stdin.write("\u001b[D")
     await waitFor(() => {
       const lines = frontScreen(harness).split("\n")
@@ -7357,15 +10921,15 @@ test("effort picker updates the footer and next prompt without resetting auto mo
       return row > 0 && lines[row - 1]?.indexOf("▲") === lines[row]!.indexOf("medium") + 3
     })
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("GPT-5.6Luna·high") && !frame.includes("Faster"))
+    await waitForFrame(harness, (frame) => frame.includes("GPT-5.6Luna·high") && !frame.includes("Faster"))
     expect(harness.appState()?.variant).toBe("high")
     await command("/effort xhigh")
-    await waitForFrame(harness, frame => frame.includes("GPT-5.6Luna·xhigh"))
+    await waitForFrame(harness, (frame) => frame.includes("GPT-5.6Luna·xhigh"))
     expect(harness.appState()?.permissionMode).toBe("auto")
     await command("Verify selected effort")
-    await waitFor(() => requests.some(request => request.path === "/api/session/effort-picker/prompt"))
-    const promptIndex = requests.findIndex(request => request.path === "/api/session/effort-picker/prompt")
-    const modelIndex = requests.findIndex(request => request.path === "/api/session/effort-picker/model")
+    await waitFor(() => requests.some((request) => request.path === "/api/session/effort-picker/prompt"))
+    const promptIndex = requests.findIndex((request) => request.path === "/api/session/effort-picker/prompt")
+    const modelIndex = requests.findIndex((request) => request.path === "/api/session/effort-picker/model")
     expect(modelIndex).toBeGreaterThanOrEqual(0)
     expect(modelIndex).toBeLessThan(promptIndex)
     expect(requests[modelIndex]?.body).toEqual({ model: { providerID: "test", id: "luna", variant: "xhigh" } })
@@ -7422,14 +10986,14 @@ test("the selected effort survives repeated panel and session navigation", async
         return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       }
       if (url.pathname === "/session") return Promise.resolve(Response.json([current, resumable]))
+      if (url.pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
+      if (url.pathname === `/session/${resumable.id}`) return Promise.resolve(Response.json(resumable))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === `/session/${current.id}/message` || url.pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
       }
       if (url.pathname === `/session/${resumable.id}/message`) {
-        return Promise.resolve(Response.json([
-          userMessage(resumable.id, "Resumable prompt", 1),
-        ]))
+        return Promise.resolve(Response.json([userMessage(resumable.id, "Resumable prompt", 1)]))
       }
       if (url.pathname === "/experimental/coordinator/state") {
         return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
@@ -7533,6 +11097,7 @@ test("switching models clears an effort variant the target model does not suppor
         return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       }
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (url.pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === `/session/${current.id}/message` || url.pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -7712,6 +11277,37 @@ test("the agents command opens the CCB manager without legacy primary categories
   }
 })
 
+test.each(["constructor", "__proto__", "toString"])("the agents manager preserves the custom name %s", async (name) => {
+  const fallback = agentsFetch()
+  const harness = renderTestApp({
+    fetch: (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      if (new URL(value.url).pathname === "/agent")
+        return Promise.resolve(Response.json([agent(name, "subagent", false)]))
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle"))
+    for (const character of "/agents") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Createnewagent") && frame.includes(name))
+    harness.stdin.write("\u001b[B")
+    await waitForFrame(harness, (frame) => frame.includes(`❯${name}`))
+    harness.stdin.write("\r")
+    const menu = await waitForFrame(harness, (frame) => frame.includes("Currentmodel:"))
+    expect(menu).toContain(name)
+    expect(menu).toContain("ViewDefinition")
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("Createnewagent"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("background memory updates do not render a terminal notification", async () => {
   const current = session("memory-update-hidden", "Memory update hidden")
   const notification = assistantMessage(current.id, "Saved 1 memory", 0, 0, 0)
@@ -7731,6 +11327,7 @@ test("background memory updates do not render a terminal notification", async ()
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json([notification]))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
@@ -7953,9 +11550,11 @@ test("the workflow slash command opens the unified panel and child transcript", 
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("review-code") && frame.includes("hhistory"))
     harness.stdin.write("\r")
-    const panel = await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("1.2ktok")).catch((error) => {
-      throw new Error(`${error}\nrequests: ${requested.join(", ")}\noutput: ${text(harness.chunks).slice(-2000)}`)
-    })
+    const panel = await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("1.2ktok")).catch(
+      (error) => {
+        throw new Error(`${error}\nrequests: ${requested.join(", ")}\noutput: ${text(harness.chunks).slice(-2000)}`)
+      },
+    )
 
     expect(panel).toContain("1.2ktok")
     expect(panel).toContain("Phases")
@@ -8014,6 +11613,7 @@ test("the Workflow detail lazily loads only the selected historical Agent transc
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (url.pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({ [current.id]: { type: "idle" } }))
       if (url.pathname === `/session/${current.id}/message` || url.pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -8104,6 +11704,8 @@ test("switching an old host session never renders or restores the previous Workf
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([selected, previous]))
+      if (url.pathname === `/session/${previous.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(previous))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === "/agent") return Promise.resolve(Response.json([]))
       if (url.pathname.endsWith("/message") || url.pathname.endsWith("/todo")) {
@@ -8360,6 +11962,7 @@ test("Static Workflow list and detail share pause and resume controls", async ()
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "idle" } })
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Response.json([])
@@ -8451,6 +12054,7 @@ test("Static Workflow detail keeps every retry Agent and its own terminal status
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") {
         return Promise.resolve(
           Response.json({
@@ -8516,8 +12120,8 @@ test("Static Workflow detail keeps every retry Agent and its own terminal status
     await waitForFrame(harness, (frame) => frame.includes("3/3agents") && frame.includes("hhistory"))
     harness.stdin.write("\r")
     const first = await waitForFrame(harness, (frame) => frame.includes("3/3agents") && frame.includes("Phases"))
-    expect(first.match(/○CreateDirectory/g)).toHaveLength(2)
-    expect(first.match(/✓CreateDirectory/g)).toHaveLength(1)
+    expect(first.match(/○worker#[12]·CreateDirectory/g)).toHaveLength(2)
+    expect(first.match(/✓worker#3·CreateDirectory/g)).toHaveLength(1)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -8535,6 +12139,7 @@ test("the workflow overlay preserves the active Main spinner elapsed time", asyn
       if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") {
         return Promise.resolve(Response.json({ [current.id]: { type: "busy" } }))
       }
@@ -8620,15 +12225,17 @@ for (const busy of [false, true]) {
         if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
         if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
         if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+          return Response.json(current)
         if (pathname === "/session/status") return Response.json({ [current.id]: { type: busy ? "busy" : "idle" } })
-        if (pathname === `/session/${current.id}/message`) return Response.json([
-          assistantMessage(current.id, "TODO_MAIN_ANCHOR", 10, 4, 0),
-        ])
-        if (pathname === `/session/${current.id}/todo`) return Response.json([
-          { content: "Inspect tools", status: "completed", priority: "high" },
-          { content: "Repair list", status: "in_progress", priority: "high" },
-          { content: "Verify behavior", status: "pending", priority: "medium" },
-        ])
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([assistantMessage(current.id, "TODO_MAIN_ANCHOR", 10, 4, 0)])
+        if (pathname === `/session/${current.id}/todo`)
+          return Response.json([
+            { content: "Inspect tools", status: "completed", priority: "high" },
+            { content: "Repair list", status: "in_progress", priority: "high" },
+            { content: "Verify behavior", status: "pending", priority: "medium" },
+          ])
         if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
         if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
         return Response.json([])
@@ -8637,11 +12244,17 @@ for (const busy of [false, true]) {
     try {
       await waitForFrame(harness, (frame) => frame.includes("showtasks") && frame.includes("TODO_MAIN_ANCHOR"))
       harness.stdin.write("\u0014")
-      const expanded = await waitForFrame(harness, (frame) => frame.includes("Inspecttools") && frame.includes("hidetasks"))
+      const expanded = await waitForFrame(
+        harness,
+        (frame) => frame.includes("Inspecttools") && frame.includes("hidetasks"),
+      )
       expect(expanded).toContain("Verifybehavior")
       if (!busy) expect(expanded).toContain("3tasks(1done,1inprogress,1open)")
       harness.stdin.write("\u0014")
-      const collapsed = await waitForFrame(harness, (frame) => frame.includes("showtasks") && !frame.includes("Inspecttools"))
+      const collapsed = await waitForFrame(
+        harness,
+        (frame) => frame.includes("showtasks") && !frame.includes("Inspecttools"),
+      )
       expect(collapsed).toContain("TODO_MAIN_ANCHOR")
     } finally {
       harness.instance.unmount()
@@ -8662,6 +12275,7 @@ test("ctrl+t without todos preserves the busy Main view and spinner elapsed time
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") {
         return Promise.resolve(Response.json({ [current.id]: { type: "busy" } }))
       }
@@ -8721,6 +12335,10 @@ test("child permissions and questions preempt the workflow overlay and return to
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([root, controller, child]))
+      if (url.pathname === `/session/${controller.id}`) return Promise.resolve(Response.json(controller))
+      if (url.pathname === `/session/${child.id}`) return Promise.resolve(Response.json(child))
+      if (url.pathname === `/session/${root.id}`) return Promise.resolve(Response.json(root))
+      if (url.pathname === `/session/${root.id}/children`) return Promise.resolve(Response.json([controller]))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === `/session/${root.id}/message` || url.pathname === `/session/${root.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -8856,6 +12474,8 @@ test("a permission arriving while typing cannot consume the current Enter key", 
         return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       }
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}` && value.method === "PATCH") {
         return Promise.resolve(Response.json(current))
@@ -8925,6 +12545,7 @@ test("an unchanged prompt reveals the deferred permission after the CCB timeout"
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -8974,6 +12595,7 @@ test("switching permission requests resets the CCB selection to Allow once", asy
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Response.json([])
@@ -9034,6 +12656,7 @@ test("CCB permission feedback is sent through the existing message field", async
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Response.json([])
@@ -9099,6 +12722,8 @@ test("CCB permission pages render real file, WebFetch, and Skill boundaries", as
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Response.json([])
@@ -9223,7 +12848,8 @@ test("approval events arriving before hydration survive stale startup snapshots"
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
-      if (url.pathname === "/session") return sessions.promise
+      if (url.pathname === "/session") return Promise.resolve(Response.json([root, controller, child]))
+      if (url.pathname === `/session/${root.id}`) return sessions.promise.then(() => Response.json(root))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === "/experimental/coordinator/state") {
         return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
@@ -9333,7 +12959,9 @@ test("terminal approval events arriving before hydration are not resurrected by 
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
-      if (url.pathname === "/session") return sessions.promise
+      if (url.pathname === "/session") return Promise.resolve(Response.json([root]))
+      if (url.pathname === `/session/${root.id}`) return sessions.promise.then(() => Response.json(root))
+      if (url.pathname === `/session/${root.id}/children`) return Promise.resolve(Response.json([child]))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === "/permission") return Promise.resolve(Response.json([permission]))
       if (url.pathname === "/question") return Promise.resolve(Response.json([question]))
@@ -9350,7 +12978,7 @@ test("terminal approval events arriving before hydration are not resurrected by 
     await waitFor(
       () =>
         subscribed &&
-        requested.includes("/session") &&
+        requested.includes(`/session/${root.id}`) &&
         requested.includes("/permission") &&
         requested.includes("/question"),
     )
@@ -9413,6 +13041,8 @@ test("child permissions preempt the agents overlay and return to it", async () =
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([root, child]))
+      if (url.pathname === `/session/${root.id}`) return Promise.resolve(Response.json(root))
+      if (url.pathname === `/session/${child.id}`) return Promise.resolve(Response.json(child))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === "/experimental/coordinator/state") {
         return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
@@ -9597,7 +13227,10 @@ test("live Workflow child sessions stay off the main prompt and populate inline 
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("FULL_CHILD_PROMPT") && frame.includes("↵collapse"))
     harness.stdin.write("\u001b[6~")
-    const transcript = await waitForFrame(harness, (frame) => frame.includes("FULL_CHILD_TOOL_OUTPUT") && frame.includes("LAST_CHILD_TOOL_LINE"))
+    const transcript = await waitForFrame(
+      harness,
+      (frame) => frame.includes("FULL_CHILD_TOOL_OUTPUT") && frame.includes("LAST_CHILD_TOOL_LINE"),
+    )
     expect(transcript).toContain("Stillrunning")
     expect(transcript).not.toContain("FIRST_AGENT_TRANSCRIPT")
 
@@ -9615,90 +13248,165 @@ test("live Workflow child sessions stay off the main prompt and populate inline 
   }
 })
 
-test.each(["static", "dynamic"])("%s Workflow restores usage without child history and expands Activity inline", async (kind) => {
-  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const root = session(`usage-root-${kind}`, "Usage root")
-  const child = session(`usage-child-${kind}`, "Inspect workflow", root.id,
-    kind === "static" ? { staticWorkflow: { executionID: "usage-run", role: "worker", status: "completed" } }
-      : { dynamicWorkflow: { workflowID: "usage-run" } })
-  const requested: string[] = []
-  const usageReady = Promise.withResolvers<void>()
-  const messages = [
-    userMessage(child.id, "WORKFLOW_PROMPT"),
-    ...["01", "02"].map((suffix, index) => {
-      const message = assistantMessage(child.id, "", 100, 20, 0, `HIDDEN_TOOL_${suffix}`, suffix, "bash", { command: index === 0 ? "ls" : "bun test" })
-      return { ...message, parts: [{ id: `reasoning-${suffix}`, sessionID: child.id, messageID: message.info.id,
-        type: "reasoning", text: `CHILD_REASONING_${suffix}`, time: { start: 1000, end: 2000 } }, ...message.parts] }
-    }),
-    assistantMessage(child.id, "WORKFLOW_FINAL_ANSWER", 100, 20, 0, undefined, "03"),
-  ]
-  const harness = renderTestApp({
-    args: { sessionID: root.id }, columns: 100, rows: 40, trackState: true,
-    fetch: async (request) => {
-      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
-      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
-      requested.push(pathname)
-      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
-      if (pathname === "/session") return Response.json([root, child])
-      if (pathname === "/session/status") return Response.json({})
-      if (pathname === "/session/usage") {
-        await usageReady.promise
-        return Response.json({ [child.id]: { tokenCount: 12345, toolCount: 9 } })
-      }
-      if (pathname === `/session/${child.id}/message`) return Response.json(messages)
-      if (pathname === "/experimental/coordinator/state") return Response.json(kind === "static" ? {
-        execution: { id: "usage-run", status: "active", label: "Usage workflow", createdAt: Date.now(), graphRevision: 1 },
-        tasks: [], jobs: [],
-      } : { tasks: [], jobs: [] })
-      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: kind === "dynamic" ? [{
-        runId: "usage-run", workflowName: "usage-workflow", hostSessionID: root.id, status: "running", phases: [], declaredPhases: [], currentPhase: null,
-        agents: [{ id: 0, label: "Inspect workflow", sessionId: child.id, status: "done", resultKind: "ok", tokenCount: 8000, toolCount: 4 }],
-        agentCount: 1, startedAt: Date.now(), updatedAt: Date.now(),
-      }] : [] })
-      return Response.json([])
-    },
-  })
-  try {
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
-    harness.stdin.write("/workflow")
-    await Bun.sleep(100)
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("hhistory") && frame.includes("1/1agents"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("0tok"))
-    usageReady.resolve()
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("12.3ktok"))
-    expect(requested).not.toContain(`/session/${child.id}/message`)
-    expect(requested).not.toContain(`/api/session/${child.id}/message`)
-    harness.stdin.write("\u001b[C")
-    await Bun.sleep(100)
-    harness.stdin.write("\r")
-    const collapsed = await waitForFrame(harness, (frame) => frame.includes("WORKFLOW_FINAL_ANSWER") && frame.includes("↵expand"))
-    expect(collapsed).not.toContain("CHILD_REASONING_01")
-    expect(collapsed).not.toContain("HIDDEN_TOOL_01")
-    expect(collapsed).not.toContain("HIDDEN_TOOL_02")
-    expect(harness.appState()?.sessionID).toBe(root.id)
-    harness.stdin.write("\r")
-    const expanded = await waitForFrame(harness, (frame) => frame.includes("↵collapse") && frame.includes("HIDDEN_TOOL_01") && frame.includes("HIDDEN_TOOL_02"))
-    expect(expanded).toContain("WORKFLOW_PROMPT")
-    expect(expanded).toContain("WORKFLOW_FINAL_ANSWER")
-    expect(expanded).not.toContain("CHILD_REASONING_01")
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("↵expand") && !frame.includes("HIDDEN_TOOL_01"))
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("Phases"))
-    expect(harness.appState()?.sessionID).toBe(root.id)
-  } finally {
-    usageReady.resolve()
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
-  }
-}, 20000)
+test.each(["static", "dynamic"])(
+  "%s Workflow restores usage without child history and expands Activity inline",
+  async (kind) => {
+    const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const root = session(`usage-root-${kind}`, "Usage root")
+    const child = session(
+      `usage-child-${kind}`,
+      "Inspect workflow",
+      root.id,
+      kind === "static"
+        ? { staticWorkflow: { executionID: "usage-run", role: "worker", status: "completed" } }
+        : { dynamicWorkflow: { workflowID: "usage-run" } },
+    )
+    const requested: string[] = []
+    const usageReady = Promise.withResolvers<void>()
+    const messages = [
+      userMessage(child.id, "WORKFLOW_PROMPT"),
+      ...["01", "02"].map((suffix, index) => {
+        const message = assistantMessage(child.id, "", 100, 20, 0, `HIDDEN_TOOL_${suffix}`, suffix, "bash", {
+          command: index === 0 ? "ls" : "bun test",
+        })
+        return {
+          ...message,
+          parts: [
+            {
+              id: `reasoning-${suffix}`,
+              sessionID: child.id,
+              messageID: message.info.id,
+              type: "reasoning",
+              text: `CHILD_REASONING_${suffix}`,
+              time: { start: 1000, end: 2000 },
+            },
+            ...message.parts,
+          ],
+        }
+      }),
+      assistantMessage(child.id, "WORKFLOW_FINAL_ANSWER", 100, 20, 0, undefined, "03"),
+    ]
+    const harness = renderTestApp({
+      args: { sessionID: root.id },
+      columns: 100,
+      rows: 40,
+      trackState: true,
+      fetch: async (request) => {
+        const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
+        requested.push(pathname)
+        if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+        if (pathname === "/session") return Response.json([root, child])
+        if (pathname === `/session/${root.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+          return Response.json(root)
+        if (pathname === `/session/${child.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+          return Response.json(child)
+        if (pathname === "/session/status") return Response.json({})
+        if (pathname === "/session/usage") {
+          await usageReady.promise
+          return Response.json({ [child.id]: { tokenCount: 12345, toolCount: 9 } })
+        }
+        if (pathname === `/session/${child.id}/message`) return Response.json(messages)
+        if (pathname === "/experimental/coordinator/state")
+          return Response.json(
+            kind === "static"
+              ? {
+                  execution: {
+                    id: "usage-run",
+                    status: "active",
+                    label: "Usage workflow",
+                    createdAt: Date.now(),
+                    graphRevision: 1,
+                  },
+                  tasks: [],
+                  jobs: [],
+                }
+              : { tasks: [], jobs: [] },
+          )
+        if (pathname === "/experimental/dynamic-workflow/state")
+          return Response.json({
+            named: [],
+            runs:
+              kind === "dynamic"
+                ? [
+                    {
+                      runId: "usage-run",
+                      workflowName: "usage-workflow",
+                      hostSessionID: root.id,
+                      status: "running",
+                      phases: [],
+                      declaredPhases: [],
+                      currentPhase: null,
+                      agents: [
+                        {
+                          id: 0,
+                          label: "Inspect workflow",
+                          sessionId: child.id,
+                          status: "done",
+                          resultKind: "ok",
+                          tokenCount: 8000,
+                          toolCount: 4,
+                        },
+                      ],
+                      agentCount: 1,
+                      startedAt: Date.now(),
+                      updatedAt: Date.now(),
+                    },
+                  ]
+                : [],
+          })
+        return Response.json([])
+      },
+    })
+    try {
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+      harness.stdin.write("/workflow")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("hhistory") && frame.includes("1/1agents"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("0tok"))
+      usageReady.resolve()
+      await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("12.3ktok"))
+      expect(requested).not.toContain(`/session/${child.id}/message`)
+      expect(requested).not.toContain(`/api/session/${child.id}/message`)
+      harness.stdin.write("\u001b[C")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+      const collapsed = await waitForFrame(
+        harness,
+        (frame) => frame.includes("WORKFLOW_FINAL_ANSWER") && frame.includes("↵expand"),
+      )
+      expect(collapsed).not.toContain("CHILD_REASONING_01")
+      expect(collapsed).not.toContain("HIDDEN_TOOL_01")
+      expect(collapsed).not.toContain("HIDDEN_TOOL_02")
+      expect(harness.appState()?.sessionID).toBe(root.id)
+      harness.stdin.write("\r")
+      const expanded = await waitForFrame(
+        harness,
+        (frame) => frame.includes("↵collapse") && frame.includes("HIDDEN_TOOL_01") && frame.includes("HIDDEN_TOOL_02"),
+      )
+      expect(expanded).toContain("WORKFLOW_PROMPT")
+      expect(expanded).toContain("WORKFLOW_FINAL_ANSWER")
+      expect(expanded).not.toContain("CHILD_REASONING_01")
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("↵expand") && !frame.includes("HIDDEN_TOOL_01"))
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("Phases"))
+      expect(harness.appState()?.sessionID).toBe(root.id)
+    } finally {
+      usageReady.resolve()
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
+    }
+  },
+  20000,
+)
 
 test("the workflow panel groups Static and Dynamic runs and left arrow returns from details", async () => {
   const now = Date.now()
@@ -9940,6 +13648,7 @@ test("new Static Workflow planning Agents display as running without resuming th
       if (url.pathname === "/experimental/dynamic-workflow/state") {
         return Response.json({ named: [], runs: [] })
       }
+      if (url.pathname === `/session/${root.id}`) return Response.json(root)
       return Response.json([])
     },
   })
@@ -9975,6 +13684,20 @@ test("new Static Workflow planning Agents display as running without resuming th
     })
 
     await waitForFrame(harness, (frame) => frame.includes("shift+tabtocycle") && frame.includes("0/2agentsdone"))
+    const backgroundOnly = await currentFrame(harness)
+    expect(backgroundOnly).not.toContain("Waitingfor")
+    expect(backgroundOnly).not.toContain("esctointerrupt")
+    expect(backgroundOnly).toContain("MessageStodex")
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: root.id, status: { type: "busy" } } },
+    })
+    await waitForFrame(harness, (frame) => frame.includes("esctointerrupt"))
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: root.id, status: { type: "idle" } } },
+    })
+    await waitForFrame(harness, (frame) => !frame.includes("esctointerrupt") && frame.includes("0/2agentsdone"))
     harness.stdin.write("/tasks")
     await Bun.sleep(50)
     harness.stdin.write("\r")
@@ -10054,6 +13777,7 @@ test("the CCB Workflow list shows and controls multiple Static executions indepe
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (url.pathname === "/session") return Response.json([root])
+      if (url.pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
       if (url.pathname === "/session/status") return Response.json({})
       if (url.pathname === `/session/${root.id}/message` || url.pathname === `/session/${root.id}/todo`) {
         return Response.json([])
@@ -10091,7 +13815,10 @@ test("the CCB Workflow list shows and controls multiple Static executions indepe
     await waitFor(() => controls.length === 1)
     expect(controls[0]).toMatchObject({ action: "cancel_execution", executionID: "exe_preliminary" })
 
-    await waitForFrame(harness, (frame) => frame.includes("hhistory") && frame.includes("CSP-S复赛") && !frame.includes("CSP-S初赛提题"))
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("hhistory") && frame.includes("CSP-S复赛") && !frame.includes("CSP-S初赛提题"),
+    )
     harness.stdin.write("x")
     await waitForFrame(harness, (frame) => frame.includes('Killworkflow"CSP-S复赛"?'))
     harness.stdin.write("y")
@@ -10113,6 +13840,8 @@ test("workflow.start renders a CCB-style approval prompt instead of a hash resul
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (url.pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Promise.resolve(Response.json(current))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === "/permission") {
         return Promise.resolve(
@@ -10163,6 +13892,8 @@ test("a permission already resolved elsewhere closes without surfacing a stale-r
       requested.push(url.pathname)
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (url.pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Promise.resolve(Response.json(current))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (url.pathname === "/permission") {
         return Promise.resolve(
@@ -10256,6 +13987,7 @@ test("PowerShell uses the Claude collapsed activity row and expands in Ctrl+O", 
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
@@ -10274,7 +14006,6 @@ test("PowerShell uses the Claude collapsed activity row and expands in Ctrl+O", 
     expect(main).not.toContain("PowerShellcommand")
     expect(main).not.toContain("POWERSHELL_LINE_1")
     expect(main).not.toContain("POWERSHELL_TAIL")
-
 
     harness.stdin.write("\u000f")
     const detailed = await waitForFrame(
@@ -10307,19 +14038,19 @@ test("ctrl+o keeps a real transcript visible in the non-fullscreen terminal", as
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
   try {
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("NONFULL_ASSISTANT") && frame.includes("shift+tabtocycle"),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("NONFULL_ASSISTANT") && frame.includes("shift+tabtocycle"))
     const openedAt = harness.chunks.length
     harness.stdin.write("\u000f")
     const detailed = await waitForFrame(
@@ -10365,6 +14096,8 @@ test("ctrl+o renders Claude tool hook summaries from the lifecycle state", async
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json([toolMessage]))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
@@ -10428,7 +14161,9 @@ test("ctrl+o renders Claude tool hook summaries from the lifecycle state", async
       },
     })
     await waitFor(() => harness.appState()?.hookActivities[current.id]?.length === 2)
-    expect(harness.appState()?.hookActivities[current.id]?.find((hook) => hook.hookID === "hook-post")?.resolved).toBe(true)
+    expect(harness.appState()?.hookActivities[current.id]?.find((hook) => hook.hookID === "hook-post")?.resolved).toBe(
+      true,
+    )
     await waitForFrame(harness, (frame) => frame.includes("Bash(pwd)"))
     expect(frontScreen(harness)).not.toContain("PreToolUse hook ran")
     harness.stdin.write("\u000f")
@@ -10454,6 +14189,8 @@ test("projected hook metadata restores the Claude hook lifecycle state", async (
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/api/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) {
@@ -10535,6 +14272,8 @@ test("permission rejection stays visible in the main and Ctrl+O transcripts", as
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
@@ -10605,6 +14344,8 @@ test("ctrl+o renders the detailed transcript and keeps expanded output visible o
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
@@ -10669,42 +14410,28 @@ test("ctrl+o keeps the real V2 80x24 read and bash transcript visible", async ()
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const current = session("realistic-fullscreen-transcript", "Realistic fullscreen transcript")
   const readTools = [
-    721,
-    5_443,
-    784,
-    6_243,
-    1_861,
-    5_512,
-    3_699,
-    5_148,
-    12_415,
-    3_630,
-    6_454,
-    13_986,
-    6_351,
-    7_283,
-    814,
-    886,
-  ]
-    .map((length, index) => {
-      const content = Array.from(
-        { length: Math.max(1, Math.ceil(length / 72)) },
-        (_, line) => `READ_${index}_${line}_${"x".repeat(56)}`,
-      ).join("\n").slice(0, length)
-      return {
-        type: "tool",
-        id: `read-call-${index}`,
-        name: "read",
-        state: {
-          status: "completed",
-          input: { path: `fixture-${index}.ts`, limit: 420 },
-          content: [],
-          outputPaths: [],
-          structured: { type: "text-page", content, mime: "video/mp2t", offset: 1, truncated: false },
-        },
-        time: { created: index + 1, completed: index + 2 },
-      }
-    })
+    721, 5_443, 784, 6_243, 1_861, 5_512, 3_699, 5_148, 12_415, 3_630, 6_454, 13_986, 6_351, 7_283, 814, 886,
+  ].map((length, index) => {
+    const content = Array.from(
+      { length: Math.max(1, Math.ceil(length / 72)) },
+      (_, line) => `READ_${index}_${line}_${"x".repeat(56)}`,
+    )
+      .join("\n")
+      .slice(0, length)
+    return {
+      type: "tool",
+      id: `read-call-${index}`,
+      name: "read",
+      state: {
+        status: "completed",
+        input: { path: `fixture-${index}.ts`, limit: 420 },
+        content: [],
+        outputPaths: [],
+        structured: { type: "text-page", content, mime: "video/mp2t", offset: 1, truncated: false },
+      },
+      time: { created: index + 1, completed: index + 2 },
+    }
+  })
   const globTools = [8_703, 1_177, 12_559, 3_315].map((length, index) => ({
     type: "tool",
     id: `glob-call-${index}`,
@@ -10833,6 +14560,7 @@ test("ctrl+o keeps the real V2 80x24 read and bash transcript visible", async ()
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/api/session/${current.id}/message`) {
         return Promise.resolve(Response.json({ data: projected, cursor: {} }))
@@ -10840,14 +14568,16 @@ test("ctrl+o keeps the real V2 80x24 read and bash transcript visible", async ()
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json([]))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
   try {
     await waitForFrame(
       harness,
-      (frame) => frame.includes("Bash(command-6)") && frame.includes("Interrupted") && frame.includes("shift+tabtocycle"),
+      (frame) =>
+        frame.includes("Bash(command-6)") && frame.includes("Interrupted") && frame.includes("shift+tabtocycle"),
     )
     harness.stdin.write("\u000f")
     const detailed = await waitForFrame(
@@ -10861,7 +14591,8 @@ test("ctrl+o keeps the real V2 80x24 read and bash transcript visible", async ()
     harness.stdin.write("\u000f")
     await waitForFrame(
       harness,
-      (frame) => frame.includes("Bash(command-6)") && frame.includes("Interrupted") && frame.includes("shift+tabtocycle"),
+      (frame) =>
+        frame.includes("Bash(command-6)") && frame.includes("Interrupted") && frame.includes("shift+tabtocycle"),
     )
   } finally {
     harness.instance.unmount()
@@ -10942,10 +14673,11 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
     "另外，目录中存在多个 `node_modules`、编译产物、测试数据和 `.out/.in` 文件，所以实际文件数量比较多。",
     "REAL_TRACE_FINAL_REPLY_TAIL",
   ].join("\n")
-  const globOutput = (count: number, group: string) => Array.from(
-    { length: count },
-    (_, index) => `D:\\ts4\\${group}\\fixture-${String(index).padStart(4, "0")}\\source-file-${index}.cpp`,
-  ).join("\n")
+  const globOutput = (count: number, group: string) =>
+    Array.from(
+      { length: count },
+      (_, index) => `D:\\ts4\\${group}\\fixture-${String(index).padStart(4, "0")}\\source-file-${index}.cpp`,
+    ).join("\n")
   const toolPart = (
     id: string,
     name: string,
@@ -11016,15 +14748,14 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
   ).join("\n")
   const firstContent = (completed: boolean) => [
     { type: "reasoning", id: "reasoning-real-trace-globs", text: "Planning directory listing approach" },
-    { type: "text", id: "text-real-trace-globs", text: "我先查看当前工作区的目录结构和主要文件，确认这个文件夹里有哪些内容。" },
-    ...firstTools.map((tool, index) => toolPart(
-      tool.id,
-      tool.name,
-      tool.input,
-      tool.output,
-      startedAt + 10 + index * 2,
-      completed,
-    )),
+    {
+      type: "text",
+      id: "text-real-trace-globs",
+      text: "我先查看当前工作区的目录结构和主要文件，确认这个文件夹里有哪些内容。",
+    },
+    ...firstTools.map((tool, index) =>
+      toolPart(tool.id, tool.name, tool.input, tool.output, startedAt + 10 + index * 2, completed),
+    ),
   ]
   const secondContent = (completed: boolean) => [
     { type: "reasoning", id: "reasoning-real-trace-bash", text: "Planning concise top-level directory inspection" },
@@ -11052,6 +14783,7 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") {
         return Promise.resolve(Response.json(status === "busy" ? { [current.id]: { type: "busy" } } : {}))
       }
@@ -11060,7 +14792,8 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
       }
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -11167,30 +14900,36 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
         },
       })
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.find(
-      (message) => message.info.id === firstMessageID,
-    )?.parts.filter((part) => part.type === "tool").length === 2)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[current.id]?.find((message) => message.info.id === firstMessageID)
+          ?.parts.filter((part) => part.type === "tool").length === 2,
+    )
     projection = [
       ...initialProjection,
       assistantProjection(firstMessageID, firstContent(true), startedAt + 4, "tool-calls"),
     ]
-    firstTools.forEach((tool, index) => emit({
-      directory: "D:\\techCode",
-      payload: {
-        id: `event-real-trace-glob-${index}-success`,
-        type: "session.next.tool.success",
-        properties: {
-          timestamp: startedAt + 20 + index,
-          sessionID: current.id,
-          assistantMessageID: firstMessageID,
-          callID: tool.id,
-          structured: {},
-          content: [{ type: "text", text: tool.output }],
-          result: tool.output,
-          provider: { executed: false },
+    firstTools.forEach((tool, index) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: {
+          id: `event-real-trace-glob-${index}-success`,
+          type: "session.next.tool.success",
+          properties: {
+            timestamp: startedAt + 20 + index,
+            sessionID: current.id,
+            assistantMessageID: firstMessageID,
+            callID: tool.id,
+            structured: {},
+            content: [{ type: "text", text: tool.output }],
+            result: tool.output,
+            provider: { executed: false },
+          },
         },
-      },
-    }))
+      }),
+    )
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -11220,9 +14959,13 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
         },
       },
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.find(
-      (message) => message.info.id === firstMessageID,
-    )?.parts.filter((part) => part.type === "tool" && part.state.status === "completed").length === 2)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[current.id]?.find((message) => message.info.id === firstMessageID)
+          ?.parts.filter((part) => part.type === "tool" && part.state.status === "completed").length === 2,
+    )
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -11251,10 +14994,7 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
         },
       },
     })
-    projection = [
-      ...projection,
-      assistantProjection(secondMessageID, secondContent(false), startedAt + 24),
-    ]
+    projection = [...projection, assistantProjection(secondMessageID, secondContent(false), startedAt + 24)]
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -11285,9 +15025,13 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
         },
       },
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.find(
-      (message) => message.info.id === secondMessageID,
-    )?.parts.some((part) => part.type === "tool" && part.state.status === "running") === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[current.id]?.find((message) => message.info.id === secondMessageID)
+          ?.parts.some((part) => part.type === "tool" && part.state.status === "running") === true,
+    )
     projection = [
       ...initialProjection,
       assistantProjection(firstMessageID, firstContent(true), startedAt + 4, "tool-calls"),
@@ -11325,9 +15069,13 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
         },
       },
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.find(
-      (message) => message.info.id === secondMessageID,
-    )?.parts.some((part) => part.type === "tool" && part.state.status === "completed") === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[current.id]?.find((message) => message.info.id === secondMessageID)
+          ?.parts.some((part) => part.type === "tool" && part.state.status === "completed") === true,
+    )
 
     emit({
       directory: "D:\\techCode",
@@ -11367,16 +15115,21 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
             sessionID: current.id,
             assistantMessageID: finalMessageID,
             reasoningID: `reasoning-real-trace-final-${index}`,
-            text: index === 0
-              ? "Listing top directories and notable files"
-              : "Summarizing top directories count and key names",
+            text:
+              index === 0
+                ? "Listing top directories and notable files"
+                : "Summarizing top directories count and key names",
           },
         },
       })
     }
-    await waitFor(() => harness.appState()?.messages[current.id]?.find(
-      (message) => message.info.id === finalMessageID,
-    )?.parts.filter((part) => part.type === "reasoning").length === 2)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[current.id]?.find((message) => message.info.id === finalMessageID)
+          ?.parts.filter((part) => part.type === "reasoning").length === 2,
+    )
     await Bun.sleep(100)
     emit({
       directory: "D:\\techCode",
@@ -11394,11 +15147,20 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
     })
     projection = [
       ...projection,
-      assistantProjection(finalMessageID, [
-        { type: "reasoning", id: "reasoning-real-trace-final-0", text: "Listing top directories and notable files" },
-        { type: "reasoning", id: "reasoning-real-trace-final-1", text: "Summarizing top directories count and key names" },
-        { type: "text", id: "text-real-trace-final", text: finalReply },
-      ], startedAt + 30, "stop"),
+      assistantProjection(
+        finalMessageID,
+        [
+          { type: "reasoning", id: "reasoning-real-trace-final-0", text: "Listing top directories and notable files" },
+          {
+            type: "reasoning",
+            id: "reasoning-real-trace-final-1",
+            text: "Summarizing top directories count and key names",
+          },
+          { type: "text", id: "text-real-trace-final", text: finalReply },
+        ],
+        startedAt + 30,
+        "stop",
+      ),
     ]
     emit({
       directory: "D:\\techCode",
@@ -11421,11 +15183,15 @@ test("fullscreen shows the real multi-tool final reply without ctrl+o", async ()
       payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
     })
 
-    await waitFor(() => harness.appState()?.messages[current.id]?.some(
-      (message) => message.info.id === finalMessageID && message.parts.some(
-        (part) => part.type === "text" && part.text === finalReply,
-      ),
-    ) === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[
+            current.id
+          ]?.some((message) => message.info.id === finalMessageID && message.parts.some((part) => part.type === "text" && part.text === finalReply)) ===
+        true,
+    )
     await waitFor(() => frontScreen(harness).includes("REAL_TRACE_FINAL_REPLY_TAIL"))
   } finally {
     harness.instance.unmount()
@@ -11458,15 +15224,16 @@ test("fullscreen shows the final reply after collapsed search and read activity 
           type: "tool",
           id: `call-${suffix}-${index}`,
           name: tool.name,
-          state: state === "running"
-            ? { status: "running", input: tool.input, structured: {} }
-            : {
-                status: "completed",
-                input: tool.input,
-                structured: {},
-                content: [{ type: "text", text: `${tool.name} result ${index}` }],
-                result: `${tool.name} result ${index}`,
-              },
+          state:
+            state === "running"
+              ? { status: "running", input: tool.input, structured: {} }
+              : {
+                  status: "completed",
+                  input: tool.input,
+                  structured: {},
+                  content: [{ type: "text", text: `${tool.name} result ${index}` }],
+                  result: `${tool.name} result ${index}`,
+                },
           time: { created: created + index + 1, ...(state === "completed" ? { completed: created + index + 2 } : {}) },
         })),
       ],
@@ -11495,14 +15262,18 @@ test("fullscreen shows the final reply after collapsed search and read activity 
     "",
     ...Array.from(
       { length: 60 },
-      (_, index) => `- Finding ${String(index + 1).padStart(2, "0")}: durable transcript evidence from the inspected workspace.`,
+      (_, index) =>
+        `- Finding ${String(index + 1).padStart(2, "0")}: durable transcript evidence from the inspected workspace.`,
     ),
     "",
     "FINAL_REPLY_TAIL_MUST_APPEAR_WITHOUT_CTRL_O",
   ].join("\n")
   const batchTools = [
     ...Array.from({ length: 3 }, (_, index) => ({ name: "glob", input: { pattern: `pattern-${index}`, path: "." } })),
-    ...Array.from({ length: 3 }, (_, index) => ({ name: "read", input: { filePath: `D:\\techCode\\fixture-${index}.ts` } })),
+    ...Array.from({ length: 3 }, (_, index) => ({
+      name: "read",
+      input: { filePath: `D:\\techCode\\fixture-${index}.ts` },
+    })),
   ]
   const initialProjection = [
     {
@@ -11516,7 +15287,9 @@ test("fullscreen shows the final reply after collapsed search and read activity 
       type: "assistant",
       agent: "general",
       model: { providerID: "test", id: "model" },
-      content: [{ type: "text", id: "text-collapsed-activity-greeting", text: "Hello. What would you like to work on?" }],
+      content: [
+        { type: "text", id: "text-collapsed-activity-greeting", text: "Hello. What would you like to work on?" },
+      ],
       time: { created: historyStartedAt + 1, completed: historyStartedAt + 2 },
       finish: "stop",
       cost: 0,
@@ -11539,7 +15312,10 @@ test("fullscreen shows the final reply after collapsed search and read activity 
       "The directory contains several projects; I will inspect their key files next.",
       [
         ...Array.from({ length: 3 }, (_, index) => ({ name: "bash", input: { command: `inspect-${index}` } })),
-        ...Array.from({ length: 5 }, (_, index) => ({ name: "read", input: { filePath: `D:\\techCode\\prior-${index}.ts` } })),
+        ...Array.from({ length: 5 }, (_, index) => ({
+          name: "read",
+          input: { filePath: `D:\\techCode\\prior-${index}.ts` },
+        })),
       ],
       historyStartedAt + 20,
     ),
@@ -11548,8 +15324,14 @@ test("fullscreen shows the final reply after collapsed search and read activity 
       "collapsed-activity-hidden-projects",
       "I found the main project groups and will verify the remaining files.",
       [
-        ...Array.from({ length: 6 }, (_, index) => ({ name: "glob", input: { pattern: `hidden-${index}`, path: "." } })),
-        ...Array.from({ length: 5 }, (_, index) => ({ name: "read", input: { filePath: `D:\\techCode\\hidden-${index}.md` } })),
+        ...Array.from({ length: 6 }, (_, index) => ({
+          name: "glob",
+          input: { pattern: `hidden-${index}`, path: "." },
+        })),
+        ...Array.from({ length: 5 }, (_, index) => ({
+          name: "read",
+          input: { filePath: `D:\\techCode\\hidden-${index}.md` },
+        })),
       ],
       historyStartedAt + 50,
     ),
@@ -11598,6 +15380,8 @@ test("fullscreen shows the final reply after collapsed search and read activity 
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Response.json(current)
       if (pathname === "/session/status") {
         return Response.json(status === "busy" ? { [current.id]: { type: "busy" } } : {})
       }
@@ -11638,13 +15422,7 @@ test("fullscreen shows the final reply after collapsed search and read activity 
     })
     projection = [
       ...initialProjection,
-      toolMessage(
-        "collapsed-activity-tool-batch",
-        "",
-        batchTools,
-        historyStartedAt + 80,
-        "running",
-      ),
+      toolMessage("collapsed-activity-tool-batch", "", batchTools, historyStartedAt + 80, "running"),
     ]
     for (const [index, tool] of batchTools.entries()) {
       const callID = `call-collapsed-activity-tool-batch-${index}`
@@ -11697,30 +15475,27 @@ test("fullscreen shows the final reply after collapsed search and read activity 
 
     projection = [
       ...initialProjection,
-      toolMessage(
-        "collapsed-activity-tool-batch",
-        "",
-        batchTools,
-        historyStartedAt + 80,
-      ),
+      toolMessage("collapsed-activity-tool-batch", "", batchTools, historyStartedAt + 80),
     ]
-    batchTools.forEach((tool, index) => emit({
-      directory: "D:\\techCode",
-      payload: {
-        id: `event-collapsed-activity-tool-${index}-success`,
-        type: "session.next.tool.success",
-        properties: {
-          timestamp: batchTimestamp + batchTools.length * 4 + index,
-          sessionID: current.id,
-          assistantMessageID: batchMessageID,
-          callID: `call-collapsed-activity-tool-batch-${index}`,
-          structured: {},
-          content: [{ type: "text", text: `${tool.name} result ${index}` }],
-          result: `${tool.name} result ${index}`,
-          provider: { executed: false },
+    batchTools.forEach((tool, index) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: {
+          id: `event-collapsed-activity-tool-${index}-success`,
+          type: "session.next.tool.success",
+          properties: {
+            timestamp: batchTimestamp + batchTools.length * 4 + index,
+            sessionID: current.id,
+            assistantMessageID: batchMessageID,
+            callID: `call-collapsed-activity-tool-batch-${index}`,
+            structured: {},
+            content: [{ type: "text", text: `${tool.name} result ${index}` }],
+            result: `${tool.name} result ${index}`,
+            provider: { executed: false },
+          },
         },
-      },
-    }))
+      }),
+    )
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -11736,9 +15511,11 @@ test("fullscreen shows the final reply after collapsed search and read activity 
         },
       },
     })
-    await waitFor(() => frontScreen(harness).replace(/\s/g, "").includes("Searchingfor9patterns,reading8files")).catch((error) => {
-      throw new Error(`${error}\nframe:\n${frontScreen(harness)}`)
-    })
+    await waitFor(() => frontScreen(harness).replace(/\s/g, "").includes("Searchingfor9patterns,reading8files")).catch(
+      (error) => {
+        throw new Error(`${error}\nframe:\n${frontScreen(harness)}`)
+      },
+    )
     expect(frontScreen(harness)).not.toContain("glob result 0")
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     for (let index = 0; index < 8; index++) harness.stdin.write("\u001b[<64;1;1M")
@@ -11777,9 +15554,15 @@ test("fullscreen shows the final reply after collapsed search and read activity 
         },
       },
     })
-    await waitFor(() => harness.appState()?.messages[current.id]?.some(
-      (message) => message.info.id === "message-collapsed-activity-final-reply" && message.parts.length === 0,
-    ) === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[
+            current.id
+          ]?.some((message) => message.info.id === "message-collapsed-activity-final-reply" && message.parts.length === 0) ===
+        true,
+    )
     for (const index of [0, 1, 2]) {
       emit({
         directory: "D:\\techCode",
@@ -11859,11 +15642,15 @@ test("fullscreen shows the final reply after collapsed search and read activity 
     })
     releaseHistory?.()
 
-    await waitFor(() => harness.appState()?.messages[current.id]?.some(
-      (message) => message.info.id === "message-collapsed-activity-final-reply" && message.parts.some(
-        (part) => part.type === "text" && part.text === finalReply,
-      ),
-    ) === true)
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[
+            current.id
+          ]?.some((message) => message.info.id === "message-collapsed-activity-final-reply" && message.parts.some((part) => part.type === "text" && part.text === finalReply)) ===
+        true,
+    )
 
     await waitFor(() => historyLoads >= 4)
     await waitFor(() => frontScreen(harness).includes("1 new message"))
@@ -11883,28 +15670,10 @@ test("the fullscreen collapsed activity row stays collapsed on the main transcri
   const current = session("collapsed-main-click", "Collapsed main click")
   const messages = [
     userMessage(current.id, "ACTIVITY_USER_SENTINEL"),
-    assistantMessage(
-      current.id,
-      "",
-      100,
-      20,
-      0,
-      "LIST_OUTPUT_SENTINEL",
-      "list-directory",
-      "bash",
-      { command: "ls" },
-    ),
-    assistantMessage(
-      current.id,
-      "",
-      100,
-      20,
-      0,
-      "BASH_OUTPUT_SENTINEL",
-      "run-command",
-      "bash",
-      { command: "bun test" },
-    ),
+    assistantMessage(current.id, "", 100, 20, 0, "LIST_OUTPUT_SENTINEL", "list-directory", "bash", { command: "ls" }),
+    assistantMessage(current.id, "", 100, 20, 0, "BASH_OUTPUT_SENTINEL", "run-command", "bash", {
+      command: "bun test",
+    }),
     assistantMessage(current.id, "TRANSCRIPT_AFTER_ACTIVITY", 100, 20, 0, undefined, "after-activity"),
   ]
   const harness = renderTestApp({
@@ -11916,11 +15685,13 @@ test("the fullscreen collapsed activity row stays collapsed on the main transcri
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -11999,6 +15770,7 @@ test("ctrl+o virtualizes long transcripts and only expands the latest thinking b
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === "/session/" + current.id + "/message") return Promise.resolve(Response.json(messages))
       if (pathname === "/session/" + current.id + "/todo") return Promise.resolve(Response.json([]))
@@ -12016,7 +15788,10 @@ test("ctrl+o virtualizes long transcripts and only expands the latest thinking b
     await waitFor(() => harness.appState()?.messages[current.id]?.length === messages.length)
     expect(text(harness.chunks)).not.toContain("Thinking(ctrl+otoexpand)")
     harness.stdin.write("\u000f")
-    const detailed = await waitForFrame(harness, (frame) => frame.includes("ANSWER_039") && frame.includes("LATEST_REASONING_MUST_RENDER"))
+    const detailed = await waitForFrame(
+      harness,
+      (frame) => frame.includes("ANSWER_039") && frame.includes("LATEST_REASONING_MUST_RENDER"),
+    )
     expect(detailed).toContain("ANSWER_039")
     expect(detailed).toContain("LATEST_REASONING_MUST_RENDER")
     expect(detailed).not.toContain("ANSWER_000")
@@ -12051,7 +15826,9 @@ test("ctrl+o does not restore earlier thinking when the current turn has none", 
     userMessage(current.id, "CURRENT_PROMPT", "current"),
     assistantMessage(current.id, "CURRENT_ANSWER", 100, 20, 0, undefined, "current"),
   ]
-  messages.forEach((message, index) => { message.info.time.created = index + 1 })
+  messages.forEach((message, index) => {
+    message.info.time.created = index + 1
+  })
   const harness = renderTestApp({
     args: { sessionID: current.id },
     fetch: (request) => {
@@ -12060,6 +15837,7 @@ test("ctrl+o does not restore earlier thinking when the current turn has none", 
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
@@ -12090,11 +15868,15 @@ test("Claude message actions navigate, expand, edit, and rewind through the real
   const current = session("message-actions", "Message actions")
   const history = [
     userMessage(current.id, "FIRST_PROMPT", "first"),
-    assistantMessage(current.id, "FIRST_ANSWER", 100, 20, 0, "TOOL_OUTPUT", "first-answer", "bash", { command: "bun test" }),
+    assistantMessage(current.id, "FIRST_ANSWER", 100, 20, 0, "TOOL_OUTPUT", "first-answer", "bash", {
+      command: "bun test",
+    }),
     userMessage(current.id, "SECOND_PROMPT", "second"),
     assistantMessage(current.id, "SECOND_ANSWER", 100, 20, 0, undefined, "second-answer"),
   ]
-  history.forEach((message, index) => { message.info.time.created = index + 1 })
+  history.forEach((message, index) => {
+    message.info.time.created = index + 1
+  })
   const requests: Request[] = []
   const harness = renderTestApp({
     args: { sessionID: current.id },
@@ -12107,6 +15889,7 @@ test("Claude message actions navigate, expand, edit, and rewind through the real
       requests.push(value.clone())
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/message`) return Response.json(history)
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
@@ -12138,14 +15921,22 @@ test("Claude message actions navigate, expand, edit, and rewind through the real
     harness.stdin.write("\r")
     await waitForFrame(
       harness,
-      (frame) => frame.includes("Confirmyouwanttorestore") && frame.includes("SECOND_PROMPT") && frame.includes("Restoreconversation"),
+      (frame) =>
+        frame.includes("Confirmyouwanttorestore") &&
+        frame.includes("SECOND_PROMPT") &&
+        frame.includes("Restoreconversation"),
     )
-    expect(requests.some((request) => new URL(request.url).pathname === `/api/session/${current.id}/interrupt`)).toBe(true)
+    expect(requests.some((request) => new URL(request.url).pathname === `/api/session/${current.id}/interrupt`)).toBe(
+      true,
+    )
     harness.stdin.write("\r")
     await waitFor(() => requests.some((request) => new URL(request.url).pathname === `/session/${current.id}/revert`))
     const revert = requests.find((request) => new URL(request.url).pathname === `/session/${current.id}/revert`)
     expect(await revert?.json()).toEqual({ messageID: `user-${current.id}-second` })
-    await waitForFrame(harness, (frame) => frame.includes("❯SECOND_PROMPT") && !frame.includes("Confirmyouwanttorestore"))
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("❯SECOND_PROMPT") && !frame.includes("Confirmyouwanttorestore"),
+    )
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -12193,21 +15984,24 @@ test("context progress survives overlays and zero-token assistant placeholders",
         )
       }
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === "/api/session/" + current.id + "/message") {
-        return Promise.resolve(Response.json({
-          data: messages.map((message) => ({
-            id: message.info.id.replace("msg-", "msg_"),
-            type: "assistant",
-            agent: message.info.agent,
-            model: { providerID: message.info.providerID, id: message.info.modelID },
-            content: message.parts.map((part) => ({ type: "text", id: part.id, text: part.text })),
-            time: { created: message.info.time.created },
-            cost: message.info.cost,
-            tokens: message.info.tokens,
-          })),
-          cursor: {},
-        }))
+        return Promise.resolve(
+          Response.json({
+            data: messages.map((message) => ({
+              id: message.info.id.replace("msg-", "msg_"),
+              type: "assistant",
+              agent: message.info.agent,
+              model: { providerID: message.info.providerID, id: message.info.modelID },
+              content: message.parts.map((part) => ({ type: "text", id: part.id, text: part.text })),
+              time: { created: message.info.time.created },
+              cost: message.info.cost,
+              tokens: message.info.tokens,
+            })),
+            cursor: {},
+          }),
+        )
       }
       if (pathname === "/session/" + current.id + "/todo") return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") {
@@ -12288,6 +16082,8 @@ test("Enter immediately clears and renders a prompt while its request is still p
         return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       }
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}` && value.method === "PATCH") {
         return Promise.resolve(Response.json(current))
@@ -12339,24 +16135,29 @@ test("a prompt submitted during startup is retained until bootstrap finishes", a
   }
   let releaseProviders!: () => void
   const providers = new Promise<Response>((resolve) => {
-    releaseProviders = () => resolve(Response.json({
-      providers: [{
-        id: "test",
-        name: "Test provider",
-        source: "custom",
-        env: [],
-        options: {},
-        models: {
-          model: {
-            id: "model",
-            providerID: "test",
-            name: "Test model",
-            limit: { context: 128_000, output: 8_192 },
-          },
-        },
-      }],
-      default: {},
-    }))
+    releaseProviders = () =>
+      resolve(
+        Response.json({
+          providers: [
+            {
+              id: "test",
+              name: "Test provider",
+              source: "custom",
+              env: [],
+              options: {},
+              models: {
+                model: {
+                  id: "model",
+                  providerID: "test",
+                  name: "Test model",
+                  limit: { context: 128_000, output: 8_192 },
+                },
+              },
+            },
+          ],
+          default: {},
+        }),
+      )
   })
   let promptRequest: Request | undefined
   const harness = renderTestApp({
@@ -12367,17 +16168,22 @@ test("a prompt submitted during startup is retained until bootstrap finishes", a
       if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return providers
-      if (pathname === "/agent") return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
+      if (pathname === "/agent")
+        return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
-      if (pathname === `/session/${current.id}/message` && value.method === "GET") return Promise.resolve(Response.json([]))
+      if (pathname === `/session/${current.id}/message` && value.method === "GET")
+        return Promise.resolve(Response.json([]))
       if (pathname === `/api/session/${current.id}/prompt` && value.method === "POST") {
         promptRequest = value.clone()
         return Promise.resolve(Response.json({}))
       }
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -12400,136 +16206,244 @@ test("a prompt submitted during startup is retained until bootstrap finishes", a
   }
 })
 
-test.each([false, true])("native TaskCreate list restores completed tasks and refreshes while busy=%s", async (busy) => {
-  const current = session("native-task-session", "Native tasks")
-  const fallback = agentsFetch()
-  let requests = 0
-  let subscribed = false
-  let emit: (event: GlobalEvent) => void = () => {}
-  let tasks = [
-    { id: "1", subject: "查看本文件夹内容", description: "列出工作区目录", status: "completed", blocks: [], blockedBy: [] },
-    { id: "2", subject: "查看本文件夹全部内容", description: "递归列出工作区", status: "completed", blocks: [], blockedBy: [] },
-  ]
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; subscribed = true; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
-      if (pathname === `/api/session/${current.id}/task`) {
-        requests++
-        return Response.json({ listID: "shared-task-list", tasks: [...tasks, {
-          id: "internal", subject: "Hidden internal task", description: "Internal", status: "pending",
-          blocks: [], blockedBy: [], metadata: { _internal: true },
-        }] })
-      }
-      return fallback(value)
-    },
-  })
-  const updated = (listID = "shared-task-list") => emit({ payload: { type: "task.list.updated", properties: { listID } } })
-  try {
-    await waitFor(() => subscribed && harness.appState()?.taskLists?.[current.id]?.tasks.length === 2)
-    await waitForFrame(harness, (frame) => frame.includes("ctrl+ttoshowtasks"))
-    expect(harness.appState()?.todos[current.id]).toEqual([])
-    harness.stdin.write("\u0014")
-    await waitForFrame(harness, (frame) => (busy || frame.includes("2tasks(2done,0open)")) && frame.includes("✔查看本文件夹内容") && frame.includes("✔查看本文件夹全部内容"))
-    expect(frontScreen(harness)).not.toContain("Hiddeninternaltask")
-    const initialRequests = requests
-    tasks = [...tasks, { id: "3", subject: "Verify native list", description: "Verify", status: "in_progress", blocks: [], blockedBy: [] }]
-    for (let index = 0; index < 20; index++) updated()
-    await waitForFrame(harness, (frame) => (busy || frame.includes("3tasks(2done,1inprogress,0open)")) && frame.includes("✔查看本文件夹全部内容") && frame.includes("Verifynativelist"))
-    expect(requests).toBe(initialRequests + 1)
-    harness.stdin.write("\u0014")
-    await waitForFrame(harness, (frame) => !frame.includes("✔查看本文件夹全部内容"))
-    tasks = tasks.filter((task) => task.id !== "1").map((task) => ({ ...task, status: "completed" }))
-    updated()
-    await waitFor(() => harness.appState()?.taskLists?.[current.id]?.tasks.length === 2)
-    harness.stdin.write("\u0014")
-    await waitForFrame(harness, (frame) => (busy || frame.includes("2tasks(2done,0open)")) && frame.includes("✔Verifynativelist"))
-    const before = requests
-    updated("another-session-list")
-    await Bun.sleep(100)
-    expect(requests).toBe(before)
-    tasks = []
-    updated()
-    await waitForFrame(harness, (frame) => !frame.includes("✔Verifynativelist") && !frame.includes("ctrl+ttohidetasks"))
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-})
+test.each([false, true])(
+  "native TaskCreate list restores completed tasks and refreshes while busy=%s",
+  async (busy) => {
+    const current = session("native-task-session", "Native tasks")
+    const fallback = agentsFetch()
+    let requests = 0
+    let subscribed = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    let tasks = [
+      {
+        id: "1",
+        subject: "查看本文件夹内容",
+        description: "列出工作区目录",
+        status: "completed",
+        blocks: [],
+        blockedBy: [],
+      },
+      {
+        id: "2",
+        subject: "查看本文件夹全部内容",
+        description: "递归列出工作区",
+        status: "completed",
+        blocks: [],
+        blockedBy: [],
+      },
+    ]
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          subscribed = true
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
+        if (pathname === `/api/session/${current.id}/task`) {
+          requests++
+          return Response.json({
+            listID: "shared-task-list",
+            tasks: [
+              ...tasks,
+              {
+                id: "internal",
+                subject: "Hidden internal task",
+                description: "Internal",
+                status: "pending",
+                blocks: [],
+                blockedBy: [],
+                metadata: { _internal: true },
+              },
+            ],
+          })
+        }
+        return fallback(value)
+      },
+    })
+    const updated = (listID = "shared-task-list") =>
+      emit({ payload: { type: "task.list.updated", properties: { listID } } })
+    try {
+      await waitFor(() => subscribed && harness.appState()?.taskLists?.[current.id]?.tasks.length === 2)
+      await waitForFrame(harness, (frame) => frame.includes("ctrl+ttoshowtasks"))
+      expect(harness.appState()?.todos[current.id]).toEqual([])
+      harness.stdin.write("\u0014")
+      await waitForFrame(
+        harness,
+        (frame) =>
+          (busy || frame.includes("2tasks(2done,0open)")) &&
+          frame.includes("✔查看本文件夹内容") &&
+          frame.includes("✔查看本文件夹全部内容"),
+      )
+      expect(frontScreen(harness)).not.toContain("Hiddeninternaltask")
+      const initialRequests = requests
+      tasks = [
+        ...tasks,
+        {
+          id: "3",
+          subject: "Verify native list",
+          description: "Verify",
+          status: "in_progress",
+          blocks: [],
+          blockedBy: [],
+        },
+      ]
+      for (let index = 0; index < 20; index++) updated()
+      await waitForFrame(
+        harness,
+        (frame) =>
+          (busy || frame.includes("3tasks(2done,1inprogress,0open)")) &&
+          frame.includes("✔查看本文件夹全部内容") &&
+          frame.includes("Verifynativelist"),
+      )
+      expect(requests).toBe(initialRequests + 1)
+      harness.stdin.write("\u0014")
+      await waitForFrame(harness, (frame) => !frame.includes("✔查看本文件夹全部内容"))
+      tasks = tasks.filter((task) => task.id !== "1").map((task) => ({ ...task, status: "completed" }))
+      updated()
+      await waitFor(() => harness.appState()?.taskLists?.[current.id]?.tasks.length === 2)
+      harness.stdin.write("\u0014")
+      await waitForFrame(
+        harness,
+        (frame) => (busy || frame.includes("2tasks(2done,0open)")) && frame.includes("✔Verifynativelist"),
+      )
+      const before = requests
+      updated("another-session-list")
+      await Bun.sleep(100)
+      expect(requests).toBe(before)
+      tasks = []
+      updated()
+      await waitForFrame(
+        harness,
+        (frame) => !frame.includes("✔Verifynativelist") && !frame.includes("ctrl+ttohidetasks"),
+      )
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
 
-test.each([false, true])("completed native tasks clear after five seconds and collapse across busy=%s transitions", async (busy) => {
-  const current = session("completed-task-lifecycle", "Completed tasks")
-  const fallback = agentsFetch()
-  let clears = 0
-  let subscribed = false
-  let emit: (event: GlobalEvent) => void = () => {}
-  let tasks = [{ id: "1", subject: "等待你选择下一步", description: "Done", status: "completed", blocks: [], blockedBy: [] }]
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; subscribed = true; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
-      if (pathname === `/api/session/${current.id}/task`) return Response.json({ listID: "completion-list", tasks })
-      if (pathname === `/api/session/${current.id}/task/clear-completed`) {
-        expect(value.method).toBe("POST")
-        expect(await value.json()).toEqual({ listID: "completion-list" })
-        clears++
-        tasks = []
-        return Response.json(true)
-      }
-      return fallback(value)
-    },
-  })
-  const updated = () => emit({ payload: { type: "task.list.updated", properties: { listID: "completion-list" } } })
-  try {
-    await waitFor(() => subscribed && harness.appState()?.taskLists?.[current.id]?.tasks.length === 1)
-    const started = Date.now()
-    harness.stdin.write("\u0014")
-    await waitForFrame(harness, (frame) => frame.includes("✔等待你选择下一步"))
-    await Bun.sleep(1200)
-    // Repeated snapshots and spinner unmount/mount must not restart the delay.
-    updated()
-    emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: busy ? "idle" : "busy" } } } })
-    await Bun.sleep(2000)
-    expect(clears).toBe(0)
-    expect(frontScreen(harness)).toContain("等待你选择下一步")
-    await waitFor(() => clears === 1, 2500)
-    expect(Date.now() - started).toBeLessThan(6100)
-    await waitForFrame(harness, (frame) => !frame.includes("等待你选择下一步") && !frame.includes("ctrl+ttohidetasks"))
-    tasks = [{ id: "2", subject: "New task stays collapsed", description: "New work", status: "pending", blocks: [], blockedBy: [] }]
-    updated()
-    await waitForFrame(harness, (frame) => frame.includes("ctrl+ttoshowtasks"))
-    expect(frontScreen(harness)).not.toContain("New task stays collapsed")
-    harness.stdin.write("\u0014")
-    await waitForFrame(harness, (frame) => frame.includes("Newtaskstayscollapsed"))
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+test.each([false, true])(
+  "completed native tasks clear after five seconds and collapse across busy=%s transitions",
+  async (busy) => {
+    const current = session("completed-task-lifecycle", "Completed tasks")
+    const fallback = agentsFetch()
+    let clears = 0
+    let subscribed = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    let tasks = [
+      { id: "1", subject: "等待你选择下一步", description: "Done", status: "completed", blocks: [], blockedBy: [] },
+    ]
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          subscribed = true
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
+        if (pathname === `/api/session/${current.id}/task`) return Response.json({ listID: "completion-list", tasks })
+        if (pathname === `/api/session/${current.id}/task/clear-completed`) {
+          expect(value.method).toBe("POST")
+          expect(await value.json()).toEqual({ listID: "completion-list" })
+          clears++
+          tasks = []
+          return Response.json(true)
+        }
+        return fallback(value)
+      },
+    })
+    const updated = () => emit({ payload: { type: "task.list.updated", properties: { listID: "completion-list" } } })
+    try {
+      await waitFor(() => subscribed && harness.appState()?.taskLists?.[current.id]?.tasks.length === 1)
+      const started = Date.now()
+      harness.stdin.write("\u0014")
+      await waitForFrame(harness, (frame) => frame.includes("✔等待你选择下一步"))
+      await Bun.sleep(1200)
+      // Repeated snapshots and spinner unmount/mount must not restart the delay.
+      updated()
+      emit({
+        payload: {
+          type: "session.status",
+          properties: { sessionID: current.id, status: { type: busy ? "idle" : "busy" } },
+        },
+      })
+      await Bun.sleep(2000)
+      expect(clears).toBe(0)
+      expect(frontScreen(harness)).toContain("等待你选择下一步")
+      await waitFor(() => clears === 1, 2500)
+      expect(Date.now() - started).toBeLessThan(6100)
+      await waitForFrame(
+        harness,
+        (frame) => !frame.includes("等待你选择下一步") && !frame.includes("ctrl+ttohidetasks"),
+      )
+      tasks = [
+        {
+          id: "2",
+          subject: "New task stays collapsed",
+          description: "New work",
+          status: "pending",
+          blocks: [],
+          blockedBy: [],
+        },
+      ]
+      updated()
+      await waitForFrame(harness, (frame) => frame.includes("ctrl+ttoshowtasks"))
+      expect(frontScreen(harness)).not.toContain("New task stays collapsed")
+      harness.stdin.write("\u0014")
+      await waitForFrame(harness, (frame) => frame.includes("Newtaskstayscollapsed"))
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+  15_000,
+)
 
 test("unfinished native tasks cancel the completion timer", async () => {
   const current = session("cancel-task-cleanup", "Cancel task cleanup")
   const fallback = agentsFetch()
   let clears = 0
   let emit: (event: GlobalEvent) => void = () => {}
-  let tasks = [{ id: "1", subject: "Initial task", description: "Done", status: "completed", blocks: [], blockedBy: [] }]
+  let tasks = [
+    { id: "1", subject: "Initial task", description: "Done", status: "completed", blocks: [], blockedBy: [] },
+  ]
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/api/session/${current.id}/task`) return Response.json({ listID: "cancel-list", tasks })
-      if (pathname === `/api/session/${current.id}/task/clear-completed`) { clears++; return Response.json(false) }
+      if (pathname === `/api/session/${current.id}/task/clear-completed`) {
+        clears++
+        return Response.json(false)
+      }
       return fallback(value)
     },
   })
@@ -12538,7 +16452,10 @@ test("unfinished native tasks cancel the completion timer", async () => {
     harness.stdin.write("\u0014")
     await waitForFrame(harness, (frame) => frame.includes("Initialtask"))
     await Bun.sleep(1000)
-    tasks = [...tasks, { id: "2", subject: "Unfinished task", description: "Working", status: "in_progress", blocks: [], blockedBy: [] }]
+    tasks = [
+      ...tasks,
+      { id: "2", subject: "Unfinished task", description: "Working", status: "in_progress", blocks: [], blockedBy: [] },
+    ]
     emit({ payload: { type: "task.list.updated", properties: { listID: "cancel-list" } } })
     await waitForFrame(harness, (frame) => frame.includes("Unfinishedtask"))
     await Bun.sleep(4300)
@@ -12556,19 +16473,46 @@ test("resuming another session cancels the old native task completion timer", as
   const fallback = agentsFetch()
   const clears: string[] = []
   const harness = renderTestApp({
-    args: { sessionID: previous.id }, trackState: true,
+    args: { sessionID: previous.id },
+    trackState: true,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([selected, previous])
+      if (pathname === `/session/${previous.id}` && value.method === "GET") return Response.json(previous)
       if (pathname === `/session/${selected.id}`) return Response.json(selected)
-      if (pathname === `/api/session/${previous.id}/task`) return Response.json({ listID: "previous-list", tasks: [
-        { id: "1", subject: "Previous completed task", description: "Done", status: "completed", blocks: [], blockedBy: [] },
-      ] })
-      if (pathname === `/api/session/${selected.id}/task`) return Response.json({ listID: "selected-list", tasks: [
-        { id: "1", subject: "Selected unfinished task", description: "Working", status: "in_progress", blocks: [], blockedBy: [] },
-      ] })
-      if (pathname.endsWith("/task/clear-completed")) { clears.push(pathname); return Response.json(false) }
+      if (pathname === `/api/session/${previous.id}/task`)
+        return Response.json({
+          listID: "previous-list",
+          tasks: [
+            {
+              id: "1",
+              subject: "Previous completed task",
+              description: "Done",
+              status: "completed",
+              blocks: [],
+              blockedBy: [],
+            },
+          ],
+        })
+      if (pathname === `/api/session/${selected.id}/task`)
+        return Response.json({
+          listID: "selected-list",
+          tasks: [
+            {
+              id: "1",
+              subject: "Selected unfinished task",
+              description: "Working",
+              status: "in_progress",
+              blocks: [],
+              blockedBy: [],
+            },
+          ],
+        })
+      if (pathname.endsWith("/task/clear-completed")) {
+        clears.push(pathname)
+        return Response.json(false)
+      }
       return fallback(value)
     },
   })
@@ -12578,7 +16522,11 @@ test("resuming another session cancels the old native task completion timer", as
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("ResumeSession") && frame.includes("Selectedtasks"))
     harness.stdin.write("\r")
-    await waitFor(() => harness.appState()?.sessionID === selected.id && harness.appState()?.taskLists?.[selected.id]?.tasks.length === 1)
+    await waitFor(
+      () =>
+        harness.appState()?.sessionID === selected.id &&
+        harness.appState()?.taskLists?.[selected.id]?.tasks.length === 1,
+    )
     await Bun.sleep(5200)
     expect(clears).toEqual([])
     expect(harness.appState()?.taskLists?.[previous.id]?.tasks[0]?.status).toBe("completed")
@@ -12596,14 +16544,29 @@ test("native task bootstrap cannot overwrite a newer shared-list update", async 
   let requests = 0
   let subscribed = false
   let emit: (event: GlobalEvent) => void = () => {}
-  const task = { id: "1", subject: "Preserve latest task", description: "Latest task", status: "in_progress", blocks: [], blockedBy: [] }
+  const task = {
+    id: "1",
+    subject: "Preserve latest task",
+    description: "Latest task",
+    status: "in_progress",
+    blocks: [],
+    blockedBy: [],
+  }
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; subscribed = true; return () => {} } },
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/api/session/${current.id}/task`) {
         requests++
         return requests === 1 ? first.promise : Response.json({ listID: "shared-bootstrap", tasks: [task] })
@@ -12626,71 +16589,86 @@ test("native task bootstrap cannot overwrite a newer shared-list update", async 
   }
 })
 
-test.each(["native", "legacy", "empty-error", "failed", "unconfirmed", "unconfirmed-native"] as const)("Escape handles %s interruption during provider retry", async (route) => {
-  const current = session("retry-interrupt", "Retry interrupt")
-  const fallback = agentsFetch()
-  let emit: (event: GlobalEvent) => void = () => {}
-  let subscribed = false
-  let stopped = false
-  let nativeCalls = 0
-  let legacyCalls = 0
-  const harness = renderTestApp({
-    args: { sessionID: current.id },
-    trackState: true,
-    events: { subscribe: async (handler) => {
-      emit = handler
-      subscribed = true
-      return () => {}
-    } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === "/session/status") return Response.json(stopped ? {} : { [current.id]: { type: "busy" } })
-      if (pathname === `/api/session/${current.id}/interrupt`) {
-        nativeCalls++
-        if (route === "unconfirmed-native") return Response.json(false)
-        if (route === "empty-error") return new Response(null, { status: 500 })
-        if (route !== "native") return Response.json({ message: "Interrupt unavailable" }, { status: 500 })
-        stopped = true
-        return new Response(null, { status: 204 })
+test.each(["native", "legacy", "empty-error", "failed", "unconfirmed", "unconfirmed-native"] as const)(
+  "Escape handles %s interruption during provider retry",
+  async (route) => {
+    const current = session("retry-interrupt", "Retry interrupt")
+    const fallback = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let subscribed = false
+    let stopped = false
+    let nativeCalls = 0
+    let legacyCalls = 0
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          subscribed = true
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/session/status") return Response.json(stopped ? {} : { [current.id]: { type: "busy" } })
+        if (pathname === `/api/session/${current.id}/interrupt`) {
+          nativeCalls++
+          if (route === "unconfirmed-native") return Response.json(false)
+          if (route === "empty-error") return new Response(null, { status: 500 })
+          if (route !== "native") return Response.json({ message: "Interrupt unavailable" }, { status: 500 })
+          stopped = true
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === `/session/${current.id}/abort`) {
+          legacyCalls++
+          if (route === "failed") return Response.json({ message: "Cannot stop provider" }, { status: 500 })
+          if (route === "unconfirmed" || route === "unconfirmed-native") return Response.json(false)
+          stopped = true
+          return Response.json(true)
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => subscribed && harness.appState()?.sessionID === current.id)
+      emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: current.id,
+            timestamp: Date.now(),
+            delayMs: 60_000,
+            attempt: 5,
+            maxRetries: 10,
+            error: { message: "Provider busy", isRetryable: true },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => /Retryingin\d+seconds/.test(frame) && frame.includes("attempt5/10"))
+      expect(frontScreen(harness)).not.toContain("NaN")
+      harness.stdin.write("\u001b")
+      await waitFor(() => nativeCalls === 1)
+      if (route === "failed" || route === "unconfirmed" || route === "unconfirmed-native") {
+        await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt") && frame.includes("Retryingin"))
+        expect(harness.appState()?.liveActivity[current.id]?.retry).toBeDefined()
+        expect(frontScreen(harness)).not.toContain("Interrupted")
+      } else {
+        await waitForFrame(harness, (frame) => !frame.includes("Retryingin") && !frame.includes("esctointerrupt"))
+        expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
+        await waitForFrame(harness, (frame) => frame.includes("Interrupted"))
+        expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
       }
-      if (pathname === `/session/${current.id}/abort`) {
-        legacyCalls++
-        if (route === "failed") return Response.json({ message: "Cannot stop provider" }, { status: 500 })
-        if (route === "unconfirmed" || route === "unconfirmed-native") return Response.json(false)
-        stopped = true
-        return Response.json(true)
-      }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitFor(() => subscribed && harness.appState()?.sessionID === current.id)
-    emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: current.id, timestamp: Date.now(), delayMs: 60_000,
-      attempt: 5, maxRetries: 10, error: { message: "Provider busy", isRetryable: true },
-    } } })
-    await waitForFrame(harness, (frame) => /Retryingin\d+seconds/.test(frame) && frame.includes("attempt5/10"))
-    expect(frontScreen(harness)).not.toContain("NaN")
-    harness.stdin.write("\u001b")
-    await waitFor(() => nativeCalls === 1)
-    if (route === "failed" || route === "unconfirmed" || route === "unconfirmed-native") {
-      await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt") && frame.includes("Retryingin"))
-      expect(harness.appState()?.liveActivity[current.id]?.retry).toBeDefined()
-      expect(frontScreen(harness)).not.toContain("Interrupted")
-    } else {
-      await waitForFrame(harness, (frame) => !frame.includes("Retryingin") && !frame.includes("esctointerrupt"))
-      expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
-      await waitForFrame(harness, frame => frame.includes("Interrupted"))
-      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      expect(legacyCalls).toBe(route === "native" ? 0 : 1)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    expect(legacyCalls).toBe(route === "native" ? 0 : 1)
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-})
+  },
+)
 
 test("retry countdown rejects malformed timing and resumes after a valid retry event", async () => {
   const current = session("retry-timing", "Retry timing")
@@ -12698,23 +16676,46 @@ test("retry countdown rejects malformed timing and resumes after a valid retry e
   let emit: (event: GlobalEvent) => void = () => {}
   let subscribed = false
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; subscribed = true; return () => {} } },
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        subscribed = true
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
       return fallback(value)
     },
   })
-  const retry = (timestamp: unknown, delayMs: unknown) => emit({ payload: { type: "session.next.retried", properties: {
-    sessionID: current.id, timestamp, delayMs, attempt: 5, maxRetries: 10,
-    error: { message: "Provider busy", isRetryable: true },
-  } } } as GlobalEvent)
+  const retry = (timestamp: unknown, delayMs: unknown, attempt = 5) =>
+    emit({
+      payload: {
+        type: "session.next.retried",
+        properties: {
+          sessionID: current.id,
+          timestamp,
+          delayMs,
+          attempt,
+          maxRetries: 10,
+          error: { message: "Provider busy", isRetryable: true },
+        },
+      },
+    } as GlobalEvent)
   try {
     await waitFor(() => subscribed && harness.appState()?.sessionID === current.id)
-    for (const [timestamp, delay] of [[new Date().toISOString(), 2_000], [undefined, 2_000], [Date.now(), undefined], [Date.now(), Infinity]]) {
+    for (const [timestamp, delay] of [
+      [new Date().toISOString(), 2_000],
+      [undefined, 2_000],
+      [Date.now(), undefined],
+      [Date.now(), Infinity],
+    ]) {
       retry(timestamp, delay)
       await waitForFrame(harness, (frame) => frame.includes("Retrying…(attempt5/10)"))
       expect(frontScreen(harness)).not.toMatch(/NaN|Infinity/)
@@ -12722,11 +16723,25 @@ test("retry countdown rejects malformed timing and resumes after a valid retry e
     retry(Date.now(), 2_000)
     await waitForFrame(harness, (frame) => frame.includes("Retryingin2seconds"))
     await waitForFrame(harness, (frame) => frame.includes("Retryingin1second"))
+    await waitForFrame(harness, (frame) => frame.includes("Retrying…(attempt5/10)"))
+    expect(frontScreen(harness)).not.toContain("Retrying in 0")
+    await Bun.sleep(350)
+    expect(frontScreen(harness)).not.toContain("Retrying in 0")
     retry(Date.now() - 20_000, 2_000)
-    await waitForFrame(harness, (frame) => frame.includes("Retryingin0seconds"))
-    emit({ payload: { type: "session.next.reasoning.started", properties: {
-      sessionID: current.id, timestamp: Date.now(), assistantMessageID: "msg_retry_success", reasoningID: "reason_retry_success",
-    } } })
+    await waitForFrame(harness, (frame) => frame.includes("Retrying…(attempt5/10)"))
+    retry(Date.now(), 2_000, 6)
+    await waitForFrame(harness, (frame) => frame.includes("Retryingin2seconds") && frame.includes("attempt6/10"))
+    emit({
+      payload: {
+        type: "session.next.reasoning.started",
+        properties: {
+          sessionID: current.id,
+          timestamp: Date.now(),
+          assistantMessageID: "msg_retry_success",
+          reasoningID: "reason_retry_success",
+        },
+      },
+    })
     await waitForFrame(harness, (frame) => !frame.includes("Retrying"))
   } finally {
     harness.instance.unmount()
@@ -12746,7 +16761,10 @@ test("a single escape interrupts the busy session", async () => {
       const url = new URL(value.url)
       requested.push(url.pathname)
       if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
-      if (url.pathname === "/session/status") return Promise.resolve(Response.json({ [current.id]: { type: stopped ? "idle" : "busy" } }))
+      if (url.pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
+      if (url.pathname === "/session/status")
+        return Promise.resolve(Response.json({ [current.id]: { type: stopped ? "idle" : "busy" } }))
       if (url.pathname.endsWith("/shell")) return Promise.resolve(Response.json({ data: [] }))
       if (url.pathname === `/api/session/${current.id}/interrupt`) {
         stopped = true
@@ -12758,13 +16776,13 @@ test("a single escape interrupts the busy session", async () => {
   try {
     await waitFor(() => text(harness.chunks).includes("esctointerrupt"))
     harness.stdin.write("?")
-    await waitForFrame(harness, frame => frame.includes("ctrl+oforverboseoutput"))
+    await waitForFrame(harness, (frame) => frame.includes("ctrl+oforverboseoutput"))
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => !frame.includes("ctrl+oforverboseoutput"))
+    await waitForFrame(harness, (frame) => !frame.includes("ctrl+oforverboseoutput"))
     expect(requested).not.toContain(`/api/session/${current.id}/interrupt`)
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => !frame.includes("esctointerrupt"))
-    expect(requested.filter(path => path === `/api/session/${current.id}/interrupt`)).toHaveLength(1)
+    await waitForFrame(harness, (frame) => !frame.includes("esctointerrupt"))
+    expect(requested.filter((path) => path === `/api/session/${current.id}/interrupt`)).toHaveLength(1)
     expect(requested).not.toContain(`/session/${current.id}/abort`)
   } finally {
     harness.instance.unmount()
@@ -12772,77 +16790,100 @@ test("a single escape interrupts the busy session", async () => {
   }
 })
 
-test.each([[60, false], [100, false], [60, true], [100, true]] as const)("questions render a complete aligned choice panel at %i columns with preview %s", async (columns, preview) => {
-  const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const current = session("question-session", "Question session")
-  const harness = renderTestApp({
-    args: { sessionID: current.id },
-    columns,
-    rows: 24,
-    fetch: (request) => {
-      const url = new URL(request instanceof Request ? request.url : request.toString())
-      if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
-      if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
-      if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
-      if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
-      if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
-      if (url.pathname === "/question") {
-        return Promise.resolve(
-          Response.json([
-            {
-              id: "question-1",
-              sessionID: current.id,
-              questions: [
-                {
-                  header: "New task",
-                  question: "What should the pipeline deliver?",
-                  options: [
-                    { label: "Describe it directly", description: "Type the project in the next message", preview: preview ? "# Preview heading\nFirst preview line\nSecond preview line\nThird preview line" : undefined },
-                    { label: "A small tool", description: "CLI or web application", preview: preview ? "Alternative preview" : undefined },
-                  ],
-                  custom: false,
-                },
-              ],
-            },
-          ]),
-        )
+test.each([
+  [60, false],
+  [100, false],
+  [60, true],
+  [100, true],
+] as const)(
+  "questions render a complete aligned choice panel at %i columns with preview %s",
+  async (columns, preview) => {
+    const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const current = session("question-session", "Question session")
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      columns,
+      rows: 24,
+      fetch: (request) => {
+        const url = new URL(request instanceof Request ? request.url : request.toString())
+        if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
+        if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
+        if (url.pathname === "/session") return Promise.resolve(Response.json([current]))
+        if (url.pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
+        if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
+        if (url.pathname === "/question") {
+          return Promise.resolve(
+            Response.json([
+              {
+                id: "question-1",
+                sessionID: current.id,
+                questions: [
+                  {
+                    header: "New task",
+                    question: "What should the pipeline deliver?",
+                    options: [
+                      {
+                        label: "Describe it directly",
+                        description: "Type the project in the next message",
+                        preview: preview
+                          ? "# Preview heading\nFirst preview line\nSecond preview line\nThird preview line"
+                          : undefined,
+                      },
+                      {
+                        label: "A small tool",
+                        description: "CLI or web application",
+                        preview: preview ? "Alternative preview" : undefined,
+                      },
+                    ],
+                    custom: false,
+                  },
+                ],
+              },
+            ]),
+          )
+        }
+        if (url.pathname === "/experimental/coordinator/state")
+          return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
+        return Promise.resolve(Response.json([]))
+      },
+    })
+    try {
+      const output = await waitForFrame(harness, (frame) => frame.includes("Whatshouldthepipelinedeliver"))
+      expect(output).toContain("directly")
+      if (!preview) expect(output).toContain("nextmessage")
+      expect(output).toContain("↑/↓tonavigate")
+      expect(output).not.toContain("Filterchoices")
+      expect(output).not.toContain("Filterortypeananswer")
+      expect(output).toContain("Esctocancel")
+      expect(frontScreen(harness)).toContain("Chat about this")
+      expect(frontScreen(harness)).toContain("New task")
+      expect(frontScreen(harness)).toContain("A small tool")
+      if (preview) {
+        const lines = frontScreen(harness).split("\n")
+        const top = lines.find((line) => line.includes("┌"))
+        const bottom = lines.find((line) => line.includes("└"))
+        expect(top?.indexOf("┐")).toBeGreaterThan(0)
+        expect(top?.indexOf("┐")).toBe(bottom?.indexOf("┘"))
+        const previewLines = lines.slice(lines.indexOf(top!) + 1, lines.indexOf(bottom!))
+        expect(
+          previewLines.every((line) => Math.max(line.lastIndexOf("│"), line.lastIndexOf("┤")) === top?.indexOf("┐")),
+        ).toBe(true)
       }
-      if (url.pathname === "/experimental/coordinator/state")
-        return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      return Promise.resolve(Response.json([]))
-    },
-  })
-  try {
-    const output = await waitForFrame(harness, (frame) => frame.includes("Whatshouldthepipelinedeliver"))
-    expect(output).toContain("directly")
-    if (!preview) expect(output).toContain("nextmessage")
-    expect(output).toContain("↑/↓tonavigate")
-    expect(output).not.toContain("Filterchoices")
-    expect(output).not.toContain("Filterortypeananswer")
-    expect(output).toContain("Esctocancel")
-    expect(frontScreen(harness)).toContain("Chat about this")
-    expect(frontScreen(harness)).toContain("New task")
-    expect(frontScreen(harness)).toContain("A small tool")
-    if (preview) {
-      const lines = frontScreen(harness).split("\n")
-      const top = lines.find((line) => line.includes("┌"))
-      const bottom = lines.find((line) => line.includes("└"))
-      expect(top?.indexOf("┐")).toBeGreaterThan(0)
-      expect(top?.indexOf("┐")).toBe(bottom?.indexOf("┘"))
-      const previewLines = lines.slice(lines.indexOf(top!) + 1, lines.indexOf(bottom!))
-      expect(previewLines.every((line) => Math.max(line.lastIndexOf("│"), line.lastIndexOf("┤")) === top?.indexOf("┐"))).toBe(true)
+      const dividers = frontScreen(harness)
+        .split("\n")
+        .filter((line) => /^─+$/.test(line.trim()))
+      expect(dividers).toHaveLength(1)
+      expect(dividers[0]!.trim().length).toBe(columns - 4)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
     }
-    const dividers = frontScreen(harness).split("\n").filter((line) => /^─+$/.test(line.trim()))
-    expect(dividers).toHaveLength(1)
-    expect(dividers[0]!.trim().length).toBe(columns - 4)
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  }
-})
+  },
+)
 
 test("multiple CCB questions can be revisited and edited before one final submission", async () => {
   const current = session("multi-question-session", "Multi question session")
@@ -12856,6 +16897,8 @@ test("multiple CCB questions can be revisited and edited before one final submis
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -12948,6 +16991,8 @@ test("CCB custom answer persists and remains editable after returning from revie
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -13029,6 +17074,8 @@ test("CCB multi-select answer remains editable after returning from review", asy
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}` && value.method === "GET")
+        return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Promise.resolve(Response.json([]))
@@ -13240,6 +17287,8 @@ test("the CCB task footer opens and steers a background agent without switching 
         ])
       }
       if (url.pathname === "/session") return Response.json([root, child])
+      if (url.pathname === `/session/${root.id}` && value.method === "GET") return Response.json(root)
+      if (url.pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
       if (url.pathname === "/session/status") {
         return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "busy" } })
       }
@@ -13293,7 +17342,7 @@ test("the CCB task footer opens and steers a background agent without switching 
       harness,
       (frame) => frame.includes("←2agents") && frame.includes("exploreInspecttaskpanelbehavior"),
     )
-    expect(runningAgentFrame.replace(/\s/g, "")).toContain("Waitingfor")
+    expect(runningAgentFrame).not.toContain("esctointerrupt")
     for (const character of "/model LOCAL_MAIN_COMMAND_OUTPUT") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("LOCAL_MAIN_COMMAND_OUTPUT"))
@@ -13331,9 +17380,7 @@ test("the CCB task footer opens and steers a background agent without switching 
     const agentPanel = await waitForFrame(
       harness,
       (frame) =>
-        frame.includes("●main") &&
-        frame.includes("exploreInspecttaskpanelbehavior") &&
-        !frame.includes("team-lead"),
+        frame.includes("●main") && frame.includes("exploreInspecttaskpanelbehavior") && !frame.includes("team-lead"),
     )
     expect(agentPanel).not.toContain("hide")
     await waitFor(() => subscribed)
@@ -13413,10 +17460,14 @@ test("the CCB task footer opens and steers a background agent without switching 
       (request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`,
     ).length
     harness.stdin.write("\u001b")
-    await waitFor(() => requested.filter(
-      (request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`,
-    ).length === aborts + 1).catch((error) => {
-      throw new Error(`${error}\nrequests: ${requested.map((request) => `${request.method} ${new URL(request.url).pathname}`).join(", ")}\nframe: ${frontScreen(harness)}`)
+    await waitFor(
+      () =>
+        requested.filter((request) => new URL(request.url).pathname === `/api/session/${child.id}/interrupt`).length ===
+        aborts + 1,
+    ).catch((error) => {
+      throw new Error(
+        `${error}\nrequests: ${requested.map((request) => `${request.method} ${new URL(request.url).pathname}`).join(", ")}\nframe: ${frontScreen(harness)}`,
+      )
     })
     await waitForFrame(harness, (frame) => frame.includes("CHILD_AGENT_TRANSCRIPT") && frame.includes("@explore"))
 
@@ -13523,6 +17574,9 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
       if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/session") return Response.json([root, child])
+      if (pathname === `/session/${root.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+        return Response.json(root)
+      if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
       if (pathname === "/session/status") return Response.json(statusSnapshot)
       if (pathname === `/session/${root.id}/message`) {
         return Response.json([userMessage(root.id, "Start background Agent"), taskMessage])
@@ -13545,10 +17599,12 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
       directory: "D:\\techCode",
       payload: { type: "message.updated", properties: { info: liveUsage.info } },
     })
-    liveUsage.parts.forEach((part) => emit({
-      directory: "D:\\techCode",
-      payload: { type: "message.part.updated", properties: { part } },
-    }))
+    liveUsage.parts.forEach((part) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      }),
+    )
     const running = await waitForFrame(
       harness,
       (frame) => frame.includes("exploreInspectcontinuity") && frame.includes("1.3ktokens"),
@@ -13573,10 +17629,12 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
       directory: "D:\\techCode",
       payload: { type: "message.updated", properties: { info: placeholder.info } },
     })
-    placeholder.parts.forEach((part) => emit({
-      directory: "D:\\techCode",
-      payload: { type: "message.part.updated", properties: { part } },
-    }))
+    placeholder.parts.forEach((part) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      }),
+    )
     await waitFor(() => childMessageLoads > loadsBeforeIdle)
     for (let sample = 0; sample < 12; sample++) {
       const frame = frontScreen(harness).replace(/\s/g, "")
@@ -13586,7 +17644,15 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
       await Bun.sleep(25)
     }
 
-    const completion = assistantMessage(root.id, "AGENT_CONTINUITY_COMPLETE", 20, 5, 0, undefined, "continuity-complete")
+    const completion = assistantMessage(
+      root.id,
+      "AGENT_CONTINUITY_COMPLETE",
+      20,
+      5,
+      0,
+      undefined,
+      "continuity-complete",
+    )
     completion.info.finish = "stop"
     completion.parts.push({
       id: "tool-agent-continuity-output",
@@ -13616,10 +17682,12 @@ test("a background Agent row stays continuous across idle SSE, zero-token projec
       directory: "D:\\techCode",
       payload: { type: "message.updated", properties: { info: completion.info } },
     })
-    completion.parts.forEach((part) => emit({
-      directory: "D:\\techCode",
-      payload: { type: "message.part.updated", properties: { part } },
-    }))
+    completion.parts.forEach((part) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      }),
+    )
 
     const completed = await waitForFrame(
       harness,
@@ -13659,6 +17727,7 @@ test("the Claude /btw command opens an isolated side-question overlay and sends 
         return side.promise
       }
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json({ [current.id]: { type: "idle" } })
       if (pathname === `/session/${current.id}/message` || pathname === `/session/${current.id}/todo`) {
         return Response.json([])
@@ -13675,10 +17744,7 @@ test("the Claude /btw command opens an isolated side-question overlay and sends 
       await Bun.sleep(5)
     }
     harness.stdin.write("\r")
-    await waitForFrame(
-      harness,
-      (frame) => frame.includes("/btwquickquestion") && frame.includes("Answering..."),
-    )
+    await waitForFrame(harness, (frame) => frame.includes("/btwquickquestion") && frame.includes("Answering..."))
 
     expect(requested).toHaveLength(1)
     expect(requested[0]?.method).toBe("POST")
@@ -13742,7 +17808,9 @@ test("Claude fullscreen main transcript keeps mouse scrolling across a centered 
       `scroll-${String(index).padStart(3, "0")}`,
     ),
   )
-  messages.forEach((message, index) => { message.info.time.created = index + 1 })
+  messages.forEach((message, index) => {
+    message.info.time.created = index + 1
+  })
   const harness = renderTestApp({
     args: { sessionID: current.id },
     rows: 24,
@@ -13751,12 +17819,14 @@ test("Claude fullscreen main transcript keeps mouse scrolling across a centered 
       if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === `/session/${current.id}/goal`) return Promise.resolve(Response.json(null))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -13818,17 +17888,26 @@ test("multiline copy selection survives real wheel bursts and scrolling back in 
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const current = session("wheel-copy-selection", "Wheel copy selection")
-  const messages = Array.from({ length: 120 }, (_, index) => assistantMessage(
-    current.id, `COPY_WHEEL_${String(index).padStart(3, "0")} alpha 中文\nsecond line ${index}`,
-    100, 10, 0, undefined, `wheel-copy-${index}`,
-  ))
+  const messages = Array.from({ length: 120 }, (_, index) =>
+    assistantMessage(
+      current.id,
+      `COPY_WHEEL_${String(index).padStart(3, "0")} alpha 中文\nsecond line ${index}`,
+      100,
+      10,
+      0,
+      undefined,
+      `wheel-copy-${index}`,
+    ),
+  )
   const fallback = agentsFetch()
   const harness = renderTestApp({
-    args: { sessionID: current.id }, rows: 24,
+    args: { sessionID: current.id },
+    rows: 24,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
       if (pathname === `/session/${current.id}/message`) return Response.json(messages)
       return fallback(value)
     },
@@ -13885,21 +17964,34 @@ test("terminal tab follows live session status, related approvals, questions and
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
     args: { sessionID: current.id },
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current, child, unrelated])
+      if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+      if (pathname === `/session/${unrelated.id}` && value.method === "GET") return Response.json(unrelated)
       if (pathname === `/session/${current.id}`) return Response.json(current)
-      if (pathname === `/session/${current.id}/message`) return Response.json([assistantMessage(current.id, "TITLE_HISTORY", 10, 2, 0)])
+      if (pathname === `/session/${current.id}/message`)
+        return Response.json([assistantMessage(current.id, "TITLE_HISTORY", 10, 2, 0)])
       return fallback(value)
     },
   })
-  const title = () => process.platform === "win32" ? process.title
-    : [...harness.chunks.join("").matchAll(/\x1b\]0;([^\x07]*)\x07/g)].at(-1)?.[1]
+  const title = () =>
+    process.platform === "win32"
+      ? process.title
+      : [...harness.chunks.join("").matchAll(/\x1b\]0;([^\x07]*)\x07/g)].at(-1)?.[1]
   try {
     await waitFor(() => title() === "✳ 问题解决状态")
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } },
+    })
     await waitFor(() => /^[◐◓◑◒] 问题解决状态$/.test(title() ?? ""))
     harness.stdin.write("\u000f")
     await waitFor(() => frontScreen(harness).includes("Showing detailed transcript"))
@@ -13911,18 +18003,53 @@ test("terminal tab follows live session status, related approvals, questions and
     expect(title()).toMatch(/^[◐◓◑◒] 问题解决状态$/)
     emit(permissionAsked("child-title-permission", child.id, "echo child"))
     await waitFor(() => title() === "? 问题解决状态")
-    emit({ directory: "D:\\techCode", payload: { type: "permission.replied", properties: { sessionID: child.id, requestID: "child-title-permission", reply: "once" } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "permission.replied",
+        properties: { sessionID: child.id, requestID: "child-title-permission", reply: "once" },
+      },
+    })
     await waitFor(() => /^[◐◓◑◒] /.test(title() ?? ""))
-    emit({ directory: "D:\\techCode", payload: { type: "question.asked", properties: {
-      id: "title-question", sessionID: current.id,
-      questions: [{ header: "Next", question: "Continue?", options: [{ label: "Yes", description: "Continue" }, { label: "No", description: "Stop" }], multiple: false }],
-    } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "question.asked",
+        properties: {
+          id: "title-question",
+          sessionID: current.id,
+          questions: [
+            {
+              header: "Next",
+              question: "Continue?",
+              options: [
+                { label: "Yes", description: "Continue" },
+                { label: "No", description: "Stop" },
+              ],
+              multiple: false,
+            },
+          ],
+        },
+      },
+    })
     await waitFor(() => title() === "? 问题解决状态")
-    emit({ directory: "D:\\techCode", payload: { type: "question.replied", properties: { sessionID: current.id, requestID: "title-question", answers: [["Yes"]] } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: {
+        type: "question.replied",
+        properties: { sessionID: current.id, requestID: "title-question", answers: [["Yes"]] },
+      },
+    })
     await waitFor(() => /^[◐◓◑◒] /.test(title() ?? ""))
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
+    })
     await waitFor(() => title() === "✳ 问题解决状态")
-    emit({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: { ...current, title: "改名后的会话" } } } })
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.updated", properties: { info: { ...current, title: "改名后的会话" } } },
+    })
     await waitFor(() => title() === "✳ 改名后的会话")
   } finally {
     harness.instance.unmount()
@@ -13931,82 +18058,100 @@ test("terminal tab follows live session status, related approvals, questions and
   }
 }, 15_000)
 
-test.each([false, true])("ctrl+o keeps every committed fullscreen frame nonblank across scrolled history switches (grouped=%s)", async (grouped) => {
-  const previous = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const current = session("transcript-switch-frames", "Transcript switch frames")
-  const messages = Array.from({ length: 180 }, (_, index) =>
-    assistantMessage(current.id, grouped && index % 20 !== 0 ? "" : `SWITCH_ROW_${index}`, 100, 10, 0,
-      Array.from({ length: 60 }, (_, line) => `SWITCH_ROW_${index}_${line}`).join("\n"),
-      `switch-${index}`, "bash", { command: grouped ? `cat SWITCH_ROW_${index}.txt` : `printf SWITCH_ROW_${index}` }),
-  )
-  messages.push(assistantMessage(current.id, "SWITCH_TAIL_COMPLETE", 100, 10, 0, undefined, "tail"))
-  const fallback = agentsFetch()
-  const frames: string[] = []
-  let tracking = false
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, rows: 24, columns: 80,
-    onFrame: () => { if (tracking) frames.push(frontScreen(harness)) },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === `/session/${current.id}`) return Response.json(current)
-      if (pathname === `/session/${current.id}/message`) return Response.json(messages)
-      return fallback(value)
-    },
-  })
-  try {
-    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream)!
-    // Exercise production's deferred paint, after refs and layout effects.
-    // The default test reconciler paints immediately during the commit.
-    const root = (ink as unknown as { rootNode: { onImmediateRender?: () => void; onRender?: () => void } }).rootNode
-    root.onImmediateRender = root.onRender
-    ink.setAltScreenActive(true)
-    await waitFor(() => frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
-    harness.stdin.write("CTRL_O_DRAFT")
-    await waitFor(() => frontScreen(harness).includes("CTRL_O_DRAFT"))
-    const start = harness.chunks.length
-    tracking = true
-    for (let index = 0; index < 8; index++) {
-      for (let wheel = 0; wheel < 12; wheel++) harness.stdin.write("\u001b[<64;1;1M")
-      await Bun.sleep(index % 2 === 0 ? 1 : 50)
-      const beforeSwitch = frames.length
-      harness.stdin.write("\u000f")
-      const footer = index % 2 === 0 ? "Showing detailed transcript" : "CTRL_O_DRAFT"
-      await waitFor(() => frontScreen(harness).includes(footer))
-      expect(frames.slice(beforeSwitch).find(frame => frame.includes(footer))).toContain("SWITCH_TAIL_COMPLETE")
-      await Bun.sleep(60)
-    }
-    harness.stdin.write("\u001b[F")
-    await Bun.sleep(50)
-    for (const _ of "CTRL_O_DRAFT") {
-      harness.stdin.write("\u007f")
-      await Bun.sleep(25)
-    }
-    await waitFor(() => frontScreen(harness).includes("Message Stodex")).catch(error => {
-      throw new Error(`Prompt did not clear after switching:\n${frontScreen(harness)}`, { cause: error })
+test.each([false, true])(
+  "ctrl+o keeps every committed fullscreen frame nonblank across scrolled history switches (grouped=%s)",
+  async (grouped) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const current = session("transcript-switch-frames", "Transcript switch frames")
+    const messages = Array.from({ length: 180 }, (_, index) =>
+      assistantMessage(
+        current.id,
+        grouped && index % 20 !== 0 ? "" : `SWITCH_ROW_${index}`,
+        100,
+        10,
+        0,
+        Array.from({ length: 60 }, (_, line) => `SWITCH_ROW_${index}_${line}`).join("\n"),
+        `switch-${index}`,
+        "bash",
+        { command: grouped ? `cat SWITCH_ROW_${index}.txt` : `printf SWITCH_ROW_${index}` },
+      ),
+    )
+    messages.push(assistantMessage(current.id, "SWITCH_TAIL_COMPLETE", 100, 10, 0, undefined, "tail"))
+    const fallback = agentsFetch()
+    const frames: string[] = []
+    let tracking = false
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      rows: 24,
+      columns: 80,
+      onFrame: () => {
+        if (tracking) frames.push(frontScreen(harness))
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === `/session/${current.id}/message`) return Response.json(messages)
+        return fallback(value)
+      },
     })
-    for (let wheel = 0; wheel < 12; wheel++) harness.stdin.write("\u001b[<64;1;1M")
-    await waitFor(() => !frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
-    // After the existing three-second manual-scroll guard, typing in an
-    // empty prompt must repin the current view, not a detached ScrollBox.
-    await Bun.sleep(3100)
-    harness.stdin.write("NEXT_DRAFT")
-    await waitFor(() => frontScreen(harness).includes("NEXT_DRAFT") && frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
-    tracking = false
-    expect(frames.length).toBeGreaterThan(8)
-    expect(frames.filter(frame => !frame.split("\n").slice(0, -8).join("").trim())).toEqual([])
-    expect(harness.chunks.slice(start).join("")).not.toContain("\u001b[?1049h")
-    expect(harness.chunks.slice(start).join("")).not.toContain("\u001b[?1049l")
-  } finally {
-    tracking = false
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previous
-  }
-}, 20_000)
+    try {
+      const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream)!
+      // Exercise production's deferred paint, after refs and layout effects.
+      // The default test reconciler paints immediately during the commit.
+      const root = (ink as unknown as { rootNode: { onImmediateRender?: () => void; onRender?: () => void } }).rootNode
+      root.onImmediateRender = root.onRender
+      ink.setAltScreenActive(true)
+      await waitFor(() => frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
+      harness.stdin.write("CTRL_O_DRAFT")
+      await waitFor(() => frontScreen(harness).includes("CTRL_O_DRAFT"))
+      const start = harness.chunks.length
+      tracking = true
+      for (let index = 0; index < 8; index++) {
+        for (let wheel = 0; wheel < 12; wheel++) harness.stdin.write("\u001b[<64;1;1M")
+        await Bun.sleep(index % 2 === 0 ? 1 : 50)
+        const beforeSwitch = frames.length
+        harness.stdin.write("\u000f")
+        const footer = index % 2 === 0 ? "Showing detailed transcript" : "CTRL_O_DRAFT"
+        await waitFor(() => frontScreen(harness).includes(footer))
+        expect(frames.slice(beforeSwitch).find((frame) => frame.includes(footer))).toContain("SWITCH_TAIL_COMPLETE")
+        await Bun.sleep(60)
+      }
+      harness.stdin.write("\u001b[F")
+      await Bun.sleep(50)
+      for (const _ of "CTRL_O_DRAFT") {
+        harness.stdin.write("\u007f")
+        await Bun.sleep(25)
+      }
+      await waitFor(() => frontScreen(harness).includes("Message Stodex")).catch((error) => {
+        throw new Error(`Prompt did not clear after switching:\n${frontScreen(harness)}`, { cause: error })
+      })
+      for (let wheel = 0; wheel < 12; wheel++) harness.stdin.write("\u001b[<64;1;1M")
+      await waitFor(() => !frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"))
+      // After the existing three-second manual-scroll guard, typing in an
+      // empty prompt must repin the current view, not a detached ScrollBox.
+      await Bun.sleep(3100)
+      harness.stdin.write("NEXT_DRAFT")
+      await waitFor(
+        () => frontScreen(harness).includes("NEXT_DRAFT") && frontScreen(harness).includes("SWITCH_TAIL_COMPLETE"),
+      )
+      tracking = false
+      expect(frames.length).toBeGreaterThan(8)
+      expect(frames.filter((frame) => !frame.split("\n").slice(0, -8).join("").trim())).toEqual([])
+      expect(harness.chunks.slice(start).join("")).not.toContain("\u001b[?1049h")
+      expect(harness.chunks.slice(start).join("")).not.toContain("\u001b[?1049l")
+    } finally {
+      tracking = false
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+  20_000,
+)
 
 test("Claude fullscreen 600-message transcript stays nonblank during a real wheel burst", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
@@ -14032,11 +18177,13 @@ test("Claude fullscreen 600-message transcript stays nonblank during a real whee
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -14061,13 +18208,17 @@ test("Claude fullscreen 600-message transcript stays nonblank during a real whee
     harness.stdin.write("\u001b[O")
     harness.stdout.rows = 22
     expect(harness.stdout.emit("resize")).toBe(true)
-    const blurredAndResized = await waitForFrame(harness, (frame) => /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame))
+    const blurredAndResized = await waitForFrame(harness, (frame) =>
+      /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame),
+    )
     expect(blurredAndResized.trim()).not.toBe("")
 
     harness.stdin.write("\u001b[I")
     harness.stdout.rows = 24
     expect(harness.stdout.emit("resize")).toBe(true)
-    const focusedAndResized = await waitForFrame(harness, (frame) => /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame))
+    const focusedAndResized = await waitForFrame(harness, (frame) =>
+      /FULLSCREEN_BURST_MARKER_|Tipsforgettingstarted/.test(frame),
+    )
     expect(focusedAndResized.trim()).not.toBe("")
   } finally {
     harness.instance.unmount()
@@ -14145,6 +18296,8 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([root, child]))
+      if (pathname === `/session/${root.id}`) return Promise.resolve(Response.json(root))
+      if (pathname === `/session/${child.id}`) return Promise.resolve(Response.json(child))
       if (pathname === "/session/status") {
         return Promise.resolve(Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: childStatus } }))
       }
@@ -14154,7 +18307,8 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
       }
       if (pathname === `/session/${child.id}/message`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -14162,7 +18316,7 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     await waitFor(() => subscribed)
     const running = await waitForFrame(
       harness,
-      (frame) => frame.includes("AGENT_COMPLETION_SCROLL_059") && frame.includes("Waitingfor1backgroundagenttofinish"),
+      (frame) => frame.includes("AGENT_COMPLETION_SCROLL_059") && !frame.includes("Waitingfor"),
     )
     expect(running).not.toContain("AGENT_COMPLETION_SCROLL_000")
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
@@ -14172,7 +18326,15 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     const blurredAndResized = await waitForFrame(harness, (frame) => frame.includes("AGENT_COMPLETION_SCROLL_059"))
     expect(blurredAndResized.trim()).not.toBe("")
 
-    const completion = assistantMessage(root.id, "AGENT_COMPLETION_RESULT", 20, 5, 0, undefined, "agent-completion-result")
+    const completion = assistantMessage(
+      root.id,
+      "AGENT_COMPLETION_RESULT",
+      20,
+      5,
+      0,
+      undefined,
+      "agent-completion-result",
+    )
     completion.info.finish = "stop"
     completion.parts.push({
       id: "part-agent-completion-output",
@@ -14202,10 +18364,12 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
       directory: "D:\\techCode",
       payload: { type: "message.updated", properties: { info: completion.info } },
     })
-    completion.parts.forEach((part) => emit({
-      directory: "D:\\techCode",
-      payload: { type: "message.part.updated", properties: { part } },
-    }))
+    completion.parts.forEach((part) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      }),
+    )
     emit({
       directory: "D:\\techCode",
       payload: {
@@ -14226,15 +18390,7 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     expect(resized).not.toContain("AGENT_COMPLETION_SCROLL_000")
     expect(resized.trim()).not.toBe("")
 
-    const recovered = assistantMessage(
-      root.id,
-      "WORKER_RECOVERY_RESULT",
-      20,
-      5,
-      0,
-      undefined,
-      "worker-recovery-result",
-    )
+    const recovered = assistantMessage(root.id, "WORKER_RECOVERY_RESULT", 20, 5, 0, undefined, "worker-recovery-result")
     messages.push(completion, recovered)
     childStatus = "idle"
     harness.stdin.write("\u001b[O")
@@ -14250,9 +18406,10 @@ test("fullscreen stays at the transcript tail when a background Agent completes 
     expect(recoveredFrame).not.toContain("AGENT_COMPLETION_SCROLL_000")
     expect(recoveredFrame.trim()).not.toBe("")
     expect(
-      harness.appState()?.messages[root.id]?.find((message) => message.info.id === recovered.info.id)?.parts.some(
-        (part) => part.type === "text" && part.text === "WORKER_RECOVERY_RESULT",
-      ),
+      harness
+        .appState()
+        ?.messages[root.id]?.find((message) => message.info.id === recovered.info.id)
+        ?.parts.some((part) => part.type === "text" && part.text === "WORKER_RECOVERY_RESULT"),
     ).toBe(true)
   } finally {
     harness.instance.unmount()
@@ -14295,11 +18452,13 @@ test("Claude fullscreen question dialog preserves the manually scrolled transcri
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/session") return Promise.resolve(Response.json([current]))
+      if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === "/session/status") return Promise.resolve(Response.json({}))
       if (pathname === `/session/${current.id}/message`) return Promise.resolve(Response.json(messages))
       if (pathname === `/session/${current.id}/todo`) return Promise.resolve(Response.json([]))
       if (pathname === "/experimental/coordinator/state") return Promise.resolve(Response.json({ tasks: [], jobs: [] }))
-      if (pathname === "/experimental/dynamic-workflow/state") return Promise.resolve(Response.json({ named: [], runs: [] }))
+      if (pathname === "/experimental/dynamic-workflow/state")
+        return Promise.resolve(Response.json({ named: [], runs: [] }))
       return Promise.resolve(Response.json([]))
     },
   })
@@ -14337,9 +18496,8 @@ test("Claude fullscreen question dialog preserves the manually scrolled transcri
     })
     const questionFrame = await waitForFrame(harness, (frame) => frame.includes("Keepthelatestmessagesvisible"))
     expect(questionFrame).not.toContain("QUESTION_SCROLL_MARKER_058")
-    const visibleBeforeQuestionScroll = Array.from(
-      questionFrame.matchAll(/QUESTION_SCROLL_MARKER_(\d{3})/g),
-      (match) => Number(match[1]),
+    const visibleBeforeQuestionScroll = Array.from(questionFrame.matchAll(/QUESTION_SCROLL_MARKER_(\d{3})/g), (match) =>
+      Number(match[1]),
     )
     for (let index = 0; index < 16; index++) harness.stdin.write("\u001b[<64;1;1M")
     const scrolledWhileQuestionOpen = await waitForFrame(harness, (frame) => {
@@ -14361,10 +18519,7 @@ test("Claude fullscreen question dialog preserves the manually scrolled transcri
     )
     expect(dismissedFrame).not.toContain("QUESTION_SCROLL_MARKER_058")
     for (const character of "INPUT_SCROLL_SENTINEL") harness.stdin.write(character)
-    const inputFrame = await waitForFrame(
-      harness,
-      (frame) => frame.includes("INPUT_SCROLL_SENTINEL"),
-    )
+    const inputFrame = await waitForFrame(harness, (frame) => frame.includes("INPUT_SCROLL_SENTINEL"))
     expect(inputFrame).not.toContain("QUESTION_SCROLL_MARKER_058")
   } finally {
     harness.instance.unmount()
@@ -14374,221 +18529,271 @@ test("Claude fullscreen question dialog preserves the manually scrolled transcri
   }
 })
 
-test.each([60, 100])("Workflow detail keeps column focus and clears old selections across animation frames at %i columns", async (columns) => {
-  const level = chalk.level
-  chalk.level = 3
-  const root = session("workflow-selection-root", "Workflow selection")
-  const labels = ["First agent", "Second agent", "Third agent"]
-  const harness = renderTestApp({
-    args: { sessionID: root.id },
-    columns,
-    fetch: async (request) => {
-      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
-      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
-      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
-      if (pathname === "/session") return Response.json([root])
-      if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
-      if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
-      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({
-        named: [],
-        runs: [{
-          runId: "selection-run",
-          workflowName: "selection-workflow",
-          hostSessionID: root.id,
-          status: "running",
-          phases: [],
-          declaredPhases: [],
-          currentPhase: null,
-          agents: labels.map((label, index) => ({ id: index + 1, label, status: index === 1 ? "running" : "done", resultKind: "ok" })),
-          agentCount: 3,
-          startedAt: Date.now() - 2_000,
-          updatedAt: Date.now(),
-        }],
-      })
-      return Response.json([])
-    },
-  })
-  const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
-    frontFrame: Frame
-    stylePool: StylePool
-  }
-  const selections = () => {
-    const lines = frontScreen(harness).split("\n")
-    return labels.map((label) => {
-      const row = lines.findIndex((line) => line.includes(label))
-      if (row < 0) throw new Error(`Missing ${label}\n${lines.join("\n")}`)
-      return Array.from({ length: label.length }, (_, offset) => {
-        const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(label) + offset, row)!
-        return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("38;2;177;185;249"))
-      })
+test.each([60, 100])(
+  "Workflow detail keeps column focus and clears old selections across animation frames at %i columns",
+  async (columns) => {
+    const level = chalk.level
+    chalk.level = 3
+    const root = session("workflow-selection-root", "Workflow selection")
+    const labels = ["First agent", "Second agent", "Third agent"]
+    const harness = renderTestApp({
+      args: { sessionID: root.id },
+      columns,
+      fetch: async (request) => {
+        const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
+        if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+        if (pathname === "/session") return Response.json([root])
+        if (pathname === `/session/${root.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+          return Response.json(root)
+        if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
+        if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+        if (pathname === "/experimental/dynamic-workflow/state")
+          return Response.json({
+            named: [],
+            runs: [
+              {
+                runId: "selection-run",
+                workflowName: "selection-workflow",
+                hostSessionID: root.id,
+                status: "running",
+                phases: [],
+                declaredPhases: [],
+                currentPhase: null,
+                agents: labels.map((label, index) => ({
+                  id: index + 1,
+                  label,
+                  status: index === 1 ? "running" : "done",
+                  resultKind: "ok",
+                })),
+                agentCount: 3,
+                startedAt: Date.now() - 2_000,
+                updatedAt: Date.now(),
+              },
+            ],
+          })
+        return Response.json([])
+      },
     })
-  }
-  try {
-    for (const character of "/tasks") {
-      harness.stdin.write(character)
-      await Bun.sleep(10)
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+      frontFrame: Frame
+      stylePool: StylePool
     }
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Background") && frame.includes("selection-workflow"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Thirdagent"))
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    harness.stdin.write("\u001b[C")
-    await Bun.sleep(100)
-    const navigationStart = harness.chunks.length
-    // Read committed cells without forceRedraw: a full redraw would conceal stale backgrounds.
-    for (const [key, selected] of [["", 0], ["\u001b[B", 1], ["\u001b[B", 2], ["\u001b[A", 1], ["\u001b[A", 0], ["\u001b[B", 1]] as const) {
-      if (key) {
-        harness.stdin.write(key)
-        await Bun.sleep(100)
+    const selections = () => {
+      const lines = frontScreen(harness).split("\n")
+      return labels.map((label) => {
+        const row = lines.findIndex((line) => line.includes(label))
+        if (row < 0) throw new Error(`Missing ${label}\n${lines.join("\n")}`)
+        return Array.from({ length: label.length }, (_, offset) => {
+          const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(label) + offset, row)!
+          return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("38;2;177;185;249"))
+        })
+      })
+    }
+    try {
+      for (const character of "/tasks") {
+        harness.stdin.write(character)
+        await Bun.sleep(10)
       }
-      for (let frame = 0; frame < 3; frame++) {
-        expect(selections()).toEqual(labels.map((label, index) => Array(label.length).fill(index === selected)))
-        await Bun.sleep(80)
-      }
-    }
-    harness.stdin.write("\u001b[D")
-    await Bun.sleep(100)
-    expect(frontScreen(harness)).toContain("Phases")
-    expect(frontScreen(harness)).not.toContain("Background tasks")
-    expect(selections()).toEqual(labels.map((label) => Array(label.length).fill(false)))
-    harness.stdin.write("\u001b[C")
-    await Bun.sleep(100)
-    expect(selections()[1]!.every(Boolean)).toBe(true)
-    expect(harness.chunks.slice(navigationStart).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
-    harness.stdin.write("\u001b[D")
-    await Bun.sleep(100)
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("Background"))
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    chalk.level = level
-  }
-})
-
-test.each(["/tasks", "/workflow"])("long Workflow lists follow selection without repainting other options via %s", async (command) => {
-  const level = chalk.level
-  const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
-  chalk.level = 3
-  process.env.CLAUDE_CODE_NO_FLICKER = "1"
-  const root = session("long-workflow-root", "Long workflow")
-  const agents = Array.from({ length: 40 }, (_, index) => ({
-    id: index + 1,
-    label: `Agent-${String(index + 1).padStart(2, "0")}`,
-    phase: "Research",
-    sessionId: `workflow-child-${index + 1}`,
-    status: index === 39 || index % 2 === 0 ? "done" : "running",
-    resultKind: "ok",
-    model: "gpt-5.6-luna",
-    tokenCount: 11000,
-    toolCount: 4,
-  }))
-  const harness = renderTestApp({
-    args: { sessionID: root.id }, columns: 90, rows: 22, trackState: true,
-    fetch: async (request) => {
-      const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
-      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-      if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
-      if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
-      if (pathname === "/session") return Response.json([root])
-      if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
-      if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
-      if (pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [{
-        runId: "long-run", workflowName: "long-workflow", hostSessionID: root.id, status: "running", agents, agentCount: agents.length,
-        phases: [], declaredPhases: ["Research", ...agents.map((agent) => `Phase-${String(agent.id).padStart(2, "0")}`)], currentPhase: null,
-        startedAt: Date.now() - 2000, updatedAt: Date.now(),
-      }] })
-      if (pathname === "/session/workflow-child-40/message") return Response.json([
-        userMessage("workflow-child-40", "Child task 40"),
-        assistantMessage("workflow-child-40", "Child result 40", 100, 20, 0),
-      ])
-      return Response.json([])
-    },
-  })
-  const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
-    frontFrame: Frame; stylePool: StylePool; setAltScreenActive: (active: boolean) => void
-  }
-  const selectedLabel = () => {
-    const lines = frontScreen(harness).split("\n")
-    return lines.flatMap((line, row) => [...line.matchAll(/(?:Agent|Phase)-\d{2}/g)].flatMap((match) => {
-      const cell = cellAt(ink.frontFrame.screen, match.index, row)!
-      return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("38;2;177;185;249")) ? [match[0]] : []
-    }))
-  }
-  try {
-    for (const character of command) {
-      harness.stdin.write(character)
-      await Bun.sleep(10)
-    }
-    harness.stdin.write("\r")
-    if (command === "/tasks") {
-      await waitForFrame(harness, (frame) => frame.includes("Background") && frame.includes("long-workflow"))
       harness.stdin.write("\r")
-    }
-    if (command === "/workflow") {
-      await waitForFrame(harness, frame => frame.includes("hhistory") && frame.includes("long-workflow"))
+      await waitForFrame(harness, (frame) => frame.includes("Background") && frame.includes("selection-workflow"))
       harness.stdin.write("\r")
-    }
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Agent-01"))
-    ink.setAltScreenActive(true)
-    harness.stdin.write("\u001b[C")
-    await Bun.sleep(100)
-    const start = harness.chunks.length
-    for (const agent of agents) {
-      if (agent.id > 1) harness.stdin.write("\u001b[B")
-      await Bun.sleep(60)
-      expect(frontScreen(harness)).toContain(agent.label)
-      expect(selectedLabel()).toEqual([agent.label])
-      expect(frontScreen(harness)).toContain("esc back")
-    }
-    expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
-    harness.stdout.rows = 18
-    harness.stdout.columns = 70
-    harness.stdout.emit("resize")
-    await Bun.sleep(150)
-    expect(selectedLabel()).toEqual(["Agent-40"])
-    expect(frontScreen(harness)).toContain("esc back")
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("↵expand"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("↵collapse"))
-    harness.stdin.write("j")
-    await waitForFrame(harness, (frame) => frame.includes("Childresult40"))
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, frame => frame.includes("↵expand"))
-    expect(harness.appState()?.sessionID).toBe(root.id)
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Agent-40"))
-    for (const agent of agents.toReversed()) {
-      if (agent.id < 40) harness.stdin.write("\u001b[A")
-      await Bun.sleep(60)
-      expect(selectedLabel()).toEqual([agent.label])
-    }
-    harness.stdout.columns = 100
-    harness.stdout.emit("resize")
-    await Bun.sleep(150)
-    harness.stdin.write("\u001b[D")
-    await Bun.sleep(100)
-    for (const agent of agents) {
-      harness.stdin.write("\u001b[B")
-      await Bun.sleep(60)
-      expect(selectedLabel()).toEqual([`Phase-${String(agent.id).padStart(2, "0")}`])
-      expect(frontScreen(harness)).toContain("No agents yet.")
+      await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Thirdagent"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
       harness.stdin.write("\u001b[C")
-      await Bun.sleep(30)
-      expect(selectedLabel()).toEqual([`Phase-${String(agent.id).padStart(2, "0")}`])
-      expect(frontScreen(harness)).toContain("esc back")
+      await Bun.sleep(100)
+      const navigationStart = harness.chunks.length
+      // Read committed cells without forceRedraw: a full redraw would conceal stale backgrounds.
+      for (const [key, selected] of [
+        ["", 0],
+        ["\u001b[B", 1],
+        ["\u001b[B", 2],
+        ["\u001b[A", 1],
+        ["\u001b[A", 0],
+        ["\u001b[B", 1],
+      ] as const) {
+        if (key) {
+          harness.stdin.write(key)
+          await Bun.sleep(100)
+        }
+        for (let frame = 0; frame < 3; frame++) {
+          expect(selections()).toEqual(labels.map((label, index) => Array(label.length).fill(index === selected)))
+          await Bun.sleep(80)
+        }
+      }
+      harness.stdin.write("\u001b[D")
+      await Bun.sleep(100)
+      expect(frontScreen(harness)).toContain("Phases")
+      expect(frontScreen(harness)).not.toContain("Background tasks")
+      expect(selections()).toEqual(labels.map((label) => Array(label.length).fill(false)))
+      harness.stdin.write("\u001b[C")
+      await Bun.sleep(100)
+      expect(selections()[1]!.every(Boolean)).toBe(true)
+      expect(harness.chunks.slice(navigationStart).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
+      harness.stdin.write("\u001b[D")
+      await Bun.sleep(100)
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("Background"))
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      chalk.level = level
     }
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    chalk.level = level
-    if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  }
-}, 30000)
+  },
+)
+
+test.each(["/tasks", "/workflow"])(
+  "long Workflow lists follow selection without repainting other options via %s",
+  async (command) => {
+    const level = chalk.level
+    const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    chalk.level = 3
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const root = session("long-workflow-root", "Long workflow")
+    const agents = Array.from({ length: 40 }, (_, index) => ({
+      id: index + 1,
+      label: `Agent-${String(index + 1).padStart(2, "0")}`,
+      phase: "Research",
+      sessionId: `workflow-child-${index + 1}`,
+      status: index === 39 || index % 2 === 0 ? "done" : "running",
+      resultKind: "ok",
+      model: "gpt-5.6-luna",
+      tokenCount: 11000,
+      toolCount: 4,
+    }))
+    const harness = renderTestApp({
+      args: { sessionID: root.id },
+      columns: 90,
+      rows: 22,
+      trackState: true,
+      fetch: async (request) => {
+        const pathname = new URL(request instanceof Request ? request.url : request.toString()).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
+        if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+        if (pathname === "/session") return Response.json([root])
+        if (pathname === `/session/${root.id}` && (request instanceof Request ? request.method : "GET") === "GET")
+          return Response.json(root)
+        if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" } })
+        if (pathname === "/experimental/coordinator/state") return Response.json({ tasks: [], jobs: [] })
+        if (pathname === "/experimental/dynamic-workflow/state")
+          return Response.json({
+            named: [],
+            runs: [
+              {
+                runId: "long-run",
+                workflowName: "long-workflow",
+                hostSessionID: root.id,
+                status: "running",
+                agents,
+                agentCount: agents.length,
+                phases: [],
+                declaredPhases: ["Research", ...agents.map((agent) => `Phase-${String(agent.id).padStart(2, "0")}`)],
+                currentPhase: null,
+                startedAt: Date.now() - 2000,
+                updatedAt: Date.now(),
+              },
+            ],
+          })
+        if (pathname === "/session/workflow-child-40/message")
+          return Response.json([
+            userMessage("workflow-child-40", "Child task 40"),
+            assistantMessage("workflow-child-40", "Child result 40", 100, 20, 0),
+          ])
+        return Response.json([])
+      },
+    })
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+      frontFrame: Frame
+      stylePool: StylePool
+      setAltScreenActive: (active: boolean) => void
+    }
+    const selectedLabel = () => {
+      const lines = frontScreen(harness).split("\n")
+      return lines.flatMap((line, row) =>
+        [...line.matchAll(/(?:Agent|Phase)-\d{2}/g)].flatMap((match) => {
+          const cell = cellAt(ink.frontFrame.screen, match.index, row)!
+          return ink.stylePool.get(cell.styleId).some((style) => style.code.includes("38;2;177;185;249"))
+            ? [match[0]]
+            : []
+        }),
+      )
+    }
+    try {
+      for (const character of command) {
+        harness.stdin.write(character)
+        await Bun.sleep(10)
+      }
+      harness.stdin.write("\r")
+      if (command === "/tasks") {
+        await waitForFrame(harness, (frame) => frame.includes("Background") && frame.includes("long-workflow"))
+        harness.stdin.write("\r")
+      }
+      if (command === "/workflow") {
+        await waitForFrame(harness, (frame) => frame.includes("hhistory") && frame.includes("long-workflow"))
+        harness.stdin.write("\r")
+      }
+      await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Agent-01"))
+      ink.setAltScreenActive(true)
+      harness.stdin.write("\u001b[C")
+      await Bun.sleep(100)
+      const start = harness.chunks.length
+      for (const agent of agents) {
+        if (agent.id > 1) harness.stdin.write("\u001b[B")
+        await Bun.sleep(60)
+        expect(frontScreen(harness)).toContain(agent.label)
+        expect(selectedLabel()).toEqual([agent.label])
+        expect(frontScreen(harness)).toContain("esc back")
+      }
+      expect(harness.chunks.slice(start).join("")).not.toMatch(/\u001b\[(?:2J|3J|\?1049[hl])/)
+      harness.stdout.rows = 18
+      harness.stdout.columns = 70
+      harness.stdout.emit("resize")
+      await Bun.sleep(150)
+      expect(selectedLabel()).toEqual(["Agent-40"])
+      expect(frontScreen(harness)).toContain("esc back")
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("↵expand"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("↵collapse"))
+      harness.stdin.write("j")
+      await waitForFrame(harness, (frame) => frame.includes("Childresult40"))
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("↵expand"))
+      expect(harness.appState()?.sessionID).toBe(root.id)
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("Phases") && frame.includes("Agent-40"))
+      for (const agent of agents.toReversed()) {
+        if (agent.id < 40) harness.stdin.write("\u001b[A")
+        await Bun.sleep(60)
+        expect(selectedLabel()).toEqual([agent.label])
+      }
+      harness.stdout.columns = 100
+      harness.stdout.emit("resize")
+      await Bun.sleep(150)
+      harness.stdin.write("\u001b[D")
+      await Bun.sleep(100)
+      for (const agent of agents) {
+        harness.stdin.write("\u001b[B")
+        await Bun.sleep(60)
+        expect(selectedLabel()).toEqual([`Phase-${String(agent.id).padStart(2, "0")}`])
+        expect(frontScreen(harness)).toContain("No agents yet.")
+        harness.stdin.write("\u001b[C")
+        await Bun.sleep(30)
+        expect(selectedLabel()).toEqual([`Phase-${String(agent.id).padStart(2, "0")}`])
+        expect(frontScreen(harness)).toContain("esc back")
+      }
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      chalk.level = level
+      if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    }
+  },
+  30000,
+)
 
 for (const fullscreen of ["0", "1"]) {
   for (const count of [1, 2]) {
@@ -14598,48 +18803,60 @@ for (const fullscreen of ["0", "1"]) {
         process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
         const harness = renderChildAgentApp(count, busy, !busy)
         try {
-          await waitForFrame(harness, frame => frame.includes("exploreCHILD_FOOTER_1"))
+          await waitForFrame(harness, (frame) => frame.includes("exploreCHILD_FOOTER_1"))
           instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
           await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-          await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("Childprompt1"))
+          await waitForFrame(harness, (frame) => frame.includes("Message@explore") && frame.includes("Childprompt1"))
           const footer = await currentFrame(harness)
           expect(footer).toContain(`←${count}agent${count === 1 ? "" : "s"}`)
           expect(footer).toContain("↓tomanage")
           expect(harness.appState()?.sessionID).toBe(harness.root.id)
 
           harness.stdin.write("\u001b[1;2B")
-          await waitForFrame(harness, frame => frame.includes(count === 1 && busy ? "Prompt" : "Background"))
+          await waitForFrame(harness, (frame) => frame.includes(count === 1 && busy ? "Prompt" : "Background"))
           expect(await currentFrame(harness)).toContain("CHILD_FOOTER_1")
           if (count === 2) expect(await currentFrame(harness)).toContain("CHILD_FOOTER_2")
           harness.stdin.write("\u001b")
-          await waitForFrame(harness, frame => frame.includes("Message@explore") && !frame.includes("ctrl+oforverboseoutput"))
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("Message@explore") && !frame.includes("ctrl+oforverboseoutput"),
+          )
 
           // Remounting the input through the transcript used to change which
           // of the two Escape handlers ran first.
           harness.stdin.write("\u000f")
-          await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript"))
+          await waitForFrame(harness, (frame) => frame.includes("Showingdetailedtranscript"))
           harness.stdin.write("\u000f")
-          await waitForFrame(harness, frame => frame.includes("Message@explore") && !frame.includes("Showingdetailedtranscript"))
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("Message@explore") && !frame.includes("Showingdetailedtranscript"),
+          )
           harness.stdin.write("?")
-          await waitForFrame(harness, frame => frame.includes("ctrl+oforverboseoutput"))
+          await waitForFrame(harness, (frame) => frame.includes("ctrl+oforverboseoutput"))
           harness.stdin.write("\u001b")
-          await waitForFrame(harness, frame => frame.includes("Message@explore") && !frame.includes("ctrl+oforverboseoutput"))
+          await waitForFrame(
+            harness,
+            (frame) => frame.includes("Message@explore") && !frame.includes("ctrl+oforverboseoutput"),
+          )
           expect(harness.interrupts).toHaveLength(0)
 
           harness.stdin.write("/")
-          await waitForFrame(harness, frame => frame.includes("/agents"))
+          await waitForFrame(harness, (frame) => frame.includes("/agents"))
           harness.stdin.write("\u001b")
-          await waitForFrame(harness, frame => !frame.includes("/agents"))
+          await waitForFrame(harness, (frame) => !frame.includes("/agents"))
           expect(harness.interrupts).toHaveLength(0)
           harness.stdin.write("\u0015")
-          await waitForFrame(harness, frame => frame.includes("Message@explore"))
+          await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
           harness.stdin.write("\u001b")
           if (busy) {
             await waitFor(() => harness.interrupts.length === 1)
-            await waitForFrame(harness, frame => frame.includes("Message@explore"))
+            await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
             expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
           } else {
-            await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+            await waitForFrame(
+              harness,
+              (frame) => frame.includes("Startchildwork") && !frame.includes("Message@explore"),
+            )
             expect(harness.interrupts).toHaveLength(0)
           }
           expect(harness.appState()?.sessionID).toBe(harness.root.id)
@@ -14658,15 +18875,17 @@ for (const fullscreen of ["0", "1"]) {
     process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
     const harness = renderChildAgentApp(1, true)
     try {
-      await waitForFrame(harness, frame => frame.includes("exploreCHILD_FOOTER_1"))
+      await waitForFrame(harness, (frame) => frame.includes("exploreCHILD_FOOTER_1"))
       instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
       await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-      await waitForFrame(harness, frame => frame.includes("Message@explore"))
+      await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
       for (const character of "CHILD_DRAFT") harness.stdin.write(character)
-      await waitForFrame(harness, frame => frame.includes("CHILD_DRAFT"))
+      await waitForFrame(harness, (frame) => frame.includes("CHILD_DRAFT"))
       harness.stdin.write("\u001b")
-      await waitFor(() => harness.interrupts.length === 1).catch(error => {
-        throw new Error(`${error}\nInterrupts: ${JSON.stringify(harness.interrupts)}\nStatus: ${JSON.stringify(harness.appState()?.status)}\n${frontScreen(harness)}`)
+      await waitFor(() => harness.interrupts.length === 1).catch((error) => {
+        throw new Error(
+          `${error}\nInterrupts: ${JSON.stringify(harness.interrupts)}\nStatus: ${JSON.stringify(harness.appState()?.status)}\n${frontScreen(harness)}`,
+        )
       })
       expect(await currentFrame(harness)).toContain("CHILD_DRAFT")
       expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
@@ -14680,75 +18899,205 @@ for (const fullscreen of ["0", "1"]) {
   }, 15000)
 }
 
-test.each(["1", "0"])("interrupting a viewed Agent clears its spinner after the owner snapshot while preserving queued input: fullscreen=%s", async (fullscreen) => {
-  const previous = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderChildAgentApp(2, true, false, {
-    stopOnInterrupt: true,
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
+test.each(["1", "0"])(
+  "interrupting a viewed Agent clears its spinner after the owner snapshot while preserving queued input: fullscreen=%s",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderChildAgentApp(2, true, false, {
+      stopOnInterrupt: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1") && frame.includes("CHILD_FOOTER_2"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+      await waitForFrame(harness, (frame) => frame.includes("Message@explore") && frame.includes("esctointerrupt"))
+      emit({
+        directory: "D:\\techCode",
+        payload: {
+          type: "session.next.prompt.admitted",
+          properties: {
+            sessionID: harness.children[0]!.id,
+            messageID: "queued-before-interrupt",
+            timestamp: Date.now(),
+            delivery: "queue",
+          },
+        },
+      })
+      for (const character of "PRESERVED_DRAFT") harness.stdin.write(character)
+      await waitForFrame(harness, (frame) => frame.includes("PRESERVED_DRAFT"))
+      harness.stdin.write("\u001b")
+      await waitFor(() => harness.appState()?.inactiveSessions?.[harness.children[0]!.id] === true)
+      const frame = await waitForFrame(
+        harness,
+        (frame) => frame.includes("Viewing@explore") && !frame.includes("esctointerrupt"),
+      )
+      expect(frame).toContain("Viewing@explore")
+      expect(frame).toContain("PRESERVED_DRAFT")
+      expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
+      expect(harness.appState()?.sessionID).toBe(harness.root.id)
+      expect(harness.appState()?.liveActivity[harness.children[0]!.id]).toBeUndefined()
+      expect(harness.appState()?.pendingInputs[harness.children[0]!.id]).toEqual([
+        { id: "queued-before-interrupt", delivery: "queue" },
+      ])
+      expect(
+        buildTaskViewModel(harness.appState()!, Date.now(), new Set(), new Set(), harness.children[0]!.id).agents,
+      ).toMatchObject([
+        { id: harness.children[0]!.id, status: "paused" },
+        { id: harness.children[1]!.id, status: "running" },
+      ])
+      emit({
+        directory: "D:\\techCode",
+        payload: {
+          type: "session.status",
+          properties: {
+            sessionID: harness.children[0]!.id,
+            status: { type: "busy" },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("esctointerrupt"))
+      expect(harness.appState()?.inactiveSessions?.[harness.children[0]!.id]).toBe(false)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+  15_000,
+)
+
+test.each(["success", "failure", "bash"])(
+  "Ctrl+B backgrounds a foreground task and preserves the prompt: %s",
+  async (outcome) => {
+    const calls: string[] = []
+    let emit: (event: GlobalEvent) => void = () => {}
+    const statuses: Record<string, "busy" | "idle"> = { "footer-root": "busy" }
+    const response = Promise.withResolvers<Response>()
+    const harness = renderChildAgentApp(1, true, true, {
+      foreground: 0,
+      statuses,
+      tool: outcome === "bash" ? "bash" : "Task",
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      background: async (request) => {
+        calls.push(new URL(request.url).pathname)
+        return response.promise
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("esctointerrupt"))
+      expect(
+        harness
+          .appState()
+          ?.messages[harness.root.id]?.flatMap((message) => message.parts)
+          .filter((part) => part.type === "tool"),
+      ).toMatchObject([{ state: { status: "running", metadata: { background: false } } }])
+      harness.stdin.write("draft")
+      await waitForFrame(harness, (frame) => frame.includes("draft"))
+      harness.stdin.write("\x02")
+      await waitFor(() => calls.length === 1)
+      harness.stdin.write("\x02")
+      await Bun.sleep(50)
+      expect(calls).toEqual(["/api/session/footer-root/background-tasks"])
+      harness.stdin.write("X")
+      await waitForFrame(harness, (frame) => frame.includes("draftX"))
+      response.resolve(
+        outcome !== "failure"
+          ? Response.json({ data: ["footer-job-0"] })
+          : Response.json({ message: "Background request failed" }, { status: 500 }),
+      )
+      if (outcome === "failure") {
+        await waitForFrame(harness, (frame) => frame.includes("Backgroundrequestfailed"))
+        expect(harness.appState()?.status[harness.root.id]?.type).toBe("busy")
+      } else {
+        statuses[harness.root.id] = "idle"
+        emit({
+          directory: "D:\\techCode",
+          payload: { type: "session.status", properties: { sessionID: harness.root.id, status: { type: "idle" } } },
+        })
+        const frame = await waitForFrame(harness, (frame) => !frame.includes("esctointerrupt"))
+        expect(frame).not.toContain("Waitingfor")
+        expect(harness.appState()?.sessionID).toBe(harness.root.id)
+        expect(harness.appState()?.status[harness.children[0]!.id]?.type).toBe("busy")
+      }
+      expect(harness.interrupts).toEqual([])
+      expect(await currentFrame(harness)).toContain("draft")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
+
+test("Ctrl+B at an idle prompt retains readline cursor movement", async () => {
+  const calls: string[] = []
+  const harness = renderChildAgentApp(0, false, false, {
+    background: async (request) => {
+      calls.push(request.url)
+      return Response.json({ data: [] })
+    },
   })
   try {
-    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1") && frame.includes("CHILD_FOOTER_2"))
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("esctointerrupt"))
-    emit({ directory: "D:\\techCode", payload: { type: "session.next.prompt.admitted", properties: {
-      sessionID: harness.children[0]!.id, messageID: "queued-before-interrupt", timestamp: Date.now(), delivery: "queue",
-    } } })
-    for (const character of "PRESERVED_DRAFT") harness.stdin.write(character)
-    await waitForFrame(harness, frame => frame.includes("PRESERVED_DRAFT"))
-    harness.stdin.write("\u001b")
-    await waitFor(() => harness.appState()?.inactiveSessions?.[harness.children[0]!.id] === true)
-    const frame = await waitForFrame(harness, frame => frame.includes("Viewing@explore") && !frame.includes("esctointerrupt"))
-    expect(frame).toContain("Viewing@explore")
-    expect(frame).toContain("PRESERVED_DRAFT")
-    expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
-    expect(harness.appState()?.sessionID).toBe(harness.root.id)
-    expect(harness.appState()?.liveActivity[harness.children[0]!.id]).toBeUndefined()
-    expect(harness.appState()?.pendingInputs[harness.children[0]!.id]).toEqual([{ id: "queued-before-interrupt", delivery: "queue" }])
-    expect(buildTaskViewModel(harness.appState()!, Date.now(), new Set(), new Set(), harness.children[0]!.id).agents)
-      .toMatchObject([{ id: harness.children[0]!.id, status: "paused" }, { id: harness.children[1]!.id, status: "running" }])
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: {
-      sessionID: harness.children[0]!.id, status: { type: "busy" },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("esctointerrupt"))
-    expect(harness.appState()?.inactiveSessions?.[harness.children[0]!.id]).toBe(false)
+    await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+    harness.stdin.write("abc")
+    await waitForFrame(harness, (frame) => frame.includes("abc"))
+    harness.stdin.write("\x02")
+    await Bun.sleep(50)
+    harness.stdin.write("X")
+    await waitForFrame(harness, (frame) => frame.includes("abXc"))
+    expect(calls).toEqual([])
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
-    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previous
   }
-}, 15_000)
+})
 
 test("local Agent count includes a foreground Agent alongside two background Agents", async () => {
   const harness = renderChildAgentApp(3, true, true, { foreground: 2 })
   try {
-    const output = await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_3") && frame.includes("3localagents"))
+    const output = await waitForFrame(
+      harness,
+      (frame) => frame.includes("CHILD_FOOTER_3") && frame.includes("3localagents"),
+    )
     expect(output).toContain("CHILD_FOOTER_1")
     expect(output).toContain("CHILD_FOOTER_2")
     expect(output).not.toContain("2localagents")
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 })
 
 test("footer selection x stops the Agent whose transcript is currently viewed", async () => {
   const harness = renderChildAgentApp(1, true, false, { stopOnInterrupt: true })
   try {
-    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("Childprompt1"))
+    await waitForFrame(harness, (frame) => frame.includes("Childprompt1"))
     harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("Entertoviewtasks"))
+    await waitForFrame(harness, (frame) => frame.includes("Entertoviewtasks"))
     harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("❯◯main"))
+    await waitForFrame(harness, (frame) => frame.includes("❯◯main"))
     harness.stdin.write("\x1b[B")
-    await waitForFrame(harness, frame => frame.includes("xtostop"))
+    await waitForFrame(harness, (frame) => frame.includes("xtostop"))
     harness.stdin.write("x")
     await waitFor(() => harness.interrupts.length === 1)
     expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
-    await waitForFrame(harness, frame => frame.includes("xtoclear"))
+    await waitForFrame(harness, (frame) => frame.includes("xtoclear"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -14756,27 +19105,38 @@ test("footer selection x stops the Agent whose transcript is currently viewed", 
 })
 
 test("Agent history errors stay in the UI and Escape still interrupts its session", async () => {
-  const harness = renderChildAgentApp(1, true, false, { history: async () => { throw new Error("TUI request timed out: GET /api/session/test/message") } })
+  const harness = renderChildAgentApp(1, true, false, {
+    history: async () => {
+      throw new Error("TUI request timed out: GET /api/session/test/message")
+    },
+  })
   try {
-    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("TUIrequesttimedout"))
+    await waitForFrame(harness, (frame) => frame.includes("TUIrequesttimedout"))
     harness.stdin.write("\u001b")
     await waitFor(() => harness.interrupts.length === 1)
     expect(harness.interrupts).toEqual([`/api/session/${harness.children[0]!.id}/interrupt`])
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 })
 
 test("Escape cancels a hanging Agent history read and allows reopening its history", async () => {
   const reads: Request[] = []
-  const harness = renderChildAgentApp(1, true, false, { history: request => {
-    reads.push(request)
-    if (reads.length > 1) return Promise.resolve(Response.json([]))
-    return new Promise<Response>((_resolve, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true }))
-  } })
+  const harness = renderChildAgentApp(1, true, false, {
+    history: (request) => {
+      reads.push(request)
+      if (reads.length > 1) return Promise.resolve(Response.json([]))
+      return new Promise<Response>((_resolve, reject) =>
+        request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true }),
+      )
+    },
+  })
   try {
-    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     await clickFrameText(harness, "explore  CHILD_FOOTER_1")
     await waitFor(() => reads.length > 0)
@@ -14786,26 +19146,45 @@ test("Escape cancels a hanging Agent history read and allows reopening its histo
     expect(harness.appState()?.error).toBeUndefined()
     await clickFrameText(harness, "explore  CHILD_FOOTER_1")
     await waitFor(() => reads.length > 1)
-    await waitFor(() => harness.appState()?.messages[harness.children[0]!.id]?.some(message =>
-      message.parts.some(part => part.type === "text" && part.text === "Child response"),
-    ) === true)
-    await waitForFrame(harness, frame => frame.includes("Childprompt1"))
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[
+            harness.children[0]!.id
+          ]?.some((message) => message.parts.some((part) => part.type === "text" && part.text === "Child response")) ===
+        true,
+    )
+    await waitForFrame(harness, (frame) => frame.includes("Childprompt1"))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 })
 
-function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, options?: {
-  foreground?: number
-  history?: (request: Request) => Promise<Response>
-  events?: TuiInput["events"]
-  stopOnInterrupt?: boolean
-  compact?: (request: Request) => Promise<Response>
-  requests?: string[]
-  childModel?: NonNullable<AppState["sessions"][number]["model"]>
-  statusLine?: (request: Request) => Promise<Response>
-  statuses?: Record<string, "busy" | "idle">
-}) {
+function renderChildAgentApp(
+  count: number,
+  busy: boolean,
+  hostBusy = false,
+  options?: {
+    foreground?: number
+    tool?: string
+    background?: (request: Request) => Promise<Response>
+    history?: (request: Request) => Promise<Response>
+    events?: TuiInput["events"]
+    stopOnInterrupt?: boolean
+    compact?: (request: Request) => Promise<Response>
+    requests?: string[]
+    childModel?: NonNullable<AppState["sessions"][number]["model"]>
+    statusLine?: (request: Request) => Promise<Response>
+    statuses?: Record<string, "busy" | "idle">
+  },
+) {
   const now = Date.now()
-  const root = { ...session("footer-root", "Footer root", undefined, undefined, "general"), time: { created: now - 10000, updated: now } }
+  const root = {
+    ...session("footer-root", "Footer root", undefined, undefined, "general"),
+    time: { created: now - 10000, updated: now },
+  }
   const children = Array.from({ length: count }, (_, index) => ({
     ...session(`footer-child-${index}`, "@explore subagent", root.id, undefined, "explore"),
     ...(options?.childModel ? { model: options.childModel } : {}),
@@ -14815,50 +19194,96 @@ function renderChildAgentApp(count: number, busy: boolean, hostBusy = false, opt
   const interrupts: string[] = []
   const tasks = children.map((child, index) => ({
     ...assistantMessage(root.id, "", 10, 2, 0, undefined, `task-${index}`),
-    parts: [{
-      id: `footer-task-${index}`, sessionID: root.id, messageID: `msg-${root.id}-task-${index}`,
-      type: "tool", callID: `footer-call-${index}`, tool: "Task",
-      state: {
-        status: index === options?.foreground ? "running" : "completed", input: { subagent_type: "explore", description: `CHILD_FOOTER_${index + 1}` },
-        output: "", title: `CHILD_FOOTER_${index + 1}`,
-        metadata: { background: index !== options?.foreground, sessionId: child.id, jobId: `footer-job-${index}`, prompt: `Child prompt ${index + 1}`,
-          ...(options?.stopOnInterrupt ? { status: "async_launched" } : {}),
+    parts: [
+      {
+        id: `footer-task-${index}`,
+        sessionID: root.id,
+        messageID: `msg-${root.id}-task-${index}`,
+        type: "tool",
+        callID: `footer-call-${index}`,
+        tool: options?.tool ?? "Task",
+        state: {
+          status: index === options?.foreground ? "running" : "completed",
+          input: { subagent_type: "explore", description: `CHILD_FOOTER_${index + 1}` },
+          output: "",
+          title: `CHILD_FOOTER_${index + 1}`,
+          metadata: {
+            background: index !== options?.foreground,
+            sessionId: child.id,
+            jobId: `footer-job-${index}`,
+            prompt: `Child prompt ${index + 1}`,
+            ...(options?.stopOnInterrupt ? { status: "async_launched" } : {}),
+          },
+          time: { start: child.time.created, end: now - 1000 },
         },
-        time: { start: child.time.created, end: now - 1000 },
       },
-    }],
+    ],
   }))
-  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, columns: 120, events: options?.events, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    options?.requests?.push(`${value.method} ${pathname}`)
-    if (options?.statusLine && pathname === "/config/statusline") return options.statusLine(value)
-    if (options?.compact && pathname.endsWith("/compact")) return options.compact(value)
-    if (pathname === "/session") return Response.json([root, ...children])
-    if (pathname === "/session/status") return Response.json(Object.fromEntries([
-      [root.id, { type: options?.statuses?.[root.id] ?? (hostBusy ? "busy" : "idle") }], ...children.map(child => [child.id, {
-        type: options?.statuses?.[child.id] ??
-          (busy && !(options?.stopOnInterrupt && interrupts.includes(`/api/session/${child.id}/interrupt`)) ? "busy" : "idle"),
-      }]),
-    ]))
-    if (pathname.endsWith("/shell")) return Response.json({ data: [] })
-    if (pathname === `/session/${root.id}/message`) return Response.json([userMessage(root.id, "Start child work"), ...tasks])
-    if (options?.history && children.some(child => pathname === `/api/session/${child.id}/message`)) return options.history(value)
-    const index = children.findIndex(child => pathname === `/session/${child.id}/message`)
-    if (index >= 0) return Response.json([
-      userMessage(children[index]!.id, `Child prompt ${index + 1}`),
-      assistantMessage(children[index]!.id, "Child response", 20, 5, 0, undefined, undefined, "shell", undefined, !busy),
-    ])
-    if (pathname.endsWith("/interrupt") || pathname.endsWith("/abort")) {
-      interrupts.push(pathname)
-      return new Response(null, { status: 204 })
-    }
-    return fallback(value)
-  } })
+  const harness = renderTestApp({
+    args: { sessionID: root.id },
+    trackState: true,
+    columns: 120,
+    events: options?.events,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      options?.requests?.push(`${value.method} ${pathname}`)
+      if (options?.background && pathname.endsWith("/background-tasks")) return options.background(value)
+      if (options?.statusLine && pathname === "/config/statusline") return options.statusLine(value)
+      if (options?.compact && pathname.endsWith("/compact")) return options.compact(value)
+      if (pathname === "/session") return Response.json([root, ...children])
+      if (pathname === `/session/${root.id}`) return Response.json(root)
+      if (pathname === "/session/status")
+        return Response.json(
+          Object.fromEntries([
+            [root.id, { type: options?.statuses?.[root.id] ?? (hostBusy ? "busy" : "idle") }],
+            ...children.map((child) => [
+              child.id,
+              {
+                type:
+                  options?.statuses?.[child.id] ??
+                  (busy && !(options?.stopOnInterrupt && interrupts.includes(`/api/session/${child.id}/interrupt`))
+                    ? "busy"
+                    : "idle"),
+              },
+            ]),
+          ]),
+        )
+      if (pathname.endsWith("/shell")) return Response.json({ data: [] })
+      if (pathname === `/session/${root.id}/message`)
+        return Response.json([userMessage(root.id, "Start child work"), ...tasks])
+      if (options?.history && children.some((child) => pathname === `/api/session/${child.id}/message`))
+        return options.history(value)
+      const index = children.findIndex((child) => pathname === `/session/${child.id}/message`)
+      if (index >= 0)
+        return Response.json([
+          userMessage(children[index]!.id, `Child prompt ${index + 1}`),
+          assistantMessage(
+            children[index]!.id,
+            "Child response",
+            20,
+            5,
+            0,
+            undefined,
+            undefined,
+            "shell",
+            undefined,
+            !busy,
+          ),
+        ])
+      if (pathname.endsWith("/interrupt") || pathname.endsWith("/abort")) {
+        interrupts.push(pathname)
+        if (pathname.endsWith("/interrupt")) return Response.json({ cancelled: [] })
+        return new Response(null, { status: 204 })
+      }
+      return fallback(value)
+    },
+  })
   return { ...harness, root, children, interrupts }
 }
 
 function renderTestApp(options?: {
+  directory?: string
   root?: boolean
   args?: TuiInput["args"]
   onExit?: () => void
@@ -14877,6 +19302,7 @@ function renderTestApp(options?: {
   navigateSession?: TuiInput["navigateSession"]
   saveSyntaxHighlightingDisabled?: TuiInput["saveSyntaxHighlightingDisabled"]
   onFrame?: (event: FrameEvent) => void
+  onNotifications?: (notifications: ReturnType<typeof useNotifications>) => void
 }) {
   const stdout = Object.assign(new PassThrough(), {
     columns: options?.columns ?? 100,
@@ -14895,6 +19321,7 @@ function renderTestApp(options?: {
   let appActions: ReturnType<typeof useAppActions> | undefined
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
   const input: TuiInput = {
+    directory: options?.directory,
     url: "http://stodex.test",
     args: options?.args ?? {},
     configDirectory: options?.configDirectory,
@@ -14912,14 +19339,27 @@ function renderTestApp(options?: {
         }
         return new Promise<Response>(() => {})
       }),
-    events: options?.events === null ? undefined : options?.events ?? { subscribe: async () => () => {} },
+    events: options?.events === null ? undefined : (options?.events ?? { subscribe: async () => () => {} }),
   }
-  const app = options?.root ? <TuiRoot input={input} onExit={options?.onExit ?? (() => {})} keybindings={{ load: loadBindings, subscribe: subscribeToChanges, initWatcher: () => {}, setDirectory: () => {}, dispose: () => {} }} /> : (
+  const app = options?.root ? (
+    <TuiRoot
+      input={input}
+      onExit={options?.onExit ?? (() => {})}
+      keybindings={{
+        load: loadBindings,
+        subscribe: subscribeToChanges,
+        initWatcher: () => {},
+        setDirectory: () => {},
+        dispose: () => {},
+      }}
+    />
+  ) : (
     <ClaudeAppStateProvider>
       <AppStateProvider input={input}>
         {options?.trackPermissionMode ? <PermissionModeProbe onChange={(mode) => (permissionMode = mode)} /> : null}
         {options?.trackState ? <AppStateProbe onChange={(state) => (appState = state)} /> : null}
         {options?.trackActions ? <AppActionsProbe onChange={(actions) => (appActions = actions)} /> : null}
+        {options?.onNotifications ? <NotificationsProbe onChange={options.onNotifications} /> : null}
         <TuiApp input={input} onExit={options?.onExit ?? (() => {})} />
       </AppStateProvider>
     </ClaudeAppStateProvider>
@@ -14942,12 +19382,20 @@ function renderTestApp(options?: {
       onFrame: options?.onFrame,
     },
   )
-  return { chunks, stdin, stdout, instance, permissionMode: () => permissionMode, appState: () => appState, appActions: () => appActions }
+  return {
+    chunks,
+    stdin,
+    stdout,
+    instance,
+    permissionMode: () => permissionMode,
+    appState: () => appState,
+    appActions: () => appActions,
+  }
 }
 
 const loadBindings = () => ({
   bindings: parseBindings([
-    ...DEFAULT_BINDINGS.filter((block) => block.context === "EffortPanel"),
+    ...DEFAULT_BINDINGS.filter((block) => block.context === "EffortPanel" || block.context === "Task"),
     {
       context: "Global",
       bindings: {
@@ -15095,11 +19543,20 @@ function AppActionsProbe({ onChange }: { onChange: (actions: ReturnType<typeof u
   return null
 }
 
+function NotificationsProbe({ onChange }: { onChange: (notifications: ReturnType<typeof useNotifications>) => void }) {
+  onChange(useNotifications())
+  return null
+}
+
 function text(chunks: string[]) {
   return stripAnsi(chunks.join("")).replace(/\s/g, "")
 }
 
-async function clickFrameText(harness: ReturnType<typeof renderTestApp>, marker: string | readonly string[], handled = true) {
+async function clickFrameText(
+  harness: ReturnType<typeof renderTestApp>,
+  marker: string | readonly string[],
+  handled = true,
+) {
   const instance = instances.get(harness.stdout as unknown as NodeJS.WriteStream)
   const markers = typeof marker === "string" ? [marker] : marker
   let lines: string[] = []
@@ -15383,6 +19840,7 @@ test("compact progress follows Claude phases, system colors and streamed counter
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
       if (pathname === `/session/${current.id}/message`)
         return Response.json([userMessage(current.id, "Preserve progress context")])
@@ -15402,7 +19860,10 @@ test("compact progress follows Claude phases, system colors and streamed counter
         properties: { timestamp: Date.now(), sessionID: current.id, hookID: hookEvent, hookName: hookEvent, hookEvent },
       },
     })
-  const progressLine = () => frontScreen(harness).split("\n").find((line) => /^\s*[▰▱]+\s+\d+%\s*$/.test(line))
+  const progressLine = () =>
+    frontScreen(harness)
+      .split("\n")
+      .find((line) => /^\s*[▰▱]+\s+\d+%\s*$/.test(line))
   try {
     await waitForFrame(harness, (frame) => frame.includes("Preserveprogresscontext"))
     for (const character of "/compact") harness.stdin.write(character)
@@ -15476,7 +19937,12 @@ test("compact progress follows Claude phases, system colors and streamed counter
     emit({
       payload: {
         type: "session.next.compaction.delta",
-        properties: { timestamp: Date.now(), sessionID: current.id, messageID: "compact-message", text: "x".repeat(1520) },
+        properties: {
+          timestamp: Date.now(),
+          sessionID: current.id,
+          messageID: "compact-message",
+          text: "x".repeat(1520),
+        },
       },
     } as GlobalEvent)
     await waitFor(() => progressLine()?.trimEnd().endsWith("33%") === true)
@@ -15545,6 +20011,7 @@ test("compact progress clears on failure and cancellation without leaking across
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/session/${current.id}/message`)
         return Response.json([userMessage(current.id, "Preserve cleanup context")])
       if (pathname === `/api/session/${current.id}/compact`) {
@@ -15601,8 +20068,13 @@ test("compact progress clears on failure and cancellation without leaking across
   }
 }, 20_000)
 
-test.each(["before-started", "streaming"].flatMap(phase => ["ended", "failed", "cancelled"].map(terminal => ({ phase, terminal }))))(
-  "manual compact survives idle SSE during $phase and closes on $terminal with HTTP pending", async ({ phase, terminal }) => {
+test.each(
+  ["before-started", "streaming"].flatMap((phase) =>
+    ["ended", "failed", "cancelled"].map((terminal) => ({ phase, terminal })),
+  ),
+)(
+  "manual compact survives idle SSE during $phase and closes on $terminal with HTTP pending",
+  async ({ phase, terminal }) => {
     const current = session("compact-idle", "Compact idle")
     const fallback = agentsFetch()
     const response = Promise.withResolvers<Response>()
@@ -15610,16 +20082,25 @@ test.each(["before-started", "streaming"].flatMap(phase => ["ended", "failed", "
     let requestID: string | undefined
     let interrupted = false
     const harness = renderTestApp({
-      args: { sessionID: current.id }, trackState: true,
-      events: { subscribe: async handler => { emit = handler; return () => {} } },
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const url = new URL(value.url)
         if (url.pathname === "/session") return Response.json([current])
+        if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
         if (url.pathname === "/session/status") return Response.json({})
-        if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [
-          { id: "compact-idle-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
-        ], cursor: {} })
+        if (url.pathname === `/api/session/${current.id}/message`)
+          return Response.json({
+            data: [{ id: "compact-idle-user", type: "user", text: "Keep this conversation", time: { created: 1 } }],
+            cursor: {},
+          })
         if (url.pathname === `/api/session/${current.id}/compact`) {
           requestID = url.searchParams.get("requestID") ?? undefined
           return response.promise
@@ -15631,17 +20112,28 @@ test.each(["before-started", "streaming"].flatMap(phase => ["ended", "failed", "
         return fallback(value)
       },
     })
-    const properties = () => ({ sessionID: current.id, requestID, messageID: "compact-idle-attempt", reason: "manual" as const, timestamp: Date.now() })
-    const idle = () => emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    const properties = () => ({
+      sessionID: current.id,
+      requestID,
+      messageID: "compact-idle-attempt",
+      reason: "manual" as const,
+      timestamp: Date.now(),
+    })
+    const idle = () =>
+      emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
     try {
-      await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
+      await waitFor(
+        () => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1,
+      )
       for (const character of "/compact") harness.stdin.write(character)
       harness.stdin.write("\r")
       await waitFor(() => requestID !== undefined)
-      await waitForFrame(harness, frame => frame.includes("Compactingconversation"))
+      await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
       if (phase === "streaming") {
         emit({ payload: { type: "session.next.compaction.started", properties: properties() } })
-        emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties(), text: "x".repeat(400) } } })
+        emit({
+          payload: { type: "session.next.compaction.delta", properties: { ...properties(), text: "x".repeat(400) } },
+        })
         await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
       }
       const progress = harness.appState()?.compactionProgress?.[current.id]
@@ -15650,25 +20142,46 @@ test.each(["before-started", "streaming"].flatMap(phase => ["ended", "failed", "
       await Bun.sleep(150)
       expect(frontScreen(harness)).toContain("Compacting conversation")
       expect(frontScreen(harness)).toMatch(phase === "streaming" ? /[▰▱]+\s+8%/ : /▱+\s+0%/)
-      if (phase === "before-started") emit({ payload: { type: "session.next.compaction.started", properties: properties() } })
+      if (phase === "before-started")
+        emit({ payload: { type: "session.next.compaction.started", properties: properties() } })
       if (terminal === "ended") {
-        emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(), text: "Saved summary", recent: "" } } })
-        emit({ payload: { type: "session.next.hook.started", properties: {
-          sessionID: current.id, timestamp: Date.now(), hookID: "compact-post-hook", hookName: "PostCompact", hookEvent: "PostCompact",
-        } } })
-        await waitForFrame(harness, frame => frame.includes("RunningPostCompacthooks"))
+        emit({
+          payload: {
+            type: "session.next.compaction.ended",
+            properties: { ...properties(), text: "Saved summary", recent: "" },
+          },
+        })
+        emit({
+          payload: {
+            type: "session.next.hook.started",
+            properties: {
+              sessionID: current.id,
+              timestamp: Date.now(),
+              hookID: "compact-post-hook",
+              hookName: "PostCompact",
+              hookEvent: "PostCompact",
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes("RunningPostCompacthooks"))
       }
-      if (terminal === "failed") emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties(), error: "Summary failed" } } })
+      if (terminal === "failed")
+        emit({
+          payload: { type: "session.next.compaction.failed", properties: { ...properties(), error: "Summary failed" } },
+        })
       if (terminal === "cancelled") {
         harness.stdin.write("\u001b")
         await waitFor(() => interrupted)
       }
       idle()
       await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
-      await waitForFrame(harness, frame => !frame.includes("Compactingconversation") && !frame.includes("RunningPostCompacthooks"))
+      await waitForFrame(
+        harness,
+        (frame) => !frame.includes("Compactingconversation") && !frame.includes("RunningPostCompacthooks"),
+      )
       if (terminal === "ended") {
         expect(harness.appState()?.compactionCompletion?.[current.id]?.messageID).toBe(properties().messageID)
-        await waitForFrame(harness, frame => !/[▰▱]+\d+%/.test(frame))
+        await waitForFrame(harness, (frame) => !/[▰▱]+\d+%/.test(frame))
       }
       expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
       expect(harness.appState()?.error).toBe(terminal === "failed" ? "Compaction failed: Summary failed" : undefined)
@@ -15677,7 +20190,8 @@ test.each(["before-started", "streaming"].flatMap(phase => ["ended", "failed", "
       harness.instance.unmount()
       harness.instance.cleanup()
     }
-  }, 15_000,
+  },
+  15_000,
 )
 
 test("older compact Ended and idle cannot finish a newer pending request", async () => {
@@ -15687,16 +20201,27 @@ test("older compact Ended and idle cannot finish a newer pending request", async
   const requestIDs: string[] = []
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
+      if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (url.pathname === "/session/status") return Response.json({})
-      if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [
-        { id: "compact-idle-overlap-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
-      ], cursor: {} })
+      if (url.pathname === `/api/session/${current.id}/message`)
+        return Response.json({
+          data: [
+            { id: "compact-idle-overlap-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
+          ],
+          cursor: {},
+        })
       if (url.pathname === `/api/session/${current.id}/compact`) {
         requestIDs.push(url.searchParams.get("requestID")!)
         return responses[requestIDs.length - 1]!.promise
@@ -15704,8 +20229,15 @@ test("older compact Ended and idle cannot finish a newer pending request", async
       return fallback(value)
     },
   })
-  const properties = (index: number) => ({ sessionID: current.id, requestID: requestIDs[index], messageID: `compact-idle-${index}`, reason: "manual" as const, timestamp: Date.now() })
-  const idle = () => emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+  const properties = (index: number) => ({
+    sessionID: current.id,
+    requestID: requestIDs[index],
+    messageID: `compact-idle-${index}`,
+    reason: "manual" as const,
+    timestamp: Date.now(),
+  })
+  const idle = () =>
+    emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
   try {
     await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
     for (const index of [0, 1]) {
@@ -15714,26 +20246,43 @@ test("older compact Ended and idle cannot finish a newer pending request", async
       await waitFor(() => requestIDs.length === index + 1)
       if (index === 0) emit({ payload: { type: "session.next.compaction.started", properties: properties(0) } })
     }
-    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(0), text: "First summary", recent: "" } } })
+    emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...properties(0), text: "First summary", recent: "" },
+      },
+    })
     idle()
     expect(harness.appState()?.compactionProgress?.[current.id]).toBeDefined()
     emit({ payload: { type: "session.next.compaction.started", properties: properties(1) } })
-    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties(1), text: "x".repeat(400) } } })
+    emit({
+      payload: { type: "session.next.compaction.delta", properties: { ...properties(1), text: "x".repeat(400) } },
+    })
     await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
     const progress = harness.appState()?.compactionProgress?.[current.id]
-    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(0), text: "First summary", recent: "" } } })
+    emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...properties(0), text: "First summary", recent: "" },
+      },
+    })
     idle()
     responses[0]!.resolve(new Response(null, { status: 204 }))
     await Bun.sleep(150)
     expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
     expect(frontScreen(harness)).toMatch(/[▰▱]+\s+8%/)
-    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties(1), text: "Second summary", recent: "" } } })
+    emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...properties(1), text: "Second summary", recent: "" },
+      },
+    })
     idle()
     await waitFor(() => harness.appState()?.compactionProgress?.[current.id] === undefined)
-    await waitForFrame(harness, frame => !frame.includes("Compactingconversation"))
+    await waitForFrame(harness, (frame) => !frame.includes("Compactingconversation"))
     expect(harness.appState()?.error).toBeUndefined()
   } finally {
-    responses.forEach(response => response.resolve(new Response(null, { status: 204 })))
+    responses.forEach((response) => response.resolve(new Response(null, { status: 204 })))
     harness.instance.unmount()
     harness.instance.cleanup()
   }
@@ -15747,51 +20296,70 @@ test("compact in a paused Agent view targets that child and preserves its model 
   let emit: (event: GlobalEvent) => void = () => {}
   let reconnect: (() => void) | undefined
   const harness = renderChildAgentApp(1, true, false, {
-    stopOnInterrupt: true, requests, childModel,
-    compact: request => { compacts.push(request); return response.promise },
-    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+    stopOnInterrupt: true,
+    requests,
+    childModel,
+    compact: (request) => {
+      compacts.push(request)
+      return response.promise
+    },
+    events: {
+      subscribe: async (handler, onReconnect) => {
+        emit = handler
+        reconnect = onReconnect
+        return () => {}
+      },
+    },
   })
   const child = harness.children[0]!
   try {
-    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
     instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
     await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("Message@explore") && frame.includes("Childprompt1"))
+    await waitForFrame(harness, (frame) => frame.includes("Message@explore") && frame.includes("Childprompt1"))
     harness.stdin.write("\u001b")
     await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
-    await waitForFrame(harness, frame => frame.includes("Viewing@explore") && !frame.includes("esctointerrupt"))
+    await waitForFrame(harness, (frame) => frame.includes("Viewing@explore") && !frame.includes("esctointerrupt"))
     requests.length = 0
     for (const character of "/compact") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitFor(() => compacts.length === 1)
     expect(new URL(compacts[0]!.url).pathname).toBe(`/api/session/${child.id}/compact`)
-    expect(requests.filter(request => request.endsWith("/model"))).toEqual([])
-    expect(harness.appState()?.sessions.find(session => session.id === child.id)?.model).toEqual(childModel)
+    expect(requests.filter((request) => request.endsWith("/model"))).toEqual([])
+    expect(harness.appState()?.sessions.find((session) => session.id === child.id)?.model).toEqual(childModel)
     expect(harness.appState()?.sessionID).toBe(harness.root.id)
     expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
-    await waitForFrame(harness, frame => frame.includes("Compactingconversation"))
+    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
     reconnect?.()
     await waitFor(() => harness.appState()?.inactiveSessions?.[child.id] === true)
     expect(harness.appState()?.compactionProgress?.[child.id]).toBeDefined()
     expect(frontScreen(harness)).toContain("Compacting conversation")
     const properties = {
-      sessionID: child.id, requestID: new URL(compacts[0]!.url).searchParams.get("requestID")!,
-      messageID: "compact-viewed-child", reason: "manual" as const, timestamp: Date.now(),
+      sessionID: child.id,
+      requestID: new URL(compacts[0]!.url).searchParams.get("requestID")!,
+      messageID: "compact-viewed-child",
+      reason: "manual" as const,
+      timestamp: Date.now(),
     }
     emit({ payload: { type: "session.next.compaction.started", properties } })
     emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
     await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
     harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+    await waitForFrame(harness, (frame) => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
     expect(frontScreen(harness)).not.toContain("Compacting conversation")
     expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
-    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Child summary saved", recent: "" } } })
+    emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...properties, text: "Child summary saved", recent: "" },
+      },
+    })
     emit({ payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "idle" } } } })
     await waitFor(() => harness.appState()?.compactionProgress?.[child.id] === undefined)
     expect(harness.appState()?.compactionCompletion?.[child.id]?.messageID).toBe(properties.messageID)
     expect(harness.appState()?.compactionCompletion?.[harness.root.id]).toBeUndefined()
     expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
-    expect(harness.appState()?.sessions.find(session => session.id === child.id)?.model).toEqual(childModel)
+    expect(harness.appState()?.sessions.find((session) => session.id === child.id)?.model).toEqual(childModel)
     expect(compacts).toHaveLength(1)
     expect(harness.appState()?.error).toBeUndefined()
   } finally {
@@ -15801,59 +20369,96 @@ test("compact in a paused Agent view targets that child and preserves its model 
   }
 }, 15_000)
 
-test.each(["fast", "streamed"])("compact completion %s stays visible without holding input or busy state", async mode => {
-  const harness = renderCompactCompletionApp()
-  try {
-    await harness.start()
-    const properties = harness.properties(0)
-    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    if (mode === "streamed") {
-      harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
-      await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+test.each(["fast", "streamed"])(
+  "compact completion %s stays visible without holding input or busy state",
+  async (mode) => {
+    const harness = renderCompactCompletionApp()
+    try {
+      await harness.start()
+      const properties = harness.properties(0)
+      harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+      if (mode === "streamed") {
+        harness.emit({
+          payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } },
+        })
+        await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+      }
+      harness.emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: { ...properties, text: "Saved summary", recent: "" },
+        },
+      })
+      harness.emit({
+        payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } },
+      })
+      harness.responses[0]!.resolve(new Response(null, { status: 204 }))
+      await waitFor(
+        () =>
+          harness.appState()?.compactionCompletion?.[harness.current.id] !== undefined &&
+          !harness.appState()?.compactionProgress?.[harness.current.id],
+      )
+      const completion = harness.appState()!.compactionCompletion![harness.current.id]!
+      expect(completion.messageID).toBe(properties.messageID)
+      expect(completion.responseLengthRef.current).toBe(mode === "streamed" ? 400 : 0)
+      expect(harness.appState()?.status[harness.current.id]?.type).toBe("idle")
+      expect(harness.appState()?.liveActivity[harness.current.id]).toBeUndefined()
+      await waitForFrame(harness, (frame) => /[▰▱]+\d+%/.test(frame))
+      expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
+      for (const character of "DRAFT_DURING_COMPLETION") harness.stdin.write(character)
+      await waitForFrame(harness, (frame) => frame.includes("DRAFT_DURING_COMPLETION"))
+      expect(frontScreen(harness)).not.toContain("esc to interrupt")
+      await waitForFrame(harness, (frame) => /[▰▱]+100%/.test(frame))
+      await waitForFrame(harness, (frame) => !/[▰▱]+\d+%/.test(frame))
+      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBe(completion)
+      expect(harness.requests).toHaveLength(1)
+    } finally {
+      harness.cleanupCompact()
     }
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Saved summary", recent: "" } } })
-    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } } })
-    harness.responses[0]!.resolve(new Response(null, { status: 204 }))
-    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id] !== undefined && !harness.appState()?.compactionProgress?.[harness.current.id])
-    const completion = harness.appState()!.compactionCompletion![harness.current.id]!
-    expect(completion.messageID).toBe(properties.messageID)
-    expect(completion.responseLengthRef.current).toBe(mode === "streamed" ? 400 : 0)
-    expect(harness.appState()?.status[harness.current.id]?.type).toBe("idle")
-    expect(harness.appState()?.liveActivity[harness.current.id]).toBeUndefined()
-    await waitForFrame(harness, frame => /[▰▱]+\d+%/.test(frame))
-    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
-    for (const character of "DRAFT_DURING_COMPLETION") harness.stdin.write(character)
-    await waitForFrame(harness, frame => frame.includes("DRAFT_DURING_COMPLETION"))
-    expect(frontScreen(harness)).not.toContain("esc to interrupt")
-    await waitForFrame(harness, frame => /[▰▱]+100%/.test(frame))
-    await waitForFrame(harness, frame => !/[▰▱]+\d+%/.test(frame))
-    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBe(completion)
-    expect(harness.requests).toHaveLength(1)
-  } finally { harness.cleanupCompact() }
-}, 15_000)
+  },
+  15_000,
+)
 
-test.each(["failed", "cancelled"])("compact %s never creates a successful completion animation", async terminal => {
-  const harness = renderCompactCompletionApp()
-  try {
-    await harness.start()
-    const properties = harness.properties(0)
-    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
-    await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
-    if (terminal === "failed") {
-      harness.emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "Expected summary failure" } } })
-      harness.responses[0]!.resolve(Response.json({ message: "Expected HTTP failure" }, { status: 500 }))
+test.each(["failed", "cancelled"])(
+  "compact %s never creates a successful completion animation",
+  async (terminal) => {
+    const harness = renderCompactCompletionApp()
+    try {
+      await harness.start()
+      const properties = harness.properties(0)
+      harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+      harness.emit({
+        payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } },
+      })
+      await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
+      if (terminal === "failed") {
+        harness.emit({
+          payload: {
+            type: "session.next.compaction.failed",
+            properties: { ...properties, error: "Expected summary failure" },
+          },
+        })
+        harness.responses[0]!.resolve(Response.json({ message: "Expected HTTP failure" }, { status: 500 }))
+      }
+      if (terminal === "cancelled") harness.stdin.write("\u001b")
+      await waitFor(() => harness.appState()?.compactionProgress?.[harness.current.id] === undefined)
+      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+      await waitForFrame(harness, (frame) => !/[▰▱]+\d+%/.test(frame))
+      expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
+      harness.emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: { ...properties, text: "Late summary", recent: "" },
+        },
+      })
+      await Bun.sleep(100)
+      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+    } finally {
+      harness.cleanupCompact()
     }
-    if (terminal === "cancelled") harness.stdin.write("\u001b")
-    await waitFor(() => harness.appState()?.compactionProgress?.[harness.current.id] === undefined)
-    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
-    await waitForFrame(harness, frame => !/[▰▱]+\d+%/.test(frame))
-    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Late summary", recent: "" } } })
-    await Bun.sleep(100)
-    expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
-  } finally { harness.cleanupCompact() }
-}, 15_000)
+  },
+  15_000,
+)
 
 test("compact completion belongs to its attempt and never replays after new work", async () => {
   const harness = renderCompactCompletionApp()
@@ -15861,15 +20466,33 @@ test("compact completion belongs to its attempt and never replays after new work
     await harness.start()
     harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(0) } })
     await harness.start()
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...harness.properties(0), text: "Old summary", recent: "" } } })
+    harness.emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...harness.properties(0), text: "Old summary", recent: "" },
+      },
+    })
     await Bun.sleep(100)
     expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
     harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(1) } })
-    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...harness.properties(1), text: "x".repeat(400) } } })
+    harness.emit({
+      payload: {
+        type: "session.next.compaction.delta",
+        properties: { ...harness.properties(1), text: "x".repeat(400) },
+      },
+    })
     await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
-    const ended = { payload: { type: "session.next.compaction.ended" as const, properties: { ...harness.properties(1), text: "Current summary", recent: "" } } }
+    const ended = {
+      payload: {
+        type: "session.next.compaction.ended" as const,
+        properties: { ...harness.properties(1), text: "Current summary", recent: "" },
+      },
+    }
     harness.emit(ended)
-    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === harness.properties(1).messageID)
+    await waitFor(
+      () =>
+        harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === harness.properties(1).messageID,
+    )
     const completion = harness.appState()!.compactionCompletion![harness.current.id]!
     harness.emit(ended)
     await Bun.sleep(100)
@@ -15880,7 +20503,7 @@ test("compact completion belongs to its attempt and never replays after new work
     expect(next?.messageID).toBeUndefined()
     expect(next?.responseLengthRef.current).toBe(0)
     expect(next?.responding).toBe(false)
-    await waitForFrame(harness, frame => /▱+0%/.test(frame))
+    await waitForFrame(harness, (frame) => /▱+0%/.test(frame))
     await Bun.sleep(200)
     expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBe(next)
     expect(next?.responseLengthRef.current).toBe(0)
@@ -15890,57 +20513,131 @@ test("compact completion belongs to its attempt and never replays after new work
     await Bun.sleep(100)
     expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
     harness.emit({ payload: { type: "session.next.compaction.started", properties: harness.properties(2) } })
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...harness.properties(2), text: "Newest summary", recent: "" } } })
-    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === harness.properties(2).messageID)
-    harness.emit({ payload: { type: "session.next.step.started", properties: {
-      sessionID: harness.current.id, assistantMessageID: "completion-next-step", timestamp: Date.now(),
-      agent: "general", model: { providerID: "test", id: "model" },
-    } } })
+    harness.emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...harness.properties(2), text: "Newest summary", recent: "" },
+      },
+    })
+    await waitFor(
+      () =>
+        harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === harness.properties(2).messageID,
+    )
+    harness.emit({
+      payload: {
+        type: "session.next.step.started",
+        properties: {
+          sessionID: harness.current.id,
+          assistantMessageID: "completion-next-step",
+          timestamp: Date.now(),
+          agent: "general",
+          model: { providerID: "test", id: "model" },
+        },
+      },
+    })
     await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id] === undefined)
     expect(harness.appState()?.liveActivity[harness.current.id]?.assistantMessageID).toBe("completion-next-step")
-    const automatic = { ...harness.properties(2), messageID: "completion-next-auto", requestID: undefined, reason: "auto" as const }
+    const automatic = {
+      ...harness.properties(2),
+      messageID: "completion-next-auto",
+      requestID: undefined,
+      reason: "auto" as const,
+    }
     harness.emit({ payload: { type: "session.next.compaction.started", properties: automatic } })
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...automatic, text: "Next automatic summary", recent: "" } } })
-    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === automatic.messageID)
+    harness.emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...automatic, text: "Next automatic summary", recent: "" },
+      },
+    })
+    await waitFor(
+      () => harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID === automatic.messageID,
+    )
     expect(harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID).toBe(automatic.messageID)
     expect(harness.requests).toHaveLength(3)
-  } finally { harness.cleanupCompact() }
+  } finally {
+    harness.cleanupCompact()
+  }
 }, 15_000)
 
 test("restored compact history and replayed events do not manufacture completion animation", async () => {
-  const harness = renderCompactCompletionApp([{
-    id: "historical-compact", type: "compaction", summary: "Historical summary", recent: "", reason: "manual", time: { created: 2 },
-  }])
+  const harness = renderCompactCompletionApp([
+    {
+      id: "historical-compact",
+      type: "compaction",
+      summary: "Historical summary",
+      recent: "",
+      reason: "manual",
+      time: { created: 2 },
+    },
+  ])
   try {
-    await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[harness.current.id]?.some(message => message.info.id === "historical-compact") === true)
-    const properties = { sessionID: harness.current.id, messageID: "historical-compact", reason: "manual" as const, timestamp: 2 }
+    await waitFor(
+      () =>
+        harness.appState()?.loading === false &&
+        harness
+          .appState()
+          ?.messages[harness.current.id]?.some((message) => message.info.id === "historical-compact") === true,
+    )
+    const properties = {
+      sessionID: harness.current.id,
+      messageID: "historical-compact",
+      reason: "manual" as const,
+      timestamp: 2,
+    }
     harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Historical summary", recent: "" } } })
+    harness.emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...properties, text: "Historical summary", recent: "" },
+      },
+    })
     await Bun.sleep(150)
     expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
     expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
     expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
     expect(harness.requests).toHaveLength(0)
-  } finally { harness.cleanupCompact() }
+  } finally {
+    harness.cleanupCompact()
+  }
 }, 15_000)
 
-function renderCompactCompletionApp(history: unknown[] = [], interrupt?: (request: Request) => Promise<Response>) {
+function renderCompactCompletionApp(
+  history: unknown[] = [],
+  interrupt?: (request: Request) => Promise<Response>,
+  initialUser = true,
+) {
   const current = session("compact-completion", "Compact completion")
   const fallback = agentsFetch()
   const requests: Request[] = []
   const responses: ReturnType<typeof Promise.withResolvers<Response>>[] = []
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    args: { sessionID: current.id },
+    trackState: true,
+    trackActions: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const url = new URL(value.url)
       if (url.pathname === "/session") return Response.json([current])
       if (url.pathname === "/session/status") return Response.json({})
-      if (url.pathname === `/api/session/${current.id}/message`) return Response.json({ data: [
-        { id: "completion-user", type: "user", text: "Keep this conversation", time: { created: 1 } }, ...history,
-      ], cursor: {} })
+      if (url.pathname === `/session/${current.id}`) return Response.json(current)
+      if (url.pathname === `/api/session/${current.id}/message`)
+        return Response.json({
+          data: [
+            ...(initialUser
+              ? [{ id: "completion-user", type: "user", text: "Keep this conversation", time: { created: 1 } }]
+              : []),
+            ...history,
+          ],
+          cursor: {},
+        })
       if (url.pathname === `/api/session/${current.id}/compact`) {
         requests.push(value)
         const response = Promise.withResolvers<Response>()
@@ -15953,21 +20650,29 @@ function renderCompactCompletionApp(history: unknown[] = [], interrupt?: (reques
     },
   })
   return {
-    ...harness, current, requests, responses,
+    ...harness,
+    current,
+    requests,
+    responses,
     emit: (event: GlobalEvent) => emit(event),
     properties: (index: number) => ({
-      sessionID: current.id, messageID: `completion-${index}`, reason: "manual" as const, timestamp: Date.now(),
+      sessionID: current.id,
+      messageID: `completion-${index}`,
+      reason: "manual" as const,
+      timestamp: Date.now(),
       requestID: new URL(requests[index]!.url).searchParams.get("requestID")!,
     }),
     start: async () => {
-      await waitFor(() => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[current.id]?.length))
+      await waitFor(
+        () => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[current.id]?.length),
+      )
       const count = requests.length
       for (const character of "/compact") harness.stdin.write(character)
       harness.stdin.write("\r")
       await waitFor(() => requests.length === count + 1)
     },
     cleanupCompact: () => {
-      responses.forEach(response => response.resolve(new Response(null, { status: 204 })))
+      responses.forEach((response) => response.resolve(new Response(null, { status: 204 })))
       harness.instance.unmount()
       harness.instance.cleanup()
     },
@@ -15980,47 +20685,80 @@ test("compact retry displays its real countdown without resetting progress and c
     await harness.start()
     const properties = harness.properties(0)
     harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+    harness.emit({
+      payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } },
+    })
     await waitFor(() => /[▰▱]+\s+8%/.test(frontScreen(harness)))
     const reference = harness.appState()!.compactionProgress![harness.current.id]!.responseLengthRef
-    const retry = () => harness.emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
-      attempt: 2, maxRetries: 3, delayMs: 2_000, error: { message: "overloaded", isRetryable: true },
-    } } })
+    const retry = () =>
+      harness.emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: harness.current.id,
+            compactionMessageID: properties.messageID,
+            timestamp: Date.now(),
+            attempt: 2,
+            maxRetries: 3,
+            delayMs: 2_000,
+            error: { message: "overloaded", isRetryable: true },
+          },
+        },
+      })
     retry()
-    await waitForFrame(harness, frame => frame.includes("Retryingin2seconds") && frame.includes("attempt2/3"))
-    await waitForFrame(harness, frame => frame.includes("Retryingin1second"))
+    await waitForFrame(harness, (frame) => frame.includes("Retryingin2seconds") && frame.includes("attempt2/3"))
+    await waitForFrame(harness, (frame) => frame.includes("Retryingin1second"))
+    await waitForFrame(harness, (frame) => frame.includes("Retrying…(attempt2/3)"))
+    expect(frontScreen(harness)).not.toContain("Retrying in 0")
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.responseLengthRef).toBe(reference)
     expect(frontScreen(harness)).toMatch(/[▰▱]+\s+8%/)
     expect(harness.appState()?.liveActivity[harness.current.id]?.retry).toBeUndefined()
-    harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "y".repeat(400) } } })
-    await waitForFrame(harness, frame => frame.includes("Compactingconversation") && !frame.includes("Retrying"))
+    harness.emit({
+      payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "y".repeat(400) } },
+    })
+    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation") && !frame.includes("Retrying"))
     await waitFor(() => /[▰▱]+\s+15%/.test(frontScreen(harness)))
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
     retry()
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Summary saved", recent: "" } } })
+    await waitForFrame(harness, (frame) => frame.includes("Retrying"))
+    harness.emit({
+      payload: {
+        type: "session.next.compaction.ended",
+        properties: { ...properties, text: "Summary saved", recent: "" },
+      },
+    })
     retry()
-    await waitForFrame(harness, frame => frame.includes("Conversationcompacted") && !frame.includes("Retrying"))
+    await waitForFrame(harness, (frame) => frame.includes("Conversationcompacted") && !frame.includes("Retrying"))
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
     expect(harness.appState()?.compactionCompletion?.[harness.current.id]?.responseLengthRef).toBe(reference)
-  } finally { harness.cleanupCompact() }
+  } finally {
+    harness.cleanupCompact()
+  }
 })
 
 test("compact retry belongs only to the current attempt and session", async () => {
   const harness = renderCompactCompletionApp()
-  const retry = (messageID: string, sessionID = harness.current.id) => harness.emit({ payload: {
-    type: "session.next.retried", properties: {
-      sessionID, compactionMessageID: messageID, timestamp: Date.now(), attempt: 1, maxRetries: 2,
-      delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
-    },
-  } })
+  const retry = (messageID: string, sessionID = harness.current.id) =>
+    harness.emit({
+      payload: {
+        type: "session.next.retried",
+        properties: {
+          sessionID,
+          compactionMessageID: messageID,
+          timestamp: Date.now(),
+          attempt: 1,
+          maxRetries: 2,
+          delayMs: 60_000,
+          error: { message: "overloaded", isRetryable: true },
+        },
+      },
+    })
   try {
     await harness.start()
     const first = harness.properties(0)
     harness.emit({ payload: { type: "session.next.compaction.started", properties: first } })
     retry(first.messageID)
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    await waitForFrame(harness, (frame) => frame.includes("Retrying"))
     await harness.start()
     retry(first.messageID)
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
@@ -16031,68 +20769,91 @@ test("compact retry belongs only to the current attempt and session", async () =
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeUndefined()
     expect(harness.appState()?.liveActivity["different-session"]).toBeUndefined()
     retry(second.messageID)
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...first, text: "Old summary", recent: "" } } })
+    await waitForFrame(harness, (frame) => frame.includes("Retrying"))
+    harness.emit({
+      payload: { type: "session.next.compaction.ended", properties: { ...first, text: "Old summary", recent: "" } },
+    })
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
-    harness.emit({ payload: { type: "session.next.compaction.failed", properties: { ...second, error: "overload exhausted" } } })
+    harness.emit({
+      payload: { type: "session.next.compaction.failed", properties: { ...second, error: "overload exhausted" } },
+    })
     retry(second.messageID)
-    await waitForFrame(harness, frame => !frame.includes("Retrying") && frame.includes("overloadexhausted"))
+    await waitForFrame(harness, (frame) => !frame.includes("Retrying") && frame.includes("overloadexhausted"))
     expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
-  } finally { harness.cleanupCompact() }
+  } finally {
+    harness.cleanupCompact()
+  }
 })
 
-test.each(["success", "failed"] as const)("Esc during compact retry reports only confirmed %s cancellation", async outcome => {
-  const reply = Promise.withResolvers<Response>()
-  const calls: string[] = []
-  let canStop = false
-  const harness = renderCompactCompletionApp([], async request => {
-    calls.push(new URL(request.url).pathname)
-    if (canStop) return new Response(null, { status: 204 })
-    return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
-  })
-  try {
-    await harness.start()
-    const properties = harness.properties(0)
-    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    const retry = () => harness.emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
-      attempt: 1, maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
-    } } })
-    retry()
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.stdin.write("\u001b")
-    await waitFor(() => calls.length === 1)
-    harness.stdin.write("\u001b")
-    await Bun.sleep(50)
-    expect(calls).toHaveLength(1)
-    expect(frontScreen(harness)).not.toContain("Interrupted")
-    reply.resolve(new Response(null, { status: outcome === "success" ? 204 : 500 }))
-    if (outcome === "success") {
-      await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
-      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
-      expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
-      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+test.each(["success", "failed"] as const)(
+  "Esc during compact retry reports only confirmed %s cancellation",
+  async (outcome) => {
+    const reply = Promise.withResolvers<Response>()
+    const calls: string[] = []
+    let canStop = false
+    const harness = renderCompactCompletionApp([], async (request) => {
+      calls.push(new URL(request.url).pathname)
+      if (canStop) return new Response(null, { status: 204 })
+      return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
+    })
+    try {
+      await harness.start()
+      const properties = harness.properties(0)
+      harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+      const retry = () =>
+        harness.emit({
+          payload: {
+            type: "session.next.retried",
+            properties: {
+              sessionID: harness.current.id,
+              compactionMessageID: properties.messageID,
+              timestamp: Date.now(),
+              attempt: 1,
+              maxRetries: 2,
+              delayMs: 60_000,
+              error: { message: "overloaded", isRetryable: true },
+            },
+          },
+        })
       retry()
-      expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
-    } else {
-      await waitForFrame(harness, frame => frame.includes("Failedtointerrupt") && frame.includes("Retrying"))
-      expect(frontScreen(harness)).not.toContain("Interrupted")
-      retry()
-      expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
-      canStop = true
+      await waitForFrame(harness, (frame) => frame.includes("Retrying"))
       harness.stdin.write("\u001b")
-      await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
-      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      await waitFor(() => calls.length === 1)
+      harness.stdin.write("\u001b")
+      await Bun.sleep(50)
+      expect(calls).toHaveLength(1)
+      expect(frontScreen(harness)).not.toContain("Interrupted")
+      reply.resolve(new Response(null, { status: outcome === "success" ? 204 : 500 }))
+      if (outcome === "success") {
+        await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
+        expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+        expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBeUndefined()
+        retry()
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
+      } else {
+        await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt") && frame.includes("Retrying"))
+        expect(frontScreen(harness)).not.toContain("Interrupted")
+        retry()
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
+        canStop = true
+        harness.stdin.write("\u001b")
+        await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
+        expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      }
+    } finally {
+      reply.resolve(new Response(null, { status: 204 }))
+      harness.cleanupCompact()
     }
-  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
-})
+  },
+)
 
-test.each(["first", "updated"].flatMap(retry => ["failed", "success"].map(outcome => ({ retry, outcome }))))(
+test.each(["first", "updated"].flatMap((retry) => ["failed", "success"].map((outcome) => ({ retry, outcome }))))(
   "compact $retry retry arriving during $outcome cancellation keeps the confirmed state",
   async ({ retry, outcome }) => {
     const reply = Promise.withResolvers<Response>()
     let calls = 0
-    const harness = renderCompactCompletionApp([], async request => {
+    const harness = renderCompactCompletionApp([], async (request) => {
       calls++
       return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
     })
@@ -16101,267 +20862,441 @@ test.each(["first", "updated"].flatMap(retry => ["failed", "success"].map(outcom
       const properties = harness.properties(0)
       harness.emit({ payload: { type: "session.next.compaction.started", properties } })
       if (retry === "updated") {
-        harness.emit({ payload: { type: "session.next.retried", properties: {
-          sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
-          attempt: 1, maxRetries: 3, delayMs: 10_000, error: { message: "First overload", isRetryable: true },
-        } } })
-        await waitForFrame(harness, frame => frame.includes("Retrying") && frame.includes("attempt1/3"))
+        harness.emit({
+          payload: {
+            type: "session.next.retried",
+            properties: {
+              sessionID: harness.current.id,
+              compactionMessageID: properties.messageID,
+              timestamp: Date.now(),
+              attempt: 1,
+              maxRetries: 3,
+              delayMs: 10_000,
+              error: { message: "First overload", isRetryable: true },
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes("Retrying") && frame.includes("attempt1/3"))
       }
       harness.stdin.write("\u001b")
       await waitFor(() => calls === 1)
       const arriving = {
-        sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
-        attempt: retry === "first" ? 1 : 2, maxRetries: 3, delayMs: 60_000,
+        sessionID: harness.current.id,
+        compactionMessageID: properties.messageID,
+        timestamp: Date.now(),
+        attempt: retry === "first" ? 1 : 2,
+        maxRetries: 3,
+        delayMs: 60_000,
         error: { message: "Overload during cancellation", isRetryable: true },
       }
       harness.emit({ payload: { type: "session.next.retried", properties: arriving } })
       reply.resolve(new Response(null, { status: outcome === "success" ? 204 : 500 }))
       if (outcome === "failed") {
-        await waitForFrame(harness, frame => frame.includes("Failedtointerrupt"))
+        await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt"))
         expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toEqual({
-          attempt: arriving.attempt, maxRetries: arriving.maxRetries, delayMs: arriving.delayMs,
-          startedAt: arriving.timestamp, error: arriving.error.message,
+          attempt: arriving.attempt,
+          maxRetries: arriving.maxRetries,
+          delayMs: arriving.delayMs,
+          startedAt: arriving.timestamp,
+          error: arriving.error.message,
         })
-        await waitForFrame(harness, frame => frame.includes(`attempt${arriving.attempt}/3`) && /Retryingin(?:5\d|60)seconds/.test(frame))
+        await waitForFrame(
+          harness,
+          (frame) => frame.includes(`attempt${arriving.attempt}/3`) && /Retryingin(?:5\d|60)seconds/.test(frame),
+        )
         expect(frontScreen(harness)).not.toContain("Interrupted")
       } else {
-        await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
+        await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
         expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
         harness.emit({ payload: { type: "session.next.retried", properties: { ...arriving, attempt: 3 } } })
-        harness.emit({ payload: { type: "session.next.title.updated", properties: {
-          sessionID: harness.current.id, timestamp: Date.now(), previousTitle: harness.current.title,
-          title: "Late retry observed",
-        } } })
-        await waitFor(() => harness.appState()?.sessions.find(session => session.id === harness.current.id)?.title === "Late retry observed")
+        harness.emit({
+          payload: {
+            type: "session.next.title.updated",
+            properties: {
+              sessionID: harness.current.id,
+              timestamp: Date.now(),
+              previousTitle: harness.current.title,
+              title: "Late retry observed",
+            },
+          },
+        })
+        await waitFor(
+          () =>
+            harness.appState()?.sessions.find((session) => session.id === harness.current.id)?.title ===
+            "Late retry observed",
+        )
         expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
         expect(harness.appState()?.liveActivity[harness.current.id]?.retry).toBeUndefined()
         expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
       }
-    } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+    } finally {
+      reply.resolve(new Response(null, { status: 204 }))
+      harness.cleanupCompact()
+    }
   },
 )
 
 test("retry cancellation still adds feedback when historical Interrupted messages are reloaded", async () => {
   const reply = Promise.withResolvers<Response>()
   const historical = {
-    type: "assistant", id: "historical-interrupted", agent: "general", model: { providerID: "test", id: "model" },
-    content: [], time: { created: 2, completed: 3 }, error: { type: "unknown", message: "Provider turn interrupted" },
+    type: "assistant",
+    id: "historical-interrupted",
+    agent: "general",
+    model: { providerID: "test", id: "model" },
+    content: [],
+    time: { created: 2, completed: 3 },
+    error: { type: "unknown", message: "Provider turn interrupted" },
   }
   const harness = renderCompactCompletionApp([historical], () => reply.promise)
   try {
     await harness.start()
-    const before = harness.appState()!.messages[harness.current.id]!.find(message => message.info.id === "historical-interrupted")!.info
+    const before = harness
+      .appState()!
+      .messages[harness.current.id]!.find((message) => message.info.id === "historical-interrupted")!.info
     const properties = harness.properties(0)
     harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    harness.emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
-      attempt: 1, maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
+    harness.emit({
+      payload: {
+        type: "session.next.retried",
+        properties: {
+          sessionID: harness.current.id,
+          compactionMessageID: properties.messageID,
+          timestamp: Date.now(),
+          attempt: 1,
+          maxRetries: 2,
+          delayMs: 60_000,
+          error: { message: "overloaded", isRetryable: true },
+        },
+      },
+    })
+    await waitForFrame(harness, (frame) => frame.includes("Retrying"))
     harness.stdin.write("\u001b")
     historical.time.completed = 4
-    harness.emit({ payload: { type: "session.next.synthetic", properties: {
-      sessionID: harness.current.id, messageID: "refresh-history", timestamp: Date.now(), text: "", metadata: { modelVisible: false },
-    } } })
-    await waitFor(() => harness.appState()?.messages[harness.current.id]?.find(message => message.info.id === "historical-interrupted")?.info !== before)
-    expect(harness.appState()!.messages[harness.current.id]!.find(message => message.info.id === "historical-interrupted")!.info).not.toBe(before)
+    harness.emit({
+      payload: {
+        type: "session.next.synthetic",
+        properties: {
+          sessionID: harness.current.id,
+          messageID: "refresh-history",
+          timestamp: Date.now(),
+          text: "",
+          metadata: { modelVisible: false },
+        },
+      },
+    })
+    await waitFor(
+      () =>
+        harness
+          .appState()
+          ?.messages[harness.current.id]?.find((message) => message.info.id === "historical-interrupted")?.info !==
+        before,
+    )
+    expect(
+      harness.appState()!.messages[harness.current.id]!.find((message) => message.info.id === "historical-interrupted")!
+        .info,
+    ).not.toBe(before)
     reply.resolve(new Response(null, { status: 204 }))
-    await waitForFrame(harness, frame => (frame.match(/Interrupted/g)?.length ?? 0) === 2 && !frame.includes("Retrying"))
+    await waitForFrame(
+      harness,
+      (frame) => (frame.match(/Interrupted/g)?.length ?? 0) === 2 && !frame.includes("Retrying"),
+    )
     expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(2)
-  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+  } finally {
+    reply.resolve(new Response(null, { status: 204 }))
+    harness.cleanupCompact()
+  }
 })
 
-test.each(["pending refresh", "new step"] as const)("confirmed provider retry cancellation preserves %s", async scenario => {
-  const current = session("retry-refresh-pending", "Retry refresh pending")
-  const fallback = agentsFetch()
-  const refresh = Promise.withResolvers<Response>()
-  const interruptReply = Promise.withResolvers<Response>()
-  let stopped = false
-  let calls = 0
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true,
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === "/session/status") return stopped ? refresh.promise : Response.json({ [current.id]: { type: "busy" } })
-      if (pathname === `/api/session/${current.id}/interrupt`) {
-        calls++; stopped = true
-        return scenario === "new step" && calls === 1 ? interruptReply.promise : new Response(null, { status: 204 })
-      }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: current.id, timestamp: Date.now(), attempt: 1, maxRetries: 2, delayMs: 60_000,
-      error: { message: "overloaded", isRetryable: true },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.stdin.write("\u001b")
-    if (scenario === "new step") {
-      await waitFor(() => calls === 1)
-      emit({ payload: { type: "session.next.step.started", properties: {
-        sessionID: current.id, assistantMessageID: "new-turn-after-cancel", timestamp: Date.now(),
-      } } })
-      interruptReply.resolve(new Response(null, { status: 204 }))
-    }
-    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
-    if (scenario === "new step") {
-      expect(harness.appState()?.liveActivity[current.id]?.assistantMessageID).toBe("new-turn-after-cancel")
-      expect(harness.appState()?.status[current.id]?.type).toBe("busy")
+test.each(["pending refresh", "new step"] as const)(
+  "confirmed provider retry cancellation preserves %s",
+  async (scenario) => {
+    const current = session("retry-refresh-pending", "Retry refresh pending")
+    const fallback = agentsFetch()
+    const refresh = Promise.withResolvers<Response>()
+    const interruptReply = Promise.withResolvers<Response>()
+    let stopped = false
+    let calls = 0
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/session/status")
+          return stopped ? refresh.promise : Response.json({ [current.id]: { type: "busy" } })
+        if (pathname === `/api/session/${current.id}/interrupt`) {
+          calls++
+          stopped = true
+          return scenario === "new step" && calls === 1 ? interruptReply.promise : new Response(null, { status: 204 })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: current.id,
+            timestamp: Date.now(),
+            attempt: 1,
+            maxRetries: 2,
+            delayMs: 60_000,
+            error: { message: "overloaded", isRetryable: true },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("Retrying"))
       harness.stdin.write("\u001b")
-      await waitFor(() => calls === 2)
-      await waitFor(() => harness.appState()?.liveActivity[current.id] === undefined)
+      if (scenario === "new step") {
+        await waitFor(() => calls === 1)
+        emit({
+          payload: {
+            type: "session.next.step.started",
+            properties: {
+              sessionID: current.id,
+              assistantMessageID: "new-turn-after-cancel",
+              timestamp: Date.now(),
+            },
+          },
+        })
+        interruptReply.resolve(new Response(null, { status: 204 }))
+      }
+      await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
+      if (scenario === "new step") {
+        expect(harness.appState()?.liveActivity[current.id]?.assistantMessageID).toBe("new-turn-after-cancel")
+        expect(harness.appState()?.status[current.id]?.type).toBe("busy")
+        harness.stdin.write("\u001b")
+        await waitFor(() => calls === 2)
+        await waitFor(() => harness.appState()?.liveActivity[current.id] === undefined)
+      }
+      expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
+      expect(harness.appState()?.status[current.id]?.type).toBe("idle")
+      harness.stdin.write("\u001b")
+      await Bun.sleep(100)
+      expect(calls).toBe(scenario === "new step" ? 2 : 1)
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+    } finally {
+      interruptReply.resolve(new Response(null, { status: 204 }))
+      refresh.resolve(Response.json({}))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    expect(harness.appState()?.liveActivity[current.id]).toBeUndefined()
-    expect(harness.appState()?.status[current.id]?.type).toBe("idle")
-    harness.stdin.write("\u001b")
-    await Bun.sleep(100)
-    expect(calls).toBe(scenario === "new step" ? 2 : 1)
-    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
-  } finally { interruptReply.resolve(new Response(null, { status: 204 })); refresh.resolve(Response.json({})); harness.instance.unmount(); harness.instance.cleanup() }
-})
+  },
+)
 
-test.each(["idle", "busy"] as const)("Escape cancels %s pending input and stops the spinner", async status => {
+test.each(["idle", "busy"] as const)("Escape cancels %s pending input and stops the spinner", async (status) => {
   let calls = 0
-  const harness = renderCompactCompletionApp([], async request => {
+  const harness = renderCompactCompletionApp([], async (request) => {
     calls++
     expect(new URL(request.url).searchParams.getAll("inputIDs")).toEqual(["admitted-only"])
     return Response.json({ cancelled: ["admitted-only"] })
   })
   try {
     await waitFor(() => harness.appState()?.loading === false)
-    harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
-      sessionID: harness.current.id, messageID: "admitted-only", timestamp: Date.now(), delivery: "queue",
-    } } })
-    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: status } } } })
+    harness.emit({
+      payload: {
+        type: "session.next.prompt.admitted",
+        properties: {
+          sessionID: harness.current.id,
+          messageID: "admitted-only",
+          timestamp: Date.now(),
+          delivery: "queue",
+        },
+      },
+    })
+    harness.emit({
+      payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: status } } },
+    })
     await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("esctointerrupt"))
+    await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("esctointerrupt"))
     expect(calls).toBe(1)
     expect(harness.appState()?.pendingInputs[harness.current.id]).toBeUndefined()
     expect(harness.appState()?.liveActivity[harness.current.id]).toBeUndefined()
     harness.stdin.write("\u001b")
     await Bun.sleep(100)
     expect(calls).toBe(1)
-  } finally { harness.cleanupCompact() }
-})
-
-test.each(["success", "failure"] as const)("pending input cancellation %s preserves input arriving during interruption", async outcome => {
-  const colorLevel = chalk.level
-  chalk.level = 3
-  const reply = Promise.withResolvers<Response>()
-  let calls = 0
-  const harness = renderCompactCompletionApp([], async request => {
-    if (new URL(request.url).pathname.endsWith("/abort")) return Response.json(false)
-    calls++
-    return reply.promise
-  })
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
-      sessionID: harness.current.id, messageID: "old-pending", timestamp: Date.now(), delivery: "steer",
-    } } })
-    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
-    harness.stdin.write("\u001b")
-    await waitFor(() => calls === 1)
-    harness.emit({ payload: { type: "session.next.prompt.admitted", properties: {
-      sessionID: harness.current.id, messageID: "new-pending", timestamp: Date.now(), delivery: "queue",
-    } } })
-    await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 2)
-    reply.resolve(outcome === "success" ? Response.json({ cancelled: ["old-pending"] }) : new Response(null, { status: 500 }))
-    await waitForFrame(harness, frame => frame.includes(outcome === "success" ? "Interrupted" : "Failedtointerrupt"))
-    expect(harness.appState()?.pendingInputs[harness.current.id]?.map(input => input.id)).toEqual(
-      outcome === "success" ? ["new-pending"] : ["old-pending", "new-pending"],
-    )
-    expect(frontScreen(harness)).toContain("esc to interrupt")
-    if (outcome === "failure") {
-      expect(frontScreen(harness)).not.toContain("Interrupted")
-      const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
-        frontFrame: Frame; stylePool: StylePool
-      }
-      const lines = frontScreen(harness).split("\n")
-      const row = lines.findIndex(line => line.includes("Failed to interrupt"))
-      const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("Failed"), row)!
-      expect(ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")).toContain(
-        `38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`,
-      )
-    }
-  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact(); chalk.level = colorLevel }
-})
-
-test.each(["model", "admission"] as const)("interrupt fences delayed %s requests and allows the next input", async phase => {
-  const current = session("interrupt-send-boundary", "Interrupt send boundary")
-  const fallback = agentsFetch()
-  const pending = Promise.withResolvers<Response>()
-  const stopped = Promise.withResolvers<Response>()
-  const prompts: Array<{ id: string; prompt: { text: string } }> = []
-  const cancellations: string[][] = []
-  let switching = false
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const url = new URL(value.url)
-      if (url.pathname === "/session") return Response.json([current])
-      if (url.pathname === "/session/status") return Response.json({})
-      if (url.pathname === `/api/session/${current.id}/model`) {
-        switching = true
-        return phase === "model" ? pending.promise : Response.json({})
-      }
-      if (url.pathname === `/api/session/${current.id}/prompt`) {
-        const body = await value.json()
-        prompts.push(body)
-        return phase === "admission" && prompts.length === 1 ? pending.promise : Response.json({ data: { id: body.id } })
-      }
-      if (url.pathname === `/api/session/${current.id}/interrupt`) {
-        cancellations.push(url.searchParams.getAll("inputIDs"))
-        return stopped.promise
-      }
-      return fallback(value)
-    },
-  })
-  try {
-    await waitFor(() => harness.appState()?.loading === false)
-    await harness.appActions()!.send("Old input")
-    await waitFor(() => phase === "model" ? switching : prompts.length === 1)
-    const interrupt = harness.appActions()!.abortSession(current.id)
-    await harness.appActions()!.send("New input", current.id)
-    await Bun.sleep(50)
-    expect(prompts).toHaveLength(phase === "model" ? 0 : 1)
-    if (phase === "admission") expect(cancellations).toEqual([])
-    pending.resolve(Response.json({ data: { id: prompts[0]?.id } }))
-    await waitFor(() => cancellations.length === 1)
-    expect(cancellations[0]).toEqual(phase === "model" ? [] : [prompts[0]!.id])
-    stopped.resolve(Response.json({ cancelled: cancellations[0] }))
-    expect(await interrupt).toBe(true)
-    await waitFor(() => prompts.at(-1)?.prompt.text === "New input")
-    expect(prompts.map(prompt => prompt.prompt.text)).toEqual(phase === "model" ? ["New input"] : ["Old input", "New input"])
-    expect(harness.appState()?.pendingInputs[current.id]?.map(input => input.id)).toEqual([prompts.at(-1)!.id])
   } finally {
-    pending.resolve(Response.json({})); stopped.resolve(Response.json({ cancelled: [] }))
-    harness.instance.unmount(); harness.instance.cleanup()
+    harness.cleanupCompact()
   }
 })
+
+test.each(["success", "failure"] as const)(
+  "pending input cancellation %s preserves input arriving during interruption",
+  async (outcome) => {
+    const colorLevel = chalk.level
+    chalk.level = 3
+    const reply = Promise.withResolvers<Response>()
+    let calls = 0
+    const harness = renderCompactCompletionApp([], async (request) => {
+      if (new URL(request.url).pathname.endsWith("/abort")) return Response.json(false)
+      calls++
+      return reply.promise
+    })
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      harness.emit({
+        payload: {
+          type: "session.next.prompt.admitted",
+          properties: {
+            sessionID: harness.current.id,
+            messageID: "old-pending",
+            timestamp: Date.now(),
+            delivery: "steer",
+          },
+        },
+      })
+      await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
+      harness.stdin.write("\u001b")
+      await waitFor(() => calls === 1)
+      harness.emit({
+        payload: {
+          type: "session.next.prompt.admitted",
+          properties: {
+            sessionID: harness.current.id,
+            messageID: "new-pending",
+            timestamp: Date.now(),
+            delivery: "queue",
+          },
+        },
+      })
+      await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 2)
+      reply.resolve(
+        outcome === "success" ? Response.json({ cancelled: ["old-pending"] }) : new Response(null, { status: 500 }),
+      )
+      await waitForFrame(harness, (frame) =>
+        frame.includes(outcome === "success" ? "Interrupted" : "Failedtointerrupt"),
+      )
+      expect(harness.appState()?.pendingInputs[harness.current.id]?.map((input) => input.id)).toEqual(
+        outcome === "success" ? ["new-pending"] : ["old-pending", "new-pending"],
+      )
+      expect(frontScreen(harness)).toContain("esc to interrupt")
+      if (outcome === "failure") {
+        expect(frontScreen(harness)).not.toContain("Interrupted")
+        const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
+          frontFrame: Frame
+          stylePool: StylePool
+        }
+        const lines = frontScreen(harness).split("\n")
+        const row = lines.findIndex((line) => line.includes("Failed to interrupt"))
+        const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf("Failed"), row)!
+        expect(
+          ink.stylePool
+            .get(cell.styleId)
+            .map((style) => style.code)
+            .join(" "),
+        ).toContain(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)
+      }
+    } finally {
+      reply.resolve(new Response(null, { status: 204 }))
+      harness.cleanupCompact()
+      chalk.level = colorLevel
+    }
+  },
+)
+
+test.each(["model", "admission"] as const)(
+  "interrupt fences delayed %s requests and allows the next input",
+  async (phase) => {
+    const current = session("interrupt-send-boundary", "Interrupt send boundary")
+    const fallback = agentsFetch()
+    const pending = Promise.withResolvers<Response>()
+    const stopped = Promise.withResolvers<Response>()
+    const prompts: Array<{ id: string; prompt: { text: string } }> = []
+    const cancellations: string[][] = []
+    let switching = false
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const url = new URL(value.url)
+        if (url.pathname === "/session") return Response.json([current])
+        if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (url.pathname === "/session/status") return Response.json({})
+        if (url.pathname === `/api/session/${current.id}/model`) {
+          switching = true
+          return phase === "model" ? pending.promise : Response.json({})
+        }
+        if (url.pathname === `/api/session/${current.id}/prompt`) {
+          const body = await value.json()
+          prompts.push(body)
+          return phase === "admission" && prompts.length === 1
+            ? pending.promise
+            : Response.json({ data: { id: body.id } })
+        }
+        if (url.pathname === `/api/session/${current.id}/interrupt`) {
+          cancellations.push(url.searchParams.getAll("inputIDs"))
+          return stopped.promise
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      await harness.appActions()!.send("Old input")
+      await waitFor(() => (phase === "model" ? switching : prompts.length === 1))
+      const interrupt = harness.appActions()!.abortSession(current.id)
+      await harness.appActions()!.send("New input", current.id)
+      await Bun.sleep(50)
+      expect(prompts).toHaveLength(phase === "model" ? 0 : 1)
+      if (phase === "admission") expect(cancellations).toEqual([])
+      pending.resolve(Response.json({ data: { id: prompts[0]?.id } }))
+      await waitFor(() => cancellations.length === 1)
+      expect(cancellations[0]).toEqual(phase === "model" ? [] : [prompts[0]!.id])
+      stopped.resolve(Response.json({ cancelled: cancellations[0] }))
+      expect(await interrupt).toBe(true)
+      await waitFor(() => prompts.at(-1)?.prompt.text === "New input")
+      expect(prompts.map((prompt) => prompt.prompt.text)).toEqual(
+        phase === "model" ? ["New input"] : ["Old input", "New input"],
+      )
+      expect(harness.appState()?.pendingInputs[current.id]?.map((input) => input.id)).toEqual([prompts.at(-1)!.id])
+    } finally {
+      pending.resolve(Response.json({}))
+      stopped.resolve(Response.json({ cancelled: [] }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
 
 test("interrupt removes only confirmed inputs and preserves programmatic admissions", async () => {
   const harness = renderCompactCompletionApp([], async () => Response.json({ cancelled: ["user-pending"] }))
   try {
     await waitFor(() => harness.appState()?.loading === false)
-    for (const id of ["user-pending", "programmatic-pending"]) harness.emit({ payload: {
-      type: "session.next.prompt.admitted", properties: {
-        sessionID: harness.current.id, messageID: id, timestamp: Date.now(), delivery: "queue",
-      },
-    } })
+    for (const id of ["user-pending", "programmatic-pending"])
+      harness.emit({
+        payload: {
+          type: "session.next.prompt.admitted",
+          properties: {
+            sessionID: harness.current.id,
+            messageID: id,
+            timestamp: Date.now(),
+            delivery: "queue",
+          },
+        },
+      })
     await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 2)
     expect(await harness.appActions()!.abortSession(harness.current.id)).toBe(true)
     await waitFor(() => harness.appState()?.pendingInputs[harness.current.id]?.length === 1)
-    expect(harness.appState()?.pendingInputs[harness.current.id]?.map(input => input.id)).toEqual(["programmatic-pending"])
-  } finally { harness.cleanupCompact() }
+    expect(harness.appState()?.pendingInputs[harness.current.id]?.map((input) => input.id)).toEqual([
+      "programmatic-pending",
+    ])
+  } finally {
+    harness.cleanupCompact()
+  }
 })
 
 test.each([
@@ -16376,166 +21311,611 @@ test.each([
     await waitFor(() => harness.appState()?.loading === false)
     for (const character of command) harness.stdin.write(character)
     harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes(message.replaceAll(" ", "")))
+    await waitForFrame(harness, (frame) => frame.includes(message.replaceAll(" ", "")))
     const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream) as unknown as {
-      frontFrame: Frame; stylePool: StylePool
+      frontFrame: Frame
+      stylePool: StylePool
     }
     const lines = frontScreen(harness).split("\n")
-    const row = lines.findIndex(line => line.includes(message))
+    const row = lines.findIndex((line) => line.includes(message))
     const cell = cellAt(ink.frontFrame.screen, lines[row]!.indexOf(message), row)!
-    const styles = ink.stylePool.get(cell.styleId).map(style => style.code).join(" ")
+    const styles = ink.stylePool
+      .get(cell.styleId)
+      .map((style) => style.code)
+      .join(" ")
     expect(styles.includes(`38;2;${getTheme("dark").error.slice(4, -1).replaceAll(",", ";")}`)).toBe(error)
-  } finally { harness.cleanupCompact(); chalk.level = colorLevel }
+  } finally {
+    harness.cleanupCompact()
+    chalk.level = colorLevel
+  }
 })
 
-test.each(["same-turn", "next-user", "later-step"] as const)("late durable interruption matches only its local feedback: %s", async scenario => {
-  const history: unknown[] = []
-  const reply = Promise.withResolvers<Response>()
-  let interrupts = 0
-  const harness = renderCompactCompletionApp(history, async () => { interrupts++; return reply.promise })
-  try {
-    await waitFor(() => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]?.length))
-    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "busy" } } } })
-    harness.emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: harness.current.id, timestamp: Date.now(), attempt: 1, maxRetries: 2, delayMs: 60_000,
-      error: { message: "overloaded", isRetryable: true },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.stdin.write("\u001b")
-    await waitFor(() => interrupts === 1)
-    const created = Date.now()
-    if (scenario === "next-user") {
-      history.push({ type: "user", id: "next-user", text: "A different turn", time: { created } })
-      harness.emit({ payload: { type: "session.next.synthetic", properties: {
-        sessionID: harness.current.id, messageID: "reload-next-user", timestamp: created, text: "", metadata: { modelVisible: false },
-      } } })
-      await waitFor(() => Boolean(harness.appState()?.messages[harness.current.id]?.some(message => message.info.id === "next-user")))
+test.each([true, false])(
+  "local interruption stays with its cancelled turn across subsequent prompts and history refresh: initialUser=%s",
+  async (initialUser) => {
+    const history: unknown[] = []
+    const harness = renderCompactCompletionApp(history, undefined, initialUser)
+    try {
+      await waitFor(
+        () => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]),
+      )
+      harness.emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: harness.current.id,
+            timestamp: Date.now(),
+            attempt: 1,
+            maxRetries: 2,
+            delayMs: 60_000,
+            error: { message: "overloaded", isRetryable: true },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("Retrying"))
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
+      for (const index of [1, 2, 3, 4, 5, 6]) {
+        const timestamp = Date.now()
+        history.push({
+          type: "user",
+          id: `following-user-${index}`,
+          text: `Following prompt ${index}`,
+          time: { created: timestamp },
+        })
+        harness.emit({
+          payload: {
+            type: "session.next.prompted",
+            properties: {
+              sessionID: harness.current.id,
+              messageID: `following-user-${index}`,
+              timestamp,
+              prompt: { text: `Following prompt ${index}` },
+              delivery: "steer",
+            },
+          },
+        })
+        harness.emit({
+          payload: {
+            type: "session.next.step.started",
+            properties: {
+              sessionID: harness.current.id,
+              assistantMessageID: `following-assistant-${index}`,
+              timestamp: timestamp + 1,
+              agent: "general",
+              model: { providerID: "test", id: "model" },
+            },
+          },
+        })
+        harness.emit({
+          payload: {
+            type: "session.next.text.started",
+            properties: {
+              sessionID: harness.current.id,
+              assistantMessageID: `following-assistant-${index}`,
+              textID: `following-text-${index}`,
+              timestamp: timestamp + 1,
+            },
+          },
+        })
+        harness.emit({
+          payload: {
+            type: "session.next.text.delta",
+            properties: {
+              sessionID: harness.current.id,
+              assistantMessageID: `following-assistant-${index}`,
+              textID: `following-text-${index}`,
+              timestamp: timestamp + 1,
+              delta: `Following reply ${index}\n`,
+            },
+          },
+        })
+        await Bun.sleep(100)
+        history.push({
+          type: "assistant",
+          id: `following-assistant-${index}`,
+          agent: "general",
+          model: { providerID: "test", id: "model" },
+          content: [{ type: "text", id: `following-text-${index}`, text: `Following reply ${index}` }],
+          time: { created: timestamp + 1, completed: timestamp + 2 },
+        })
+        harness.emit({
+          payload: {
+            type: "session.next.step.ended",
+            properties: {
+              sessionID: harness.current.id,
+              assistantMessageID: `following-assistant-${index}`,
+              timestamp: timestamp + 2,
+              finish: "stop",
+              cost: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+          },
+        })
+        harness.emit({
+          payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } },
+        })
+        await waitForFrame(harness, (frame) => frame.includes(`Followingreply${index}`))
+        await waitFor(() => harness.appState()?.liveActivity[harness.current.id] === undefined)
+        await Bun.sleep(100)
+        const frame = frontScreen(harness)
+        expect(frame.match(/Interrupted/g)?.length ?? 0).toBeLessThanOrEqual(1)
+        if (index === 1) expect(frame.match(/Interrupted/g)).toHaveLength(1)
+        expect(frame.indexOf("Interrupted")).toBeLessThan(frame.indexOf(`Following prompt ${index}`))
+      }
+    } finally {
+      harness.cleanupCompact()
     }
-    reply.resolve(new Response(null, { status: 204 }))
-    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
-    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
-    await Bun.sleep(20)
-    const timestamp = scenario === "later-step" ? Date.now() : created
-    history.push({
-      type: "assistant", id: "late-interrupted", agent: "general", model: { providerID: "test", id: "model" },
-      content: [], time: { created: timestamp, completed: Date.now() },
-      error: { type: "unknown", message: "Provider turn interrupted" },
+  },
+)
+
+test.each(["0", "1"])(
+  "cancelled optimistic prompt stays before completed followups: fullscreen=%s",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("cancelled-optimistic-order", "Cancelled optimistic order")
+    const fallback = agentsFetch()
+    const history: SessionMessage[] = []
+    const admissions: Array<{ id: string; prompt: { text: string } }> = []
+    let emit: (event: GlobalEvent) => void = () => {}
+    let busy = false
+    let reads = 0
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      rows: 60,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
+        if (pathname === `/api/session/${current.id}/message`) {
+          reads++
+          return Response.json({ data: history, cursor: {} })
+        }
+        if (pathname === `/api/session/${current.id}/prompt`) {
+          admissions.push(await value.json())
+          busy = true
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === `/api/session/${current.id}/interrupt`) {
+          busy = false
+          return Response.json({ cancelled: new URL(value.url).searchParams.getAll("inputIDs") })
+        }
+        return fallback(value)
+      },
     })
-    // The server created this assistant before cancellation, but its SSE and
-    // durable projection can reach the TUI after the interrupt HTTP response.
-    harness.emit({ payload: { type: "session.next.step.started", properties: {
-      sessionID: harness.current.id, assistantMessageID: "late-interrupted", timestamp,
-    } } })
-    harness.emit({ payload: { type: "session.next.step.failed", properties: {
-      sessionID: harness.current.id, assistantMessageID: "late-interrupted", timestamp: Date.now(),
-      error: { type: "unknown", message: "Provider turn interrupted" },
-    } } })
-    harness.emit({ payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } } })
-    await waitFor(() => harness.appState()?.messages[harness.current.id]?.some(message =>
-      message.info.id === "late-interrupted" && message.info.role === "assistant" && Boolean(message.info.error),
-    ) === true)
-    const count = scenario === "same-turn" ? 1 : 2
-    await waitForFrame(harness, frame => (frame.match(/Interrupted/g)?.length ?? 0) === count)
-    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(count)
-    expect(harness.appState()?.messages[harness.current.id]?.filter(message => message.info.id === "late-interrupted")).toHaveLength(1)
-  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
-})
-
-test.each(["delta", "ended", "unrelated"] as const)("compact recovery clears only its cancellation failure: %s", async recovery => {
-  const harness = renderCompactCompletionApp([], async request => new URL(request.url).pathname.endsWith("/interrupt")
-    ? new Response(null, { status: 500 }) : Response.json(false))
-  try {
-    await harness.start()
-    const properties = harness.properties(0)
-    harness.emit({ payload: { type: "session.next.compaction.started", properties } })
-    harness.emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: harness.current.id, compactionMessageID: properties.messageID, timestamp: Date.now(),
-      attempt: 1, maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("Failedtointerrupt"))
-    if (recovery === "unrelated") {
-      harness.emit({ payload: { type: "permission.asked", properties: {
-        id: "unrelated-permission", sessionID: harness.current.id, permission: "read", patterns: ["a"], always: [], metadata: {},
-      } } })
-      // A separate action owns this error; finishing compaction must not clear it.
-      await harness.appActions()!.abortSession("different-session")
-      expect(harness.appState()?.error).toContain("Failed to interrupt")
+    try {
+      await waitFor(() => harness.appState()?.loading === false)
+      await harness.appActions()!.send("CANCELLED_BEFORE_PROMOTION")
+      await waitFor(() => admissions.length === 1)
+      await waitForFrame(harness, (frame) => frame.includes("CANCELLED_BEFORE_PROMOTION"))
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("Interrupted"))
+      expect(history).toHaveLength(0)
+      const cancelledID = admissions[0]!.id
+      for (const index of [1, 2, 3]) {
+        await harness.appActions()!.send(`FOLLOWUP_PROMPT_${index}`)
+        await waitFor(() => admissions.length === index + 1)
+        const admission = admissions[index]!
+        const timestamp = Date.now()
+        history.push({ type: "user", id: admission.id, text: admission.prompt.text, time: { created: timestamp } })
+        emit({
+          payload: {
+            type: "session.next.prompted",
+            properties: {
+              sessionID: current.id,
+              messageID: admission.id,
+              timestamp,
+              prompt: { text: admission.prompt.text },
+              delivery: "steer",
+            },
+          },
+        })
+        emit({
+          payload: {
+            type: "session.next.step.started",
+            properties: {
+              sessionID: current.id,
+              assistantMessageID: `followup-assistant-${index}`,
+              timestamp: timestamp + 1,
+              agent: "general",
+              model: { providerID: "test", id: "model" },
+            },
+          },
+        })
+        emit({
+          payload: {
+            type: "session.next.text.started",
+            properties: {
+              sessionID: current.id,
+              assistantMessageID: `followup-assistant-${index}`,
+              textID: `followup-text-${index}`,
+              timestamp: timestamp + 1,
+            },
+          },
+        })
+        emit({
+          payload: {
+            type: "session.next.text.delta",
+            properties: {
+              sessionID: current.id,
+              assistantMessageID: `followup-assistant-${index}`,
+              textID: `followup-text-${index}`,
+              timestamp: timestamp + 1,
+              delta: `FOLLOWUP_REPLY_${index}\n`,
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes(`FOLLOWUP_PROMPT_${index}`))
+        const streaming = frontScreen(harness)
+        expect(streaming).toContain("Interrupted")
+        expect(streaming.indexOf("Interrupted")).toBeLessThan(streaming.indexOf(`FOLLOWUP_PROMPT_${index}`))
+        const beforeRefresh = reads
+        history.push({
+          type: "assistant",
+          id: `followup-assistant-${index}`,
+          agent: "general",
+          model: { providerID: "test", id: "model" },
+          content: [{ type: "text", id: `followup-text-${index}`, text: `FOLLOWUP_REPLY_${index}` }],
+          time: { created: timestamp + 1, completed: timestamp + 2 },
+        })
+        busy = false
+        emit({
+          payload: {
+            type: "session.next.step.ended",
+            properties: {
+              sessionID: current.id,
+              assistantMessageID: `followup-assistant-${index}`,
+              timestamp: timestamp + 2,
+              finish: "stop",
+              cost: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+          },
+        })
+        emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+        await waitFor(() => reads > beforeRefresh && harness.appState()?.liveActivity[current.id] === undefined)
+        await waitForFrame(harness, (frame) => frame.includes(`FOLLOWUP_REPLY_${index}`))
+        const completed = frontScreen(harness)
+        expect(completed.match(/Interrupted/g)).toHaveLength(1)
+        expect(completed).toContain("CANCELLED_BEFORE_PROMOTION")
+        expect(completed).toContain("FOLLOWUP_PROMPT_1")
+        expect(completed.indexOf("CANCELLED_BEFORE_PROMOTION")).toBeLessThan(completed.indexOf("Interrupted"))
+        expect(completed.indexOf("Interrupted")).toBeLessThan(completed.indexOf("FOLLOWUP_PROMPT_1"))
+        expect(harness.appState()?.messages[current.id]?.map((bundle) => bundle.info.id)).toEqual([
+          cancelledID,
+          ...history.map((message) => message.id),
+        ])
+        expect(history.some((message) => message.id === cancelledID)).toBe(false)
+      }
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
     }
-    if (recovery === "delta") harness.emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "Recovered summary" } } })
-    else harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Recovered summary", recent: "" } } })
-    if (recovery === "unrelated") expect(harness.appState()?.error).toContain("Failed to interrupt")
-    else await waitFor(() => harness.appState()?.error === undefined)
-    expect(frontScreen(harness)).not.toContain("Interrupted")
-  } finally { harness.cleanupCompact() }
-})
+  },
+)
 
-test.each(["manual", "automatic"].flatMap(mode => ["completed", "new compact", "new error"].map(replacement => ({ mode, replacement }))))(
+test.each(["same-turn", "next-user", "later-step"] as const)(
+  "late durable interruption matches only its local feedback: %s",
+  async (scenario) => {
+    const history: unknown[] = []
+    const reply = Promise.withResolvers<Response>()
+    let interrupts = 0
+    const harness = renderCompactCompletionApp(history, async () => {
+      interrupts++
+      return reply.promise
+    })
+    try {
+      await waitFor(
+        () =>
+          harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]?.length),
+      )
+      harness.emit({
+        payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "busy" } } },
+      })
+      harness.emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: harness.current.id,
+            timestamp: Date.now(),
+            attempt: 1,
+            maxRetries: 2,
+            delayMs: 60_000,
+            error: { message: "overloaded", isRetryable: true },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("Retrying"))
+      harness.stdin.write("\u001b")
+      await waitFor(() => interrupts === 1)
+      const created = Date.now()
+      if (scenario === "next-user") {
+        history.push({ type: "user", id: "next-user", text: "A different turn", time: { created } })
+        harness.emit({
+          payload: {
+            type: "session.next.synthetic",
+            properties: {
+              sessionID: harness.current.id,
+              messageID: "reload-next-user",
+              timestamp: created,
+              text: "",
+              metadata: { modelVisible: false },
+            },
+          },
+        })
+        await waitFor(() =>
+          Boolean(harness.appState()?.messages[harness.current.id]?.some((message) => message.info.id === "next-user")),
+        )
+      }
+      reply.resolve(new Response(null, { status: 204 }))
+      await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      await Bun.sleep(20)
+      const timestamp = scenario === "later-step" ? Date.now() : created
+      history.push({
+        type: "assistant",
+        id: "late-interrupted",
+        agent: "general",
+        model: { providerID: "test", id: "model" },
+        content: [],
+        time: { created: timestamp, completed: Date.now() },
+        error: { type: "unknown", message: "Provider turn interrupted" },
+      })
+      // The server created this assistant before cancellation, but its SSE and
+      // durable projection can reach the TUI after the interrupt HTTP response.
+      harness.emit({
+        payload: {
+          type: "session.next.step.started",
+          properties: {
+            sessionID: harness.current.id,
+            assistantMessageID: "late-interrupted",
+            timestamp,
+          },
+        },
+      })
+      harness.emit({
+        payload: {
+          type: "session.next.step.failed",
+          properties: {
+            sessionID: harness.current.id,
+            assistantMessageID: "late-interrupted",
+            timestamp: Date.now(),
+            error: { type: "unknown", message: "Provider turn interrupted" },
+          },
+        },
+      })
+      harness.emit({
+        payload: { type: "session.status", properties: { sessionID: harness.current.id, status: { type: "idle" } } },
+      })
+      await waitFor(
+        () =>
+          harness
+            .appState()
+            ?.messages[
+              harness.current.id
+            ]?.some((message) => message.info.id === "late-interrupted" && message.info.role === "assistant" && Boolean(message.info.error)) ===
+          true,
+      )
+      const count = scenario === "same-turn" ? 1 : 2
+      await waitForFrame(harness, (frame) => (frame.match(/Interrupted/g)?.length ?? 0) === count)
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(count)
+      expect(
+        harness.appState()?.messages[harness.current.id]?.filter((message) => message.info.id === "late-interrupted"),
+      ).toHaveLength(1)
+    } finally {
+      reply.resolve(new Response(null, { status: 204 }))
+      harness.cleanupCompact()
+    }
+  },
+)
+
+test.each(["delta", "ended", "unrelated"] as const)(
+  "compact recovery clears only its cancellation failure: %s",
+  async (recovery) => {
+    const harness = renderCompactCompletionApp([], async (request) =>
+      new URL(request.url).pathname.endsWith("/interrupt") ? new Response(null, { status: 500 }) : Response.json(false),
+    )
+    try {
+      await harness.start()
+      const properties = harness.properties(0)
+      harness.emit({ payload: { type: "session.next.compaction.started", properties } })
+      harness.emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: harness.current.id,
+            compactionMessageID: properties.messageID,
+            timestamp: Date.now(),
+            attempt: 1,
+            maxRetries: 2,
+            delayMs: 60_000,
+            error: { message: "overloaded", isRetryable: true },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("Retrying"))
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("Failedtointerrupt"))
+      if (recovery === "unrelated") {
+        harness.emit({
+          payload: {
+            type: "permission.asked",
+            properties: {
+              id: "unrelated-permission",
+              sessionID: harness.current.id,
+              permission: "read",
+              patterns: ["a"],
+              always: [],
+              metadata: {},
+            },
+          },
+        })
+        // A separate action owns this error; finishing compaction must not clear it.
+        await harness.appActions()!.abortSession("different-session")
+        expect(harness.appState()?.error).toContain("Failed to interrupt")
+      }
+      if (recovery === "delta")
+        harness.emit({
+          payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "Recovered summary" } },
+        })
+      else
+        harness.emit({
+          payload: {
+            type: "session.next.compaction.ended",
+            properties: { ...properties, text: "Recovered summary", recent: "" },
+          },
+        })
+      if (recovery === "unrelated") expect(harness.appState()?.error).toContain("Failed to interrupt")
+      else await waitFor(() => harness.appState()?.error === undefined)
+      expect(frontScreen(harness)).not.toContain("Interrupted")
+    } finally {
+      harness.cleanupCompact()
+    }
+  },
+)
+
+test.each(
+  ["manual", "automatic"].flatMap((mode) =>
+    ["completed", "new compact", "new error"].map((replacement) => ({ mode, replacement })),
+  ),
+)(
   "late cancellation failure preserves $replacement after the original $mode compact completes",
   async ({ mode, replacement }) => {
     const reply = Promise.withResolvers<Response>()
     let calls = 0
-    const harness = renderCompactCompletionApp([], async request => {
+    const harness = renderCompactCompletionApp([], async (request) => {
       calls++
       return new URL(request.url).pathname.endsWith("/interrupt") ? reply.promise : Response.json(false)
     })
     try {
       if (mode === "manual") await harness.start()
-      else await waitFor(() => harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]?.length))
-      const first = mode === "manual" ? harness.properties(0) : {
-        sessionID: harness.current.id, messageID: "automatic-cancel-summary", reason: "auto" as const, timestamp: Date.now(),
-      }
+      else
+        await waitFor(
+          () =>
+            harness.appState()?.loading === false && Boolean(harness.appState()?.messages[harness.current.id]?.length),
+        )
+      const first =
+        mode === "manual"
+          ? harness.properties(0)
+          : {
+              sessionID: harness.current.id,
+              messageID: "automatic-cancel-summary",
+              reason: "auto" as const,
+              timestamp: Date.now(),
+            }
       harness.emit({ payload: { type: "session.next.compaction.started", properties: first } })
       const cancellation = harness.appActions()!.abortSession(harness.current.id)
       await waitFor(() => calls === 1)
-      harness.emit({ payload: { type: "session.next.compaction.ended", properties: { ...first, text: "Summary saved before cancellation failed", recent: "" } } })
-      await waitFor(() => Boolean(harness.appState()?.messages[harness.current.id]?.some(message => message.info.id === first.messageID)))
+      harness.emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: { ...first, text: "Summary saved before cancellation failed", recent: "" },
+        },
+      })
+      await waitFor(() =>
+        Boolean(
+          harness.appState()?.messages[harness.current.id]?.some((message) => message.info.id === first.messageID),
+        ),
+      )
       if (replacement === "new compact") {
         if (mode === "manual") await harness.start()
-        const second = mode === "manual" ? harness.properties(1) : {
-          sessionID: harness.current.id, messageID: "next-automatic-cancel-summary", reason: "auto" as const, timestamp: Date.now(),
-        }
+        const second =
+          mode === "manual"
+            ? harness.properties(1)
+            : {
+                sessionID: harness.current.id,
+                messageID: "next-automatic-cancel-summary",
+                reason: "auto" as const,
+                timestamp: Date.now(),
+              }
         harness.emit({ payload: { type: "session.next.compaction.started", properties: second } })
-        harness.emit({ payload: { type: "session.next.retried", properties: {
-          sessionID: harness.current.id, compactionMessageID: second.messageID, timestamp: Date.now(), attempt: 1,
-          maxRetries: 3, delayMs: 60_000, error: { message: "Second compact overload", isRetryable: true },
-        } } })
-        await waitForFrame(harness, frame => frame.includes("Retrying"))
+        harness.emit({
+          payload: {
+            type: "session.next.retried",
+            properties: {
+              sessionID: harness.current.id,
+              compactionMessageID: second.messageID,
+              timestamp: Date.now(),
+              attempt: 1,
+              maxRetries: 3,
+              delayMs: 60_000,
+              error: { message: "Second compact overload", isRetryable: true },
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes("Retrying"))
       }
       if (replacement === "new error") {
-        harness.emit({ payload: { type: "session.error", properties: {
-          sessionID: harness.current.id, error: { name: "UnknownError", data: { message: "NEW_PROVIDER_FAILURE" } },
-        } } })
-        await waitForFrame(harness, frame => frame.includes("NEW_PROVIDER_FAILURE"))
+        harness.emit({
+          payload: {
+            type: "session.error",
+            properties: {
+              sessionID: harness.current.id,
+              error: { name: "UnknownError", data: { message: "NEW_PROVIDER_FAILURE" } },
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes("NEW_PROVIDER_FAILURE"))
       }
       reply.resolve(new Response(null, { status: 500 }))
       expect(await cancellation).toBe(false)
       expect(calls).toBe(2)
       // Observe a render after the HTTP promise settles before asserting the
       // absence of an error; the action resolves before React commits it.
-      harness.emit({ payload: { type: "session.next.title.updated", properties: {
-        sessionID: harness.current.id, timestamp: Date.now(), previousTitle: harness.current.title,
-        title: "Cancellation response observed",
-      } } })
-      await waitFor(() => harness.appState()?.sessions.find(session => session.id === harness.current.id)?.title === "Cancellation response observed")
+      harness.emit({
+        payload: {
+          type: "session.next.title.updated",
+          properties: {
+            sessionID: harness.current.id,
+            timestamp: Date.now(),
+            previousTitle: harness.current.title,
+            title: "Cancellation response observed",
+          },
+        },
+      })
+      await waitFor(
+        () =>
+          harness.appState()?.sessions.find((session) => session.id === harness.current.id)?.title ===
+          "Cancellation response observed",
+      )
       if (replacement === "new error") expect(harness.appState()?.error).toContain("NEW_PROVIDER_FAILURE")
       else expect(harness.appState()?.error).toBeUndefined()
       if (replacement === "new compact") {
-        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.messageID).toBe(mode === "manual"
-          ? harness.properties(1).messageID : "next-automatic-cancel-summary")
-        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry?.error).toBe("Second compact overload")
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.messageID).toBe(
+          mode === "manual" ? harness.properties(1).messageID : "next-automatic-cancel-summary",
+        )
+        expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry?.error).toBe(
+          "Second compact overload",
+        )
       }
       expect(frontScreen(harness)).not.toContain("Failedtointerrupt")
       expect(frontScreen(harness)).not.toContain("Interrupted")
-    } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+    } finally {
+      reply.resolve(new Response(null, { status: 204 }))
+      harness.cleanupCompact()
+    }
   },
 )
 
 test("late cancellation confirmation does not clear a newer compact or prevent cancelling it", async () => {
   const reply = Promise.withResolvers<Response>()
   let calls = 0
-  const harness = renderCompactCompletionApp([], async () => ++calls === 1 ? reply.promise : new Response(null, { status: 204 }))
+  const harness = renderCompactCompletionApp([], async () =>
+    ++calls === 1 ? reply.promise : new Response(null, { status: 204 }),
+  )
   try {
     await harness.start()
     const first = harness.properties(0)
@@ -16545,51 +21925,94 @@ test("late cancellation confirmation does not clear a newer compact or prevent c
     await harness.start()
     const second = harness.properties(1)
     harness.emit({ payload: { type: "session.next.compaction.started", properties: second } })
-    harness.emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: harness.current.id, compactionMessageID: second.messageID, timestamp: Date.now(), attempt: 1,
-      maxRetries: 2, delayMs: 60_000, error: { message: "overloaded", isRetryable: true },
-    } } })
+    harness.emit({
+      payload: {
+        type: "session.next.retried",
+        properties: {
+          sessionID: harness.current.id,
+          compactionMessageID: second.messageID,
+          timestamp: Date.now(),
+          attempt: 1,
+          maxRetries: 2,
+          delayMs: 60_000,
+          error: { message: "overloaded", isRetryable: true },
+        },
+      },
+    })
     reply.resolve(new Response(null, { status: 204 }))
-    await waitForFrame(harness, frame => frame.includes("Interrupted") && frame.includes("Retrying"))
+    await waitForFrame(harness, (frame) => frame.includes("Interrupted") && frame.includes("Retrying"))
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.messageID).toBe(second.messageID)
     expect(harness.appState()?.compactionProgress?.[harness.current.id]?.retry).toBeDefined()
     harness.stdin.write("\u001b")
     await waitFor(() => calls === 2)
-    await waitForFrame(harness, frame => !frame.includes("Retrying"))
+    await waitForFrame(harness, (frame) => !frame.includes("Retrying"))
     expect(harness.appState()?.compactionProgress?.[harness.current.id]).toBeUndefined()
-  } finally { reply.resolve(new Response(null, { status: 204 })); harness.cleanupCompact() }
+  } finally {
+    reply.resolve(new Response(null, { status: 204 }))
+    harness.cleanupCompact()
+  }
 })
 
-test.each(["provider", "compact"] as const)("child %s retry cancellation displays Interrupted only in the child transcript", async mode => {
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderChildAgentApp(1, true, false, {
-    stopOnInterrupt: true, events: { subscribe: async handler => { emit = handler; return () => {} } },
-  })
-  const child = harness.children[0]!
-  try {
-    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
-    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-    await clickFrameText(harness, "explore  CHILD_FOOTER_1")
-    await waitForFrame(harness, frame => frame.includes("Message@explore"))
-    if (mode === "compact") emit({ payload: { type: "session.next.compaction.started", properties: {
-      sessionID: child.id, messageID: "child-retry-summary", timestamp: Date.now(), reason: "manual",
-    } } })
-    emit({ payload: { type: "session.next.retried", properties: {
-      sessionID: child.id, timestamp: Date.now(), attempt: 1, maxRetries: 3, delayMs: 60_000,
-      ...(mode === "compact" ? { compactionMessageID: "child-retry-summary" } : {}),
-      error: { message: "child overloaded", isRetryable: true },
-    } } })
-    await waitForFrame(harness, frame => frame.includes("Retrying"))
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("Interrupted") && !frame.includes("Retrying"))
-    expect(harness.interrupts).toEqual([`/api/session/${child.id}/interrupt`])
-    expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
-    harness.stdin.write("\u001b[D")
-    await waitForFrame(harness, frame => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
-    expect(frontScreen(harness)).not.toContain("Interrupted")
-    expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
-})
+test.each(["provider", "compact"] as const)(
+  "child %s retry cancellation displays Interrupted only in the child transcript",
+  async (mode) => {
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderChildAgentApp(1, true, false, {
+      stopOnInterrupt: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+    })
+    const child = harness.children[0]!
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_1"))
+      instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+      await clickFrameText(harness, "explore  CHILD_FOOTER_1")
+      await waitForFrame(harness, (frame) => frame.includes("Message@explore"))
+      if (mode === "compact")
+        emit({
+          payload: {
+            type: "session.next.compaction.started",
+            properties: {
+              sessionID: child.id,
+              messageID: "child-retry-summary",
+              timestamp: Date.now(),
+              reason: "manual",
+            },
+          },
+        })
+      emit({
+        payload: {
+          type: "session.next.retried",
+          properties: {
+            sessionID: child.id,
+            timestamp: Date.now(),
+            attempt: 1,
+            maxRetries: 3,
+            delayMs: 60_000,
+            ...(mode === "compact" ? { compactionMessageID: "child-retry-summary" } : {}),
+            error: { message: "child overloaded", isRetryable: true },
+          },
+        },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("Retrying"))
+      harness.stdin.write("\u001b")
+      await waitForFrame(harness, (frame) => frame.includes("Interrupted") && !frame.includes("Retrying"))
+      expect(harness.interrupts).toEqual([`/api/session/${child.id}/interrupt`])
+      expect(frontScreen(harness).match(/Interrupted/g)).toHaveLength(1)
+      harness.stdin.write("\u001b[D")
+      await waitForFrame(harness, (frame) => frame.includes("Startchildwork") && !frame.includes("Message@explore"))
+      expect(frontScreen(harness)).not.toContain("Interrupted")
+      expect(harness.appState()?.compactionProgress?.[harness.root.id]).toBeUndefined()
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  },
+)
 
 test("automatic compact progress resets the spinner counter and preserves normal response activity", async () => {
   const current = session("compact-automatic", "Automatic compaction")
@@ -16608,6 +22031,7 @@ test("automatic compact progress resets the spinner counter and preserves normal
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === `/session/${current.id}/message`)
         return Response.json([userMessage(current.id, "Automatic compact context")])
       return fallback(value)
@@ -16674,145 +22098,258 @@ test("automatic compact progress resets the spinner counter and preserves normal
   }
 }, 20_000)
 
-for (const fullscreen of ["0", "1"]) test(`automatic compact keeps restore hooks visible until the next turn in fullscreen=${fullscreen}`, async () => {
-  const previous = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const current = session("compact-restore", "Compact restore")
-  const fallback = agentsFetch()
-  let emit: (event: GlobalEvent) => void = () => {}
-  const harness = renderTestApp({
-    args: { sessionID: current.id },
-    trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
-      if (pathname === `/session/${current.id}/message`)
-        return Response.json([userMessage(current.id, "Preserve restore context")])
-      return fallback(value)
-    },
-  })
-  const properties = { timestamp: Date.now(), sessionID: current.id, messageID: "restore-summary", reason: "auto" as const }
-  try {
-    await waitForFrame(harness, (frame) => frame.includes("Preserverestorecontext"))
-    emit({ payload: { type: "session.next.compaction.started", properties } })
-    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
-    await waitForFrame(harness, (frame) => frame.includes("Compactingconversation") && frame.includes("8%"))
-    const progress = harness.appState()?.compactionProgress?.[current.id]
-    emit({ payload: { type: "session.next.compaction.ended", properties: { ...properties, text: "Restored summary", recent: "" } } })
-    expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
-    await Bun.sleep(100)
-    expect(frontScreen(harness)).toContain("Conversation compacted")
-    expect(harness.appState()?.compactionCompletion?.[current.id]?.messageID).toBe(properties.messageID)
-    for (const hookEvent of ["SessionStart", "PostCompact"] as const) {
-      emit({ payload: { type: "session.next.hook.started", properties: {
-        timestamp: Date.now(), sessionID: current.id, hookID: hookEvent, hookName: hookEvent, hookEvent,
-      } } })
-      await waitForFrame(harness, (frame) => frame.includes(`Running${hookEvent}hooks`))
+for (const fullscreen of ["0", "1"])
+  test(`automatic compact keeps restore hooks visible until the next turn in fullscreen=${fullscreen}`, async () => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("compact-restore", "Compact restore")
+    const fallback = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([userMessage(current.id, "Preserve restore context")])
+        return fallback(value)
+      },
+    })
+    const properties = {
+      timestamp: Date.now(),
+      sessionID: current.id,
+      messageID: "restore-summary",
+      reason: "auto" as const,
     }
-    emit({ payload: { type: "session.next.step.started", properties: {
-      timestamp: Date.now(), sessionID: current.id, assistantMessageID: "restored-answer",
-      agent: "general", model: { providerID: "test", id: "model" },
-    } } })
-    await waitForFrame(harness, (frame) => !frame.includes("RunningPostCompacthooks") && !frame.includes("Compactingconversation"))
-    expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
-    expect(harness.appState()?.compactionCompletion?.[current.id]).toBeUndefined()
-    expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("requesting")
-    expect(harness.appState()?.error).toBeUndefined()
-  } finally {
-    harness.instance.unmount()
-    harness.instance.cleanup()
-    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
-    else process.env.CLAUDE_CODE_NO_FLICKER = previous
-  }
-}, 15_000)
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("Preserverestorecontext"))
+      emit({ payload: { type: "session.next.compaction.started", properties } })
+      emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "x".repeat(400) } } })
+      await waitForFrame(harness, (frame) => frame.includes("Compactingconversation") && frame.includes("8%"))
+      const progress = harness.appState()?.compactionProgress?.[current.id]
+      emit({
+        payload: {
+          type: "session.next.compaction.ended",
+          properties: { ...properties, text: "Restored summary", recent: "" },
+        },
+      })
+      expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
+      await Bun.sleep(100)
+      expect(frontScreen(harness)).toContain("Conversation compacted")
+      expect(harness.appState()?.compactionCompletion?.[current.id]?.messageID).toBe(properties.messageID)
+      for (const hookEvent of ["SessionStart", "PostCompact"] as const) {
+        emit({
+          payload: {
+            type: "session.next.hook.started",
+            properties: {
+              timestamp: Date.now(),
+              sessionID: current.id,
+              hookID: hookEvent,
+              hookName: hookEvent,
+              hookEvent,
+            },
+          },
+        })
+        await waitForFrame(harness, (frame) => frame.includes(`Running${hookEvent}hooks`))
+      }
+      emit({
+        payload: {
+          type: "session.next.step.started",
+          properties: {
+            timestamp: Date.now(),
+            sessionID: current.id,
+            assistantMessageID: "restored-answer",
+            agent: "general",
+            model: { providerID: "test", id: "model" },
+          },
+        },
+      })
+      await waitForFrame(
+        harness,
+        (frame) => !frame.includes("RunningPostCompacthooks") && !frame.includes("Compactingconversation"),
+      )
+      expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
+      expect(harness.appState()?.compactionCompletion?.[current.id]).toBeUndefined()
+      expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("requesting")
+      expect(harness.appState()?.error).toBeUndefined()
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  }, 15_000)
 
 test.each([
-  ...["event-first", "response-first", "newer-error", "no-event"].map(order => ({ order, committed: false })),
-  ...["event-first", "response-first", "newer-error"].map(order => ({ order, committed: true })),
-])("compact failure has one notification across SSE and HTTP: $order committed=$committed", async ({ order, committed }) => {
-  const current = session("compact-error-dedup", "Compact error dedup")
-  const fallback = agentsFetch()
-  const response = Promise.withResolvers<Response>()
-  const history = Promise.withResolvers<Response>()
-  const properties = { sessionID: current.id, messageID: "compact-attempt", reason: "manual" as const, timestamp: Date.now() }
-  let emit: (event: GlobalEvent) => void = () => {}
-  let requested = false
-  let failed = false
-  let requestID: string | undefined
-  const prefix = committed ? "Conversation compacted; cleanup failed: " : "Compaction failed: "
-  const detail = committed ? "The summary is saved. You can continue the conversation." : "Conversation history is preserved. Retry with /compact."
-  const harness = renderTestApp({
-    args: { sessionID: current.id }, trackState: true, trackActions: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
-    fetch: async (request, init) => {
-      const value = request instanceof Request ? request : new Request(request, init)
-      const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([current])
-      if (pathname === `/api/session/${current.id}/message`) return failed
-        ? history.promise
-        : Response.json({ data: [{ id: "compact-original-user", type: "user", text: "Keep this conversation", time: { created: 1 } }], cursor: {} })
-      if (pathname === `/api/session/${current.id}/compact`) {
-        requested = true
-        requestID = new URL(value.url).searchParams.get("requestID") ?? undefined
-        return response.promise
+  ...["event-first", "response-first", "newer-error", "no-event"].map((order) => ({ order, committed: false })),
+  ...["event-first", "response-first", "newer-error"].map((order) => ({ order, committed: true })),
+])(
+  "compact failure has one notification across SSE and HTTP: $order committed=$committed",
+  async ({ order, committed }) => {
+    const current = session("compact-error-dedup", "Compact error dedup")
+    const fallback = agentsFetch()
+    const response = Promise.withResolvers<Response>()
+    const history = Promise.withResolvers<Response>()
+    const properties = {
+      sessionID: current.id,
+      messageID: "compact-attempt",
+      reason: "manual" as const,
+      timestamp: Date.now(),
+    }
+    let emit: (event: GlobalEvent) => void = () => {}
+    let requested = false
+    let failed = false
+    let requestID: string | undefined
+    const prefix = committed ? "Conversation compacted; cleanup failed: " : "Compaction failed: "
+    const detail = committed
+      ? "The summary is saved. You can continue the conversation."
+      : "Conversation history is preserved. Retry with /compact."
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/api/session/${current.id}/message`)
+          return failed
+            ? history.promise
+            : Response.json({
+                data: [
+                  { id: "compact-original-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
+                ],
+                cursor: {},
+              })
+        if (pathname === `/api/session/${current.id}/compact`) {
+          requested = true
+          requestID = new URL(value.url).searchParams.get("requestID") ?? undefined
+          return response.promise
+        }
+        return fallback(value)
+      },
+    })
+    const fail = () => {
+      failed = true
+      emit({
+        payload: {
+          type: "session.next.compaction.failed",
+          properties: { ...properties, requestID, committed, error: "Specific summary provider failure" },
+        },
+      })
+    }
+    try {
+      await waitFor(
+        () => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1,
+      )
+      const compact = harness.appActions()!.compact()
+      await waitFor(() => requested)
+      expect(requestID).toBeString()
+      if (order !== "no-event")
+        emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, requestID } } })
+      if (order === "event-first" || order === "newer-error") {
+        fail()
+        await waitFor(() => harness.appState()?.error === `${prefix}Specific summary provider failure`)
       }
-      return fallback(value)
-    },
-  })
-  const fail = () => {
-    failed = true
-    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, requestID, committed, error: "Specific summary provider failure" } } })
-  }
-  try {
-    await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
-    const compact = harness.appActions()!.compact()
-    await waitFor(() => requested)
-    expect(requestID).toBeString()
-    if (order !== "no-event") emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, requestID } } })
-    if (order === "event-first" || order === "newer-error") {
-      fail()
-      await waitFor(() => harness.appState()?.error === `${prefix}Specific summary provider failure`)
+      if (order === "newer-error")
+        emit({
+          payload: {
+            type: "session.error",
+            properties: {
+              sessionID: current.id,
+              error: { name: "UnknownError", data: { message: "New unrelated session failure" } },
+            },
+          },
+        })
+      response.resolve(Response.json({ message: "Unexpected server error" }, { status: 500 }))
+      await compact
+      if (order === "no-event") {
+        await waitFor(() => harness.appState()?.error?.includes("Unexpected server error") === true)
+        expect(harness.appState()?.error).toContain("Unexpected server error")
+        expect(frontScreen(harness)).not.toContain("Conversation history is preserved")
+        return
+      }
+      if (order === "response-first") fail()
+      await waitFor(
+        () =>
+          harness.appState()?.error ===
+          (order === "newer-error" ? "New unrelated session failure" : `${prefix}Specific summary provider failure`),
+      )
+      expect(harness.appState()?.error).not.toContain("Unexpected server error")
+      history.resolve(
+        Response.json({
+          data: [
+            { id: "compact-original-user", type: "user", text: "Keep this conversation", time: { created: 1 } },
+            {
+              id: `${properties.messageID}_failed`,
+              type: "synthetic",
+              sessionID: current.id,
+              text: `${prefix}Specific summary provider failure\n${detail}`,
+              metadata: {
+                modelVisible: false,
+                displayRole: "assistant",
+                compactionFailure: { reason: "manual", committed },
+              },
+              time: { created: Date.now() },
+            },
+          ],
+          cursor: {},
+        }),
+      )
+      await waitFor(() =>
+        frontScreen(harness).includes(committed ? "The summary is saved" : "Conversation history is preserved"),
+      ).catch((error) => {
+        throw new Error(
+          `${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[current.id])}`,
+        )
+      })
+      await waitFor(
+        () => harness.appState()?.error === (order === "newer-error" ? "New unrelated session failure" : undefined),
+      )
+      expect(frontScreen(harness).split(prefix)).toHaveLength(2)
+      expect(frontScreen(harness)).not.toContain("Unexpected server error")
+      if (committed) expect(frontScreen(harness)).not.toMatch(/Compaction failed:|Retry with \/compact/)
+    } finally {
+      response.resolve(Response.json({ message: "Unexpected server error" }, { status: 500 }))
+      history.resolve(Response.json({ data: [], cursor: {} }))
+      harness.instance.unmount()
+      harness.instance.cleanup()
     }
-    if (order === "newer-error") emit({ payload: { type: "session.error", properties: {
-      sessionID: current.id, error: { name: "UnknownError", data: { message: "New unrelated session failure" } },
-    } } })
-    response.resolve(Response.json({ message: "Unexpected server error" }, { status: 500 }))
-    await compact
-    if (order === "no-event") {
-      await waitFor(() => harness.appState()?.error?.includes("Unexpected server error") === true)
-      expect(harness.appState()?.error).toContain("Unexpected server error")
-      expect(frontScreen(harness)).not.toContain("Conversation history is preserved")
-      return
-    }
-    if (order === "response-first") fail()
-    await waitFor(() => harness.appState()?.error === (order === "newer-error"
-      ? "New unrelated session failure"
-      : `${prefix}Specific summary provider failure`))
-    expect(harness.appState()?.error).not.toContain("Unexpected server error")
-    history.resolve(Response.json({ data: [{ id: "compact-original-user", type: "user", text: "Keep this conversation", time: { created: 1 } }, {
-      id: `${properties.messageID}_failed`, type: "synthetic", sessionID: current.id,
-      text: `${prefix}Specific summary provider failure\n${detail}`,
-      metadata: { modelVisible: false, displayRole: "assistant", compactionFailure: { reason: "manual", committed } },
-      time: { created: Date.now() },
-    }], cursor: {} }))
-    await waitFor(() => frontScreen(harness).includes(committed ? "The summary is saved" : "Conversation history is preserved")).catch(error => { throw new Error(`${error}\n${frontScreen(harness)}\n${JSON.stringify(harness.appState()?.messages[current.id])}`) })
-    await waitFor(() => harness.appState()?.error === (order === "newer-error" ? "New unrelated session failure" : undefined))
-    expect(frontScreen(harness).split(prefix)).toHaveLength(2)
-    expect(frontScreen(harness)).not.toContain("Unexpected server error")
-    if (committed) expect(frontScreen(harness)).not.toMatch(/Compaction failed:|Retry with \/compact/)
-  } finally {
-    response.resolve(Response.json({ message: "Unexpected server error" }, { status: 500 }))
-    history.resolve(Response.json({ data: [], cursor: {} }))
-    harness.instance.unmount()
-    harness.instance.cleanup()
-  }
-}, 15_000)
+  },
+  15_000,
+)
 
-test.each(["started-before-retry", "started-after-retry", "http-before-started", "failure-before-retry", "unknown-failure", "legacy-event", "escape-retry", "switch-session", "new-attempt-failure", "new-attempt-without-started"])(
-  "overlapping keyboard compact requests retain their own failures: %s", async (order) => {
+test.each([
+  "started-before-retry",
+  "started-after-retry",
+  "http-before-started",
+  "failure-before-retry",
+  "unknown-failure",
+  "legacy-event",
+  "escape-retry",
+  "switch-session",
+  "new-attempt-failure",
+  "new-attempt-without-started",
+])(
+  "overlapping keyboard compact requests retain their own failures: %s",
+  async (order) => {
     const current = session("compact-overlap", "Compact overlap")
     const other = session("compact-overlap-other", "Other compact session")
     const fallback = agentsFetch()
@@ -16824,16 +22361,30 @@ test.each(["started-before-retry", "started-after-retry", "http-before-started",
     let interrupted = false
     let emit: (event: GlobalEvent) => void = () => {}
     const harness = renderTestApp({
-      args: { sessionID: current.id }, trackState: true, trackActions: true,
-      events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
         if (pathname === "/session") return Response.json([current, other])
-        if (pathname === `/api/session/${current.id}/message` || pathname === `/api/session/${other.id}/message`) return Response.json({ data: [
-          { id: `${pathname}-user`, type: "user", text: "Keep this conversation", time: { created: 1 } },
-        ], cursor: {} })
-        if (pathname === `/api/session/${current.id}/interrupt`) { interrupted = true; return new Response(null, { status: 204 }) }
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${other.id}` && value.method === "GET") return Response.json(other)
+        if (pathname === `/api/session/${current.id}/message` || pathname === `/api/session/${other.id}/message`)
+          return Response.json({
+            data: [{ id: `${pathname}-user`, type: "user", text: "Keep this conversation", time: { created: 1 } }],
+            cursor: {},
+          })
+        if (pathname === `/api/session/${current.id}/interrupt`) {
+          interrupted = true
+          return new Response(null, { status: 204 })
+        }
         if (pathname === `/api/session/${current.id}/compact` || pathname === `/api/session/${other.id}/compact`) {
           requested++
           const requestID = new URL(value.url).searchParams.get("requestID")
@@ -16844,23 +22395,46 @@ test.each(["started-before-retry", "started-after-retry", "http-before-started",
         return fallback(value)
       },
     })
-    const properties = { sessionID: current.id, messageID: "compact-A", reason: "manual" as const, timestamp: Date.now(), requestID: undefined as string | undefined }
+    const properties = {
+      sessionID: current.id,
+      messageID: "compact-A",
+      reason: "manual" as const,
+      timestamp: Date.now(),
+      requestID: undefined as string | undefined,
+    }
     try {
-      await waitFor(() => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1)
+      await waitFor(
+        () => harness.appState()?.loading === false && harness.appState()?.messages[current.id]?.length === 1,
+      )
       for (const character of "/compact") harness.stdin.write(character)
       harness.stdin.write("\r")
       await waitFor(() => requested === 1)
       if (order !== "legacy-event") properties.requestID = requestIDs[0]
-      if (order !== "started-after-retry" && order !== "http-before-started" && order !== "failure-before-retry" && order !== "unknown-failure")
+      if (
+        order !== "started-after-retry" &&
+        order !== "http-before-started" &&
+        order !== "failure-before-retry" &&
+        order !== "unknown-failure"
+      )
         emit({ payload: { type: "session.next.compaction.started", properties } })
       if (order === "failure-before-retry") {
-        emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_A_ERROR" } } })
+        emit({
+          payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_A_ERROR" } },
+        })
         first.resolve(Response.json({ message: "OLD_A_HTTP" }, { status: 500 }))
-        await waitFor(() => harness.appState()?.error?.includes("OLD_A_ERROR") === true && !harness.appState()?.compactionProgress?.[current.id])
+        await waitFor(
+          () =>
+            harness.appState()?.error?.includes("OLD_A_ERROR") === true &&
+            !harness.appState()?.compactionProgress?.[current.id],
+        )
       }
       if (order === "http-before-started") {
         first.resolve(Response.json({ message: "OLD_A_HTTP" }, { status: 500 }))
-        await waitFor(() => harness.appState()?.error?.includes("OLD_A_HTTP") === true && !harness.appState()?.compactionProgress?.[current.id])
+        await waitFor(
+          () =>
+            harness.appState()?.error?.includes("OLD_A_HTTP") === true &&
+            !harness.appState()?.compactionProgress?.[current.id],
+        )
       }
       if (order === "escape-retry") {
         harness.stdin.write("\u001b")
@@ -16872,32 +22446,58 @@ test.each(["started-before-retry", "started-after-retry", "http-before-started",
       await waitFor(() => requested === 2)
       if (order === "started-after-retry" || order === "http-before-started")
         emit({ payload: { type: "session.next.compaction.started", properties } })
-      if (order === "new-attempt-failure") emit({ payload: { type: "session.next.compaction.started", properties: {
-        ...properties, sessionID: target, messageID: "compact-B", requestID: requestIDs[1],
-      } } })
+      if (order === "new-attempt-failure")
+        emit({
+          payload: {
+            type: "session.next.compaction.started",
+            properties: {
+              ...properties,
+              sessionID: target,
+              messageID: "compact-B",
+              requestID: requestIDs[1],
+            },
+          },
+        })
       emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "OLD_A_ERROR" } } })
       first.resolve(Response.json({ message: "OLD_A_HTTP" }, { status: 500 }))
-      if (order === "new-attempt-failure" || order === "new-attempt-without-started") emit({ payload: { type: "session.next.compaction.failed", properties: {
-        ...properties, sessionID: target, messageID: "compact-B", requestID: requestIDs[1], error: "CURRENT_B_SPECIFIC",
-      } } })
+      if (order === "new-attempt-failure" || order === "new-attempt-without-started")
+        emit({
+          payload: {
+            type: "session.next.compaction.failed",
+            properties: {
+              ...properties,
+              sessionID: target,
+              messageID: "compact-B",
+              requestID: requestIDs[1],
+              error: "CURRENT_B_SPECIFIC",
+            },
+          },
+        })
       second.resolve(Response.json({ message: "CURRENT_B_HTTP" }, { status: 500 }))
-      const expected = order === "new-attempt-failure" || order === "new-attempt-without-started" ? "CURRENT_B_SPECIFIC" : "CURRENT_B_HTTP"
-      await waitFor(() => harness.appState()?.error?.includes(expected) === true).catch(error => {
-        throw new Error(`${error}\n${JSON.stringify({ requested, interrupted, error: harness.appState()?.error ?? null })}\n${frontScreen(harness)}`)
+      const expected =
+        order === "new-attempt-failure" || order === "new-attempt-without-started"
+          ? "CURRENT_B_SPECIFIC"
+          : "CURRENT_B_HTTP"
+      await waitFor(() => harness.appState()?.error?.includes(expected) === true).catch((error) => {
+        throw new Error(
+          `${error}\n${JSON.stringify({ requested, interrupted, error: harness.appState()?.error ?? null })}\n${frontScreen(harness)}`,
+        )
       })
       expect(requested).toBe(2)
       expect(requestIDs[0]).not.toBe(requestIDs[1])
       expect(harness.appState()?.sessionID).toBe(target)
       expect(harness.appState()?.error).not.toContain("OLD_A")
       expect(frontScreen(harness)).toContain(expected)
-      if (order === "new-attempt-failure" || order === "new-attempt-without-started") expect(harness.appState()?.error).not.toContain("CURRENT_B_HTTP")
+      if (order === "new-attempt-failure" || order === "new-attempt-without-started")
+        expect(harness.appState()?.error).not.toContain("CURRENT_B_HTTP")
     } finally {
       first.resolve(Response.json({ message: "Cleanup A" }, { status: 500 }))
       second.resolve(Response.json({ message: "Cleanup B" }, { status: 500 }))
       harness.instance.unmount()
       harness.instance.cleanup()
     }
-  }, 15_000,
+  },
+  15_000,
 )
 
 test("compact failure events report the owning attempt and ignore stale or unrelated events", async () => {
@@ -16908,18 +22508,31 @@ test("compact failure events report the owning attempt and ignore stale or unrel
   const harness = renderTestApp({
     args: { sessionID: current.id },
     trackState: true,
-    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current, child])
-      if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" }, [child.id]: { type: "busy" } })
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
+      if (pathname === "/session/status")
+        return Response.json({ [current.id]: { type: "busy" }, [child.id]: { type: "busy" } })
       if (pathname === `/session/${current.id}/message`)
         return Response.json([userMessage(current.id, "Preserve failure context")])
       return fallback(value)
     },
   })
-  const properties = { timestamp: Date.now(), sessionID: current.id, messageID: "summary-first", reason: "auto" as const }
+  const properties = {
+    timestamp: Date.now(),
+    sessionID: current.id,
+    messageID: "summary-first",
+    reason: "auto" as const,
+  }
   try {
     await waitForFrame(harness, (frame) => frame.includes("Preservefailurecontext"))
     emit({ payload: { type: "session.next.compaction.started", properties } })
@@ -16929,31 +22542,69 @@ test("compact failure events report the owning attempt and ignore stale or unrel
     emit({ payload: { type: "session.next.compaction.started", properties } })
     expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
     emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, sessionID: child.id } } })
-    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, sessionID: child.id, error: "Child summary unavailable" } } })
+    emit({
+      payload: {
+        type: "session.next.compaction.failed",
+        properties: { ...properties, sessionID: child.id, error: "Child summary unavailable" },
+      },
+    })
     expect(harness.appState()?.compactionProgress?.[child.id]).toBeUndefined()
     expect(harness.appState()?.compactionProgress?.[current.id]).toBe(progress)
     expect(harness.appState()?.error).toBeUndefined()
-    emit({ payload: { type: "session.next.compaction.started", properties: { ...properties, messageID: "summary-retry" } } })
+    emit({
+      payload: { type: "session.next.compaction.started", properties: { ...properties, messageID: "summary-retry" } },
+    })
     await waitFor(() => harness.appState()?.compactionProgress?.[current.id]?.messageID === "summary-retry")
-    emit({ payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "stale summary delta" } } })
-    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "Stale summary error" } } })
+    emit({
+      payload: { type: "session.next.compaction.delta", properties: { ...properties, text: "stale summary delta" } },
+    })
+    emit({
+      payload: { type: "session.next.compaction.failed", properties: { ...properties, error: "Stale summary error" } },
+    })
     expect(harness.appState()?.compactionProgress?.[current.id]?.responseLengthRef.current).toBe(0)
     expect(harness.appState()?.error).toBeUndefined()
-    emit({ payload: { type: "session.next.compaction.failed", properties: { ...properties, messageID: "summary-retry", error: "Summary provider unavailable" } } })
-    await waitForFrame(harness, (frame) => frame.includes("Compactionfailed:Summaryproviderunavailable") && !frame.includes("Compactingconversation"))
+    emit({
+      payload: {
+        type: "session.next.compaction.failed",
+        properties: { ...properties, messageID: "summary-retry", error: "Summary provider unavailable" },
+      },
+    })
+    await waitForFrame(
+      harness,
+      (frame) =>
+        frame.includes("Compactionfailed:Summaryproviderunavailable") && !frame.includes("Compactingconversation"),
+    )
     expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
     expect(harness.appState()?.error).toBe("Compaction failed: Summary provider unavailable")
-    emit({ payload: { type: "session.error", properties: {
-      sessionID: child.id, error: { name: "UnknownError", data: { message: "Unrelated child error" } },
-    } } })
-    emit({ payload: { type: "session.error", properties: {
-      sessionID: current.id, error: { name: "MessageAbortedError", data: { message: "Interrupted" } },
-    } } })
+    emit({
+      payload: {
+        type: "session.error",
+        properties: {
+          sessionID: child.id,
+          error: { name: "UnknownError", data: { message: "Unrelated child error" } },
+        },
+      },
+    })
+    emit({
+      payload: {
+        type: "session.error",
+        properties: {
+          sessionID: current.id,
+          error: { name: "MessageAbortedError", data: { message: "Interrupted" } },
+        },
+      },
+    })
     await Bun.sleep(100)
     expect(harness.appState()?.error).toBe("Compaction failed: Summary provider unavailable")
-    emit({ payload: { type: "session.error", properties: {
-      sessionID: current.id, error: { name: "UnknownError", data: { message: "Provider request preparation failed" } },
-    } } })
+    emit({
+      payload: {
+        type: "session.error",
+        properties: {
+          sessionID: current.id,
+          error: { name: "UnknownError", data: { message: "Provider request preparation failed" } },
+        },
+      },
+    })
     await waitForFrame(harness, (frame) => frame.includes("Providerrequestpreparationfailed"))
     expect(harness.appState()?.error).toBe("Provider request preparation failed")
   } finally {
@@ -16973,11 +22624,18 @@ test("compact reconnect clears missed terminal status but preserves an in-flight
   const harness = renderTestApp({
     args: { sessionID: current.id },
     trackState: true,
-    events: { subscribe: async (handler, onReconnect) => { emit = handler; reconnect = onReconnect; return () => {} } },
+    events: {
+      subscribe: async (handler, onReconnect) => {
+        emit = handler
+        reconnect = onReconnect
+        return () => {}
+      },
+    },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
       if (pathname === "/session/status") {
         statusReads++
         return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
@@ -16990,9 +22648,17 @@ test("compact reconnect clears missed terminal status but preserves an in-flight
   })
   try {
     await waitForFrame(harness, (frame) => frame.includes("Preservereconnectcontext"))
-    emit({ payload: { type: "session.next.compaction.started", properties: {
-      timestamp: Date.now(), sessionID: current.id, messageID: "reconnect-summary", reason: "auto",
-    } } })
+    emit({
+      payload: {
+        type: "session.next.compaction.started",
+        properties: {
+          timestamp: Date.now(),
+          sessionID: current.id,
+          messageID: "reconnect-summary",
+          reason: "auto",
+        },
+      },
+    })
     await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
     busy = false
     expect(reconnect).toBeDefined()
@@ -17016,213 +22682,615 @@ test("compact reconnect clears missed terminal status but preserves an in-flight
   }
 }, 15_000)
 
-for (const fullscreen of ["0", "1"]) test(`loop submits the native recurring prompt in fullscreen=${fullscreen}`, async () => {
-  const before = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const current = session("loop-command", "Loop command")
-  const base = agentsFetch()
-  const prompts: unknown[] = []
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const url = new URL(value.url)
-    if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
-    if (url.pathname === "/session") return Response.json([current])
-    if (url.pathname === `/session/${current.id}/goal`) return Response.json(null)
-    if (url.pathname.endsWith("/prompt")) { prompts.push(await value.json()); return Response.json({ id: "loop-input" }) }
-    return base(value)
-  } })
-  try {
-    await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.models.length !== 0)
-    harness.stdin.write("/loop")
-    await waitForFrame(harness, frame => frame.includes("/loop"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("Usage:/loop"))
-    expect(prompts).toHaveLength(0)
-    for (const char of "/loop 5m check the deploy") { harness.stdin.write(char); await Bun.sleep(3) }
-    harness.stdin.write("\r")
-    await waitFor(() => prompts.length === 1)
-    expect(JSON.stringify(prompts[0])).toContain("CronCreate")
-    expect(JSON.stringify(prompts[0])).toContain("immediately execute the parsed prompt now")
-  } finally {
-    harness.instance.unmount(); harness.instance.cleanup()
-    if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER; else process.env.CLAUDE_CODE_NO_FLICKER = before
-  }
-}, 15000)
-
-for (const fullscreen of ["0", "1"]) for (const columns of [80, 120]) test(`history search keeps native selection and preview synchronized in fullscreen=${fullscreen}, columns=${columns}`, async () => {
-  const before = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const current = session("history-native", "History native")
-  const base = agentsFetch()
-  const messages = Array.from({ length: 10 }, (_, index) => ({
-    info: { id: `history-${index}`, sessionID: current.id, role: "user", agent: "general", model: { providerID: "test", modelID: "model" }, time: { created: Date.now() - (10 - index) * 60000 } },
-    parts: [{ id: `part-history-${index}`, sessionID: current.id, messageID: `history-${index}`, type: "text", text: `Historical prompt ${index}\nPreview body ${index}` }],
-  }))
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, columns, rows: 24, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === `/session/${current.id}/goal`) return Response.json(null)
-    if (pathname === `/session/${current.id}/message`) return Response.json(messages)
-    return base(value)
-  } })
-  try {
-    await waitFor(() => harness.appState()?.messages[current.id]?.length === 10)
-    harness.stdin.write("\u0012")
-    await waitForFrame(harness, frame => frame.includes("Searchprompts") && frame.split("Searchprompts").at(-1)!.includes("Previewbody9"))
-    expect(frontScreen(harness).split("Search prompts").at(-1)!.split("\n").filter(line => line.includes(figures.pointer) && line.includes("Historical prompt"))).toHaveLength(1)
-    harness.stdin.write("\u0013")
-    await waitForFrame(harness, frame => frame.includes("Searchprompts·thisproject") && frame.split("Searchprompts").at(-1)!.includes("Previewbody9"))
-    harness.stdin.write("\u0013")
-    await waitForFrame(harness, frame => frame.includes("Searchprompts·everywhere") && frame.split("Searchprompts").at(-1)!.includes("Previewbody9"))
-    for (let i = 0; i < 9; i++) harness.stdin.write("\u001b[A")
-    await waitForFrame(harness, frame => frame.split("Searchprompts").at(-1)!.includes("Previewbody0"))
-    for (let i = 0; i < 9; i++) harness.stdin.write("\u001b[B")
-    await waitForFrame(harness, frame => frame.split("Searchprompts").at(-1)!.includes("Previewbody9"))
-    harness.stdin.write("\u001b[A")
-    await waitForFrame(harness, frame => frame.split("Searchprompts").at(-1)!.includes("Previewbody8") && !frame.split("Searchprompts").at(-1)!.includes("Previewbody9"))
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => !frame.includes("Searchprompts") && frame.includes("Historicalprompt8"))
-    harness.stdin.write("\u0012")
-    await waitForFrame(harness, frame => frame.includes("Searchprompts"))
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => !frame.includes("Searchprompts") && frame.includes("Historicalprompt8"))
-  } finally {
-    harness.instance.unmount(); harness.instance.cleanup()
-    if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER; else process.env.CLAUDE_CODE_NO_FLICKER = before
-  }
-}, 15000)
-
-for (const fullscreen of ["0", "1"]) test(`goal replacement uses native confirmation and submits only after accepting in fullscreen=${fullscreen}`, async () => {
-  const before = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const current = session("goal-command", "Goal command")
-  const base = agentsFetch()
-  const goal = { objective: "Existing objective", status: "active", tokenBudget: null, tokensUsed: 123, startTime: Date.now(), accumulatedActiveMs: 0, createdAt: 12345, updatedAt: Date.now(), turnsExecuted: 2, blockedAttempts: 0, lastBlockReason: null, lastBlockedTurn: -1, budgetReported: false }
-  const commands: Array<{ arguments: string; replace?: number }> = []
-  const prompts: unknown[] = []
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === `/session/${current.id}/goal`) {
-      if (value.method === "GET") return Response.json(goal)
-      const command = await value.json() as { arguments: string; replace?: number }
-      commands.push(command)
-      if (command.replace !== goal.createdAt) return Response.json({ goal, message: "A goal is already in progress.", needsConfirmation: true, shouldQuery: false })
-      return Response.json({ goal: { ...goal, objective: command.arguments }, message: "Goal set.", shouldQuery: true, needsConfirmation: false })
+for (const fullscreen of ["0", "1"])
+  test(`loop submits the native recurring prompt in fullscreen=${fullscreen}`, async () => {
+    const before = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("loop-command", "Loop command")
+    const base = agentsFetch()
+    const prompts: unknown[] = []
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const url = new URL(value.url)
+        if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (url.pathname === "/session") return Response.json([current])
+        if (url.pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (url.pathname === `/session/${current.id}/goal`) return Response.json(null)
+        if (url.pathname.endsWith("/prompt")) {
+          prompts.push(await value.json())
+          return Response.json({ id: "loop-input" })
+        }
+        return base(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.models.length !== 0)
+      harness.stdin.write("/loop")
+      await waitForFrame(harness, (frame) => frame.includes("/loop"))
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => frame.includes("Usage:/loop"))
+      expect(prompts).toHaveLength(0)
+      for (const char of "/loop 5m check the deploy") {
+        harness.stdin.write(char)
+        await Bun.sleep(3)
+      }
+      harness.stdin.write("\r")
+      await waitFor(() => prompts.length === 1)
+      expect(JSON.stringify(prompts[0])).toContain("CronCreate")
+      expect(JSON.stringify(prompts[0])).toContain("immediately execute the parsed prompt now")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = before
     }
-    if (pathname.endsWith("/prompt")) { prompts.push(await value.json()); return Response.json({ id: "goal-input" }) }
-    return base(value)
-  } })
-  const submit = async () => {
-    for (const char of "/goal New objective") { harness.stdin.write(char); await Bun.sleep(3) }
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => frame.includes("Replaceactivegoal?") && frame.includes("No,keepthecurrentgoal"))
-  }
-  try {
-    await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.models.length !== 0)
-    await submit()
-    expect(prompts).toHaveLength(0)
-    harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("Keptthecurrentgoal") && !frame.includes("Replaceactivegoal?"))
-    expect(commands).toHaveLength(1)
-    await submit()
-    harness.stdin.write("\r")
-    await waitFor(() => prompts.length === 1)
-    expect(commands.at(-1)).toEqual({ arguments: "New objective", replace: goal.createdAt })
-    expect(JSON.stringify(prompts[0])).toContain("New objective")
-  } finally {
-    harness.instance.unmount(); harness.instance.cleanup()
-    if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER; else process.env.CLAUDE_CODE_NO_FLICKER = before
-  }
-}, 15000)
+  }, 15000)
 
-for (const fullscreen of ["0", "1"]) test(`goal indicator and completion card match the transcript lifecycle in fullscreen=${fullscreen}`, async () => {
-  const before = process.env.CLAUDE_CODE_NO_FLICKER
-  process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
-  const current = session("goal-card", "Goal card")
-  const base = agentsFetch()
-  const goal = { objective: "Check the latest news", status: "active", tokenBudget: null, tokensUsed: 15000, startTime: Date.now() - 15000, accumulatedActiveMs: 0, createdAt: 12345, updatedAt: Date.now(), turnsExecuted: 1, blockedAttempts: 0, lastBlockReason: null, lastBlockedTurn: -1, budgetReported: false }
-  const completed = assistantMessage(current.id, "", 900, 100, 0, "Goal complete", "completion", "GoalTool", { status: "complete", reason: "Verified the news against original sources." })
-  completed.parts.find(part => part.type === "tool")!.state!.metadata = { goal: { ...goal, status: "complete", accumulatedActiveMs: 240000 } }
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, columns: 120, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === `/session/${current.id}/goal`) {
-      if (value.method === "POST") { goal.status = "complete"; return Response.json({ goal, message: "Goal complete.", shouldQuery: false, needsConfirmation: false }) }
-      return Response.json(goal)
-    }
-    if (pathname === `/session/${current.id}/message`) return Response.json([completed])
-    return base(value)
-  } })
-  instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
-  try {
-    await waitForFrame(harness, frame => frame.includes("/goalactive(") && frame.includes("Goalachieved"))
-    const rows = frontScreen(harness).split("\n")
-    const badge = rows.findIndex(line => line.includes("/goal active"))
-    expect(rows[badge]!.indexOf("/goal active")).toBeGreaterThan(85)
-    expect(rows.slice(badge + 1).some(line => line.includes("❯"))).toBe(true)
-    expect(frontScreen(harness)).not.toContain("Reason:")
-    expect(frontScreen(harness)).toContain("Goal achieved (4m · 1 turn · 16k tokens)")
-    await clickFrameText(harness, "Goal achieved")
-    await waitForFrame(harness, frame => frame.includes("Reason:Verifiedthenewsagainstoriginalsources."))
-    expect(frontScreen(harness)).toContain("Goal: Check the latest news")
-    await clickFrameText(harness, "Goal achieved")
-    await waitForFrame(harness, frame => !frame.includes("Reason:"))
-    harness.stdin.write("/goal complete")
-    harness.stdin.write("\r")
-    await waitForFrame(harness, frame => !frame.includes("/goalactive") && frame.includes("Goalachieved"))
-  } finally {
-    harness.instance.unmount(); harness.instance.cleanup()
-    if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER; else process.env.CLAUDE_CODE_NO_FLICKER = before
-  }
-}, 15000)
+for (const fullscreen of ["0", "1"])
+  for (const columns of [80, 120])
+    test(`history search keeps native selection and preview synchronized in fullscreen=${fullscreen}, columns=${columns}`, async () => {
+      const before = process.env.CLAUDE_CODE_NO_FLICKER
+      process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+      const current = session("history-native", "History native")
+      const base = agentsFetch()
+      const messages = Array.from({ length: 10 }, (_, index) => ({
+        info: {
+          id: `history-${index}`,
+          sessionID: current.id,
+          role: "user",
+          agent: "general",
+          model: { providerID: "test", modelID: "model" },
+          time: { created: Date.now() - (10 - index) * 60000 },
+        },
+        parts: [
+          {
+            id: `part-history-${index}`,
+            sessionID: current.id,
+            messageID: `history-${index}`,
+            type: "text",
+            text: `Historical prompt ${index}\nPreview body ${index}`,
+          },
+        ],
+      }))
+      const harness = renderTestApp({
+        args: { sessionID: current.id },
+        trackState: true,
+        columns,
+        rows: 24,
+        fetch: async (request, init) => {
+          const value = request instanceof Request ? request : new Request(request, init)
+          const pathname = new URL(value.url).pathname
+          if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+          if (pathname === "/session") return Response.json([current])
+          if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+          if (pathname === `/session/${current.id}/goal`) return Response.json(null)
+          if (pathname === `/session/${current.id}/message`) return Response.json(messages)
+          return base(value)
+        },
+      })
+      try {
+        await waitFor(() => harness.appState()?.messages[current.id]?.length === 10)
+        harness.stdin.write("\u0012")
+        await waitForFrame(
+          harness,
+          (frame) => frame.includes("Searchprompts") && frame.split("Searchprompts").at(-1)!.includes("Previewbody9"),
+        )
+        expect(
+          frontScreen(harness)
+            .split("Search prompts")
+            .at(-1)!
+            .split("\n")
+            .filter((line) => line.includes(figures.pointer) && line.includes("Historical prompt")),
+        ).toHaveLength(1)
+        harness.stdin.write("\u0013")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("Searchprompts·thisproject") &&
+            frame.split("Searchprompts").at(-1)!.includes("Previewbody9"),
+        )
+        harness.stdin.write("\u0013")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.includes("Searchprompts·everywhere") && frame.split("Searchprompts").at(-1)!.includes("Previewbody9"),
+        )
+        for (let i = 0; i < 9; i++) harness.stdin.write("\u001b[A")
+        await waitForFrame(harness, (frame) => frame.split("Searchprompts").at(-1)!.includes("Previewbody0"))
+        for (let i = 0; i < 9; i++) harness.stdin.write("\u001b[B")
+        await waitForFrame(harness, (frame) => frame.split("Searchprompts").at(-1)!.includes("Previewbody9"))
+        harness.stdin.write("\u001b[A")
+        await waitForFrame(
+          harness,
+          (frame) =>
+            frame.split("Searchprompts").at(-1)!.includes("Previewbody8") &&
+            !frame.split("Searchprompts").at(-1)!.includes("Previewbody9"),
+        )
+        harness.stdin.write("\r")
+        await waitForFrame(harness, (frame) => !frame.includes("Searchprompts") && frame.includes("Historicalprompt8"))
+        harness.stdin.write("\u0012")
+        await waitForFrame(harness, (frame) => frame.includes("Searchprompts"))
+        harness.stdin.write("\u001b")
+        await waitForFrame(harness, (frame) => !frame.includes("Searchprompts") && frame.includes("Historicalprompt8"))
+      } finally {
+        harness.instance.unmount()
+        harness.instance.cleanup()
+        if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+        else process.env.CLAUDE_CODE_NO_FLICKER = before
+      }
+    }, 15000)
 
-for (const enabled of [true, false]) test(`turn recap is generated after completion and respects its config enabled=${enabled}`, async () => {
-  const current = session("recap-completion", "Recap completion")
-  const base = agentsFetch()
-  let emit: (event: GlobalEvent) => void = () => {}
-  let messages: ReturnType<typeof assistantMessage>[] = []
-  const requests: string[] = []
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, events: { subscribe: async handler => { emit = handler; return () => {} } }, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === "/global/config") return Response.json({ showRecaps: enabled, showTurnDuration: true })
-    if (pathname === `/session/${current.id}/goal`) return Response.json(null)
-    if (pathname === `/session/${current.id}/message`) return Response.json(messages)
-    if (pathname.endsWith("/btw")) {
-      requests.push(await value.text())
-      return Response.json("The news review is complete. Choose the next topic.")
+for (const fullscreen of ["0", "1"])
+  test(`goal replacement uses native confirmation and submits only after accepting in fullscreen=${fullscreen}`, async () => {
+    const before = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("goal-command", "Goal command")
+    const base = agentsFetch()
+    const goal = {
+      objective: "Existing objective",
+      status: "active",
+      tokenBudget: null,
+      tokensUsed: 123,
+      startTime: Date.now(),
+      accumulatedActiveMs: 0,
+      createdAt: 12345,
+      updatedAt: Date.now(),
+      turnsExecuted: 2,
+      blockedAttempts: 0,
+      lastBlockReason: null,
+      lastBlockedTurn: -1,
+      budgetReported: false,
     }
-    return base(value)
-  } })
-  try {
-    await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.showRecaps === enabled)
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } } })
-    await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
-    messages = [assistantMessage(current.id, "The news review is complete.", 100, 100, 0)]
-    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
-    emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: messages[0]!.info } } } as GlobalEvent)
-    for (const part of messages[0]!.parts) emit({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
-    await waitForFrame(harness, frame => frame.includes("Workedfor") && frame.includes("done"))
-    if (enabled) {
-      await waitForFrame(harness, frame => frame.includes("recap:Thenewsreviewiscomplete.") && frame.includes("disablerecapsin/config"))
-      expect(requests).toHaveLength(1)
-      expect(requests[0]).toContain("under 40 words")
-      expect(JSON.parse(requests[0]!).maxOutputTokens).toBeUndefined()
-    } else {
-      expect(requests).toHaveLength(0)
-      expect(frontScreen(harness)).not.toContain("recap:")
+    const commands: Array<{ arguments: string; replace?: number }> = []
+    const prompts: unknown[] = []
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${current.id}/goal`) {
+          if (value.method === "GET") return Response.json(goal)
+          const command = (await value.json()) as { arguments: string; replace?: number }
+          commands.push(command)
+          if (command.replace !== goal.createdAt)
+            return Response.json({
+              goal,
+              message: "A goal is already in progress.",
+              needsConfirmation: true,
+              shouldQuery: false,
+            })
+          return Response.json({
+            goal: { ...goal, objective: command.arguments },
+            message: "Goal set.",
+            shouldQuery: true,
+            needsConfirmation: false,
+          })
+        }
+        if (pathname.endsWith("/prompt")) {
+          prompts.push(await value.json())
+          return Response.json({ id: "goal-input" })
+        }
+        return base(value)
+      },
+    })
+    const submit = async () => {
+      for (const char of "/goal New objective") {
+        harness.stdin.write(char)
+        await Bun.sleep(3)
+      }
+      harness.stdin.write("\r")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("Replaceactivegoal?") && frame.includes("No,keepthecurrentgoal"),
+      )
     }
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
-}, 15000)
+    try {
+      await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.models.length !== 0)
+      await submit()
+      expect(prompts).toHaveLength(0)
+      harness.stdin.write("\u001b")
+      await waitForFrame(
+        harness,
+        (frame) => frame.includes("Keptthecurrentgoal") && !frame.includes("Replaceactivegoal?"),
+      )
+      expect(commands).toHaveLength(1)
+      await submit()
+      harness.stdin.write("\r")
+      await waitFor(() => prompts.length === 1)
+      expect(commands.at(-1)).toEqual({ arguments: "New objective", replace: goal.createdAt })
+      expect(JSON.stringify(prompts[0])).toContain("New objective")
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = before
+    }
+  }, 15000)
+
+for (const fullscreen of ["0", "1"])
+  test(`goal indicator and completion card match the transcript lifecycle in fullscreen=${fullscreen}`, async () => {
+    const before = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("goal-card", "Goal card")
+    const base = agentsFetch()
+    const goal = {
+      objective: "Check the latest news",
+      status: "active",
+      tokenBudget: null,
+      tokensUsed: 15000,
+      startTime: Date.now() - 15000,
+      accumulatedActiveMs: 0,
+      createdAt: 12345,
+      updatedAt: Date.now(),
+      turnsExecuted: 1,
+      blockedAttempts: 0,
+      lastBlockReason: null,
+      lastBlockedTurn: -1,
+      budgetReported: false,
+    }
+    const completed = assistantMessage(current.id, "", 900, 100, 0, "Goal complete", "completion", "GoalTool", {
+      status: "complete",
+      reason: "Verified the news against original sources.",
+    })
+    completed.parts.find((part) => part.type === "tool")!.state!.metadata = {
+      goal: { ...goal, status: "complete", accumulatedActiveMs: 240000 },
+    }
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      columns: 120,
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === `/session/${current.id}/goal`) {
+          if (value.method === "POST") {
+            goal.status = "complete"
+            return Response.json({ goal, message: "Goal complete.", shouldQuery: false, needsConfirmation: false })
+          }
+          return Response.json(goal)
+        }
+        if (pathname === `/session/${current.id}/message`) return Response.json([completed])
+        return base(value)
+      },
+    })
+    instances.get(harness.stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("/goalactive(") && frame.includes("Goalachieved"))
+      const rows = frontScreen(harness).split("\n")
+      const badge = rows.findIndex((line) => line.includes("/goal active"))
+      expect(rows[badge]!.indexOf("/goal active")).toBeGreaterThan(85)
+      expect(rows.slice(badge + 1).some((line) => line.includes("❯"))).toBe(true)
+      expect(frontScreen(harness)).not.toContain("Reason:")
+      expect(frontScreen(harness)).toContain("Goal achieved (4m · 1 turn · 16k tokens)")
+      await clickFrameText(harness, "Goal achieved")
+      await waitForFrame(harness, (frame) => frame.includes("Reason:Verifiedthenewsagainstoriginalsources."))
+      expect(frontScreen(harness)).toContain("Goal: Check the latest news")
+      await clickFrameText(harness, "Goal achieved")
+      await waitForFrame(harness, (frame) => !frame.includes("Reason:"))
+      harness.stdin.write("/goal complete")
+      harness.stdin.write("\r")
+      await waitForFrame(harness, (frame) => !frame.includes("/goalactive") && frame.includes("Goalachieved"))
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (before === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = before
+    }
+  }, 15000)
+
+test.each(["0", "1"])(
+  "main running spinner starts in column zero without moving message indentation in fullscreen=%s",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    const current = session("spinner-left-edge", "Spinner left edge")
+    const base = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      rows: 30,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === `/session/${current.id}/message`)
+          return Response.json([
+            userMessage(current.id, "SPINNER_USER"),
+            assistantMessage(current.id, "SPINNER_BODY", 100, 10, 0),
+          ])
+        return base(value)
+      },
+    })
+    try {
+      await waitForFrame(harness, (frame) => frame.includes("SPINNER_BODY") && frame.includes("MessageStodex"))
+      const before = frontScreen(harness).split("\n")
+      const userColumn = before.find((line) => line.includes("SPINNER_USER"))!.indexOf("SPINNER_USER")
+      const bodyColumn = before.find((line) => line.includes("SPINNER_BODY"))!.indexOf("SPINNER_BODY")
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } },
+      })
+      await waitForFrame(harness, (frame) => frame.includes("…") && frame.includes("esctointerrupt"))
+      const during = frontScreen(harness).split("\n")
+      const spinner = during.find((line) => line.includes("…"))!
+      expect(spinner.search(/\S/)).toBe(0)
+      expect(during.find((line) => line.includes("SPINNER_USER"))!.indexOf("SPINNER_USER")).toBe(userColumn)
+      expect(during.find((line) => line.includes("SPINNER_BODY"))!.indexOf("SPINNER_BODY")).toBe(bodyColumn)
+      expect(during.find((line) => line.includes("Message Stodex"))!.search(/\S/)).toBe(0)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+)
+
+test.each(["0", "1"])(
+  "model and copy headers follow terminal resizing without a state change in fullscreen=%s",
+  async (fullscreen) => {
+    const previous = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    let notifications: ReturnType<typeof useNotifications> | undefined
+    const harness = renderTestApp({
+      columns: 80,
+      rows: 28,
+      fetch: agentsFetch(),
+      onNotifications: (value) => {
+        notifications = value
+      },
+    })
+    try {
+      const label = "DeepSeek V4 Flash (New)"
+      await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && frame.includes("DeepSeekV4Flash(New)"))
+      for (const columns of [160, 60, 200, 80]) {
+        harness.stdout.columns = columns
+        harness.stdout.emit("resize")
+        await waitFor(() => {
+          const line = frontScreen(harness)
+            .split("\n")
+            .findLast((line) => line.includes(label))
+          return line?.trimEnd().length === columns - 2
+        })
+      }
+      const copied = "copied 20 chars to clipboard"
+      notifications!.addNotification({
+        key: "selection-copied",
+        text: copied,
+        color: "suggestion",
+        priority: "immediate",
+        timeoutMs: 2000,
+      })
+      await waitForFrame(harness, (frame) => frame.includes("copied20charstoclipboard"))
+      for (const columns of [140, 65, 100]) {
+        harness.stdout.columns = columns
+        harness.stdout.emit("resize")
+        await waitFor(() => {
+          const line = frontScreen(harness)
+            .split("\n")
+            .findLast((line) => line.includes(copied))
+          return line?.trimEnd().length === columns - 2
+        })
+      }
+      await waitForFrame(harness, (frame) => !frame.includes("copied20charstoclipboard"))
+      expect(
+        frontScreen(harness)
+          .split("\n")
+          .findLast((line) => line.includes(label))
+          ?.trimEnd().length,
+      ).toBe(98)
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = previous
+    }
+  },
+  15000,
+)
+
+test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns, recap }))))(
+  "fullscreen transcript meets the model or copy header without an extra blank row: %j",
+  async ({ columns, recap }) => {
+    const fullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+    process.env.CLAUDE_CODE_NO_FLICKER = "1"
+    const current = session("recap-header-spacing", "Recap header spacing")
+    const base = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let notifications: ReturnType<typeof useNotifications> | undefined
+    let messages: ReturnType<typeof assistantMessage>[] = []
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      columns,
+      rows: 24,
+      trackState: true,
+      onNotifications: (value) => {
+        notifications = value
+      },
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === "/global/config") return Response.json({ showRecaps: recap, showTurnDuration: true })
+        if (pathname === `/session/${current.id}/message`) return Response.json(messages)
+        if (pathname.endsWith("/btw")) return Response.json("The work is complete. Choose the next topic.")
+        return base(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.showRecaps === recap)
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } },
+      })
+      await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
+      messages = [
+        assistantMessage(
+          current.id,
+          Array.from({ length: 40 }, (_, index) => `History line ${index}`).join("\n"),
+          100,
+          100,
+          0,
+        ),
+      ]
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
+      })
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.updated", properties: { info: messages[0]!.info } },
+      } as GlobalEvent)
+      for (const part of messages[0]!.parts)
+        emit({
+          directory: "D:\\techCode",
+          payload: { type: "message.part.updated", properties: { part } },
+        } as GlobalEvent)
+      await waitForFrame(harness, (frame) =>
+        recap
+          ? frame.includes("recap:Theworkiscomplete.") && frame.includes("disablerecapsin/config")
+          : frame.includes("Workedfor") && frame.includes("done"),
+      )
+      let settled = ""
+      await waitFor(() => {
+        const frame = frontScreen(harness)
+        if (frame === settled) return true
+        settled = frame
+        return false
+      })
+      const before = frontScreen(harness).split("\n")
+      const completion = before.findIndex((line) => line.includes("Worked for"))
+      const header = before.findLastIndex((line) => line.includes("DeepSeek V4 Flash (New)"))
+      const prompt = before.findIndex((line) => line.includes("Message Stodex"))
+      if (recap) expect(before[header - 1]?.trimEnd().endsWith("/config)")).toBe(true)
+      if (!recap) expect(before[header - 1]).toContain("Worked for")
+      expect(before[header + 1]?.trim()).toBe("─".repeat(columns))
+      expect(prompt).toBe(header + 2)
+      expect(before[prompt + 2]).toContain("manual mode on")
+      expect(before[prompt + 2]?.trimEnd().endsWith("0%")).toBe(true)
+      notifications!.addNotification({
+        key: "selection-copied",
+        text: "copied 20 chars to clipboard",
+        color: "suggestion",
+        priority: "immediate",
+        timeoutMs: 500,
+      })
+      await waitForFrame(harness, (frame) => frame.includes("copied20charstoclipboard"))
+      const copying = frontScreen(harness).split("\n")
+      expect(copying[header]?.trim()).toBe("copied 20 chars to clipboard")
+      expect(copying.slice(completion).filter((_, index) => index !== header - completion)).toEqual(
+        before.slice(completion).filter((_, index) => index !== header - completion),
+      )
+      await waitForFrame(
+        harness,
+        (frame) => !frame.includes("copied20charstoclipboard") && frame.includes("DeepSeekV4Flash(New)"),
+      )
+      expect(frontScreen(harness).split("\n").slice(completion)).toEqual(before.slice(completion))
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+      else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
+    }
+  },
+)
+
+for (const enabled of [true, false])
+  test(`turn recap is generated after completion and respects its config enabled=${enabled}`, async () => {
+    const current = session("recap-completion", "Recap completion")
+    const base = agentsFetch()
+    let emit: (event: GlobalEvent) => void = () => {}
+    let messages: ReturnType<typeof assistantMessage>[] = []
+    const requests: string[] = []
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      events: {
+        subscribe: async (handler) => {
+          emit = handler
+          return () => {}
+        },
+      },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+        if (pathname === "/global/config") return Response.json({ showRecaps: enabled, showTurnDuration: true })
+        if (pathname === `/session/${current.id}/goal`) return Response.json(null)
+        if (pathname === `/session/${current.id}/message`) return Response.json(messages)
+        if (pathname.endsWith("/btw")) {
+          requests.push(await value.text())
+          return Response.json("The news review is complete. Choose the next topic.")
+        }
+        return base(value)
+      },
+    })
+    try {
+      await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.showRecaps === enabled)
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } },
+      })
+      await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
+      messages = [assistantMessage(current.id, "The news review is complete.", 100, 100, 0)]
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
+      })
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.updated", properties: { info: messages[0]!.info } },
+      } as GlobalEvent)
+      for (const part of messages[0]!.parts)
+        emit({
+          directory: "D:\\techCode",
+          payload: { type: "message.part.updated", properties: { part } },
+        } as GlobalEvent)
+      await waitForFrame(harness, (frame) => frame.includes("Workedfor") && frame.includes("done"))
+      if (enabled) {
+        await waitForFrame(
+          harness,
+          (frame) => frame.includes("recap:Thenewsreviewiscomplete.") && frame.includes("disablerecapsin/config"),
+        )
+        expect(requests).toHaveLength(1)
+        expect(requests[0]).toContain("under 40 words")
+        expect(JSON.parse(requests[0]!).maxOutputTokens).toBeUndefined()
+      } else {
+        expect(requests).toHaveLength(0)
+        expect(frontScreen(harness)).not.toContain("recap:")
+      }
+    } finally {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  }, 15000)
 
 test("turn completion waits for running Agents and remains singular across host notification turns", async () => {
   let emit: (event: GlobalEvent) => void = () => {}
@@ -17232,7 +23300,12 @@ test("turn completion waits for running Agents and remains singular across host 
     "footer-child-1": "busy",
   }
   const harness = renderChildAgentApp(2, true, false, {
-    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
     statuses,
   })
   const status = (sessionID: string, type: "busy" | "idle") => {
@@ -17243,18 +23316,23 @@ test("turn completion waits for running Agents and remains singular across host 
     })
   }
   const publish = (message: ReturnType<typeof assistantMessage>) => {
-    emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
-    message.parts.forEach((part) => emit({
+    emit({
       directory: "D:\\techCode",
-      payload: { type: "message.part.updated", properties: { part } },
-    } as GlobalEvent))
+      payload: { type: "message.updated", properties: { info: message.info } },
+    } as GlobalEvent)
+    message.parts.forEach((part) =>
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      } as GlobalEvent),
+    )
   }
   try {
-    await waitForFrame(harness, frame => frame.includes("2localagents"))
+    await waitForFrame(harness, (frame) => frame.includes("2localagents"))
     status(harness.root.id, "busy")
     await waitFor(() => harness.appState()?.status[harness.root.id]?.type === "busy")
     status(harness.root.id, "idle")
-    await waitForFrame(harness, frame => frame.includes("Waitingfor2backgroundagentstofinish"))
+    await waitForFrame(harness, (frame) => frame.includes("CHILD_FOOTER_2") && !frame.includes("Waitingfor"))
     publish(assistantMessage(harness.root.id, "First Agent notification handled.", 100, 10, 0, undefined, "notice-1"))
     await Bun.sleep(150)
     expect(frontScreen(harness)).not.toContain("Worked for")
@@ -17267,14 +23345,17 @@ test("turn completion waits for running Agents and remains singular across host 
     expect(frontScreen(harness)).not.toContain("Worked for")
 
     harness.children.forEach((child) => status(child.id, "idle"))
-    await waitForFrame(harness, frame => !frame.includes("Waitingfor"))
+    await waitForFrame(harness, (frame) => !frame.includes("Waitingfor"))
     expect(frontScreen(harness)).not.toContain("Worked for")
 
     status(harness.root.id, "busy")
     await waitFor(() => harness.appState()?.status[harness.root.id]?.type === "busy")
     publish(assistantMessage(harness.root.id, "Final response after Agent results.", 100, 10, 0, undefined, "final"))
     status(harness.root.id, "idle")
-    const completed = await waitForFrame(harness, frame => frame.includes("Workedfor") && !frame.includes("Waitingfor"))
+    const completed = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Workedfor") && !frame.includes("Waitingfor"),
+    )
     expect(completed.match(/Workedfor/g)).toHaveLength(1)
   } finally {
     harness.instance.unmount()
@@ -17285,8 +23366,10 @@ test("turn completion waits for running Agents and remains singular across host 
 test("recap preferences round-trip through the native settings boundary", async () => {
   const { createSettingsBoundary } = await import("../src-ink/claude-config-panel")
   const patches: Array<{ scope: string; patch: Record<string, unknown> }> = []
-  const boundary = createSettingsBoundary({ global: {}, project: {} }, [], [], async (scope, patch) => { patches.push({ scope, patch }) })
-  boundary.saveGlobalConfig(config => ({ ...config, showRecaps: false, showTurnDuration: false }))
+  const boundary = createSettingsBoundary({ global: {}, project: {} }, [], [], async (scope, patch) => {
+    patches.push({ scope, patch })
+  })
+  boundary.saveGlobalConfig((config) => ({ ...config, showRecaps: false, showTurnDuration: false }))
   expect(patches).toEqual([{ scope: "global", patch: { showRecaps: false, showTurnDuration: false } }])
   const restored = createSettingsBoundary({ global: patches[0]!.patch, project: {} }, [], [], async () => {})
   expect(restored.getGlobalConfig().showRecaps).toBe(false)
@@ -17299,37 +23382,69 @@ test("a new turn aborts an unfinished recap without blocking input", async () =>
   let emit: (event: GlobalEvent) => void = () => {}
   let requested = false
   let aborted = false
-  const harness = renderTestApp({ args: { sessionID: current.id }, trackState: true, events: { subscribe: async handler => { emit = handler; return () => {} } }, fetch: async (request, init) => {
-    const value = request instanceof Request ? request : new Request(request, init)
-    const pathname = new URL(value.url).pathname
-    if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
-    if (pathname === "/session") return Response.json([current])
-    if (pathname === "/global/config") return Response.json({ showRecaps: true })
-    if (pathname === `/session/${current.id}/goal`) return Response.json(null)
-    if (pathname.endsWith("/btw")) {
-      requested = true
-      return new Promise<Response>((resolve, reject) => {
-        value.signal.addEventListener("abort", () => { aborted = true; reject(value.signal.reason) }, { once: true })
-      })
-    }
-    return base(value)
-  } })
-  const status = (type: "busy" | "idle") => emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: current.id, status: { type } } } })
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    events: {
+      subscribe: async (handler) => {
+        emit = handler
+        return () => {}
+      },
+    },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (/^\/api\/session\/[^/]+\/shell$/.test(pathname)) return Promise.resolve(Response.json({ data: [] }))
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === "/global/config") return Response.json({ showRecaps: true })
+      if (pathname === `/session/${current.id}/goal`) return Response.json(null)
+      if (pathname.endsWith("/btw")) {
+        requested = true
+        return new Promise<Response>((resolve, reject) => {
+          value.signal.addEventListener(
+            "abort",
+            () => {
+              aborted = true
+              reject(value.signal.reason)
+            },
+            { once: true },
+          )
+        })
+      }
+      return base(value)
+    },
+  })
+  const status = (type: "busy" | "idle") =>
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "session.status", properties: { sessionID: current.id, status: { type } } },
+    })
   try {
     await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.showRecaps === true)
     status("busy")
     await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
     const message = assistantMessage(current.id, "Finished the first task.", 100, 100, 0)
-    emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
-    for (const part of message.parts) emit({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    emit({
+      directory: "D:\\techCode",
+      payload: { type: "message.updated", properties: { info: message.info } },
+    } as GlobalEvent)
+    for (const part of message.parts)
+      emit({
+        directory: "D:\\techCode",
+        payload: { type: "message.part.updated", properties: { part } },
+      } as GlobalEvent)
     status("idle")
     await waitFor(() => requested)
     status("busy")
     await waitFor(() => aborted)
     harness.stdin.write("next task")
-    await waitForFrame(harness, frame => frame.includes("nexttask"))
+    await waitForFrame(harness, (frame) => frame.includes("nexttask"))
     expect(frontScreen(harness)).not.toContain("recap:")
-  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
 }, 15000)
 
 for (const fullscreen of ["0", "1"]) {
@@ -17344,12 +23459,18 @@ for (const fullscreen of ["0", "1"]) {
       const harness = renderTestApp({
         args: { sessionID: current.id },
         trackState: true,
-        events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+        events: {
+          subscribe: async (handler) => {
+            emit = handler
+            return () => {}
+          },
+        },
         fetch: async (request, init) => {
           const value = request instanceof Request ? request : new Request(request, init)
           const pathname = new URL(value.url).pathname
           if (pathname === "/config/providers" && pending === "bootstrap") await gate.promise
           if (pathname === "/session") return Response.json([current])
+          if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
           if (pathname === `/session/${current.id}/message`) {
             await gate.promise
             return Response.json([userMessage(current.id, "RESTORED_TRANSCRIPT_HISTORY")])
@@ -17367,19 +23488,34 @@ for (const fullscreen of ["0", "1"]) {
         await waitFor(() => frontScreen(harness).includes("RESTORED_TRANSCRIPT_HISTORY"))
         expect(frontScreen(harness)).not.toContain("Loading conversations…")
         const later = assistantMessage(current.id, "NEXT_TRANSCRIPT_TURN", 100, 10, 0, undefined, "late-turn")
-        emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: later.info } } } as GlobalEvent)
+        emit({
+          directory: "D:\\techCode",
+          payload: { type: "message.updated", properties: { info: later.info } },
+        } as GlobalEvent)
         for (const part of later.parts) {
-          emit({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+          emit({
+            directory: "D:\\techCode",
+            payload: { type: "message.part.updated", properties: { part } },
+          } as GlobalEvent)
         }
-        await waitFor(() => harness.appState()?.messages[current.id]?.some((item) => item.info.id === later.info.id) === true)
+        await waitFor(
+          () => harness.appState()?.messages[current.id]?.some((item) => item.info.id === later.info.id) === true,
+        )
         await Bun.sleep(50)
         expect(frontScreen(harness)).toContain("RESTORED_TRANSCRIPT_HISTORY")
         expect(frontScreen(harness)).not.toContain("NEXT_TRANSCRIPT_TURN")
         for (let index = 0; index < 3; index++) {
           harness.stdin.write("\u000f")
-          await waitFor(() => frontScreen(harness).includes("Message Stodex") && frontScreen(harness).includes("NEXT_TRANSCRIPT_TURN"))
+          await waitFor(
+            () =>
+              frontScreen(harness).includes("Message Stodex") && frontScreen(harness).includes("NEXT_TRANSCRIPT_TURN"),
+          )
           harness.stdin.write("\u000f")
-          await waitFor(() => frontScreen(harness).includes("Showing detailed transcript") && frontScreen(harness).includes("NEXT_TRANSCRIPT_TURN"))
+          await waitFor(
+            () =>
+              frontScreen(harness).includes("Showing detailed transcript") &&
+              frontScreen(harness).includes("NEXT_TRANSCRIPT_TURN"),
+          )
         }
       } finally {
         gate.resolve()

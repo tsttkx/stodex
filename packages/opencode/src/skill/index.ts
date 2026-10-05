@@ -7,13 +7,14 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { Global } from "@opencode-ai/core/global"
 import { SkillPlugin } from "@opencode-ai/core/plugin/skill"
+import { SkillMarkdown } from "@opencode-ai/core/skill/markdown"
 import { SkillSettings } from "@opencode-ai/core/skill/settings"
 import { Mode } from "@opencode-ai/schema/skill"
 import { Permission } from "@/permission"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Config } from "@/config/config"
-import { FrontmatterError } from "@opencode-ai/core/v1/config/error"
-import { ConfigMarkdown } from "@/config/markdown"
+import { ConfigDirectory } from "@opencode-ai/core/config/directory"
+import { Filesystem } from "@/util/filesystem"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Glob } from "@opencode-ai/core/util/glob"
 import { Discovery } from "./discovery"
@@ -59,14 +60,14 @@ const Issue = Schema.StructWithRest(
 )
 
 function isSkillFrontmatter(data: unknown): data is {
-  name: string
+  name?: string
   description?: string
   "disable-model-invocation"?: unknown
   "user-invocable"?: unknown
 } {
   return (
     isRecord(data) &&
-    typeof data.name === "string" &&
+    (data.name === undefined || typeof data.name === "string") &&
     (data.description === undefined || typeof data.description === "string")
   )
 }
@@ -115,14 +116,14 @@ export interface Interface {
   readonly available: (agent?: Agent.Info) => Effect.Effect<Info[]>
 }
 
-const add = Effect.fnUntraced(function* (state: State, match: string, events: EventV2Bridge.Service["Service"]) {
+const load = Effect.fnUntraced(function* (match: string, events: EventV2Bridge.Service["Service"]) {
   const md = yield* Effect.tryPromise({
-    try: () => ConfigMarkdown.parse(match),
+    try: () => Filesystem.readText(match).then(SkillMarkdown.parse),
     catch: (err) => err,
   }).pipe(
     Effect.catch(
       Effect.fnUntraced(function* (err) {
-        const message = FrontmatterError.isInstance(err) ? err.data.message : `Failed to parse skill ${match}`
+        const message = `Failed to parse skill ${match}`
         const { Session } = yield* Effect.promise(() => import("@/session/session"))
         yield* events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() })
         yield* Effect.logError("failed to load skill", { skill: match, error: err })
@@ -132,25 +133,20 @@ const add = Effect.fnUntraced(function* (state: State, match: string, events: Ev
   )
 
   if (!md) return
+  if (md.error) {
+    yield* Effect.logDebug(md.skipped ? "skill skipped" : "skill frontmatter ignored", { skill: match, error: md.error })
+  }
+  if (md.skipped) return
 
   if (!isSkillFrontmatter(md.data)) return
 
-  if (state.skills[md.data.name]) {
-    yield* Effect.logWarning("duplicate skill name", {
-      name: md.data.name,
-      existing: state.skills[md.data.name].location,
-      duplicate: match,
-    })
-  }
-
-  state.dirs.add(path.dirname(match))
-  state.skills[md.data.name] = {
-    name: md.data.name,
-    description: md.data.description,
+  return {
+    name: md.data.name ?? path.basename(path.dirname(match)),
+    description: md.data.description ?? md.content.split(/\r?\n/).find((line) => line.trim())?.trim(),
     location: match,
     content: md.content,
     ...SkillSettings.invocationSettings(md.data),
-  }
+  } satisfies Info
 })
 
 const scan = Effect.fnUntraced(function* (
@@ -194,6 +190,7 @@ const discoverSkills = Effect.fnUntraced(function* (
   worktree: string,
 ) {
   const state: ScanState = { matches: new Set(), dirs: new Set() }
+  const personal: ScanState = { matches: new Set(), dirs: new Set() }
 
   const externalDirs: string[] = []
   if (!disableExternalSkills) {
@@ -202,7 +199,7 @@ const discoverSkills = Effect.fnUntraced(function* (
     for (const dir of externalDirs) {
       const root = path.join(global.home, dir)
       if (!(yield* fsys.isDir(root))) continue
-      yield* scan(state, root, EXTERNAL_SKILL_PATTERN, { dot: true, scope: "global" })
+      yield* scan(personal, root, EXTERNAL_SKILL_PATTERN, { dot: true, scope: "global" })
     }
 
     const upDirs = yield* fsys
@@ -215,8 +212,11 @@ const discoverSkills = Effect.fnUntraced(function* (
   }
 
   const configDirs = yield* config.directories()
+  const personalDirs = new Set(
+    [global.config, ...ConfigDirectory.names.map((name) => path.join(global.home, name))].map((dir) => path.resolve(dir)),
+  )
   for (const dir of configDirs) {
-    yield* scan(state, dir, OPENCODE_SKILL_PATTERN)
+    yield* scan(personalDirs.has(path.resolve(dir)) ? personal : state, dir, OPENCODE_SKILL_PATTERN)
   }
 
   const cfg = yield* config.get()
@@ -239,8 +239,9 @@ const discoverSkills = Effect.fnUntraced(function* (
   }
 
   return {
-    matches: Array.from(state.matches),
-    dirs: Array.from(state.dirs),
+    // Personal definitions override project/additional-directory skills, regardless of scan or read timing.
+    matches: [...Array.from(state.matches).filter((match) => !personal.matches.has(match)), ...personal.matches],
+    dirs: [...new Set([...state.dirs, ...personal.dirs])],
   }
 })
 
@@ -249,10 +250,23 @@ const loadSkills = Effect.fnUntraced(function* (
   discovered: DiscoveryState,
   events: EventV2Bridge.Service["Service"],
 ) {
-  yield* Effect.forEach(discovered.matches, (match) => add(state, match, events), {
+  const loaded = yield* Effect.forEach(discovered.matches, (match) => load(match, events), {
     concurrency: "unbounded",
-    discard: true,
   })
+
+  // Apply parallel reads in discovery order so their completion timing cannot pick the winner.
+  for (const skill of loaded) {
+    if (!skill) continue
+    if (state.skills[skill.name]) {
+      yield* Effect.logWarning("duplicate skill name", {
+        name: skill.name,
+        existing: state.skills[skill.name].location,
+        duplicate: skill.location,
+      })
+    }
+    state.dirs.add(path.dirname(skill.location))
+    state.skills[skill.name] = skill
+  }
 
   yield* Effect.logInfo("init", { count: Object.keys(state.skills).length })
 })
@@ -283,7 +297,7 @@ const layer = Layer.effect(
     )
     const state = yield* InstanceState.make(
       Effect.fn("Skill.state")(function* () {
-        const s: State = { skills: {}, dirs: new Set() }
+        const s: State = { skills: Object.create(null), dirs: new Set() }
         // Register the built-in skill BEFORE disk discovery so a user-disk
         // skill with the same name can override it.
         s.skills[CUSTOMIZE_STODEX_SKILL_NAME] = {
@@ -348,9 +362,9 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
         .toSorted((a, b) => a.name.localeCompare(b.name))
         .flatMap((skill) => [
           "  <skill>",
-          `    <name>${skill.name}</name>`,
+          `    <name>${escapeHtml(skill.name)}</name>`,
           ...(skill.mode === "name-only" ? [] : [
-            `    <description>${skill.description}</description>`,
+            `    <description>${escapeHtml(skill.description ?? "")}</description>`,
             `    <location>${escapeHtml(skill.location)}</location>`,
           ]),
           "  </skill>",

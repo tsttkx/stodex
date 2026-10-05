@@ -175,17 +175,17 @@ export interface IconProps extends ComponentProps<"svg"> {
 
 export function Icon(props: IconProps) {
   const [split, rest] = splitProps(props, ["name", "size"])
-  const iconName = () => (icons[split.name as keyof typeof icons] ? (split.name as keyof typeof icons) : "plus")
+  const iconName = () => (Object.hasOwn(icons, split.name) ? (split.name as keyof typeof icons) : "plus")
   const icon = () => icons[iconName()]
-  const pixelSize = split.size === "small" ? 14 : split.size === "large" ? 20 : 16
+  const pixelSize = () => (split.size === "small" ? 14 : split.size === "large" ? 20 : 16)
   onMount(ensureSprite)
 
   return (
     <svg
       {...rest}
       data-slot="icon-svg"
-      width={pixelSize}
-      height={pixelSize}
+      width={pixelSize()}
+      height={pixelSize()}
       viewBox={icon().viewBox}
       fill="none"
       xmlns="http://www.w3.org/2000/svg"

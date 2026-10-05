@@ -106,13 +106,21 @@ test("default mode migrates accumulated historical mode blocks from resumed sess
   expect(withPermissionModeRules(migrated, "default")).toEqual(migrated)
 })
 
-test("plan mode still replaces permissive and stale base rules", () => {
+test("plan mode replaces generated rules while preserving explicit rules", () => {
   expect(
     withPermissionModeRules(
       [{ permission: "project_custom", pattern: "*", action: "allow" }, ...permissionModeRules("default")],
       "plan",
     ),
-  ).toEqual(permissionModeRules("plan"))
+  ).toEqual([{ permission: "project_custom", pattern: "*", action: "allow" }, ...permissionModeRules("plan")])
+})
+
+test.each([false, true])("historical plan block with edit appended %s is removed on exit", edit => {
+  const legacy = ["bash", "external_directory", "coordinator_execution", "coordinator_graph", "coordinator_tick", "coordinator_control", "coordinator_operations", "workflow.start"]
+    .map(permission => ({ permission, pattern: "*", action: "deny" as const }))
+  if (edit) legacy.push({ permission: "edit", pattern: "*", action: "deny" })
+  const explicit = { permission: "mcp.private", pattern: "*", action: "deny" as const }
+  expect(withPermissionModeRules([explicit, ...legacy], "default")).toEqual([explicit, ...permissionModeRules("default")])
 })
 
 test("plan and auto prompts carry the corresponding CCB instructions", () => {

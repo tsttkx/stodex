@@ -20,6 +20,7 @@ const opencode = await createOpencode({
 console.log("✅ Opencode server ready")
 
 const sessions = new Map<string, { client: any; server: any; sessionId: string; channel: string; thread: string }>()
+const creating = new Map<string, Promise<ReturnType<typeof sessions.get>>>()
 void (async () => {
   const events = await opencode.client.event.subscribe()
   for await (const event of events.stream) {
@@ -50,8 +51,8 @@ async function handleToolUpdate(part: ToolPart, channel: string, thread: string)
     .catch(() => {})
 }
 
-app.use(async ({ next, context }) => {
-  console.log("📡 Raw Slack event:", JSON.stringify(context, null, 2))
+app.use(async ({ next }) => {
+  console.log("📡 Received Slack event")
   await next()
 })
 
@@ -72,33 +73,40 @@ app.message(async ({ message, say }) => {
   let session = sessions.get(sessionKey)
 
   if (!session) {
-    console.log("🆕 Creating new opencode session...")
-    const { client, server } = opencode
+    const pending = creating.get(sessionKey) ?? (async () => {
+      console.log("🆕 Creating new opencode session...")
+      const { client, server } = opencode
 
-    const createResult = await client.session.create({
-      body: { title: `Slack thread ${thread}` },
-    })
-
-    if (createResult.error) {
-      console.error("❌ Failed to create session:", createResult.error)
-      await say({
-        text: "Sorry, I had trouble creating a session. Please try again.",
-        thread_ts: thread,
+      const createResult = await client.session.create({
+        body: { title: `Slack thread ${thread}` },
       })
-      return
-    }
 
-    console.log("✅ Created opencode session:", createResult.data.id)
+      if (createResult.error) {
+        console.error("❌ Failed to create session:", createResult.error)
+        await say({
+          text: "Sorry, I had trouble creating a session. Please try again.",
+          thread_ts: thread,
+        })
+        return
+      }
 
-    session = { client, server, sessionId: createResult.data.id, channel, thread }
-    sessions.set(sessionKey, session)
+      console.log("✅ Created opencode session:", createResult.data.id)
+      const created = { client, server, sessionId: createResult.data.id, channel, thread }
+      sessions.set(sessionKey, created)
 
-    const shareResult = await client.session.share({ path: { id: createResult.data.id } })
-    if (!shareResult.error && shareResult.data) {
-      const sessionUrl = shareResult.data.share?.url
-      console.log("🔗 Session shared:", sessionUrl)
-      await app.client.chat.postMessage({ channel, thread_ts: thread, text: sessionUrl })
-    }
+      const shareResult = await client.session.share({ path: { id: createResult.data.id } })
+      if (!shareResult.error && shareResult.data) {
+        const sessionUrl = shareResult.data.share?.url
+        console.log("🔗 Session shared:", sessionUrl)
+        await app.client.chat.postMessage({ channel, thread_ts: thread, text: sessionUrl })
+      }
+      return created
+    })()
+    creating.set(sessionKey, pending)
+    session = await pending.finally(() => {
+      if (creating.get(sessionKey) === pending) creating.delete(sessionKey)
+    })
+    if (!session) return
   }
 
   console.log("📝 Sending to opencode:", message.text)

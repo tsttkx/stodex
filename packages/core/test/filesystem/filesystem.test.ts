@@ -1,15 +1,28 @@
 import { describe, test, expect } from "bun:test"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Path } from "effect"
 import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { testEffect } from "../lib/effect"
 import path from "path"
 
-const live = LayerNode.compile(LayerNode.group([FSUtil.node, LayerNodePlatform.filesystem]))
+const live = LayerNode.compile(LayerNode.group([FSUtil.node, LayerNodePlatform.filesystem, LayerNodePlatform.path]))
 const { effect: it } = testEffect(live)
 
 describe("FSUtil", () => {
+  it("provides native paths and scoped filesystem operations together", Effect.gen(function* () {
+    const fs = yield* FSUtil.Service
+    const filesys = yield* FileSystem.FileSystem
+    const paths = yield* Path.Path
+    const directory = yield* filesys.makeTempDirectoryScoped()
+    const file = paths.join(directory, "nested", "message.txt")
+    yield* filesys.makeDirectory(paths.dirname(file), { recursive: true })
+    yield* filesys.writeFileString(file, "native filesystem and paths")
+    expect(yield* fs.readFileStringSafe(file)).toBe("native filesystem and paths")
+    expect(paths.relative(directory, file)).toBe(path.join("nested", "message.txt"))
+    expect(yield* paths.fromFileUrl(yield* paths.toFileUrl(file))).toBe(file)
+  }))
+
   describe("isDir", () => {
     it(
       "returns true for directories",

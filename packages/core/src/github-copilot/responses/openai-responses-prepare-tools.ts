@@ -26,6 +26,7 @@ export function prepareResponsesTools({
     | { type: "function"; name: string }
     | { type: "code_interpreter" }
     | { type: "image_generation" }
+    | { type: "local_shell" }
   toolWarnings: SharedV3Warning[]
 } {
   // when the tools array is empty, change it to undefined to prevent errors:
@@ -150,19 +151,25 @@ export function prepareResponsesTools({
     case "none":
     case "required":
       return { tools: openaiTools, toolChoice: type, toolWarnings }
-    case "tool":
+    case "tool": {
+      const selected = tools.find((tool) => tool.name === toolChoice.toolName)
+      const builtin = selected?.type === "provider" ? selected.id.slice("openai.".length) : undefined
       return {
         tools: openaiTools,
         toolChoice:
-          toolChoice.toolName === "code_interpreter" ||
-          toolChoice.toolName === "file_search" ||
-          toolChoice.toolName === "image_generation" ||
-          toolChoice.toolName === "web_search_preview" ||
-          toolChoice.toolName === "web_search"
-            ? { type: toolChoice.toolName }
+          selected?.type === "provider" &&
+          selected.id.startsWith("openai.") &&
+          (builtin === "code_interpreter" ||
+            builtin === "file_search" ||
+            builtin === "image_generation" ||
+            builtin === "web_search_preview" ||
+            builtin === "web_search" ||
+            builtin === "local_shell")
+            ? { type: builtin }
             : { type: "function", name: toolChoice.toolName },
         toolWarnings,
       }
+    }
     default: {
       const _exhaustiveCheck: never = type
       throw new UnsupportedFunctionalityError({

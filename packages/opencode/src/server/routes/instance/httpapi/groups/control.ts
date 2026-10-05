@@ -38,8 +38,17 @@ export const ControlApi = HttpApi.make("control").add(
     .add(
       HttpApiEndpoint.put("authSet", ControlPaths.auth, {
         params: AuthParams,
+        headers: Schema.Struct({
+          "if-match": Schema.optional(Schema.String).annotate({
+            description:
+              "Only replace credentials when this OAuth credential fingerprint still matches; returns false on conflict.",
+          }),
+        }),
         payload: Auth.Info,
-        success: described(Schema.Boolean, "Successfully set authentication credentials"),
+        success: described(
+          Schema.Boolean,
+          "Whether authentication credentials were set; false when the conditional fingerprint no longer matches",
+        ),
         error: HttpApiError.BadRequest,
       }).annotateMerge(
         OpenApi.annotations({

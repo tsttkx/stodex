@@ -12,7 +12,7 @@ const root = path.resolve(process.cwd(), "..", "..", "..")
 // read the secret
 const ret = await $`bun sst secret list --fallback`.cwd(root).text()
 const lines = ret.split("\n")
-const value = lines.find((line) => line.startsWith("ZEN_LIMITS"))?.split("=")[1]
+const value = lines.find((line) => line.startsWith("ZEN_LIMITS="))?.slice("ZEN_LIMITS=".length)
 if (!value) throw new Error("ZEN_LIMITS not found")
 
 // validate value

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve as pathResolve, win32 } from "path"
 import { Readable } from "stream"
 import { pipeline } from "stream/promises"
 import { Glob } from "@opencode-ai/core/util/glob"
-import { FSUtil } from "@opencode-ai/core/fs-util"
+import { PathContainment } from "@opencode-ai/core/util/path-containment"
 import { fileURLToPath } from "url"
 
 // Fast sync version for metadata checks
@@ -164,11 +164,11 @@ export function windowsPath(p: string): string {
   )
 }
 export function overlaps(a: string, b: string) {
-  return FSUtil.overlaps(a, b)
+  return PathContainment.overlaps(a, b)
 }
 
 export function contains(parent: string, child: string) {
-  return FSUtil.contains(parent, child)
+  return PathContainment.contains(parent, child)
 }
 
 export async function findUp(
@@ -189,12 +189,12 @@ export async function findUp(
   stop?: string,
   options?: { rootFirst?: boolean },
 ) {
+  if (stop && !contains(stop, start)) return []
   const dirs = [start]
   let current = start
   while (true) {
-    if (stop === current) break
     const parent = dirname(current)
-    if (parent === current) break
+    if (parent === current || (stop && !contains(stop, parent))) break
     dirs.push(parent)
     current = parent
   }
@@ -214,6 +214,7 @@ export async function* up(options: { targets: string[]; start: string; stop?: st
   const { targets, start, stop } = options
   let current = start
   while (true) {
+    if (stop && !contains(stop, current)) return
     for (const target of targets) {
       const search = join(current, target)
       if (await exists(search)) yield search
@@ -229,6 +230,7 @@ export async function globUp(pattern: string, start: string, stop?: string) {
   let current = start
   const result = []
   while (true) {
+    if (stop && !contains(stop, current)) break
     try {
       const matches = await Glob.scan(pattern, {
         cwd: current,

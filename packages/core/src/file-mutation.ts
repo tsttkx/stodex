@@ -84,13 +84,14 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/v2
  * write under the same process-local lock so cooperating OpenCode mutations do
  * not overwrite changes made from the same stale content.
  */
+const locks = KeyedMutex.makeUnsafe<string>()
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const events = Option.getOrUndefined(yield* Effect.serviceOption(EventV2.Service))
     const hooks = yield* FileMutationHooks.Service
-    const locks = KeyedMutex.makeUnsafe<string>()
     const withTargetLock =
       (target: Target) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>

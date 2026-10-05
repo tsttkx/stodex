@@ -64,6 +64,17 @@ const withHome = <A, E, R>(home: string, self: Effect.Effect<A, E, R>) =>
   )
 
 describe("skill", () => {
+  it.instance("does not resolve inherited object properties as skills", () =>
+    Effect.gen(function* () {
+      const skills = yield* Skill.Service
+      for (const name of ["__proto__", "constructor", "toString"]) {
+        expect(yield* skills.get(name)).toBeUndefined()
+        const required = yield* skills.require(name).pipe(Effect.result)
+        expect(required._tag).toBe("Failure")
+      }
+    }),
+  )
+
   it.instance("registers the full CCB ultracode playbook plus the Static Workflow appendix", () =>
     Effect.gen(function* () {
       const skill = yield* Skill.Service
@@ -214,7 +225,7 @@ description: Second test skill.
     ),
   )
 
-  it.live("skips skills with missing frontmatter", () =>
+  it.live("uses directory and body defaults when frontmatter is omitted", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -229,7 +240,9 @@ Just some content without YAML frontmatter.
           )
 
           const skill = yield* Skill.Service
-          expect((yield* skill.all()).filter((s) => s.location !== "<built-in>")).toEqual([])
+          const list = (yield* skill.all()).filter((s) => s.location !== "<built-in>")
+          expect(list).toHaveLength(1)
+          expect(list[0]).toMatchObject({ name: "no-frontmatter", description: "# No Frontmatter" })
         }),
       { git: true },
     ),
@@ -258,9 +271,9 @@ Instructions here.
           expect(list.length).toBe(1)
           const item = list.find((x) => x.name === "manual-skill")
           expect(item).toBeDefined()
-          expect(item!.description).toBeUndefined()
-          expect(Skill.fmt(list, { verbose: false })).toBe("No skills are currently available.")
-          expect(Skill.fmt(list, { verbose: true })).toBe("No skills are currently available.")
+          expect(item!.description).toBe("# Manual Skill")
+          expect(Skill.fmt(list, { verbose: false })).toContain("# Manual Skill")
+          expect(Skill.fmt(list, { verbose: true })).toContain("<description># Manual Skill</description>")
         }),
       { git: true },
     ),

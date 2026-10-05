@@ -8,12 +8,14 @@ import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import { Git } from "../../src/git"
 import { InstanceBootstrap } from "../../src/project/bootstrap"
 import { InstanceStore } from "../../src/project/instance-store"
+import { Project } from "../../src/project/project"
+import { InstanceState } from "../../src/effect/instance-state"
 import { Worktree } from "../../src/worktree"
 import { disposeAllInstances, provideInstance, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Worktree.node, FSUtil.node, Git.node, InstanceBootstrap.node]), [
+  AppNodeBuilder.build(LayerNode.group([Worktree.node, FSUtil.node, Git.node, Project.node, InstanceBootstrap.node]), [
     [InstanceStore.bootstrapNode, InstanceBootstrap.node],
   ]),
 )
@@ -326,6 +328,42 @@ describe("Worktree", () => {
   })
 
   describe("remove edge cases", () => {
+    it.instance(
+      "removes a registered sandbox after its git worktree entry was removed",
+      () =>
+        Effect.gen(function* () {
+          const test = yield* TestInstance
+          const fs = yield* FSUtil.Service
+          const svc = yield* Worktree.Service
+          const project = yield* Project.Service
+          const instance = yield* InstanceState.context
+          const directory = path.join(test.directory, "registered-sandbox")
+          yield* fs.writeWithDirs(path.join(directory, "remaining.txt"), "stale worktree contents")
+          yield* project.addSandbox(instance.project.id, directory)
+
+          expect(yield* svc.remove({ directory })).toBe(true)
+          expect(yield* fs.exists(directory)).toBe(false)
+        }),
+      { git: true },
+    )
+
+    it.instance(
+      "preserves an existing directory that is not a registered worktree",
+      () =>
+        Effect.gen(function* () {
+          const test = yield* TestInstance
+          const fs = yield* FSUtil.Service
+          const svc = yield* Worktree.Service
+          const directory = path.join(test.directory, "ordinary-folder")
+          yield* fs.writeWithDirs(path.join(directory, "keep.txt"), "keep this content")
+
+          const exit = yield* Effect.exit(svc.remove({ directory }))
+          expect(Exit.isFailure(exit)).toBe(true)
+          expect(yield* fs.readFileString(path.join(directory, "keep.txt"))).toBe("keep this content")
+        }),
+      { git: true },
+    )
+
     it.instance(
       "remove non-existent directory succeeds silently",
       () =>

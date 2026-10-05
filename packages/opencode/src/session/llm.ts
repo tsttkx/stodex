@@ -4,14 +4,14 @@ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Provider } from "@/provider/provider"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
-import { Context, Effect, Exit, Fiber, Layer } from "effect"
+import { Context, Effect, Exit, Layer, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type ModelMessage, type Tool } from "ai"
-import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { LLMEvent } from "@opencode-ai/llm"
 import { LLMClient } from "@opencode-ai/llm/route"
 import type { LLMClientService } from "@opencode-ai/llm/route"
-import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
+import { GitLabWorkflowLanguageModel, type GitLabWorkflowContext } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider/transform"
 import { Config } from "@/config/config"
 import type { Agent } from "@/agent/agent"
@@ -32,6 +32,7 @@ import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
 import { ModelCapacity } from "@/tool/model-capacity"
 import { SessionRetry } from "./retry"
+import { ContextProfile } from "./context-profile"
 import { InstanceRef } from "@/effect/instance-ref"
 import { ulid } from "ulid"
 
@@ -122,6 +123,7 @@ const live: Layer.Layer<
       })
 
       const bridge = yield* EffectBridge.make()
+      const scope = yield* Effect.scope
       const configured =
         input.model.options["coordinatorConcurrency"] ??
         item.options?.["coordinatorConcurrency"] ??
@@ -212,102 +214,131 @@ const live: Layer.Layer<
       const capacityMiddleware = {
         specificationVersion: "v3",
         async wrapStream({ doStream }) {
-          const acquired = await bridge.promise(acquireCapacity())
-          const heartbeat = bridge.fork(heartbeatCapacity(acquired.lease))
+          const reservation = await bridge.promise(Scope.fork(scope))
+          const aborted = Promise.withResolvers<never>()
+          const abort = () =>
+            aborted.reject(input.abort.reason ?? new DOMException("The operation was aborted", "AbortError"))
+          let outcome: "success" | "failure" = "failure"
           let providerFailure: { readonly error: unknown } | undefined
-          let finalization: Promise<void> | undefined
-          const finalize = (outcome: "success" | "failure", failure?: { readonly error: unknown }) => {
-            if (finalization) return finalization
-            finalization = bridge.promise(
+          // Provider setup may never settle after cancellation. The owning stream must
+          // still release its reservation and stop renewing it when its scope closes.
+          await bridge.promise(
+            Effect.uninterruptibleMask((restore) =>
               Effect.gen(function* () {
-                yield* Fiber.interrupt(heartbeat)
-                yield* (failure ? capacityPressure(acquired.lease, failure.error) : Effect.void).pipe(
-                  Effect.ensuring(capacity.release(acquired.lease, outcome)),
+                const result = yield* restore(acquireCapacity())
+                // An error frame can close the host scope before provider EOF.
+                // Record pressure while its lease still exists on every cleanup path.
+                yield* Scope.addFinalizer(
+                  reservation,
+                  Effect.suspend(() =>
+                    providerFailure ? capacityPressure(result.lease, providerFailure.error) : Effect.void,
+                  ).pipe(Effect.ensuring(Effect.suspend(() => capacity.release(result.lease, outcome)))),
                 )
-              }).pipe(Effect.uninterruptible),
-            )
+                yield* heartbeatCapacity(result.lease).pipe(Effect.forkIn(reservation))
+                yield* Scope.addFinalizer(reservation, Effect.sync(() => input.abort.removeEventListener("abort", abort)))
+                return result
+              }),
+            ),
+          )
+          let finalization: Promise<void> | undefined
+          const finalize = (result: "success" | "failure", failure?: { readonly error: unknown }) => {
+            if (finalization) return finalization
+            outcome = result
+            providerFailure ??= failure
+            finalization = bridge.promise(Scope.close(reservation, Exit.void).pipe(Effect.uninterruptible))
             return finalization
           }
-          const result = await Promise.resolve()
-            .then(() => doStream())
+          input.abort.addEventListener("abort", abort, { once: true })
+          if (input.abort.aborted) abort()
+          const pending = Promise.resolve()
+            .then(() => {
+              input.abort.throwIfAborted()
+              return doStream()
+            })
+            .then((result) => {
+              if (input.abort.aborted) {
+                // A provider may ignore cancellation and return later. Dispose its
+                // late response without waiting for an uncooperative cancel hook.
+                void result.stream.cancel(input.abort.reason).catch(() => undefined)
+                input.abort.throwIfAborted()
+              }
+              return result
+            })
+          return Promise.race([pending, aborted.promise])
+            .then((result) => {
+              const reader = result.stream.getReader()
+              return {
+                ...result,
+                stream: new ReadableStream<LanguageModelV3StreamPart>({
+                  async pull(controller) {
+                    await Promise.race([reader.read(), aborted.promise]).then(
+                      async (part) => {
+                        if (part.done) {
+                          await finalize(providerFailure ? "failure" : "success", providerFailure)
+                          controller.close()
+                          return
+                        }
+                        if (part.value.type === "error" && !providerFailure) {
+                          providerFailure = { error: part.value.error }
+                        }
+                        controller.enqueue(part.value)
+                      },
+                      async (error) => {
+                        if (input.abort.aborted) void reader.cancel(error).catch(() => undefined)
+                        await finalize("failure", { error })
+                        controller.error(error)
+                      },
+                    )
+                  },
+                  async cancel(reason) {
+                    await Promise.all([reader.cancel(reason), finalize("failure", providerFailure)])
+                  },
+                }),
+              }
+            })
             .catch(async (error) => {
               await finalize("failure", { error })
               throw error
             })
-          const reader = result.stream.getReader()
-          return {
-            ...result,
-            stream: new ReadableStream<LanguageModelV3StreamPart>({
-              async pull(controller) {
-                await reader.read().then(
-                  async (part) => {
-                    if (part.done) {
-                      await finalize(providerFailure ? "failure" : "success", providerFailure)
-                      controller.close()
-                      return
-                    }
-                    if (part.value.type === "error" && !providerFailure) {
-                      providerFailure = { error: part.value.error }
-                    }
-                    controller.enqueue(part.value)
-                  },
-                  async (error) => {
-                    await finalize("failure", { error })
-                    controller.error(error)
-                  },
-                )
-              },
-              async cancel(reason) {
-                const canceled = reader.cancel(reason)
-                await finalize("failure", providerFailure)
-                await canceled
-              },
-            }),
-          }
         },
       } satisfies LanguageModelMiddleware
 
-      // Wire up toolExecutor for DWS workflow models so that tool calls
-      // from the workflow service are executed via opencode's tool system
-      // and results sent back over the WebSocket.
-      if (language instanceof GitLabWorkflowLanguageModel) {
-        const workflowModel = language as GitLabWorkflowLanguageModel & {
-          sessionID?: string
-          sessionPreapprovedTools?: string[]
-          approvalHandler?: (approvalTools: { name: string; args: string }[]) => Promise<{ approved: boolean }>
-        }
-        workflowModel.sessionID = input.sessionID
-        workflowModel.systemPrompt = prepared.system.join("\n")
-        workflowModel.toolExecutor = async (toolName, argsJson, _requestID) => {
-          const t = prepared.tools[toolName]
-          if (!t || !t.execute) {
-            return { result: "", error: `Unknown tool: ${toolName}` }
-          }
-          try {
-            const result = await t.execute!(JSON.parse(argsJson), {
-              toolCallId: _requestID,
-              messages: input.messages,
-              abortSignal: input.abort,
-            })
-            const output = typeof result === "string" ? result : (result?.output ?? JSON.stringify(result))
-            return {
-              result: output,
-              metadata: typeof result === "object" ? result?.metadata : undefined,
-              title: typeof result === "object" ? result?.title : undefined,
-            }
-          } catch (e: any) {
-            return { result: "", error: e.message ?? String(e) }
-          }
-        }
-
+      // Keep request callbacks off the cached SDK model; its workflow/token state
+      // remains shared while each provider call receives its own host context.
+      const runtimeLanguage = (() => {
+        if (!(language instanceof GitLabWorkflowLanguageModel)) return language
         const ruleset = Permission.merge(input.agent.permission ?? [], input.permission ?? [])
-        workflowModel.sessionPreapprovedTools = Object.keys(prepared.tools).filter((name) => {
-          const match = ruleset.findLast((rule) => Wildcard.match(name, rule.permission))
-          return !match || match.action !== "ask"
-        })
-
+        const context: GitLabWorkflowContext = {
+          sessionID: input.sessionID,
+          systemPrompt: prepared.system.join("\n"),
+          toolExecutor: bridge.bind(async (toolName: string, argsJson: string, requestID: string) => {
+            const t = prepared.tools[toolName]
+            if (!t || !t.execute) {
+              return { result: "", error: `Unknown tool: ${toolName}` }
+            }
+            try {
+              const result = await t.execute(JSON.parse(argsJson), {
+                toolCallId: requestID,
+                messages: input.messages,
+                abortSignal: input.abort,
+              })
+              const output = typeof result === "string" ? result : (result?.output ?? JSON.stringify(result))
+              return {
+                result: output,
+                metadata: typeof result === "object" ? result?.metadata : undefined,
+                title: typeof result === "object" ? result?.title : undefined,
+              }
+            } catch (error) {
+              return { result: "", error: error instanceof Error ? error.message : String(error) }
+            }
+          }),
+          sessionPreapprovedTools: Object.keys(prepared.tools).filter((name) => {
+            const match = ruleset.findLast((rule) => Wildcard.match(name, rule.permission))
+            return !match || match.action === "allow"
+          }),
+        }
         const approvedToolsForSession = new Set<string>()
-        workflowModel.approvalHandler = bridge.bind(async (approvalTools) => {
+        context.approvalHandler = bridge.bind(async (approvalTools) => {
           const uniqueNames = [...new Set(approvalTools.map((t: { name: string }) => t.name))] as string[]
           // Auto-approve tools that were already approved in this session
           // (prevents infinite approval loops for server-side MCP tools)
@@ -349,7 +380,7 @@ const live: Layer.Layer<
               }),
             )
             for (const name of uniqueNames) approvedToolsForSession.add(name)
-            workflowModel.sessionPreapprovedTools = [...(workflowModel.sessionPreapprovedTools ?? []), ...uniqueNames]
+            context.sessionPreapprovedTools = [...context.sessionPreapprovedTools, ...uniqueNames]
             return { approved: true }
           } catch {
             return { approved: false }
@@ -357,7 +388,15 @@ const live: Layer.Layer<
             if (unsub) await bridge.promise(unsub)
           }
         })
-      }
+        return {
+          specificationVersion: language.specificationVersion,
+          provider: language.provider,
+          modelId: language.modelId,
+          supportedUrls: language.supportedUrls,
+          doStream: (options) => language.doStream(options, context),
+          doGenerate: (options) => language.doGenerate(options, context),
+        } satisfies LanguageModelV3
+      })()
 
       const tracer = cfg.experimental?.openTelemetry
         ? Option.getOrUndefined(yield* Effect.serviceOption(OtelTracer.OtelTracer))
@@ -396,6 +435,7 @@ const live: Layer.Layer<
           wrapProviderStream: gateNativeProviderStream,
         })
         if (native.type === "supported") {
+          ContextProfile.prepared(input.sessionID, prepared.tools)
           yield* Effect.logInfo("llm runtime selected", {
             "llm.runtime": "native",
             "llm.provider": input.model.providerID,
@@ -430,6 +470,13 @@ const live: Layer.Layer<
       })
       // Default runtime path: AI SDK owns provider execution and tool dispatch;
       // LLMAISDK.toLLMEvents below normalizes fullStream parts for the processor.
+      const activeTools = Object.keys(prepared.tools).filter((name) => name !== "invalid")
+      if (ContextProfile.active(input.sessionID)) {
+        ContextProfile.prepared(
+          input.sessionID,
+          Object.fromEntries(activeTools.map((name) => [name, prepared.tools[name]!])),
+        )
+      }
       return {
         type: "ai-sdk" as const,
         result: streamText({
@@ -469,7 +516,7 @@ const live: Layer.Layer<
           topP: prepared.params.topP,
           topK: prepared.params.topK,
           providerOptions: ProviderTransform.providerOptions(input.model, prepared.params.options),
-          activeTools: Object.keys(prepared.tools).filter((x) => x !== "invalid"),
+          activeTools,
           tools: prepared.tools,
           toolChoice: input.toolChoice,
           maxOutputTokens: prepared.params.maxOutputTokens,
@@ -478,7 +525,7 @@ const live: Layer.Layer<
           maxRetries: input.retries ?? 0,
           messages: prepared.messages,
           model: wrapLanguageModel({
-            model: language,
+            model: runtimeLanguage,
             middleware: [
               {
                 specificationVersion: "v3" as const,

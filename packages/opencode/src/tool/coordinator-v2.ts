@@ -1,6 +1,11 @@
 import { Cause, Effect, JsonSchema, Layer, Schema } from "effect"
 import { AgentV2 } from "@opencode-ai/core/agent"
 import { TaskTool } from "@opencode-ai/core/tool/task"
+import { TaskOutputTool } from "@opencode-ai/core/tool/task-output"
+import { TaskStopTool } from "@opencode-ai/core/tool/task-stop"
+import { BackgroundJob } from "@opencode-ai/core/background-job"
+import { Database } from "@opencode-ai/core/database/database"
+import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { SessionStore } from "@opencode-ai/core/session/store"
 import { TeamStore } from "@opencode-ai/core/team-store"
 import { PermissionV2 } from "@opencode-ai/core/permission"
@@ -13,17 +18,13 @@ import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { MessageID, SessionID } from "@/session/schema"
 import { Project } from "@/project/project"
 import type { InstanceContext } from "@/project/instance-context"
-import { BackgroundJob } from "@/background/job"
 import { makeLocationNode } from "@opencode-ai/core/effect/app-node"
 import * as LegacyTool from "./tool"
-import {
-  CoordinatorExecutionTool,
-  CoordinatorGraphTool,
-  CoordinatorStatusTool,
-} from "./coordinator"
+import { CoordinatorExecutionTool, CoordinatorGraphTool, CoordinatorStatusTool } from "./coordinator"
 import { CoordinatorControlTool } from "./coordinator-control"
 import { Truncate } from "./truncate"
 import { Parameters, type TaskPromptOps } from "./task"
+import { StaticTaskObserver } from "./static-task-observer"
 
 export type StaticWorkflow = {
   readonly task: () => Effect.Effect<LegacyTool.Def<typeof Parameters>>
@@ -79,11 +80,17 @@ const layer = (input: AdapterInput) =>
       const control = yield* LegacyTool.init(controlInfo)
       const ordinaryTask = yield* TaskTool.make
       const task = makeStaticTask(input.staticWorkflow, ordinaryTask, location, projectService, permission, sessions)
+      const observers = yield* StaticTaskObserver.make({
+        background: input.background,
+        location,
+        project: projectService,
+      })
 
       yield* tools
         .register({
           Task: task,
           task,
+          ...observers,
           coordinator_execution: makeCoordinatorTool(execution, location, projectService, permission),
           coordinator_graph: makeCoordinatorTool(graph, location, projectService, permission),
           coordinator_status: makeCoordinatorTool(status, location, projectService, permission),
@@ -184,8 +191,8 @@ export function makeStaticTask(
             if (error instanceof PermissionV2.UpdatedInputError) return Effect.die(error)
             return Effect.fail(
               error instanceof PermissionV2.BlockedError ||
-              error instanceof PermissionV2.CorrectedError ||
-              error instanceof PermissionV2.DeclinedError
+                error instanceof PermissionV2.CorrectedError ||
+                error instanceof PermissionV2.DeclinedError
                 ? error
                 : new CoreTool.Failure({ message: error instanceof Error ? error.message : String(error) }),
             )
@@ -276,8 +283,13 @@ export const node = (input: AdapterInput) =>
       Truncate.node,
       AgentV2.node,
       TaskTool.node,
+      TaskOutputTool.node,
+      TaskStopTool.node,
       SessionStore.node,
       TeamStore.node,
+      BackgroundJob.node,
+      Database.node,
+      ToolOutputStore.node,
     ],
   })
 

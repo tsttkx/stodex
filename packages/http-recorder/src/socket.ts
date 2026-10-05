@@ -209,6 +209,7 @@ const makeReplaySocket = (
   Effect.gen(function* () {
     const replay = yield* makeReplayState(cassette, name, webSocketInteractions)
     const active = yield* Ref.make<ActiveReplay | undefined>(undefined)
+    const runLock = yield* Semaphore.make(1)
 
     return Socket.make({
       runRaw: (handler, runOptions) =>
@@ -236,12 +237,18 @@ const makeReplaySocket = (
             writeLock,
             closed: yield* Ref.make(false),
           }
-          const occupied = yield* Ref.modify(active, (current) => [current !== undefined, current ?? state])
-          if (occupied) return yield* Effect.die("Concurrent runs of a replayed WebSocket are not supported")
+          yield* Ref.set(active, state)
           yield* runReplay(state, handler, decodeEvent, runOptions?.onOpen).pipe(
             Effect.ensuring(Ref.set(active, undefined)),
           )
-        }),
+        }).pipe(
+          runLock.withPermitsIfAvailable(1),
+          Effect.flatMap((result) =>
+            result._tag === "Some"
+              ? Effect.void
+              : Effect.die("Concurrent runs of a replayed WebSocket are not supported"),
+          ),
+        ),
       writer: Effect.succeed((message) => {
         return Ref.get(active).pipe(
           Effect.flatMap((state) =>

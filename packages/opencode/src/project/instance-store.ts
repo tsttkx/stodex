@@ -69,12 +69,12 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
         return true
       })
 
-    const completeLoad = (directory: string, input: LoadInput, entry: Entry) =>
-      // uninterruptibleMask 保证 boot 被中断（如运行时销毁）时 deferred 依然收口，
+    const completeLoad = (directory: string, entry: Entry, work: Effect.Effect<InstanceContext>) =>
+      // Reload cleanup and boot must both settle the deferred, including interruption,
       // 否则 disposeAll 的 Deferred.await 会对着一个永不完成的句柄死等。
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const exit = yield* Effect.exit(restore(boot({ ...input, directory })))
+          const exit = yield* Effect.exit(restore(work))
           if (Exit.isFailure(exit)) yield* removeEntry(directory, entry)
           yield* Deferred.done(entry.deferred, exit).pipe(Effect.asVoid)
         }),
@@ -122,7 +122,7 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
           cache.set(directory, entry)
           yield* Effect.gen(function* () {
             yield* Effect.logInfo("creating instance", { directory: directory })
-            yield* completeLoad(directory, input, entry)
+            yield* completeLoad(directory, entry, boot({ ...input, directory }))
           }).pipe(Effect.forkIn(scope, { startImmediately: true }))
           return yield* restore(Deferred.await(entry.deferred))
         }),
@@ -136,15 +136,19 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
           const previous = cache.get(directory)
           const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
           cache.set(directory, entry)
-          yield* Effect.gen(function* () {
-            yield* Effect.logInfo("reloading instance", { directory: directory })
-            if (previous) {
-              yield* Deferred.await(previous.deferred).pipe(Effect.ignore)
-              yield* Effect.promise(() => runDisposers(directory))
-              yield* emitDisposed({ directory, project: input.project?.id })
-            }
-            yield* completeLoad(directory, input, entry)
-          }).pipe(Effect.forkIn(scope, { startImmediately: true }))
+          yield* completeLoad(
+            directory,
+            entry,
+            Effect.gen(function* () {
+              yield* Effect.logInfo("reloading instance", { directory: directory })
+              if (previous) {
+                yield* Deferred.await(previous.deferred).pipe(Effect.ignoreCause)
+                yield* Effect.promise(() => runDisposers(directory))
+                yield* emitDisposed({ directory, project: input.project?.id })
+              }
+              return yield* boot({ ...input, directory })
+            }),
+          ).pipe(Effect.forkIn(scope, { startImmediately: true }))
           return yield* restore(Deferred.await(entry.deferred))
         }),
       ).pipe(Effect.withSpan("InstanceStore.reload"))

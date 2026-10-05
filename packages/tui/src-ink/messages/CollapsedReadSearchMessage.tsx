@@ -25,18 +25,18 @@ export function CollapsedReadSearchMessage({
   metadata?: CollapsedReadSearchMetadata
   expanded: boolean
 }) {
+  const elapsed = useElapsedTime(metadata?.startedAt ?? 0, metadata?.active ?? false, 1000, 0, metadata?.completedAt)
   if (!metadata) return <Text dimColor>{text}</Text>
-  const elapsed = useElapsedTime(
-    metadata.startedAt,
-    metadata.active,
-    1000,
-    0,
-    metadata.completedAt,
-  )
   const parts = [
-    metadata.searchCount > 0 ? `${metadata.active ? "Searching" : "Searched"} ${metadata.searchCount} ${metadata.searchCount === 1 ? "pattern" : "patterns"}` : "",
-    metadata.readCount > 0 ? `${metadata.active ? "Reading" : "Read"} ${metadata.readCount} ${metadata.readCount === 1 ? "file" : "files"}` : "",
-    metadata.listCount > 0 ? `${metadata.active ? "Listing" : "Listed"} ${metadata.listCount} ${metadata.listCount === 1 ? "directory" : "directories"}` : "",
+    metadata.searchCount > 0
+      ? `${metadata.active ? "Searching" : "Searched"} ${metadata.searchCount} ${metadata.searchCount === 1 ? "pattern" : "patterns"}`
+      : "",
+    metadata.readCount > 0
+      ? `${metadata.active ? "Reading" : "Read"} ${metadata.readCount} ${metadata.readCount === 1 ? "file" : "files"}`
+      : "",
+    metadata.listCount > 0
+      ? `${metadata.active ? "Listing" : "Listed"} ${metadata.listCount} ${metadata.listCount === 1 ? "directory" : "directories"}`
+      : "",
   ].filter(Boolean)
   return (
     <Box flexDirection="column" marginTop={1} width="100%">
@@ -46,12 +46,19 @@ export function CollapsedReadSearchMessage({
           {parts.join(", ") || text}
           {metadata.active ? "…" : ""}
           {!metadata.active && elapsed !== "0s" ? ` · ${elapsed}` : ""}
-          {expanded ? null : <><Text> </Text><CtrlOToExpand /></>}
+          {expanded ? null : (
+            <>
+              <Text> </Text>
+              <CtrlOToExpand />
+            </>
+          )}
         </Text>
       </Box>
       {metadata.active && metadata.hint ? (
         <Box flexDirection="row">
-          <Box width={5} flexShrink={0}><Text dimColor>  ⎿  </Text></Box>
+          <Box width={5} flexShrink={0}>
+            <Text dimColor> ⎿ </Text>
+          </Box>
           <Text dimColor>{metadata.hint}</Text>
         </Box>
       ) : null}

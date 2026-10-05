@@ -49,6 +49,40 @@ const call = (name: string, input: unknown, id = "cross-send"): LLMEvent[] => [
   LLMEvent.finish({ reason: "tool-calls" }),
 ]
 
+test.each(["empty", "ordinary-pending"])("opening a %s inbox does not initialize Location services", async (scenario) => {
+  await using directory = await tmpdir()
+  await Effect.gen(function* () {
+    const sessions = yield* SessionV2.Service
+    const peers = yield* CrossSession.Service
+    const database = yield* Database.Service
+    const session = yield* sessions.create({ location: { directory: AbsolutePath.make(directory.path) } })
+    const pending = scenario === "ordinary-pending"
+      ? yield* sessions.prompt({ sessionID: session.id, prompt: Prompt.make({ text: "Only explicit resume may run this" }), resume: false })
+      : undefined
+    yield* sessions.openRuntime(session.id)
+    yield* peers.reconcile(session.id)
+    expect((yield* sessions.get(session.id)).metadata?.interactive).toBe(true)
+    expect((yield* peers.list(session.id)).current.sessionID).toBe(session.id)
+    if (pending) {
+      const admitted = yield* SessionInput.find(database.db, pending.id)
+      expect(admitted?.id).toBe(pending.id)
+      expect(admitted?.promotedSeq).toBeUndefined()
+      expect(yield* sessions.context(session.id)).toHaveLength(0)
+    }
+  }).pipe(
+    Effect.provide(AppNodeBuilder.build(LayerNode.group([SessionV2.node, CrossSession.node, Database.node]), [
+      [Database.node, Database.layerFromPath(path.join(directory.path, "sessions.sqlite"))],
+      [Global.node, Global.layerWith({ data: directory.path, state: directory.path, config: path.join(directory.path, "config") })],
+      [SessionExecution.node, SessionExecution.noopLayer],
+      [LocationServiceMap.node, Layer.effect(LocationServiceMap.Service, LocationServiceMap.make(() =>
+        Layer.unwrap(Effect.die("An inbox without held cross-session messages must not initialize Location services")),
+      ))],
+    ])),
+    Effect.scoped,
+    Effect.runPromise,
+  )
+})
+
 test("inbound controls keep trusted precedence, project restrictions, and invalid-value holds", () => {
   expect(
     CrossSessionPolicy.resolve([

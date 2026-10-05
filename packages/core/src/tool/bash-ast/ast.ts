@@ -81,6 +81,10 @@ const CMDSUB_PLACEHOLDER = '__CMDSUB_OUTPUT__'
  */
 const VAR_PLACEHOLDER = '__TRACKED_VAR__'
 
+// NUL is rejected in source commands, so a literal cannot collide with this
+// marker for a value that differs between possible control-flow paths.
+const CONDITIONAL_VAR = '\0'
+
 /**
  * All placeholder strings. Used for defense-in-depth: if a varScope value
  * contains ANY placeholder (exact or embedded), the value is NOT a pure
@@ -91,7 +95,7 @@ const VAR_PLACEHOLDER = '__TRACKED_VAR__'
  * Also catches user-typed literals that collide with placeholder strings:
  * `VAR=__TRACKED_VAR__ && rm $VAR` — treated as non-literal (conservative).
  */
-function containsAnyPlaceholder(value: string): boolean {
+export function containsAnyPlaceholder(value: string): boolean {
   return value.includes(CMDSUB_PLACEHOLDER) || value.includes(VAR_PLACEHOLDER)
 }
 
@@ -401,6 +405,9 @@ export function parseForSecurityFromAst(
   cmd: string,
   root: Node | typeof PARSE_ABORTED,
 ): ParseForSecurityResult {
+  if (/[\uD800-\uDFFF]/u.test(cmd)) {
+    return { kind: 'too-complex', reason: 'Contains malformed Unicode' }
+  }
   // Pre-checks: characters that cause tree-sitter and bash to disagree on
   // word boundaries. These run before tree-sitter because they're the known
   // tree-sitter/bash differentials. Everything after this point trusts
@@ -502,64 +509,21 @@ function collectCommands(
   }
 
   if (STRUCTURAL_TYPES.has(node.type)) {
-    // SECURITY: `||`, `|`, `|&`, `&` must NOT carry varScope linearly. In bash:
-    //   `||` RHS runs conditionally → vars set there MAY not be set
-    //   `|`/`|&` stages run in subshells → vars set there are NEVER visible after
-    //   `&` LHS runs in a background subshell → same as above
-    // Flag-omission attack: `true || FLAG=--dry-run && cmd $FLAG` — bash skips
-    // the `||` RHS (FLAG unset → $FLAG empty), runs `cmd` WITHOUT --dry-run.
-    // With linear scope, our argv has ['cmd','--dry-run'] → looks SAFE → bypass.
-    //
-    // Fix: snapshot incoming scope at entry. After these separators, reset to
-    // the snapshot — vars set in clauses between separators don't leak. `scope`
-    // for clauses BETWEEN `&&`/`;` chains shares state (common `VAR=x && cmd
-    // $VAR`). `scope` crosses `||`/`|`/`&` as the pre-structure snapshot only.
-    //
-    // `&&` and `;` DO carry scope: `VAR=x && cmd $VAR` is sequential, VAR is set.
-    //
-    // NOTE: `scope` and `varScope` diverge after the first `||`/`|`/`&`. The
-    // caller's varScope is only mutated for the `&&`/`;` prefix — this is
-    // conservative (vars set in `A && B | C && D` leak A+B into caller, not
-    // C+D) but safe.
-    //
-    // Efficiency: snapshot is only needed if we hit `||`/`|`/`|&`/`&`. For
-    // the dominant case (`ls`, `git status` — no such separators), skip the
-    // Map alloc via a cheap pre-scan. For `pipeline`, node.type already tells
-    // us stages are subshells — copy once at entry, no snapshot needed (each
-    // reset uses the entry copy pattern via varScope, which is untouched).
-    const isPipeline = node.type === 'pipeline'
-    let needsSnapshot = false
-    if (!isPipeline) {
-      for (const c of node.children) {
-        if (c && (c.type === '||' || c.type === '&')) {
-          needsSnapshot = true
-          break
-        }
-      }
-    }
-    const snapshot = needsSnapshot ? new Map(varScope) : null
-    // For `pipeline`, ALL stages run in subshells — start with a copy so
-    // nothing mutates caller's scope. For `list`/`program`, the `&&`/`;`
-    // chain mutates caller's scope (sequential); fork only on `||`/`&`.
-    let scope = isPipeline ? new Map(varScope) : varScope
-    for (const child of node.children) {
+    let conditional = false
+    for (const [index, child] of node.children.entries()) {
       if (!child) continue
       if (SEPARATOR_TYPES.has(child.type)) {
-        if (
-          child.type === '||' ||
-          child.type === '|' ||
-          child.type === '|&' ||
-          child.type === '&'
-        ) {
-          // For pipeline: varScope is untouched (we started with a copy).
-          // For list/program: snapshot is non-null (pre-scan set it).
-          // `|`/`|&` only appear under `pipeline` nodes; `||`/`&` under list.
-          scope = new Map(snapshot ?? varScope)
-        }
+        conditional = child.type === '&&' || child.type === '||'
         continue
       }
+      // Backgrounding applies to the preceding statement, not the following
+      // one. Subshell writes never update the parent; conditional writes may
+      // update it, so retaining the old literal would also be incorrect.
+      const isolated = node.type === 'pipeline' || node.children[index + 1]?.type === '&'
+      const scope = isolated || conditional ? new Map(varScope) : varScope
       const err = collectCommands(child, commands, scope)
       if (err) return err
+      if (conditional && !isolated) mergeConditionalScope(varScope, scope)
     }
     return null
   }
@@ -606,6 +570,15 @@ function collectCommands(
           // walkArgument validates each (expansions still reject).
           const arg = walkArgument(child, commands, varScope)
           if (typeof arg !== 'string') return arg
+          // Quoted assignments do not have variable_assignment children.
+          // Leaving the previous binding intact would misidentify later argv.
+          if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(arg)) {
+            return {
+              kind: 'too-complex',
+              reason: 'Quoted declaration assignment changes variable scope',
+              nodeType: 'declaration_command',
+            }
+          }
           // SECURITY: declare/typeset/local flags that change assignment
           // semantics break our static model. -n (nameref): `declare -n X=Y`
           // then `$X` dereferences to $Y's VALUE — varScope stores 'Y'
@@ -758,6 +731,9 @@ function collectCommands(
       const err = collectCommands(c, commands, bodyScope)
       if (err) return err
     }
+    // Later iterations can execute earlier commands with values assigned at
+    // the end of the body. A single traversal cannot prove those arguments.
+    if (mergeConditionalScope(varScope, bodyScope)) return tooComplex(node)
     return null
   }
 
@@ -779,6 +755,8 @@ function collectCommands(
     // [elif_clause...], [else_clause], fi. We distinguish condition from
     // then-body by tracking whether we've seen the `then` token.
     let seenThen = false
+    let thenScope: Map<string, string> | undefined
+    const branchScopes: Map<string, string>[] = []
     for (const child of node.children) {
       if (!child) continue
       if (
@@ -794,6 +772,8 @@ function collectCommands(
       }
       if (child.type === 'then') {
         seenThen = true
+        thenScope = new Map(varScope)
+        branchScopes.push(thenScope)
         continue
       }
       if (child.type === 'do_group') {
@@ -807,12 +787,14 @@ function collectCommands(
           const err = collectCommands(c, commands, bodyScope)
           if (err) return err
         }
+        if (mergeConditionalScope(varScope, bodyScope)) return tooComplex(node)
         continue
       }
       if (child.type === 'elif_clause' || child.type === 'else_clause') {
         // elif_clause: elif, cond, ;, then, body... / else_clause: else, body...
         // Scope COPY — elif/else branch assignments don't leak past fi.
         const branchScope = new Map(varScope)
+        branchScopes.push(branchScope)
         for (const c of child.children) {
           if (!c) continue
           if (
@@ -832,7 +814,7 @@ function collectCommands(
       // Condition uses REAL varScope (always runs). Then-body uses a COPY.
       // Special-case `while read VAR`: after condition `read VAR` is
       // collected, track VAR in the REAL scope so the body COPY inherits it.
-      const targetScope = seenThen ? new Map(varScope) : varScope
+      const targetScope = thenScope ?? varScope
       const before = commands.length
       const err = collectCommands(child, commands, targetScope)
       if (err) return err
@@ -876,6 +858,7 @@ function collectCommands(
         }
       }
     }
+    for (const scope of branchScopes) mergeConditionalScope(varScope, scope)
     return null
   }
 
@@ -993,9 +976,10 @@ function walkTestExpr(
       return null
     case 'regex':
     case 'extglob_pattern':
-      // RHS of =~ or ==/!= in [[ ]]. Pattern text only — no code execution.
-      // Parser emits these as leaf nodes with no children (any $(...) or ${...}
-      // inside the pattern is a sibling, not a child, and is walked separately).
+      // The TS parser may store regex substitutions in a leaf. Bash still
+      // expands them, so treating that leaf as literal can hide commands.
+      if (/\$[({\[A-Za-z_0-9?@$*!#-]|`/.test(node.text)) return tooComplex(node)
+      // Remaining regex/pattern leaf text has no runtime expansion.
       argv.push(node.text)
       return null
     default: {
@@ -1083,6 +1067,10 @@ function walkFileRedirect(
       fd = Number(child.text)
     } else if (child.type in REDIRECT_OPS) {
       op = REDIRECT_OPS[child.type] ?? null
+    } else if (target !== null) {
+      // In `git >out push`, the parser attaches `push` to this redirect.
+      // It is actually argv, not a replacement redirect target.
+      return tooComplex(node)
     } else if (child.type === 'word' || child.type === 'number') {
       // SECURITY: `number` nodes can contain expansion children via the
       // `NN#<expansion>` arithmetic-base grammar quirk — same issue as
@@ -1313,6 +1301,12 @@ function walkCommand(
     }
   }
 
+  // These builtins write shell variables through arguments instead of AST
+  // assignment nodes. Their results cannot retain earlier literal bindings.
+  if (argv[0] === 'read' || (argv[0] === 'printf' && argv.slice(1).some(arg => arg.startsWith('-v')))) {
+    for (const key of varScope.keys()) varScope.set(key, CONDITIONAL_VAR)
+  }
+
   // .text is the raw source span. Downstream (bashToolCheckPermission →
   // splitCommand_DEPRECATED) re-tokenizes it via shell-quote. Normally .text
   // is used unchanged — but if we resolved a $VAR into argv, .text diverges
@@ -1501,9 +1495,8 @@ function walkArgument(
  * newline in neither. For `"\n#"`, it produces ONE child (`"#"`) with the
  * leading newline eaten. Concatenating children therefore loses newlines.
  *
- * Fix: track child `startIndex` and insert one `\n` per index gap. The gap
- * between children IS the dropped newline(s). This makes the argv value
- * match what bash actually sees.
+ * Restore gaps from the original UTF-8 bytes: the parser also elides
+ * whitespace-only fragments around expansions and before the closing quote.
  */
 function walkString(
   node: Node,
@@ -1512,6 +1505,7 @@ function walkString(
 ): string | ParseForSecurityResult {
   let result = ''
   let cursor = -1
+  const source = Buffer.from(node.text)
   // SECURITY: Track whether the string contains a runtime-unknown
   // placeholder ($() output or unknown-value tracked var) vs any literal
   // content. A string that is ONLY a placeholder (`"$(cmd)"`, `"$VAR"`
@@ -1525,14 +1519,10 @@ function walkString(
   let sawLiteralContent = false
   for (const child of node.children) {
     if (!child) continue
-    // Index gap between this child and the previous one = dropped newline(s).
-    // Ignore the gap before the first non-delimiter child (cursor === -1).
-    // Skip gap-fill for `"` delimiters: a gap before the closing `"` is the
-    // tree-sitter whitespace-only-string quirk (space/tab, not newline) — let
-    // the Fix C check below catch it as too-complex instead of mis-filling
-    // with `\n` and diverging from bash.
-    if (cursor !== -1 && child.startIndex > cursor && child.type !== '"') {
-      result += '\n'.repeat(child.startIndex - cursor)
+    // Parser gaps can contain spaces, tabs or trailing newlines. Its offsets
+    // are UTF-8 bytes; restore the original bytes, including before closing ".
+    if (cursor !== -1 && child.startIndex > cursor) {
+      result += source.subarray(cursor - node.startIndex, child.startIndex - node.startIndex).toString('utf8')
       sawLiteralContent = true
     }
     cursor = child.endIndex
@@ -1965,6 +1955,7 @@ function resolveSimpleExpansion(
   // '__LOOP_STATIC__', resolved as cwd-relative → PASSED → bypass.
   const trackedValue = varScope.get(varName)
   if (trackedValue !== undefined) {
+    if (trackedValue.includes(CONDITIONAL_VAR)) return tooComplex(node)
     if (containsAnyPlaceholder(trackedValue)) {
       // Non-literal: bare → reject, inside string → VAR_PLACEHOLDER
       // (walkString's solo-placeholder gate rejects `"$VAR"` alone).
@@ -2024,6 +2015,16 @@ function applyVarToScope(
     ev.name,
     containsAnyPlaceholder(combined) ? VAR_PLACEHOLDER : combined,
   )
+}
+
+function mergeConditionalScope(target: Map<string, string>, branch: Map<string, string>): boolean {
+  let changed = false
+  for (const name of new Set([...target.keys(), ...branch.keys()])) {
+    if (target.get(name) === branch.get(name)) continue
+    target.set(name, CONDITIONAL_VAR)
+    changed = true
+  }
+  return changed
 }
 
 function stripRawString(text: string): string {
@@ -2677,4 +2678,3 @@ export function checkSemantics(commands: SimpleCommand[]): SemanticCheckResult {
   }
   return { ok: true }
 }
-

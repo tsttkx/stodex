@@ -8,6 +8,8 @@ import { Effect, Layer } from "effect"
 import { eq, inArray, sql } from "drizzle-orm"
 import { DatabaseMigration } from "@opencode-ai/core/database/migration"
 import { migrations } from "@opencode-ai/core/database/migration.gen"
+import workspaceNameMigration from "@opencode-ai/core/database/migration/20260410174513_workspace-name"
+import iconUrlOverrideMigration from "@opencode-ai/core/database/migration/20260423070820_add_icon_url_override"
 import sessionUsageMigration from "@opencode-ai/core/database/migration/20260510033149_session_usage"
 import normalizeStoragePathsMigration from "@opencode-ai/core/database/migration/20260601010001_normalize_storage_paths"
 import sessionMessageProjectionOrderMigration from "@opencode-ai/core/database/migration/20260603040000_session_message_projection_order"
@@ -15,6 +17,7 @@ import eventSourcedSessionInputMigration from "@opencode-ai/core/database/migrat
 import contextEpochAgentMigration from "@opencode-ai/core/database/migration/20260605042240_add_context_epoch_agent"
 import simplifyIntegrationCredentialsMigration from "@opencode-ai/core/database/migration/20260611192811_lush_chimera"
 import simplifySessionInputMigration from "@opencode-ai/core/database/migration/20260622202450_simplify_session_input"
+import sessionTaskIsolationDirectoryMigration from "@opencode-ai/core/database/migration/20260922123215_session_task_isolation_directory"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2 } from "@opencode-ai/core/event"
@@ -38,6 +41,119 @@ const run = <A, E>(effect: Effect.Effect<A, E, SqlClientService>) =>
 const makeDb = EffectDrizzleSqlite.makeWithDefaults()
 
 describe("DatabaseMigration", () => {
+  test("preserves existing project icons when adding icon overrides", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE project (id TEXT PRIMARY KEY, icon_url TEXT)`)
+        yield* db.run(sql`INSERT INTO project VALUES ('custom', 'data:image/svg+xml,original'), ('empty', NULL)`)
+        yield* DatabaseMigration.applyOnly(db, [iconUrlOverrideMigration])
+        expect(yield* db.all(sql`SELECT * FROM project ORDER BY id`)).toEqual([
+          { id: "custom", icon_url: "data:image/svg+xml,original", icon_url_override: "data:image/svg+xml,original" },
+          { id: "empty", icon_url: null, icon_url_override: null },
+        ])
+        yield* db.run(sql`UPDATE project SET icon_url_override = 'edited' WHERE id = 'custom'`)
+        yield* DatabaseMigration.applyOnly(db, [iconUrlOverrideMigration])
+        expect(yield* db.get(sql`SELECT icon_url_override FROM project WHERE id = 'custom'`)).toEqual({
+          icon_url_override: "edited",
+        })
+      }),
+    )
+  })
+
+  test("preserves unnamed workspaces when making names required", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE project (id TEXT PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO project VALUES ('project')`)
+        yield* db.run(
+          sql`CREATE TABLE workspace (id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT, branch TEXT, directory TEXT, extra TEXT, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE)`,
+        )
+        yield* db.run(
+          sql`INSERT INTO workspace VALUES ('unnamed', 'worktree', NULL, 'branch', '/work', '{"keep":true}', 'project'), ('named', 'custom', 'my-workspace', NULL, NULL, NULL, 'project')`,
+        )
+        yield* DatabaseMigration.applyOnly(db, [workspaceNameMigration])
+        expect(yield* db.all(sql`SELECT * FROM workspace ORDER BY id`)).toEqual([
+          {
+            id: "named",
+            type: "custom",
+            name: "my-workspace",
+            branch: null,
+            directory: null,
+            extra: null,
+            project_id: "project",
+          },
+          {
+            id: "unnamed",
+            type: "worktree",
+            name: "",
+            branch: "branch",
+            directory: "/work",
+            extra: '{"keep":true}',
+            project_id: "project",
+          },
+        ])
+        expect(yield* db.all(sql`PRAGMA foreign_key_check`)).toEqual([])
+        yield* db.run(sql`INSERT INTO workspace (id, type, project_id) VALUES ('default', 'worktree', 'project')`)
+        expect(yield* db.get(sql`SELECT name FROM workspace WHERE id = 'default'`)).toEqual({ name: "" })
+        yield* DatabaseMigration.applyOnly(db, [workspaceNameMigration])
+        expect(yield* db.get(sql`SELECT count(*) AS count FROM workspace`)).toEqual({ count: 3 })
+      }),
+    )
+  })
+
+  test("maintains the placement index across metadata and directory updates", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL, metadata TEXT)`)
+        yield* db.run(
+          sql`INSERT INTO session VALUES ('placement', '/work', '{"taskIsolation":{}}'), ('fork', '/work', '{"forkTranscript":{"messages":["history"]}}')`,
+        )
+        // The new migration also works after a legacy journal has been adopted.
+        yield* db.run(sql`CREATE TABLE __drizzle_migrations (name TEXT)`)
+        yield* db.run(sql`INSERT INTO __drizzle_migrations VALUES ('existing_migration')`)
+        yield* DatabaseMigration.applyOnly(db, [sessionTaskIsolationDirectoryMigration])
+        const query = sql`SELECT id FROM session WHERE directory = '/work' AND json_type(metadata, '$.taskIsolation') = 'object' AND json_type(metadata, '$.staticWorkflow') IS NULL ORDER BY id`
+        expect(yield* db.all(query)).toEqual([{ id: "placement" }])
+        expect(yield* db.all(sql`EXPLAIN QUERY PLAN ${query}`)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              detail: expect.stringContaining("USING INDEX session_task_isolation_directory_idx"),
+            }),
+          ]),
+        )
+        yield* db.run(
+          sql`UPDATE session SET metadata = json_set(metadata, '$.taskIsolation', json('{}')) WHERE id = 'fork'`,
+        )
+        expect(yield* db.all(query)).toEqual([{ id: "fork" }, { id: "placement" }])
+        yield* db.run(
+          sql`UPDATE session SET metadata = json_remove(metadata, '$.taskIsolation') WHERE id = 'placement'`,
+        )
+        expect(yield* db.all(query)).toEqual([{ id: "fork" }])
+        for (const value of [null, false, 0, "", {}, []]) {
+          yield* db.run(
+            sql`UPDATE session SET metadata = json_set(metadata, '$.staticWorkflow', json(${JSON.stringify(value)})) WHERE id = 'fork'`,
+          )
+          expect(yield* db.all(query)).toEqual([])
+        }
+        yield* db.run(sql`UPDATE session SET metadata = json_remove(metadata, '$.staticWorkflow') WHERE id = 'fork'`)
+        expect(yield* db.all(query)).toEqual([{ id: "fork" }])
+        yield* db.run(sql`UPDATE session SET directory = '/other' WHERE id = 'fork'`)
+        expect(yield* db.all(query)).toEqual([])
+        yield* db.run(sql`UPDATE session SET directory = '/work' WHERE id = 'fork'`)
+        expect(yield* db.all(query)).toEqual([{ id: "fork" }])
+        yield* db.run(sql`UPDATE session SET metadata = NULL WHERE id = 'fork'`)
+        expect(yield* db.all(query)).toEqual([])
+        // Reopening does not recreate the index or rewrite the migration journal.
+        yield* DatabaseMigration.applyOnly(db, [sessionTaskIsolationDirectoryMigration])
+        expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: 2 })
+        expect(yield* db.get(sql`PRAGMA integrity_check`)).toEqual({ integrity_check: "ok" })
+      }),
+    )
+  })
+
   test("serializes concurrent embedded initialization for one database path", async () => {
     await using tmp = await tmpdir()
     const filename = path.join(tmp.path, "embedded.sqlite")

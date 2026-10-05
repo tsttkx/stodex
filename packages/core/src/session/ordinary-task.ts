@@ -479,7 +479,9 @@ export const make = Effect.fn("OrdinaryTask.make")(function* (runner: {
           return yield* new TaskExecutionError({ message: "Task execution has no result" })
         return yield* replay(completed, spawn.prompt, inputID)
       }))),
-      foregroundOnly ? Effect.never : jobs.waitForPromotion(task.taskID).pipe(Effect.as(launched)),
+      foregroundOnly ? Effect.never : jobs.waitForPromotion(task.taskID).pipe(
+        Effect.as({ ...launched, metadata: { sessionTurnBoundary: true } }),
+      ),
     ).pipe(Effect.onInterrupt(() => jobs.cancel(task.taskID).pipe(Effect.asVoid)))
   }
 

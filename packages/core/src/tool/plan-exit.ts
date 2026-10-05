@@ -13,6 +13,8 @@ import { SessionPlan } from "../session/plan"
 import { TeamStore } from "../team-store"
 import { SessionSchema } from "../session/schema"
 import { TeamPlan } from "../session/team-plan"
+import { updateMetadata } from "../session/info"
+import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
 import { SessionStore } from "../session/store"
 import { SessionTable } from "../session/sql"
 import { ToolRegistry } from "./registry"
@@ -93,6 +95,8 @@ const layer = Layer.effectDiscard(
                 "The team lead received and approved the plan. Continue implementation using the existing tool permissions. This approval does not grant edit, command, or MCP permissions.",
             }
           }
+          const interactive = session.metadata?.interactive === true && !session.parentID &&
+            session.metadata.staticWorkflow === undefined && session.metadata.dynamicWorkflow === undefined
           yield* permissions.assert({
             action: name,
             resources: [planFilePath],
@@ -101,7 +105,27 @@ const layer = Layer.effectDiscard(
             sessionID: context.sessionID,
             agent: context.agent,
             source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+            ...(interactive ? { forcePrompt: true } : {}),
           })
+          if (interactive)
+            yield* updateMetadata(
+              database,
+              events,
+              session.id,
+              (metadata) => metadata.permissionMode === "plan" ? { ...metadata, permissionMode: "default" } : metadata,
+              undefined,
+              (rules, metadata) => metadata.permissionMode === "plan"
+                ? [
+                    ...PermissionModeRules.autoRules.map((rule) => ({
+                      permission: rule.action,
+                      pattern: rule.resource,
+                      action: rule.action === "edit" ? "ask" as const : rule.effect,
+                      origin: rule.origin,
+                    })),
+                    ...rules.filter((rule) => rule.origin !== "mode"),
+                  ]
+                : rules,
+            )
           yield* events.publish(
             SessionEvent.AgentSwitched,
             {

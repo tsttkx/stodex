@@ -34,6 +34,160 @@ const requireFiles = <A>(value: ReadonlyArray<A> | symbol) => {
 }
 
 describe("ClaudeInstructions", () => {
+  for (const scenario of ["exact limit", "deep groups"] as const) {
+    it.live(`handles brace expansion at ${scenario} without dropping plain patterns`, () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const filesystem = yield* FSUtil.Service
+            const project = path.join(tmp.path, "project")
+            const rule = path.join(project, ".stodex", "rules", "boundary.md")
+            const pattern =
+              scenario === "exact limit"
+                ? `{${Array.from({ length: 1_000 }, (_, index) => index).join(",")}}.ts`
+                : `${"{a}".repeat(12_000)}.ts`
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.dirname(rule), { recursive: true })
+              await fs.writeFile(
+                rule,
+                `---\npaths: ${JSON.stringify([pattern, "other/{c,d}.ts", "*.ts"])}\n---\nBoundary rules`,
+              )
+              await fs.writeFile(path.join(project, "main.ts"), "export {}")
+            })
+            const files = requireFiles(
+              yield* ClaudeInstructions.discoverNested({
+                fs: filesystem,
+                ...context({ directory: project, project, home: path.join(tmp.path, "home") }),
+                target: path.join(project, "main.ts"),
+                loaded: new Set(),
+              }),
+            )
+            expect(files).toHaveLength(1)
+            expect(files[0]?.globs?.length).toBe(scenario === "exact limit" ? 1_002 : 4)
+            expect(files[0]?.globs?.at(-1)).toBe("*.ts")
+            if (scenario === "exact limit") {
+              expect(files[0]?.globs?.slice(-3)).toEqual(["999.ts", "other/{c,d}.ts", "*.ts"])
+              return
+            }
+            expect(files[0]?.globs?.[0]?.length).toBe(12_003)
+            expect(files[0]?.globs?.slice(-3)).toEqual(["other/c.ts", "other/d.ts", "*.ts"])
+          }),
+        ),
+      ),
+    )
+  }
+
+  it.live("imports Unicode paths and matches in-project names beginning with two dots", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const filesystem = yield* FSUtil.Service
+          const project = path.join(tmp.path, "project")
+          const rule = path.join(project, ".stodex", "rules", "typescript.md")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(rule), { recursive: true })
+            await fs.writeFile(path.join(project, "CLAUDE.md"), "Read @指南.md")
+            await fs.writeFile(path.join(project, "指南.md"), "Unicode instructions")
+            await fs.writeFile(rule, "---\npaths: '*.ts'\n---\nTypeScript instructions")
+            await fs.writeFile(path.join(project, "..config.ts"), "export {}")
+          })
+          const input = {
+            fs: filesystem,
+            ...context({ directory: project, project, home: path.join(tmp.path, "home") }),
+          }
+          const discovered = requireFiles(yield* ClaudeInstructions.discover(input))
+          expect(discovered.map((file) => file.content)).toContain("Unicode instructions")
+          const nested = requireFiles(
+            yield* ClaudeInstructions.discoverNested({
+              ...input,
+              target: path.join(project, "..config.ts"),
+              loaded: new Set(discovered.map((file) => file.path)),
+            }),
+          )
+          expect(nested.map((file) => String(file.path))).toEqual([rule])
+        }),
+      ),
+    ),
+  )
+
+  it.live("bounds brace expansion across the full rule paths list", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const filesystem = yield* FSUtil.Service
+          const project = path.join(tmp.path, "project")
+          const rule = path.join(project, ".stodex", "rules", "bounded.md")
+          const second = `second/${"{a,b}".repeat(9)}.ts`
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(rule), { recursive: true })
+            await fs.writeFile(
+              rule,
+              `---\npaths: ${JSON.stringify([
+                `first/${"{a,b}".repeat(9)}.ts`,
+                second,
+                "last/{c,d}.ts",
+                "*.ts",
+              ])}\n---\nBounded rules`,
+            )
+            await fs.writeFile(path.join(project, "main.ts"), "export {}")
+          })
+          const files = requireFiles(
+            yield* ClaudeInstructions.discoverNested({
+              fs: filesystem,
+              ...context({ directory: project, project, home: path.join(tmp.path, "home") }),
+              target: path.join(project, "main.ts"),
+              loaded: new Set(),
+            }),
+          )
+          expect(files).toHaveLength(1)
+          expect(files[0]?.globs).toHaveLength(516)
+          expect(files[0]?.globs?.slice(-4)).toEqual([second, "last/c.ts", "last/d.ts", "*.ts"])
+        }),
+      ),
+    ),
+  )
+
+  it.live("bounds brace expansion by UTF-8 bytes and preserves other valid patterns", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const filesystem = yield* FSUtil.Service
+          const project = path.join(tmp.path, "project")
+          const rule = path.join(project, ".stodex", "rules", "bytes.md")
+          const oversized = `${"界".repeat(3000)}{${Array.from({ length: 500 }, (_, index) => index).join(",")}}.ts`
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(rule), { recursive: true })
+            await fs.writeFile(rule, `---\npaths: ${JSON.stringify([oversized, "*.ts"])}\n---\nBounded bytes`)
+            await fs.writeFile(path.join(project, "main.ts"), "export {}")
+          })
+          const files = requireFiles(
+            yield* ClaudeInstructions.discoverNested({
+              fs: filesystem,
+              ...context({ directory: project, project, home: path.join(tmp.path, "home") }),
+              target: path.join(project, "main.ts"),
+              loaded: new Set(),
+            }),
+          )
+          expect(files).toHaveLength(1)
+          expect(files[0]?.globs?.length).toBe(2)
+          expect(files[0]?.globs?.[0] === oversized).toBe(true)
+        }),
+      ),
+    ),
+  )
+
   it.live("loads User, Project, and Local instructions from project root to CWD in Claude source order", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -67,7 +221,10 @@ describe("ClaudeInstructions", () => {
               fs.writeFile(projectFile, "project"),
               fs.writeFile(projectDot, "project dot"),
               fs.writeFile(projectRule, "project rule"),
-              fs.writeFile(path.join(project, ".stodex", "rules", "conditional.md"), "---\npaths: src/**\n---\nconditional"),
+              fs.writeFile(
+                path.join(project, ".stodex", "rules", "conditional.md"),
+                "---\npaths: src/**\n---\nconditional",
+              ),
               fs.writeFile(projectLocal, "project local"),
               fs.writeFile(packageFile, "package"),
               fs.writeFile(packageDot, "package dot"),
@@ -151,12 +308,7 @@ describe("ClaudeInstructions", () => {
               ...context({ directory: project, project, home: path.join(tmp.path, "home") }),
             }),
           )
-          expect(discovered.map((file) => String(file.path))).toEqual([
-            root,
-            ...files.slice(0, 4),
-            files[5],
-            files[6],
-          ])
+          expect(discovered.map((file) => String(file.path))).toEqual([root, ...files.slice(0, 4), files[5], files[6]])
           expect(discovered.at(-1)?.content).toBe("first\r\nsecond\r\n")
           expect(discovered[0]?.content).not.toContain("@./comment.md")
           expect(discovered[0]?.content).toContain("`@./inline.md`")
@@ -179,8 +331,7 @@ describe("ClaudeInstructions", () => {
           const outside = path.join(tmp.path, "outside.md")
           const current = { info: new Config.Info({}) }
           const configured = Config.Service.of({
-            entries: () =>
-              Effect.succeed([new Config.Document({ type: "document", info: current.info })]),
+            entries: () => Effect.succeed([new Config.Document({ type: "document", info: current.info })]),
           })
           yield* Effect.promise(async () => {
             await fs.mkdir(project, { recursive: true })

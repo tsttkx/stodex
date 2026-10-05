@@ -32,6 +32,7 @@ type ServerApp = {
 type ListenOptions = CorsOptions & {
   port: number
   hostname: string
+  preferDefaultPort?: boolean
   mdns?: boolean
   mdnsDomain?: string
 }
@@ -115,7 +116,7 @@ function listenerLayer(opts: ListenOptions, port: number) {
 }
 
 function startWithPortFallback(opts: ListenOptions) {
-  if (opts.port !== 0) return startListener(opts, opts.port)
+  if (opts.port !== 0 || opts.preferDefaultPort === false) return startListener(opts, opts.port)
   // Match the legacy listener port-resolution behavior: explicit `0` prefers
   // 4096 first, then any free port.
   return startListener(opts, 4096).pipe(Effect.catch(() => startListener(opts, 0)))
@@ -147,7 +148,7 @@ function tcpAddress(state: ListenerState) {
 
 function makeURL(hostname: string, port: number) {
   const result = new URL("http://localhost")
-  result.hostname = hostname
+  result.hostname = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname
   result.port = String(port)
   return result
 }

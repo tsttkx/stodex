@@ -15,6 +15,7 @@ import { BackgroundTasksDialog } from "../src-ink/tasks/BackgroundTasksDialog"
 import { BackgroundTaskStatus } from "../src-ink/tasks/BackgroundTaskStatus"
 import { BackgroundTaskLine } from "../src-ink/tasks/BackgroundTask"
 import { buildTaskViewModel, PANEL_GRACE_MS } from "../src-ink/tasks/model"
+import { retainWorkflowRows, WORKFLOW_FOOTER_GRACE_MS } from "../src-ink/workflow/retention"
 import type { LocalAgentTask } from "../src-ink/tasks/types"
 import { ToolMessage } from "../src-ink/tool-message"
 import { UserAgentNotificationMessage } from "../src-claude/components/messages/UserAgentNotificationMessage"
@@ -1192,6 +1193,71 @@ test.each(["job", "session"] as const)("Static planning respects terminal %s sta
   if (source === "job") state.coordinator.jobs[0]!.status = "running"
   if (source === "session") child.metadata = { staticWorkflow: { executionID: "static-planning", role: "architect", status: "running" } }
   expect(buildTaskViewModel(state, now).workflows[0]).toMatchObject({ status: "running", summary: "0/1 agents" })
+})
+
+test("stopped Static planning freezes elapsed time despite late child status updates", () => {
+  const now = Date.now()
+  const child = session("planning-child", "Plan", "root", now - 30_000, {
+    staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "running" },
+  })
+  const state = taskState(now, [], [child])
+  state.coordinator = {
+    execution: { id: "static-planning", status: "cancelled", graphRevision: 0, createdAt: now - 40_000, finishedAt: now },
+    tasks: [], executions: [], jobs: [],
+  }
+  state.status[child.id] = { type: "busy" }
+  expect(buildTaskViewModel(state, now).workflowHistory).toMatchObject([{ status: "killed", endTime: now }])
+  child.time.updated = now + 60_000
+  expect(buildTaskViewModel(state, now + 60_000).workflowHistory).toMatchObject([{ status: "killed", endTime: now }])
+  expect(buildTaskViewModel(state, now + 60_000).workflows).toEqual([])
+})
+
+test("failed Static planning leaves active tasks and expires from the footer while preserving history", () => {
+  const now = Date.now()
+  const child = session("planning-child", "Plan", "root", now, {
+    staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "running" },
+  })
+  const state = taskState(now, [], [child])
+  state.coordinator = {
+    execution: { id: "static-planning", status: "paused", label: "Review", graphRevision: 0, createdAt: now },
+    tasks: [], executions: [], jobs: [],
+  }
+  state.status[child.id] = { type: "busy" }
+  const running = buildTaskViewModel(state, now)
+  const observed = retainWorkflowRows(running.workflows, running.workflowHistory, new Map(), now, [])
+  child.metadata = { staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "failed" } }
+  const failed = buildTaskViewModel(state, now + 1)
+  expect(state.coordinator.execution?.status).toBe("paused")
+  expect(failed.workflows).toEqual([])
+  expect(failed.workflowHistory).toMatchObject([{ id: "static-planning", status: "failed", endTime: now }])
+  const retained = retainWorkflowRows(failed.workflows, failed.workflowHistory, observed.deadlines, now + 1, [])
+  expect(retained.rows).toMatchObject([{ status: "failed" }])
+  expect(retainWorkflowRows([], failed.workflowHistory, retained.deadlines, now + WORKFLOW_FOOTER_GRACE_MS + 1, []).rows).toEqual([])
+  expect(retainWorkflowRows([], failed.workflowHistory, retained.deadlines, now + WORKFLOW_FOOTER_GRACE_MS + 1, ["static-planning"]).rows).toHaveLength(1)
+  expect(failed.workflowHistory).toHaveLength(1)
+  child.metadata = { staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "running" } }
+  expect(buildTaskViewModel(state, now + 2).workflows).toMatchObject([{ status: "running" }])
+})
+
+test("a new planning coordinator supersedes an older failure and stays running after graph publication", () => {
+  const now = Date.now()
+  const failed = session("old-planner", "Old plan", "root", now - 1, {
+    staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "failed" },
+  })
+  const latest = session("new-planner", "New plan", "root", now, {
+    staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "running" },
+  })
+  const state = taskState(now, [], [latest, failed])
+  state.coordinator = {
+    execution: { id: "static-planning", status: "paused", graphRevision: 0, createdAt: now - 10 },
+    tasks: [], executions: [], jobs: [],
+  }
+  expect(buildTaskViewModel(state, now).workflows).toMatchObject([{ status: "running" }])
+  state.coordinator.execution!.graphRevision = 1
+  expect(buildTaskViewModel(state, now).workflows).toMatchObject([{ status: "running" }])
+  latest.metadata = { staticWorkflow: { executionID: "static-planning", role: "coordinator", status: "completed" } }
+  state.coordinator.jobs = [{ id: "runtime-worker", taskID: "task-1", role: "worker", status: "running" }]
+  expect(buildTaskViewModel(state, now).workflows).toMatchObject([{ status: "paused" }])
 })
 
 test("completed agent rows retain for 30 seconds, stay while viewed, and can be dismissed", () => {

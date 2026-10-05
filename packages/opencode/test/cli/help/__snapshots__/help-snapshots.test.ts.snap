@@ -1,7 +1,7 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode acp --help 1`] = `
-"opencode acp
+"stodex acp
 
 start ACP (Agent Client Protocol) server
 
@@ -22,16 +22,16 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode mcp --help 1`] = `
-"opencode mcp
+"stodex mcp
 
 manage MCP (Model Context Protocol) servers
 
 Commands:
-  opencode mcp add [name]     add an MCP server
-  opencode mcp list           list MCP servers and their status                        [aliases: ls]
-  opencode mcp auth [name]    authenticate with an OAuth-enabled MCP server
-  opencode mcp logout [name]  remove OAuth credentials for an MCP server
-  opencode mcp debug <name>   debug OAuth connection for an MCP server
+  stodex mcp add [name]     add an MCP server
+  stodex mcp list           list MCP servers and their status                          [aliases: ls]
+  stodex mcp auth [name]    authenticate with an OAuth-enabled MCP server
+  stodex mcp logout [name]  remove OAuth credentials for an MCP server
+  stodex mcp debug <name>   debug OAuth connection for an MCP server
 
 Options:
   -h, --help        show help                                                              [boolean]
@@ -42,9 +42,9 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode attach --help 1`] = `
-"opencode attach <url>
+"stodex attach <url>
 
-attach to a running opencode server
+attach to a running stodex server
 
 Positionals:
   url  http://localhost:4096                                                     [string] [required]
@@ -68,9 +68,9 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode run --help 1`] = `
-"opencode run [message..]
+"stodex run [message..]
 
-run opencode with a message
+run stodex with a message
 
 Positionals:
   message  message to send                                                     [array] [default: []]
@@ -124,6 +124,11 @@ Options:
                                              for all, or names such as "Bash,Edit,Read"      [array]
       --disallowed-tools, --disallowedTools  comma or space-separated tool rules to deny (for
                                              example "Bash(git:*) Edit")                     [array]
+      --settings                             path to a settings JSON file or a JSON string to load
+                                             additional settings from                       [string]
+      --setting-sources                      comma-separated list of setting sources to load (user,
+                                             project, local)                                [string]
+      --add-dir                              additional directories to allow tool access to  [array]
       --mcp-config                           load MCP servers from JSON files or strings
                                              (space-separated)                               [array]
       --strict-mcp-config                    only use MCP servers from --mcp-config, ignoring all
@@ -138,7 +143,7 @@ Options:
                                              value provided)                                [string]
   -n, --name                                 set the Claude-compatible display name for this session
                                                                                             [string]
-      --attach                               attach to a running opencode server (e.g.,
+      --attach                               attach to a running stodex server (e.g.,
                                              http://localhost:4096)                         [string]
   -p, --password                             basic auth password (defaults to
                                              OPENCODE_SERVER_PASSWORD)                      [string]
@@ -160,24 +165,24 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode debug --help 1`] = `
-"opencode debug
+"stodex debug
 
 debugging and troubleshooting tools
 
 Commands:
-  opencode debug config        show resolved configuration
-  opencode debug lsp           LSP debugging utilities
-  opencode debug rg            ripgrep debugging utilities
-  opencode debug file          file system debugging utilities
-  opencode debug scrap         list all known projects
-  opencode debug skill         list all available skills
-  opencode debug snapshot      snapshot debugging utilities
-  opencode debug startup       print startup timing
-  opencode debug agent <name>  show agent configuration details
-  opencode debug v2            debug v2 catalog and built-in plugins
-  opencode debug info          show debug information
-  opencode debug paths         show global paths (data, config, cache, state)
-  opencode debug wait          wait indefinitely (for debugging)
+  stodex debug config        show resolved configuration
+  stodex debug lsp           LSP debugging utilities
+  stodex debug rg            ripgrep debugging utilities
+  stodex debug file          file system debugging utilities
+  stodex debug scrap         list all known projects
+  stodex debug skill         list all available skills
+  stodex debug snapshot      snapshot debugging utilities
+  stodex debug startup       print startup timing
+  stodex debug agent <name>  show agent configuration details
+  stodex debug v2            debug v2 catalog and built-in plugins
+  stodex debug info          show debug information
+  stodex debug paths         show global paths (data, config, cache, state)
+  stodex debug wait          wait indefinitely (for debugging)
 
 Options:
   -h, --help        show help                                                              [boolean]
@@ -188,13 +193,13 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode agent --help 1`] = `
-"opencode agent
+"stodex agent
 
 manage agents
 
 Commands:
-  opencode agent create  create a new agent
-  opencode agent list    list all available agents
+  stodex agent create  create a new agent
+  stodex agent list    list all available agents
 
 Options:
   -h, --help        show help                                                              [boolean]
@@ -205,7 +210,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode upgrade --help 1`] = `
-"opencode upgrade [target]
+"stodex upgrade [target]
 
 upgrade opencode to the latest or a specific version
 
@@ -219,11 +224,11 @@ Options:
       --log-level   log level                   [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
       --pure        run without external plugins                                           [boolean]
   -m, --method      installation method to use
-                          [string] [choices: "curl", "npm", "pnpm", "bun", "brew", "choco", "scoop"]"
+                  [string] [choices: "curl", "npm", "yarn", "pnpm", "bun", "brew", "choco", "scoop"]"
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode uninstall --help 1`] = `
-"opencode uninstall
+"stodex uninstall
 
 uninstall opencode and remove all related files
 
@@ -240,7 +245,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode serve --help 1`] = `
-"opencode serve
+"stodex serve
 
 starts a headless opencode server
 
@@ -260,7 +265,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode web --help 1`] = `
-"opencode web
+"stodex web
 
 start opencode server and open web interface
 
@@ -280,7 +285,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode models --help 1`] = `
-"opencode models [provider]
+"stodex models [provider]
 
 list all available models
 
@@ -298,7 +303,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode stats --help 1`] = `
-"opencode stats
+"stodex stats
 
 show token usage and cost statistics
 
@@ -316,7 +321,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode export --help 1`] = `
-"opencode export [sessionID]
+"stodex export [sessionID]
 
 export session data as JSON
 
@@ -333,7 +338,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode import --help 1`] = `
-"opencode import <file>
+"stodex import <file>
 
 import session data from JSON file or URL
 
@@ -349,13 +354,13 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode github --help 1`] = `
-"opencode github
+"stodex github
 
 manage GitHub agent
 
 Commands:
-  opencode github install  install the GitHub agent
-  opencode github run      run the GitHub agent
+  stodex github install  install the GitHub agent
+  stodex github run      run the GitHub agent
 
 Options:
   -h, --help        show help                                                              [boolean]
@@ -366,7 +371,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode pr --help 1`] = `
-"opencode pr <number>
+"stodex pr <number>
 
 fetch and checkout a GitHub PR branch, then run opencode
 
@@ -382,13 +387,13 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode session --help 1`] = `
-"opencode session
+"stodex session
 
 manage sessions
 
 Commands:
-  opencode session list                list sessions
-  opencode session delete <sessionID>  delete a session
+  stodex session list                list sessions
+  stodex session delete <sessionID>  delete a session
 
 Options:
   -h, --help        show help                                                              [boolean]
@@ -399,7 +404,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode plugin --help 1`] = `
-"opencode plugin <module>
+"stodex plugin <module>
 
 install plugin and update config
 
@@ -417,13 +422,13 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode db --help 1`] = `
-"opencode db
+"stodex db
 
 database tools
 
 Commands:
-  opencode db [query]     open an interactive sqlite3 shell or run a query                 [default]
-  opencode db path        print the database path
+  stodex db [query]     open an interactive sqlite3 shell or run a query                   [default]
+  stodex db path        print the database path
 
 Positionals:
   query  SQL query to execute                                                               [string]
@@ -438,7 +443,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode mcp list --help 1`] = `
-"opencode mcp list
+"stodex mcp list
 
 list MCP servers and their status
 
@@ -451,7 +456,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode mcp add --help 1`] = `
-"opencode mcp add [name]
+"stodex mcp add [name]
 
 add an MCP server
 
@@ -470,12 +475,12 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode mcp auth --help 1`] = `
-"opencode mcp auth [name]
+"stodex mcp auth [name]
 
 authenticate with an OAuth-enabled MCP server
 
 Commands:
-  opencode mcp auth list  list OAuth-capable MCP servers and their auth status         [aliases: ls]
+  stodex mcp auth list  list OAuth-capable MCP servers and their auth status           [aliases: ls]
 
 Positionals:
   name  name of the MCP server                                                              [string]
@@ -489,7 +494,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode mcp logout --help 1`] = `
-"opencode mcp logout [name]
+"stodex mcp logout [name]
 
 remove OAuth credentials for an MCP server
 
@@ -505,7 +510,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode agent create --help 1`] = `
-"opencode agent create
+"stodex agent create
 
 create a new agent
 
@@ -525,7 +530,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode agent list --help 1`] = `
-"opencode agent list
+"stodex agent list
 
 list all available agents
 
@@ -538,7 +543,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode session list --help 1`] = `
-"opencode session list
+"stodex session list
 
 list sessions
 
@@ -553,7 +558,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode session delete --help 1`] = `
-"opencode session delete <sessionID>
+"stodex session delete <sessionID>
 
 delete a session
 
@@ -569,7 +574,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode github install --help 1`] = `
-"opencode github install
+"stodex github install
 
 install the GitHub agent
 
@@ -582,7 +587,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode github run --help 1`] = `
-"opencode github run
+"stodex github run
 
 run the GitHub agent
 
@@ -597,7 +602,7 @@ Options:
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode db path --help 1`] = `
-"opencode db path
+"stodex db path
 
 print the database path
 

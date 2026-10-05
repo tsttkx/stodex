@@ -32,6 +32,48 @@ function makeInput() {
 }
 
 describe("plugin.snowflake-cortex", () => {
+  test.each(["request", "stream", "override"].flatMap((mode) => [false, true].map((retry) => ({ mode, retry }))))
+    ("preserves $mode request bodies (retry=$retry)", async ({ mode, retry }) => {
+    const fixture = makeInput()
+    const hooks = await SnowflakeCortexAuthPlugin(fixture.input)
+    const options = await hooks.auth!.loader!(
+      fixture.getAuth,
+      {} as Parameters<NonNullable<NonNullable<typeof hooks.auth>["loader"]>>[1],
+    )
+    const requests: Array<{ body: string; authorization: string | null }> = []
+    const server = Bun.serve({ port: 0, async fetch(request) {
+      requests.push({ body: await request.text(), authorization: request.headers.get("authorization") })
+      return retry && requests.length === 1 ? new Response("expired", { status: 401 }) : Response.json({ ok: true })
+    } })
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("/oauth/token-request")) return Response.json({ access_token: "access-new", expires_in: 3600 })
+      return originalFetch(input, init)
+    }, { preconnect: originalFetch.preconnect })
+    try {
+      const body = JSON.stringify({ messages: [{ role: "user", content: "request body survives" }] })
+      const stream = new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode(body))
+        controller.close()
+      } })
+      const response = mode === "request"
+        ? await options.fetch(new Request(server.url, { method: "POST", body }))
+        : await options.fetch(mode === "stream" ? server.url : new Request(server.url, { method: "POST", body: "replaced" }), {
+          method: "POST", body: stream,
+        })
+      expect(await response.json()).toEqual({ ok: true })
+      expect(requests).toEqual([
+        { body, authorization: "Bearer access-old" },
+        ...(retry ? [{ body, authorization: "Bearer access-new" }] : []),
+      ])
+      expect(fixture.setCalls).toHaveLength(retry ? 1 : 0)
+    } finally {
+      globalThis.fetch = originalFetch
+      server.stop(true)
+    }
+  })
+
   test.each(["cancel", "error"])("SSE transformation propagates transport %s", async (action) => {
     const fixture = makeInput()
     const hooks = await SnowflakeCortexAuthPlugin(fixture.input)

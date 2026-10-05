@@ -104,7 +104,7 @@ export const Promise = {
       <Button
         variant="secondary"
         onClick={() =>
-          mod.showPromiseToast(() => new Promise((resolve) => setTimeout(() => resolve(true), 800)), {
+          mod.showPromiseToast(() => new window.Promise((resolve) => setTimeout(() => resolve(true), 800)), {
             loading: "Saving...",
             success: () => "Saved",
             error: () => "Failed",

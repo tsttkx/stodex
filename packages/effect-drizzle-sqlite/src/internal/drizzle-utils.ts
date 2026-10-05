@@ -66,7 +66,7 @@ export function mapResultRow(
   row: unknown[],
   joinsNotNullableMap: Record<string, boolean> | undefined,
 ) {
-  const nullifyMap: Record<string, string | false> = {}
+  const nullifyMap = new Map<string, string | false>()
   const result: Record<string, unknown> = {}
 
   columns.forEach((column, columnIndex) => {
@@ -88,29 +88,37 @@ export function mapResultRow(
 
     column.path.forEach((pathChunk, pathChunkIndex) => {
       if (pathChunkIndex === column.path.length - 1) {
-        node[pathChunk] = value
+        setResultValue(node, pathChunk, value)
         return
       }
-      node[pathChunk] = (node[pathChunk] ?? {}) as Record<string, unknown>
+      if (!Object.hasOwn(node, pathChunk)) setResultValue(node, pathChunk, {})
       node = node[pathChunk] as Record<string, unknown>
     })
 
     if (joinsNotNullableMap && is(column.field, Column) && column.path.length === 2 && objectName) {
       const tableName = getTableName(getColumnTable(column.field))
-      nullifyMap[objectName] =
-        !(objectName in nullifyMap) && value === null
-          ? tableName
-          : typeof nullifyMap[objectName] === "string" && nullifyMap[objectName] !== tableName
-            ? false
-            : nullifyMap[objectName]
+      nullifyMap.set(
+        objectName,
+        rawValue !== null || (nullifyMap.has(objectName) && nullifyMap.get(objectName) !== tableName)
+          ? false
+          : tableName,
+      )
     }
   })
 
-  Object.entries(nullifyMap).forEach(([objectName, tableName]) => {
-    if (typeof tableName === "string" && !joinsNotNullableMap?.[tableName]) result[objectName] = null
+  nullifyMap.forEach((tableName, objectName) => {
+    if (typeof tableName === "string" && !joinsNotNullableMap?.[tableName]) setResultValue(result, objectName, null)
   })
 
   return result
+}
+
+function setResultValue(target: Record<string, unknown>, key: string, value: unknown) {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true })
+    return
+  }
+  target[key] = value
 }
 
 export function getTableLikeName(table: SQLiteTable | Subquery | SQLiteViewBase | SQL) {

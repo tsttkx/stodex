@@ -25,6 +25,7 @@ import { SessionCopy } from "./copy"
 import { AgentHost } from "./agent-host"
 import { SessionSchema } from "./schema"
 import { SessionMessage } from "./message"
+import { SessionInput } from "./input"
 import { SessionStore } from "./store"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "./sql"
 import { fromRow, updateMetadata } from "./info"
@@ -36,6 +37,43 @@ export type Dispatch = AgentView.Dispatch
 export const Peek = AgentView.Peek
 export type Peek = AgentView.Peek
 export class Error extends Schema.TaggedErrorClass<Error>()("AgentView.Error", { message: Schema.String }) {}
+
+// Hosts can observe additional execution systems without making Core depend on
+// their registries or allowing a status read to schedule work.
+export class Activity extends Context.Service<Activity, {
+  readonly read: (input: {
+    sessionID: SessionSchema.ID
+    directory: string
+    connected: boolean
+    descendants?: ReadonlySet<string>
+  }) => Effect.Effect<Pick<Info, "status" | "preview" | "error"> | undefined, Error>
+}>()("@opencode/AgentViewActivity") {}
+
+export const activityNode = makeGlobalNode({
+  service: Activity,
+  layer: Layer.succeed(Activity, { read: () => Effect.succeed(undefined) }),
+  deps: [],
+})
+
+// Hosts adapt command admission without making Core depend on their command registry.
+export class PromptTransport extends Context.Service<PromptTransport, {
+  readonly request: (input: { sessionID: string; messageID: string; text: string }) => {
+    path: string
+    body: unknown
+    headers?: Record<string, string>
+  }
+}>()("@opencode/AgentViewPromptTransport") {}
+
+export const promptTransportNode = makeGlobalNode({
+  service: PromptTransport,
+  layer: Layer.succeed(PromptTransport, {
+    request: input => ({
+      path: `/api/session/${encodeURIComponent(input.sessionID)}/prompt`,
+      body: { id: input.messageID, prompt: { text: input.text, execution: { interactive: true } } },
+    }),
+  }),
+  deps: [],
+})
 
 const State = Schema.Struct({
   background: Schema.Literal(true),
@@ -86,6 +124,8 @@ const layer = Layer.effect(
     const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
     const locations = yield* LocationServiceMap.Service
     const jobs = yield* BackgroundJob.Service
+    const activity = yield* Activity
+    const promptTransport = yield* PromptTransport
     const copies = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     const failure = (error: { message: string }) => new Error({ message: error.message })
     const get = Effect.fn("AgentView.get")(function* (sessionID: SessionSchema.ID, registered = false) {
@@ -113,6 +153,10 @@ const layer = Layer.effect(
       )
     const connection = (session: SessionSchema.Info) =>
       hosts.ensure({ sessionID: session.id, directory: session.location.directory }).pipe(Effect.mapError(failure))
+    const admit = (host: AgentHost.Connection, sessionID: string, messageID: string, text: string) => {
+      const target = promptTransport.request({ sessionID, messageID, text })
+      return request({ ...host, headers: { ...host.headers, ...target.headers } }, target.path, target.body)
+    }
     const latestOutput = Effect.fn("AgentView.latestOutput")(function* (sessionID: SessionSchema.ID) {
       let before: number | undefined
       while (true) {
@@ -157,8 +201,18 @@ const layer = Layer.effect(
         ...(error ? { error } : {}),
       }
     }
-    const settled = Effect.fn("AgentView.settled")(function* (session: SessionSchema.Info, connected: boolean) {
+    const settled = Effect.fn("AgentView.settled")(function* (session: SessionSchema.Info, connected: boolean, descendants?: ReadonlySet<string>) {
       if (state(session.metadata?.agentView).valueOrUndefined?.stopped) return row(session, "stopped", connected)
+      const observed = yield* activity.read({ sessionID: session.id, directory: session.location.directory, connected, descendants }).pipe(
+        // A storage outage means unknown activity, never evidence of completion. Keep
+        // this row actionable without making one workspace break the entire list.
+        Effect.catch((error) => Effect.succeed({
+          status: "idle" as const,
+          preview: "Workflow status unavailable; retrying",
+          error: error.message,
+        })),
+      )
+      if (observed) return { ...row(session, observed.status, connected), ...observed }
       const latest = yield* database.db
         .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
         .from(SessionMessageTable)
@@ -264,10 +318,20 @@ const layer = Layer.effect(
         )
       )
         return row(session, "working", true)
-      return yield* settled(session, true)
+      return yield* settled(session, true, descendants)
     })
     const background = Effect.fn("AgentView.background")(function* (sessionID: SessionSchema.ID) {
       const session = yield* get(sessionID)
+      if (process.env.STODEX_HOST_SESSION_ID && process.env.STODEX_HOST_SESSION_ID !== sessionID) {
+        // The board can restore an existing root without opening its runtime or
+        // replaying a prompt. Registration still belongs to the target's owner.
+        const target = yield* connection(session)
+        const response = yield* request(target, `/api/agent-view/${encodeURIComponent(sessionID)}/background`, {})
+        return yield* HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Info }))(response).pipe(
+          Effect.map(value => value.data),
+          Effect.mapError(failure),
+        )
+      }
       const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find(
         (item) => item.sessionID === sessionID && item.pid === process.pid,
       )
@@ -288,9 +352,12 @@ const layer = Layer.effect(
             pinned: false,
           }),
           removed: false,
+          // Explicit restoration makes the row actionable again, without
+          // resuming interrupted execution or admitting another prompt.
+          stopped: false,
         },
       }))
-      const response = yield* request(host, `/api/agent-view/${sessionID}/status`)
+      const response = yield* request(host, `/api/agent-view/${encodeURIComponent(sessionID)}/status`)
       return yield* HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Info }))(response).pipe(
         Effect.map((value) => value.data),
         Effect.mapError(failure),
@@ -337,7 +404,7 @@ const layer = Layer.effect(
         yield* get(sessionID, true)
         const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find((item) => item.sessionID === sessionID)
         if (host && host.pid !== process.pid) {
-          yield* request(host, `/api/agent-view/${sessionID}/answer`, { answer })
+          yield* request(host, `/api/agent-view/${encodeURIComponent(sessionID)}/answer`, { answer })
           return
         }
         const current = (yield* pending(sessionID)).requests
@@ -401,12 +468,9 @@ const layer = Layer.effect(
             )
             const host = yield* connection(session)
             yield* hosts.retain(id, true).pipe(Effect.mapError(failure))
-            yield* request(host, `/api/session/${id}/runtime/open`, {})
+            yield* request(host, `/api/session/${encodeURIComponent(id)}/runtime/open`, {})
             if (input.prompt?.trim())
-              yield* request(host, `/api/session/${id}/prompt`, {
-                id: input.messageID ?? SessionMessage.ID.make(`msg_fork_${id.slice(4)}`),
-                prompt: { text: input.prompt, execution: { interactive: true } },
-              })
+              yield* admit(host, id, input.messageID ?? SessionMessage.ID.make(`msg_fork_${id.slice(4)}`), input.prompt)
             return row(session, input.prompt?.trim() ? "working" : "idle", true)
           }),
         )
@@ -432,7 +496,7 @@ const layer = Layer.effect(
             Effect.gen(function* () {
               const session = fromRow(item)
               const host = connections.find((connection) => connection.sessionID === session.id)
-              const info = host ? yield* request(host, `/api/agent-view/${session.id}/status`).pipe(
+              const info = host ? yield* request(host, `/api/agent-view/${encodeURIComponent(session.id)}/status`).pipe(
                 Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Info }))),
                 Effect.map((value) => value.data),
                 Effect.catch(() => settled(session, false)),
@@ -460,6 +524,20 @@ const layer = Layer.effect(
           return yield* new Error({
             message: "This session is not the original background dispatch; use reply to continue it",
           })
+        const admitted = existing ? yield* SessionInput.find(database.db, messageID) : undefined
+        if (existing && admitted) {
+          if (admitted.sessionID !== id)
+            return yield* new Error({ message: "This background message ID already belongs to another session" })
+          // The launch hash above verifies the original request. Its durable admission
+          // is the acknowledgement even if the first HTTP response was lost; do not
+          // expand a shell template or execute command hooks for that request again.
+          const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find(item => item.sessionID === id)
+          return host ? yield* request(host, `/api/agent-view/${encodeURIComponent(id)}/status`).pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Info }))),
+            Effect.map(value => value.data),
+            Effect.catch(() => settled(existing, false)),
+          ) : yield* settled(existing, false)
+        }
         const mode = input.permissionMode ?? "default"
         const generated =
           mode === "auto" || mode === "default" || mode === "acceptEdits"
@@ -491,11 +569,8 @@ const layer = Layer.effect(
           return yield* new Error({ message: "This background dispatch ID already belongs to a different request" })
         const host = yield* connection(session)
         yield* hosts.retain(id, true).pipe(Effect.mapError(failure))
-        yield* request(host, `/api/session/${id}/runtime/open`, {})
-        yield* request(host, `/api/session/${id}/prompt`, {
-          id: messageID,
-          prompt: { text: input.prompt, execution: { interactive: true } },
-        })
+        yield* request(host, `/api/session/${encodeURIComponent(id)}/runtime/open`, {})
+        yield* admit(host, id, messageID, input.prompt)
         return row(session, "working", true)
       }),
       peek: Effect.fn("AgentView.peek")(function* (sessionID) {
@@ -503,14 +578,14 @@ const layer = Layer.effect(
         const text = (yield* latestOutput(sessionID)).slice(0, 12000)
         const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find((item) => item.sessionID === sessionID)
         const info = host
-          ? yield* request(host, `/api/agent-view/${sessionID}/status`).pipe(
+          ? yield* request(host, `/api/agent-view/${encodeURIComponent(sessionID)}/status`).pipe(
               Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ data: Info }))),
               Effect.map((value) => value.data),
               Effect.catch(() => settled(session, false)),
             )
           : yield* settled(session, false)
         const requests = host
-          ? yield* request(host, `/api/agent-view/${sessionID}/requests`).pipe(
+          ? yield* request(host, `/api/agent-view/${encodeURIComponent(sessionID)}/requests`).pipe(
               Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ data: AgentView.Requests }))),
               Effect.map((value) => value.data),
               Effect.catch(() => Effect.succeed(undefined)),
@@ -531,17 +606,14 @@ const layer = Layer.effect(
           ...metadata,
           agentView: { ...state(metadata.agentView).valueOrUndefined, stopped: false },
         }))
-        yield* request(host, `/api/session/${session.id}/runtime/open`, {})
-        yield* request(host, `/api/session/${session.id}/prompt`, {
-          id: input.messageID,
-          prompt: { text: input.text, execution: { interactive: true } },
-        })
+        yield* request(host, `/api/session/${encodeURIComponent(session.id)}/runtime/open`, {})
+        yield* admit(host, session.id, input.messageID, input.text)
       }),
       stop: Effect.fn("AgentView.stop")(function* (sessionID) {
         yield* get(sessionID, true)
         const host = (yield* hosts.list().pipe(Effect.mapError(failure))).find((item) => item.sessionID === sessionID)
         if (host && host.pid !== process.pid)
-          yield* request(host, `/api/session/${sessionID}/runtime/close?force=true`, {})
+          yield* request(host, `/api/session/${encodeURIComponent(sessionID)}/runtime/close?force=true`, {})
         if (!host || host.pid === process.pid)
           yield* sessions.closeRuntime(sessionID, { force: true }).pipe(Effect.mapError(failure))
         yield* updateMetadata(database, events, sessionID, (metadata) => ({
@@ -594,6 +666,8 @@ export const node = makeGlobalNode({
     AgentHost.node,
     LocationServiceMap.node,
     BackgroundJob.node,
+    activityNode,
+    promptTransportNode,
     Git.node,
     LayerNodePlatform.httpClient,
   ],

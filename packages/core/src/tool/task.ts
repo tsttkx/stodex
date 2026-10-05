@@ -82,6 +82,7 @@ const SyncOutput = Schema.Struct({
 })
 const AsyncOutput = Schema.Struct({
   status: Schema.Literal("async_launched"),
+  metadata: Schema.Struct({ sessionTurnBoundary: Schema.Boolean }).pipe(Schema.optional),
   ordinary: Schema.Boolean.pipe(Schema.optional),
   teammate: Schema.Boolean.pipe(Schema.optional),
   taskID: Schema.String,

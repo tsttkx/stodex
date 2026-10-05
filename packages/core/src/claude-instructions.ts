@@ -511,7 +511,7 @@ const processRules = Effect.fn("ClaudeInstructions.processRules")(function* (
   if (!input.conditional) return files.filter((file) => file.globs === undefined)
   if (!input.target || !input.base) return []
   const target = relative(input.base, input.target).replaceAll("\\", "/")
-  if (!target || target.startsWith("..") || isAbsolute(target)) return []
+  if (!target || target === ".." || target.startsWith("../") || isAbsolute(target)) return []
   return files.filter((file) => file.globs && ignore().add(file.globs).ignores(target))
 })
 
@@ -532,8 +532,10 @@ function parseContent(raw: string, path: string, includeBase: string, home: stri
 function parsePaths(value: unknown) {
   if (typeof value !== "string" && !Array.isArray(value)) return
   const input = typeof value === "string" ? [value] : value.filter((item): item is string => typeof item === "string")
+  const budget = { patterns: 1_000, bytes: 4 * 1024 * 1024 }
   const patterns = input
     .flatMap(splitPatterns)
+    .flatMap((pattern) => expandBraces(pattern, budget))
     .map((pattern) => (pattern.endsWith("/**") ? pattern.slice(0, -3) : pattern))
     .filter((pattern) => pattern.length > 0)
   if (patterns.length === 0 || patterns.every((pattern) => pattern === "**")) return
@@ -555,13 +557,32 @@ function splitPatterns(input: string) {
     current += char
   }
   if (current.trim()) parts.push(current.trim())
-  return parts.flatMap(expandBraces)
+  return parts
 }
 
-function expandBraces(pattern: string): string[] {
-  const match = pattern.match(/^([^{]*)\{([^}]+)\}(.*)$/)
-  if (!match) return [pattern]
-  return match[2].split(",").flatMap((part) => expandBraces(`${match[1]}${part.trim()}${match[3]}`))
+function expandBraces(pattern: string, budget: { patterns: number; bytes: number }): string[] {
+  const group = /^([^{]*)\{([^}]+)\}(.*)$/
+  if (!group.test(pattern)) return [pattern]
+  const pending = [pattern]
+  const expanded: string[] = []
+  let bytes = 0
+  while (pending.length > 0) {
+    const current = pending.pop()!
+    const match = group.exec(current)
+    if (!match) {
+      bytes += Buffer.byteLength(current)
+      if (bytes > budget.bytes) return [pattern]
+      expanded.push(current)
+      continue
+    }
+    const choices = match[2].split(",")
+    if (expanded.length + pending.length + choices.length > budget.patterns) return [pattern]
+    for (const part of choices.toReversed()) pending.push(`${match[1]}${part.trim()}${match[3]}`)
+  }
+  // An over-budget pattern remains literal and does not consume later patterns' allowance.
+  budget.patterns -= expanded.length
+  budget.bytes -= bytes
+  return expanded
 }
 
 function stripComments(tokens: ReturnType<Lexer["lex"]>) {
@@ -589,7 +610,7 @@ function extractIncludes(tokens: ReturnType<Lexer["lex"]>, base: string, home: s
         fragment.startsWith("./") ||
         fragment.startsWith("~/") ||
         (fragment.startsWith("/") && fragment !== "/") ||
-        (!fragment.startsWith("@") && !fragment.match(/^[#%^&*()]+/) && fragment.match(/^[a-zA-Z0-9._-]/))
+        (!fragment.startsWith("@") && !fragment.match(/^[#%^&*()]+/) && fragment.match(/^[\p{L}\p{N}\p{M}._-]/u))
       if (!valid) continue
       result.add(
         fragment.startsWith("~/")

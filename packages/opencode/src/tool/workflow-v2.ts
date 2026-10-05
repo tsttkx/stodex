@@ -178,11 +178,16 @@ export const make = (input: Input) =>
               notifyFinished(run, message) {
                 bridge.fork(
                   SessionInput.admit(database.db, events, {
-                    id: SessionMessage.ID.create(),
+                    // The progress bridge deduplicates terminal events. A resumed run can finish in the same state again.
+                    id: SessionMessage.ID.make(`msg_workflow_notification_${run.runId}_${SessionMessage.ID.create()}`),
                     sessionID: context.sessionID,
-                    prompt: Prompt.make({ text: message }),
-                    delivery: "steer",
-                    metadata: { taskNotification: true, origin: { kind: "task-notification" } },
+                    prompt: Prompt.make({
+                      text: message,
+                      system: "Write a delivery report for this background Workflow in the conversation's language: completed work, actual deliverables and usage when provided, supplied verification results, and remaining limitations or failures. Do not merely acknowledge the status. Clearly identify missing evidence. Do not poll, restart, or dispatch work. After reporting, return to idle.",
+                    }),
+                    delivery: "queue",
+                    metadata: { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
+                    provenance: { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
                   }).pipe(Effect.catch((error) => Effect.logError("Failed to admit workflow completion", error))),
                 )
               },

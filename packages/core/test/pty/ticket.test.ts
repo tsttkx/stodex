@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PtyID } from "@opencode-ai/core/pty/schema"
 import { PtyTicket } from "@opencode-ai/core/pty/ticket"
@@ -12,6 +13,40 @@ const itExpiring = testEffect(
 )
 
 describe("PTY websocket tickets", () => {
+  it.live("validates the complete scope without consuming a ticket", () =>
+    Effect.gen(function* () {
+      const tickets = yield* PtyTicket.Service
+      const scope = { ptyID: PtyID.ascending(), directory: "/tmp/a", workspaceID: WorkspaceV2.ID.ascending() }
+      const issued = yield* tickets.issue(scope)
+      const input = { ...scope, ticket: issued.ticket }
+      expect(yield* tickets.validate({ ...input, ticket: "missing" })).toBe(false)
+      expect(yield* tickets.validate({ ...input, ptyID: PtyID.ascending() })).toBe(false)
+      expect(yield* tickets.validate({ ...input, directory: "/tmp/b" })).toBe(false)
+      expect(yield* tickets.validate({ ...input, workspaceID: undefined })).toBe(false)
+      expect(yield* tickets.validate(input)).toBe(true)
+      expect(yield* tickets.validate(input)).toBe(true)
+      const results = yield* Effect.all(
+        Array.from({ length: 16 }, () => tickets.consume(input)),
+        { concurrency: "unbounded" },
+      )
+      expect(results.filter(Boolean)).toHaveLength(1)
+      expect(yield* tickets.validate(input)).toBe(false)
+    }),
+  )
+
+  it.effect("validation does not extend the original expiry", () =>
+    Effect.gen(function* () {
+      const tickets = yield* PtyTicket.Service
+      const scope = { ptyID: PtyID.ascending() }
+      const issued = yield* tickets.issue(scope)
+      const input = { ...scope, ticket: issued.ticket }
+      yield* TestClock.adjust("30 seconds")
+      expect(yield* tickets.validate(input)).toBe(true)
+      yield* TestClock.adjust("31 seconds")
+      expect(yield* tickets.validate(input)).toBe(false)
+      expect(yield* tickets.consume(input)).toBe(false)
+    }),
+  )
   it.live("consumes tickets once", () =>
     Effect.gen(function* () {
       const tickets = yield* PtyTicket.Service
@@ -42,6 +77,7 @@ describe("PTY websocket tickets", () => {
 
       yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 25)))
 
+      expect(yield* tickets.validate({ ptyID, ticket: issued.ticket })).toBe(false)
       expect(yield* tickets.consume({ ptyID, ticket: issued.ticket })).toBe(false)
     }),
   )

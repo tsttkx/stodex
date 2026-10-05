@@ -5,6 +5,7 @@ import { createSimpleContext } from "@opencode-ai/ui/context"
 import { Persist, persisted } from "@/utils/persist"
 import { dict as en } from "@/i18n/en"
 import { dict as uiEn } from "@opencode-ai/ui/i18n/en"
+import { pluralKey, type AppPluralKey } from "@/i18n/plural"
 
 export type Locale =
   | "en"
@@ -235,6 +236,8 @@ export const { use: useLanguage, provider: LanguageProvider } = createSimpleCont
       locales: LOCALES,
       label,
       t,
+      plural: (key: AppPluralKey, count: number, params?: Record<string, string | number | boolean>) =>
+        t(pluralKey(intl(), key, count), { count, ...params }),
       setLocale(next: Locale) {
         setStore("locale", normalizeLocale(next))
       },

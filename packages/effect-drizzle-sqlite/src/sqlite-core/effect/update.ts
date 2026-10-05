@@ -269,17 +269,17 @@ export class SQLiteEffectUpdateBase<
 
       if (typeof on === "function") {
         const from = this.config.from
-          ? is(table, SQLiteTable)
-            ? getTableColumnsRuntime(table)
-            : is(table, Subquery)
-              ? table._.selectedFields
-              : is(table, SQLiteViewBase)
-                ? getViewSelectedFieldsRuntime(table).selectedFields
+          ? is(this.config.from, SQLiteTable)
+            ? getTableColumnsRuntime(this.config.from)
+            : is(this.config.from, Subquery)
+              ? this.config.from._.selectedFields
+              : is(this.config.from, SQLiteViewBase)
+                ? getViewSelectedFieldsRuntime(this.config.from).selectedFields
                 : undefined
           : undefined
         on = on(
           new Proxy(
-            this.config.table._.columns,
+            getTableColumnsRuntime(this.config.table),
             new SelectionProxyHandler({ sqlAliasedBehavior: "sql", sqlBehavior: "sql" }),
           ) as any,
           from &&

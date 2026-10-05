@@ -350,6 +350,7 @@ export function make(input: {
 
   const closeSession = Effect.fn("ACP.closeSession")(function* (params: CloseSessionRequest) {
     const removed = yield* session.remove(params.sessionId)
+    events?.forgetSession(params.sessionId)
     registeredMcp.delete(params.sessionId)
     sessionSnapshots.delete(params.sessionId)
     if (!removed) return {}
@@ -660,7 +661,7 @@ function makeUsageService(sdk: OpencodeClient) {
           sessionId: params.sessionID,
           update: {
             sessionUpdate: "usage_update",
-            used: message.tokens.input + message.tokens.cache.read,
+            used: message.tokens.input + message.tokens.cache.read + message.tokens.cache.write,
             size,
             cost: { amount: UsageService.totalSessionCost(messages), currency: "USD" },
           },
@@ -1097,25 +1098,33 @@ function isACPError(error: unknown): error is Error {
 }
 
 function isAuthRequired(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false
-  if (value instanceof Error && (value.name === "ProviderAuthError" || value.name === "LoadAPIKeyError")) return true
-  if (
-    value instanceof Error &&
-    (value.message.includes("ProviderAuthError") || value.message.includes("LoadAPIKeyError"))
-  ) {
-    return true
+  for (const current of errorObjects(value)) {
+    if (
+      current instanceof Error &&
+      (current.message.includes("ProviderAuthError") || current.message.includes("LoadAPIKeyError"))
+    ) return true
+    if ("name" in current && (current.name === "ProviderAuthError" || current.name === "LoadAPIKeyError")) return true
+    if ("_tag" in current && (current._tag === "ProviderAuthError" || current._tag === "LoadAPIKeyError")) return true
   }
-  if ("name" in value && (value.name === "ProviderAuthError" || value.name === "LoadAPIKeyError")) return true
-  if ("_tag" in value && (value._tag === "ProviderAuthError" || value._tag === "LoadAPIKeyError")) return true
-  if ("error" in value && isAuthRequired(value.error)) return true
-  if ("data" in value && isAuthRequired(value.data)) return true
   return false
 }
 
 function findProviderID(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return
-  if ("providerID" in value && typeof value.providerID === "string") return value.providerID
-  if ("providerId" in value && typeof value.providerId === "string") return value.providerId
-  if ("data" in value) return findProviderID(value.data)
-  if ("error" in value) return findProviderID(value.error)
+  for (const current of errorObjects(value)) {
+    if ("providerID" in current && typeof current.providerID === "string") return current.providerID
+    if ("providerId" in current && typeof current.providerId === "string") return current.providerId
+  }
+}
+
+function* errorObjects(value: unknown) {
+  const pending = [value]
+  const seen = new Set<object>()
+  while (pending.length) {
+    const current = pending.pop()
+    if (typeof current !== "object" || current === null || seen.has(current)) continue
+    seen.add(current)
+    yield current
+    if ("error" in current) pending.push(current.error)
+    if ("data" in current) pending.push(current.data)
+  }
 }

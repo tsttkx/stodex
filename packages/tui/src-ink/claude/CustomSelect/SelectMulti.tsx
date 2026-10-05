@@ -1,6 +1,6 @@
 import figures from 'figures'
 import React from 'react'
-import { Box, Text } from '@anthropic/ink'
+import { Box, Text, useDeclaredCursor } from '@anthropic/ink'
 import type { ImageDimensions, PastedContent } from '../types.js'
 import type { OptionWithDescription } from './select.js'
 import { SelectInputOption } from './select-input-option.js'
@@ -102,6 +102,11 @@ export function SelectMulti<T>({
   })
 
   const maxIndexWidth = options.length.toString().length
+  const submitRef = useDeclaredCursor({
+    active: !isDisabled && state.isSubmitFocused && Boolean(submitButtonText && onSubmit),
+    line: 0,
+    column: 0,
+  })
 
   return (
     <Box flexDirection="column">
@@ -187,7 +192,7 @@ export function SelectMulti<T>({
         })}
       </Box>
       {submitButtonText && onSubmit && (
-        <Box marginTop={0} gap={1}>
+        <Box ref={submitRef} marginTop={0} gap={1}>
           {state.isSubmitFocused ? (
             <Text color="suggestion">{figures.pointer}</Text>
           ) : (

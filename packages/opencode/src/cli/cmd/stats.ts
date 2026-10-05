@@ -1,9 +1,11 @@
-import { Effect } from "effect"
+import { DateTime, Effect, Schema } from "effect"
+import { eq } from "drizzle-orm"
 import { effectCmd } from "../effect-cmd"
 import { Session } from "@/session/session"
 import { NotFoundError } from "@/storage/storage"
 import { Database } from "@opencode-ai/core/database/database"
-import { SessionTable } from "@opencode-ai/core/session/sql"
+import { SessionMessageTable, SessionTable } from "@opencode-ai/core/session/sql"
+import { SessionMessage } from "@opencode-ai/core/session/message"
 import { Project } from "@/project/project"
 import { InstanceRef } from "@/effect/instance-ref"
 
@@ -85,23 +87,25 @@ const getAllSessions = Effect.fnUntraced(function* () {
   return (yield* db.select().from(SessionTable).all().pipe(Effect.orDie)).map((row) => Session.fromRow(row))
 })
 
-const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
+export const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
   days?: number,
   projectFilter?: string,
   currentProject?: Project.Info,
 ) {
+  const now = Date.now()
   const svc = yield* Session.Service
+  const database = yield* Database.Service
   const sessions = yield* getAllSessions()
   const MS_IN_DAY = 24 * 60 * 60 * 1000
 
   const cutoffTime = (() => {
     if (days === undefined) return 0
     if (days === 0) {
-      const now = new Date()
-      now.setHours(0, 0, 0, 0)
-      return now.getTime()
+      const midnight = new Date(now)
+      midnight.setHours(0, 0, 0, 0)
+      return midnight.getTime()
     }
-    return Date.now() - days * MS_IN_DAY
+    return now - days * MS_IN_DAY
   })()
 
   const windowDays = (() => {
@@ -110,7 +114,7 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
     return days
   })()
 
-  let filteredSessions = cutoffTime > 0 ? sessions.filter((session) => session.time.updated >= cutoffTime) : sessions
+  let filteredSessions = sessions
 
   if (projectFilter !== undefined) {
     if (projectFilter === "") {
@@ -122,7 +126,7 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
   }
 
   const stats: SessionStats = {
-    totalSessions: filteredSessions.length,
+    totalSessions: 0,
     totalMessages: 0,
     totalCost: 0,
     totalTokens: {
@@ -137,8 +141,8 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
     toolUsage: {},
     modelUsage: {},
     dateRange: {
-      earliest: Date.now(),
-      latest: Date.now(),
+      earliest: now,
+      latest: now,
     },
     days: 0,
     costPerDay: 0,
@@ -155,7 +159,7 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
     return stats
   }
 
-  let earliestTime = Date.now()
+  let earliestTime = now
   let latestTime = 0
 
   const sessionTotalTokens: number[] = []
@@ -164,12 +168,65 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
     filteredSessions,
     (session) =>
       Effect.gen(function* () {
-        const messages = yield* svc
+        const legacy = yield* svc
           .messages({ sessionID: session.id })
           .pipe(Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed([])))
+        const projected = yield* database.db
+          .select()
+          .from(SessionMessageTable)
+          .where(eq(SessionMessageTable.session_id, session.id))
+          .all()
+          .pipe(Effect.orDie)
+        const history = new Map<
+          string,
+          {
+            created: number
+            assistant?: { providerID: string; modelID: string; cost: number; tokens: SessionStats["totalTokens"] }
+            tools: string[]
+          }
+        >(
+          legacy.map((message) => [
+            message.info.id,
+            {
+              created: message.info.time.created,
+              assistant: message.info.role === "assistant" ? message.info : undefined,
+              tools: message.parts.flatMap((part) => (part.type === "tool" && part.tool ? [part.tool] : [])),
+            },
+          ]),
+        )
+        // V2 history is stored separately; a projected ID supersedes its legacy copy.
+        for (const row of projected) {
+          if (row.type !== "user" && row.type !== "assistant") continue
+          const message = Schema.decodeUnknownSync(SessionMessage.Message)({ ...row.data, id: row.id, type: row.type })
+          history.set(row.id, {
+            created: DateTime.toEpochMillis(message.time.created),
+            assistant:
+              message.type === "assistant"
+                ? {
+                    providerID: message.model.providerID,
+                    modelID: message.model.id,
+                    cost: message.cost ?? 0,
+                    tokens: message.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                  }
+                : undefined,
+            tools:
+              message.type === "assistant"
+                ? message.content.flatMap((part) => (part.type === "tool" ? [part.name] : []))
+                : [],
+          })
+        }
+        // Keep a turn in the day it began even when its completion crosses the cutoff.
+        const messages = [...history.values()]
+          .filter((message) => days === undefined || (message.created >= cutoffTime && message.created <= now))
+          .sort((a, b) => a.created - b.created)
+        if (days !== undefined && messages.length === 0) return undefined
 
-        const sessionCost = session.cost ?? 0
-        const sessionTokens = session.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+        // Session counters are cumulative; bounded windows must use their dated messages.
+        let sessionCost = days === undefined ? (session.cost ?? 0) : 0
+        const sessionTokens =
+          days === undefined && session.tokens
+            ? session.tokens
+            : { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
         let sessionToolUsage: Record<string, number> = {}
         let sessionModelUsage: Record<
           string,
@@ -181,8 +238,16 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
         > = {}
 
         for (const message of messages) {
-          if (message.info.role === "assistant") {
-            const modelKey = `${message.info.providerID}/${message.info.modelID}`
+          if (message.assistant) {
+            if (days !== undefined) {
+              sessionCost += message.assistant.cost || 0
+              sessionTokens.input += message.assistant.tokens.input || 0
+              sessionTokens.output += message.assistant.tokens.output || 0
+              sessionTokens.reasoning += message.assistant.tokens.reasoning || 0
+              sessionTokens.cache.read += message.assistant.tokens.cache?.read || 0
+              sessionTokens.cache.write += message.assistant.tokens.cache?.write || 0
+            }
+            const modelKey = `${message.assistant.providerID}/${message.assistant.modelID}`
             if (!sessionModelUsage[modelKey]) {
               sessionModelUsage[modelKey] = {
                 messages: 0,
@@ -191,21 +256,19 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
               }
             }
             sessionModelUsage[modelKey].messages++
-            sessionModelUsage[modelKey].cost += message.info.cost || 0
+            sessionModelUsage[modelKey].cost += message.assistant.cost || 0
 
-            if (message.info.tokens) {
-              sessionModelUsage[modelKey].tokens.input += message.info.tokens.input || 0
+            if (message.assistant.tokens) {
+              sessionModelUsage[modelKey].tokens.input += message.assistant.tokens.input || 0
               sessionModelUsage[modelKey].tokens.output +=
-                (message.info.tokens.output || 0) + (message.info.tokens.reasoning || 0)
-              sessionModelUsage[modelKey].tokens.cache.read += message.info.tokens.cache?.read || 0
-              sessionModelUsage[modelKey].tokens.cache.write += message.info.tokens.cache?.write || 0
+                (message.assistant.tokens.output || 0) + (message.assistant.tokens.reasoning || 0)
+              sessionModelUsage[modelKey].tokens.cache.read += message.assistant.tokens.cache?.read || 0
+              sessionModelUsage[modelKey].tokens.cache.write += message.assistant.tokens.cache?.write || 0
             }
           }
 
-          for (const part of message.parts) {
-            if (part.type === "tool" && part.tool) {
-              sessionToolUsage[part.tool] = (sessionToolUsage[part.tool] || 0) + 1
-            }
+          for (const tool of message.tools) {
+            sessionToolUsage[tool] = (sessionToolUsage[tool] || 0) + 1
           }
         }
 
@@ -221,14 +284,16 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
             sessionTokens.cache.write,
           sessionToolUsage,
           sessionModelUsage,
-          earliestTime: cutoffTime > 0 ? session.time.updated : session.time.created,
-          latestTime: session.time.updated,
+          earliestTime: days === undefined ? session.time.created : messages[0].created,
+          latestTime: days === undefined ? session.time.updated : messages[messages.length - 1].created,
         }
       }),
     { concurrency: 20 },
   )
 
   for (const result of results) {
+    if (!result) continue
+    stats.totalSessions++
     earliestTime = Math.min(earliestTime, result.earliestTime)
     latestTime = Math.max(latestTime, result.latestTime)
     sessionTotalTokens.push(result.sessionTotalTokens)
@@ -262,6 +327,11 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
     }
   }
 
+  if (stats.totalSessions === 0) {
+    stats.days = windowDays ?? 0
+    return stats
+  }
+
   const rangeDays = Math.max(1, Math.ceil((latestTime - earliestTime) / MS_IN_DAY))
   const effectiveDays = windowDays ?? rangeDays
   stats.dateRange = {
@@ -276,7 +346,7 @@ const aggregateSessionStats = Effect.fn("Cli.stats.aggregate")(function* (
     stats.totalTokens.reasoning +
     stats.totalTokens.cache.read +
     stats.totalTokens.cache.write
-  stats.tokensPerSession = filteredSessions.length > 0 ? totalTokens / filteredSessions.length : 0
+  stats.tokensPerSession = totalTokens / stats.totalSessions
   sessionTotalTokens.sort((a, b) => a - b)
   const mid = Math.floor(sessionTotalTokens.length / 2)
   stats.medianTokensPerSession =

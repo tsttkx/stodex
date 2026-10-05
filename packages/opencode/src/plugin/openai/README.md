@@ -16,11 +16,11 @@ Enabled by default on `local`, `dev`, and `beta`. On `latest` and `prod`, set `O
 - Connect timeout: 15 seconds.
 - Idle timeout: 5 minutes.
 - After a completed response, keep the socket for reuse.
-- Reuse a socket for up to 55 minutes, then replace it on the next request.
+- Reuse a socket for up to 55 minutes, then replace it on the next request. A changed endpoint or handshake header also opens a new connection.
 
 ## Retries
 
-- Retry WebSocket stream/setup failures up to 5 times, then use HTTP for that session until the pool entry is idle-pruned.
+- Retry WebSocket stream/setup failures up to 5 times, then use HTTP for that session until the session is removed or the pool closes.
 - `websocket_connection_limit_reached` consumes the same retry budget and HTTP fallback.
 - If a WebSocket fails after its first event, fail it as retryable rather than replaying partial output in transport.
 - Abort or cancel closes the socket.

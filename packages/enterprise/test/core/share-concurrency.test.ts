@@ -21,6 +21,7 @@ test("concurrent share batches retry the ETag conflict and retain both messages"
 
 test("legacy migration cannot overwrite a concurrent new batch", async () => {
   const share = await Share.create({ sessionID: "test_migration_00000002" })
+  await Storage.write(["share", share.id], share)
   await Storage.remove(["share_snapshot", share.id])
   await Storage.write(["share_event", share.id, "event"], [message("legacy")])
   cloud.holdReads(2)
@@ -54,7 +55,10 @@ test("concurrent share creation has one owner and removal clears exact snapshot 
   await Share.sync({ share, data: [message("old")] })
   await Storage.write(["share_compaction", share.id], { data: [message("old")] })
   await Share.remove(share)
-  expect(await Storage.read(["share_snapshot", share.id])).toBeUndefined()
+  expect(await Storage.read<{ data: Share.Data[]; state: string }>(["share_snapshot", share.id])).toEqual({
+    data: [],
+    state: "deleted",
+  })
   expect(await Storage.read(["share_compaction", share.id])).toBeUndefined()
   const fresh = await Share.create({ sessionID })
   expect(fresh.secret).not.toBe(share.secret)

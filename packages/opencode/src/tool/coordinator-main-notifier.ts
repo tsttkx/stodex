@@ -1,8 +1,10 @@
-import { Context, DateTime, Effect, Layer, Semaphore } from "effect"
+import { Cause, Context, DateTime, Effect, Layer, Semaphore } from "effect"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import { Session } from "@/session/session"
-import { SessionPrompt } from "@/session/prompt"
 import { MessageID, SessionID } from "@/session/schema"
+import { MessageV2 } from "@/session/message-v2"
+import { NotFoundError } from "@/storage/storage"
 import { Hook } from "@opencode-ai/core/hook"
 import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
 import { AbsolutePath } from "@opencode-ai/core/schema"
@@ -12,12 +14,26 @@ import { SessionMessage } from "@opencode-ai/core/session/message"
 import { SessionStore } from "@opencode-ai/core/session/store"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { Database } from "@opencode-ai/core/database/database"
+import { SessionInput } from "@opencode-ai/core/session/input"
+import { Prompt } from "@opencode-ai/core/session/prompt"
 
 export interface Notification {
   readonly notification_id: string
   readonly message_id: string
   readonly session_id: string
   readonly status: "running" | "completed" | "blocked" | "failed" | "paused" | "cancelled" | "warning"
+  readonly text: string
+  readonly interaction?: WorkflowInteraction
+  readonly recordOnly?: boolean
+}
+
+export interface WorkflowInteraction {
+  readonly kind: "question" | "permission" | "blueprint"
+  readonly event: "requested" | "answered" | "rejected" | "cancelled" | "published"
+  readonly requestID: string
+  readonly sourceSessionID: string
+  readonly executionID?: string
   readonly text: string
 }
 
@@ -31,10 +47,10 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const sessions = yield* Session.Service
-    const prompts = yield* SessionPrompt.Service
     const current = yield* SessionStore.Service
     const events = yield* EventV2.Service
     const locations = yield* LocationServiceMap.Service
+    const database = yield* Database.Service
 
     // Concurrent retries must share the lookup-and-publish boundary.
     const withProjection = Semaphore.makeUnsafe(1).withPermit
@@ -57,23 +73,26 @@ export const layer = Layer.effect(
       )
     }, withProjection)
 
-    // 通知只做**持久投递**：把合成消息写进 Main 会话就结束，绝不触发 Main 的 LLM 回合。
-    // 曾经在这里同步 prompt（阻塞 Reactor 的 dispatch 循环 103 秒，实盘：worker 凭据签发后无人领取），
-    // 改成 fork loop 后 Reactor 不再阻塞，但 Main 会话仍被后台唤醒占用——用户输入排队 QUEUED，
-    // 且没有任何界面提示为什么不能输入。调度进度不该由交互会话承载：
-    // 消息已经落库，用户下一次输入时 Main 自然看到它。
-    const notify = Effect.fn("CoordinatorMainNotifier.notify")(function* (notification: Notification) {
+    // Admission is durable; the process-global execution listener wakes Main asynchronously.
+    // Never await a provider turn here: the Reactor must remain free to dispatch workers.
+    const deliveries = KeyedMutex.makeUnsafe<string>()
+    const deliver = Effect.fn("CoordinatorMainNotifier.deliver")(function* (notification: Notification) {
       const sessionID = SessionID.make(notification.session_id)
+      const id = SessionMessage.ID.make(`msg_workflow_notification_${notification.message_id}`)
+      if (yield* SessionInput.find(database.db, id)) return
       const session = yield* sessions.get(sessionID)
-      const messages = yield* sessions.messages({ sessionID })
-      // 幂等：同一 message_id 已投递过就不重复执行通知 Hook 或落库。
-      const recorded = messages.find((message) => message.info.id === notification.message_id)
+      // Preserve already delivered pre-inbox notifications without replaying history on upgrade.
+      if (yield* current.message(SessionMessage.ID.make(notification.message_id))) return
+      const recorded = yield* MessageV2.get({ sessionID, messageID: MessageID.make(notification.message_id) }).pipe(
+        Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)),
+        Effect.provideService(Database.Service, database),
+      )
       if (recorded) return yield* project(recorded)
       const location = locations.get({
         directory: AbsolutePath.make(session.directory),
         workspaceID: session.workspaceID,
       })
-      const hook = yield* Hook.Service.pipe(
+      const notificationHook = Hook.Service.pipe(
         Effect.flatMap(
           (hooks) =>
             hooks.notification?.({
@@ -86,23 +105,54 @@ export const layer = Layer.effect(
         ),
         Effect.provide(location),
       )
-      for (const context of hook.additionalContexts) {
-        const message = yield* prompts.prompt({
-          sessionID,
-          agent: session.agent ?? "general",
-          noReply: true,
-          parts: [{ type: "text", synthetic: true, text: `<system-reminder>\n${context}\n</system-reminder>` }],
-        })
-        yield* project(message, false)
-      }
-      const message = yield* prompts.prompt({
+      // Notification hooks add context, never authorization. A stalled plugin
+      // must not hold interaction records or durable admission for other hosts.
+      const hook = yield* (notification.interaction ? notificationHook.pipe(
+        Effect.timeout("2 seconds"),
+        Effect.catchCauseIf((cause) => !Cause.hasInterrupts(cause), () => Effect.succeed({
+          executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [],
+        })),
+      ) : notificationHook)
+      yield* SessionInput.admit(database.db, events, {
+        id,
         sessionID,
-        messageID: MessageID.make(notification.message_id),
-        agent: session.agent ?? "general",
-        noReply: true,
-        parts: [{ type: "text", synthetic: true, text: notification.text }],
+        prompt: Prompt.make({
+          text: [notification.text, ...hook.additionalContexts.map((context) => `<system-reminder>\n${context}\n</system-reminder>`)].join("\n"),
+          system: [
+            "This is a background Workflow event, not a request to resume work. Respond in the conversation's language.",
+            notification.status === "completed" || notification.status === "failed"
+              ? "Write a delivery report, not just a status acknowledgment: describe what was completed, the actual project deliverables and how to use them when provided, the supplied verification results, and remaining limitations or failures. Clearly identify missing verification details instead of inventing them."
+              : "Briefly report this event, including the concrete question or blocker when user input is required.",
+            "Report only supplied evidence; do not claim new verification. Do not poll, dispatch, retry, pause, or modify the workflow. After reporting, return to idle and let the background coordinator continue independently.",
+            ...(notification.interaction ? ["This is an interaction snapshot from when the event occurred. The user may already have answered or dismissed it. Briefly report the supplied workflow progress and interaction record; never answer on the user's behalf, reissue a question or permission request, or ask for the same confirmation again."] : []),
+          ].join("\n"),
+        }),
+        delivery: "queue",
+        metadata: { origin: { kind: "task-notification" }, taskNotification: true, workflowNotification: true,
+          ...(notification.interaction ? { workflowInteractionNotification: true } : {}) },
+        provenance: { origin: { kind: "task-notification" }, taskNotification: true, workflowNotification: true,
+          ...(notification.interaction ? { workflowInteractionNotification: true } : {}) },
       })
-      yield* project(message)
+    })
+
+    const notify = Effect.fn("CoordinatorMainNotifier.notify")(function* (notification: Notification) {
+      if (notification.notification_id.endsWith(":planning:started")) return
+      const interaction = notification.interaction
+      if (interaction) yield* Effect.gen(function* () {
+        const recordID = SessionMessage.ID.make(`msg_workflow_interaction_${notification.message_id}`)
+        if (yield* current.message(recordID)) return
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: SessionID.make(notification.session_id),
+          messageID: recordID,
+          timestamp: DateTime.makeUnsafe(Date.now()),
+          text: interaction.text,
+          metadata: { modelVisible: false, displayRole: "assistant", workflowInteraction: interaction },
+        }, { id: EventV2.ID.make(`evt_static_interaction_${recordID}`) })
+      }).pipe(withProjection)
+      if (notification.recordOnly) return
+      // Serialize retries of this notification only. Hooks must never hold the
+      // record publication lock or block a different notification's admission.
+      yield* deliver(notification).pipe(deliveries.withLock(notification.message_id))
     })
 
     return Service.of({
@@ -117,7 +167,7 @@ export const layer = Layer.effect(
 export const node = LayerNode.make({
   service: Service,
   layer,
-  deps: [Session.node, SessionPrompt.node, LocationServiceMap.node, SessionStore.node, EventV2.node, SessionProjector.node],
+  deps: [Session.node, LocationServiceMap.node, SessionStore.node, EventV2.node, SessionProjector.node, Database.node],
 })
 
 export * as CoordinatorMainNotifier from "./coordinator-main-notifier"

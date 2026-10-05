@@ -44,19 +44,19 @@ export function createAcpClient(acp: AcpHandle): AcpClient {
       yield* acp.send(message)
 
       while (true) {
-        const received = yield* acp.receive.pipe(Effect.timeout(Duration.seconds(15)))
+        const received = yield* acp.receive
         if (isJsonRpcResponse<T>(received) && received.id === id) return received
       }
-    })
+    }).pipe(Effect.timeout(Duration.seconds(method === "initialize" ? 60 : 15)))
 
   const waitForNotification = <T>(method: string, predicate: (params: T) => boolean, timeoutMs = 15_000) =>
     Effect.gen(function* () {
       while (true) {
-        const received = yield* acp.receive.pipe(Effect.timeout(Duration.millis(timeoutMs)))
+        const received = yield* acp.receive
         if (!isJsonRpcNotification<T>(received)) continue
         if (received.method === method && predicate(received.params as T)) return received
       }
-    })
+    }).pipe(Effect.timeout(Duration.millis(timeoutMs)))
 
   return {
     request,

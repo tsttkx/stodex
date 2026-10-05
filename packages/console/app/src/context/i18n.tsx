@@ -19,6 +19,7 @@ export const { use: useI18n, provider: I18nProvider } = createSimpleContext({
     const dict = createMemo(() => i18n(language.locale()))
 
     return {
+      locale: () => language.tag(language.locale()),
       t(key: Key, params?: Record<string, string | number>) {
         return resolve(dict()[key], params)
       },

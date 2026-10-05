@@ -13,6 +13,7 @@ import { DialogProvider } from "@opencode-ai/ui/context/dialog"
 import { MarkedProvider } from "@opencode-ai/ui/context/marked"
 import { ThemeProvider, useTheme, type ColorScheme } from "@opencode-ai/ui/theme"
 import { Font } from "@opencode-ai/ui/font"
+import { SettingsProvider } from "../../app/src/context/settings"
 
 function resolveScheme(value: unknown): ColorScheme {
   if (value === "light" || value === "dark" || value === "system") return value
@@ -76,7 +77,9 @@ const frame = createJSXDecorator((Story, context) => {
                 color: "var(--text-base)",
               }}
             >
-              <Story />
+              <SettingsProvider>
+                <Story />
+              </SettingsProvider>
             </div>
           </MarkedProvider>
         </DialogProvider>

@@ -100,6 +100,8 @@ delete process.env["OTEL_EXPORTER_OTLP_HEADERS"]
 delete process.env["OTEL_RESOURCE_ATTRIBUTES"]
 
 // Use in-memory sqlite
+// The Stodex alias overrides OPENCODE_DB, so neither may inherit a user database.
+process.env["STODEX_DB"] = ":memory:"
 process.env["OPENCODE_DB"] = ":memory:"
 
 // Now safe to import from src/

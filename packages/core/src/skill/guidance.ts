@@ -32,13 +32,17 @@ const render = (skills: ReadonlyArray<Summary>) =>
           "<available_skills>",
           ...skills.flatMap((skill) => [
             "  <skill>",
-            `    <name>${skill.name}</name>`,
-            ...(skill.description === undefined ? [] : [`    <description>${skill.description}</description>`]),
+            `    <name>${escapeXml(skill.name)}</name>`,
+            ...(skill.description === undefined ? [] : [`    <description>${escapeXml(skill.description)}</description>`]),
             "  </skill>",
           ]),
           "</available_skills>",
         ]),
   ].join("\n")
+
+function escapeXml(text: string) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+}
 
 function summaries(
   skills: ReadonlyArray<

@@ -39,9 +39,9 @@ export default {
       const time = new Date(event.eventTimestamp ?? Date.now()).toISOString()
       const events = [
         ...event.logs.flatMap((log) =>
-          log.message.flatMap((message: string) => {
-            if (!message.startsWith("_metric:")) return []
-            const json = JSON.parse(message.slice(8)) as Record<string, unknown>
+          (Array.isArray(log.message) ? log.message : [log.message]).flatMap((message: unknown) => {
+            const json = parseMetric(message)
+            if (!json) return []
             data = { ...data, ...json }
             if ("llm.error.code" in json) {
               return [{ time, data: { ...data, event_type: "llm.error" } }]
@@ -84,6 +84,16 @@ export default {
       }
     }
   },
+}
+
+export function parseMetric(message: unknown): Record<string, unknown> | undefined {
+  if (typeof message !== "string" || !message.startsWith("_metric:")) return
+  try {
+    const value: unknown = JSON.parse(message.slice(8))
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>
+  } catch {
+    // One malformed log entry must not discard the rest of the trace batch.
+  }
 }
 
 function getLakeIngest(): { url: string; secret: string } | undefined {

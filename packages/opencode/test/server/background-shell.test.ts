@@ -13,6 +13,40 @@ const it = testEffect(Layer.mergeAll(NodeFileSystem.layer, LayerNode.compile(FSU
 const sessionID = Session.ID.make("ses_shell_owner")
 const otherID = Session.ID.make("ses_other_owner")
 
+it.live("Ctrl+B promotes only this session's foreground tasks once without restarting or cancelling them", () => Effect.gen(function* () {
+  const jobs = yield* BackgroundJob.Service
+  const gate = yield* Deferred.make<void>()
+  const notified = yield* Deferred.make<void>()
+  const finished: string[] = []
+  const promoted: string[] = []
+  const candidates = [
+    { id: "shell", type: "bash" as const, metadata: { sessionID, background: false } },
+    { id: "agent", type: "task" as const, metadata: { parentSessionId: sessionID, background: false } },
+    { id: "foreign-shell", type: "bash" as const, metadata: { sessionID: otherID, background: false } },
+    { id: "foreign-agent", type: "task" as const, metadata: { parentSessionId: otherID, background: false } },
+    { id: "protected-agent", type: "task" as const, metadata: { parentSessionId: sessionID, foregroundOnly: true, background: false } },
+    { id: "existing-background", type: "task" as const, metadata: { parentSessionId: sessionID, background: true } },
+  ]
+  for (const item of candidates) yield* jobs.start({ ...item,
+    onPromote: Effect.sync(() => { promoted.push(item.id) }),
+    onComplete: () => Effect.sync(() => { finished.push(item.id) }).pipe(
+      Effect.andThen(Effect.suspend(() => finished.length === candidates.length ? Deferred.succeed(notified, undefined) : Effect.void)),
+    ),
+    run: Deferred.await(gate).pipe(Effect.as({ output: item.id })),
+  })
+  expect(yield* BackgroundShell.backgroundTasks(sessionID)).toEqual(["shell", "agent"])
+  expect(yield* BackgroundShell.backgroundTasks(sessionID)).toEqual([])
+  expect(promoted).toEqual(["shell", "agent"])
+  expect(finished).toEqual([])
+  expect((yield* jobs.list()).every(job => job.status === "running")).toBe(true)
+  for (const item of candidates.slice(2, 5)) expect((yield* jobs.get(item.id))?.metadata?.background).toBe(false)
+  yield* Deferred.succeed(gate, undefined)
+  for (const item of candidates) yield* jobs.wait({ id: item.id })
+  yield* Deferred.await(notified).pipe(Effect.timeout("5 seconds"))
+  expect(finished.sort()).toEqual(candidates.map(item => item.id).sort())
+  expect(yield* BackgroundShell.backgroundTasks(sessionID)).toEqual([])
+}))
+
 it.live("shell list uses the real registry and excludes foreground jobs and other sessions", () => Effect.gen(function* () {
   const jobs = yield* BackgroundJob.Service
   const background = yield* jobs.start({ type: "bash", metadata: { sessionID, background: true, command: "watch logs" }, run: Effect.never })

@@ -1,0 +1,136 @@
+{
+  "purpose": "One diagnostic run, separate from the four valid performance samples. The 6-second long-history gap did not recur.",
+  "cpuProfileAttempt": {
+    "status": "unusable",
+    "reason": "Bun test ignored --cpu-prof; direct execution produced a profile but failed the test-only configuration initialization guard before a valid history frame. No further reruns."
+  },
+  "interpretation": [
+    "Observed header and historical text first appeared together in both diagnostic targets.",
+    "CPU deltas include the measurement process and screen/marker scanning, not only UI work.",
+    "React commit actual/base durations isolate a measured portion of React work; they do not explain the prior 6-second wall-clock gap.",
+    "Host ensure promises settle on the measurement process event loop, so their elapsed times cannot by themselves prove child-host CPU contention."
+  ],
+  "samples": [
+    {
+      "scenario": "real-small",
+      "observedFrames": {
+        "firstReadonlyMs": 760.8408000000018,
+        "firstHistoricalTextMs": 760.8408000000018,
+        "firstCombinedMs": 760.8408000000018
+      },
+      "firstFrameCpuMicroseconds": {
+        "user": 687000,
+        "system": 109000
+      },
+      "maxHeartbeatGapBeforeFirstFrameMs": 439.6506999999983,
+      "reactCommitsBeforeFirstFrame": [
+        {
+          "phase": "update",
+          "actualDuration": 7.359100000030594,
+          "baseDuration": 35.2940000000217,
+          "startedAfterEnterMs": 36.70810000000347,
+          "committedAfterEnterMs": 44.41190000000279
+        },
+        {
+          "phase": "update",
+          "actualDuration": 0.45740000000660075,
+          "baseDuration": 35.27130000001671,
+          "startedAfterEnterMs": 317.46140000000014,
+          "committedAfterEnterMs": 318.1038000000008
+        },
+        {
+          "phase": "update",
+          "actualDuration": 283.85780000003433,
+          "baseDuration": 273.04110000003675,
+          "startedAfterEnterMs": 386.2357000000011,
+          "committedAfterEnterMs": 670.9470000000001
+        },
+        {
+          "phase": "nested-update",
+          "actualDuration": 5.524500000028638,
+          "baseDuration": 152.38240000001133,
+          "startedAfterEnterMs": 749.2239000000009,
+          "committedAfterEnterMs": 755.4611000000004
+        }
+      ],
+      "largestReactCommitBeforeFirstFrame": {
+        "phase": "update",
+        "actualDuration": 283.85780000003433,
+        "baseDuration": 273.04110000003675,
+        "startedAfterEnterMs": 386.2357000000011,
+        "committedAfterEnterMs": 670.9470000000001
+      }
+    },
+    {
+      "scenario": "real-long",
+      "observedFrames": {
+        "firstReadonlyMs": 1841.8988000000027,
+        "firstHistoricalTextMs": 1841.8988000000027,
+        "firstCombinedMs": 1841.8988000000027
+      },
+      "firstFrameCpuMicroseconds": {
+        "user": 1797000,
+        "system": 125000
+      },
+      "maxHeartbeatGapBeforeFirstFrameMs": 258.8157000000065,
+      "reactCommitsBeforeFirstFrame": [
+        {
+          "phase": "update",
+          "actualDuration": 4.740600000026461,
+          "baseDuration": 15.112099999943894,
+          "startedAfterEnterMs": 135.4111000000048,
+          "committedAfterEnterMs": 140.34679999999935
+        },
+        {
+          "phase": "update",
+          "actualDuration": 0.2752999999647727,
+          "baseDuration": 14.954099999940809,
+          "startedAfterEnterMs": 692.8012000000017,
+          "committedAfterEnterMs": 693.2069000000047
+        },
+        {
+          "phase": "update",
+          "actualDuration": 0.28940000000875443,
+          "baseDuration": 14.967499999951542,
+          "startedAfterEnterMs": 848.1998000000021,
+          "committedAfterEnterMs": 848.5927000000011
+        },
+        {
+          "phase": "update",
+          "actualDuration": 0.3350000000355067,
+          "baseDuration": 15.008299999968585,
+          "startedAfterEnterMs": 956.9815999999992,
+          "committedAfterEnterMs": 957.4550999999992
+        },
+        {
+          "phase": "update",
+          "actualDuration": 0.416700000045239,
+          "baseDuration": 15.09229999996387,
+          "startedAfterEnterMs": 1233.849500000004,
+          "committedAfterEnterMs": 1235.0564000000013
+        },
+        {
+          "phase": "update",
+          "actualDuration": 408.4201000000321,
+          "baseDuration": 398.1131999998688,
+          "startedAfterEnterMs": 1359.9740999999995,
+          "committedAfterEnterMs": 1769.329700000002
+        },
+        {
+          "phase": "nested-update",
+          "actualDuration": 1.4859999998516287,
+          "baseDuration": 359.5880999998044,
+          "startedAfterEnterMs": 1835.796000000002,
+          "committedAfterEnterMs": 1837.9233999999997
+        }
+      ],
+      "largestReactCommitBeforeFirstFrame": {
+        "phase": "update",
+        "actualDuration": 408.4201000000321,
+        "baseDuration": 398.1131999998688,
+        "startedAfterEnterMs": 1359.9740999999995,
+        "committedAfterEnterMs": 1769.329700000002
+      }
+    }
+  ]
+}

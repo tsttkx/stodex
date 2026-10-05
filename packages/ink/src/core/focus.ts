@@ -27,6 +27,7 @@ export class FocusManager {
   focus(node: DOMElement): void {
     if (node === this.activeElement) return
     if (!this.enabled) return
+    if (!isVisible(node)) return
 
     const previous = this.activeElement
     if (previous) {
@@ -47,6 +48,13 @@ export class FocusManager {
     const previous = this.activeElement
     this.activeElement = null
     this.dispatchFocusEvent(previous, new FocusEvent('blur', null))
+  }
+
+  /** Reconcile display changes after the complete React mutation batch. */
+  reconcile(root: DOMElement): void {
+    if (this.activeElement && !isInTree(this.activeElement, root)) {
+      this.handleNodeRemoved(this.activeElement, root)
+    }
   }
 
   /**
@@ -138,6 +146,7 @@ function collectTabbable(root: DOMElement): DOMElement[] {
 }
 
 function walkTree(node: DOMElement, result: DOMElement[]): void {
+  if (node.isHidden || node.style.display === 'none') return
   const tabIndex = node.attributes['tabIndex']
   if (typeof tabIndex === 'number' && tabIndex >= 0) {
     result.push(node)
@@ -153,10 +162,20 @@ function walkTree(node: DOMElement, result: DOMElement[]): void {
 function isInTree(node: DOMElement, root: DOMElement): boolean {
   let current: DOMElement | undefined = node
   while (current) {
+    if (current.isHidden || current.style.display === 'none') return false
     if (current === root) return true
     current = current.parentNode
   }
   return false
+}
+
+function isVisible(node: DOMElement): boolean {
+  let current: DOMElement | undefined = node
+  while (current) {
+    if (current.isHidden || current.style.display === 'none') return false
+    current = current.parentNode
+  }
+  return true
 }
 
 /**

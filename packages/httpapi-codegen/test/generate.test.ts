@@ -564,6 +564,72 @@ describe("HttpApiCodegen.generate", () => {
     }
   })
 
+  test.each([
+    { name: "batched small events", count: 1024, size: 2048, chunkSize: Infinity, terminated: true, valid: true },
+    { name: "split small events", count: 1024, size: 2048, chunkSize: 16384, terminated: true, valid: true },
+    { name: "oversized complete event", count: 1, size: 1_048_577, chunkSize: Infinity, terminated: true, valid: false },
+    { name: "oversized pending event", count: 1, size: 1_048_577, chunkSize: 16384, terminated: false, valid: false },
+  ])("bounds individual SSE events independently of transport chunks: $name", async (input) => {
+    const output = emitPromise(compileContract(api(HttpApiEndpoint.get("subscribe", "/event", {
+      success: HttpApiSchema.StreamSse({ data: Schema.String }),
+    }))))
+    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    try {
+      await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
+      const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
+      const value = "x".repeat(input.size)
+      const encoded = new TextEncoder().encode((`data: ${JSON.stringify(value)}` + (input.terminated ? "\n\n" : "")).repeat(input.count))
+      let offset = 0
+      const client = generated.OpenCode.make({
+        baseUrl: "https://example.com",
+        fetch: async () => new Response(new ReadableStream({
+          pull(controller) {
+            if (offset === encoded.length) return controller.close()
+            const end = Math.min(encoded.length, offset + input.chunkSize)
+            controller.enqueue(encoded.subarray(offset, end))
+            offset = end
+          },
+        }), { headers: { "content-type": "text/event-stream" } }),
+      })
+      const collect = async () => {
+        const values = []
+        for await (const event of client.session.subscribe()) values.push(event)
+        return values
+      }
+      if (!input.valid) {
+        await expect(collect()).rejects.toMatchObject({ reason: "MalformedResponse" })
+        return
+      }
+      const values = await collect()
+      expect(values).toHaveLength(input.count)
+      expect(values[0]).toBe(value)
+      expect(values.at(-1)).toBe(value)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("preserves literal template characters in emitted request paths", async () => {
+    const path = '/files/${literal}/`folder`/\\nested/:id'
+    const output = emitPromise(compileContract(api(HttpApiEndpoint.get("get", path, {
+      params: { id: Schema.String }, success: Schema.String,
+    }))))
+    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    try {
+      await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
+      const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
+      const requests: string[] = []
+      const client = generated.OpenCode.make({
+        baseUrl: "https://example.com",
+        fetch: async (input: URL) => { requests.push(input.href); return Response.json("ok") },
+      })
+      expect(await client.session.get({ id: "a/b" })).toBe("ok")
+      expect(requests).toEqual([new URL(path.replace(":id", "a%2Fb"), "https://example.com").href])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test("preserves public group and endpoint identifiers exactly", () => {
     const output = compile(
       HttpApi.make("test").add(

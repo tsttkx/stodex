@@ -1,4 +1,4 @@
-import { Storage } from "../src/core/storage"
+import { Share } from "../src/core/share"
 
 // read share id from args
 const args = process.argv.slice(2)
@@ -8,8 +8,4 @@ if (args.length !== 1) {
 }
 const shareID = args[0]
 
-await Storage.remove(["share", shareID])
-const list = await Storage.list({ prefix: ["share_data", shareID] })
-for (const item of list) {
-  await Storage.remove(item)
-}
+await Share.removeAdmin({ id: shareID })

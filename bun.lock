@@ -230,6 +230,7 @@
       "devDependencies": {
         "@cloudflare/workers-types": "catalog:",
         "@tsconfig/node22": "22.0.2",
+        "@types/bun": "catalog:",
         "@types/node": "catalog:",
         "@typescript/native-preview": "catalog:",
         "openai": "5.11.0",
@@ -345,6 +346,7 @@
         "https-proxy-agent": "catalog:",
         "ignore": "7.0.5",
         "immer": "11.1.4",
+        "js-yaml": "3.14.2",
         "jsonc-parser": "3.3.1",
         "lru-cache": "11.5.1",
         "marked": "catalog:",
@@ -372,6 +374,7 @@
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
         "@types/cross-spawn": "catalog:",
+        "@types/js-yaml": "3.12.10",
         "@types/node": "catalog:",
         "@types/npm-package-arg": "6.1.4",
         "@types/npmcli__arborist": "6.3.3",
@@ -882,6 +885,7 @@
         "@slack/bolt": "^3.17.1",
       },
       "devDependencies": {
+        "@types/bun": "catalog:",
         "@types/node": "catalog:",
         "@typescript/native-preview": "catalog:",
         "typescript": "catalog:",
@@ -1123,6 +1127,7 @@
         "zod": "catalog:",
       },
       "devDependencies": {
+        "@anthropic-ai/sdk": "0.71.2",
         "@types/bun": "catalog:",
         "@typescript/native-preview": "catalog:",
       },
@@ -1137,7 +1142,10 @@
     "tree-sitter-bash",
   ],
   "patchedDependencies": {
+    "@ai-sdk/provider-utils@4.0.38": "patches/@ai-sdk%2Fprovider-utils@4.0.38.patch",
+    "gitlab-ai-provider@6.10.0": "patches/gitlab-ai-provider@6.10.0.patch",
     "@pierre/trees@1.0.0-beta.4": "patches/@pierre%2Ftrees@1.0.0-beta.4.patch",
+    "@solidjs/start@https://pkg.pr.new/@solidjs/start@dfb2020": "patches/@solidjs%2Fstart@dfb2020.patch",
     "@ai-sdk/xai@3.0.102": "patches/@ai-sdk%2Fxai@3.0.102.patch",
     "@modelcontextprotocol/sdk@1.29.0": "patches/@modelcontextprotocol%2Fsdk@1.29.0.patch",
     "gcp-metadata@8.1.2": "patches/gcp-metadata@8.1.2.patch",
@@ -6112,6 +6120,8 @@
     "@opencode-ai/core/@ai-sdk/openai": ["@ai-sdk/openai@3.0.53", "https://mirrors.cloud.tencent.com/npm/@ai-sdk/openai/-/openai-3.0.53.tgz", { "dependencies": { "@ai-sdk/provider": "3.0.8", "@ai-sdk/provider-utils": "4.0.23" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-Wld+Rbc05KaUn08uBt06eEuwcgalcIFtIl32Yp+GxuZXUQwOb6YeAuq+C6da4ch6BurFoqEaLemJVwjBb7x+PQ=="],
 
     "@opencode-ai/core/@ai-sdk/openai-compatible": ["@ai-sdk/openai-compatible@2.0.41", "https://mirrors.cloud.tencent.com/npm/@ai-sdk/openai-compatible/-/openai-compatible-2.0.41.tgz", { "dependencies": { "@ai-sdk/provider": "3.0.8", "@ai-sdk/provider-utils": "4.0.23" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-kNAGINk71AlOXx10Dq/PXw4t/9XjdK8uxfpVElRwtSFMdeSiLVt58p9TPx4/FJD+hxZuVhvxYj9r42osxWq79g=="],
+
+    "@opencode-ai/core/@types/js-yaml": ["@types/js-yaml@3.12.10", "https://registry.npmjs.org/@types/js-yaml/-/js-yaml-3.12.10.tgz", {}, "sha512-/Mtaq/wf+HxXpvhzFYzrzCqNRcA958sW++7JOFC8nPrZcvfi/TrzOaaGbvt27ltJB2NQbHVAg5a1wUCsyMH7NA=="],
 
     "@opencode-ai/core/@types/semver": ["@types/semver@7.7.1", "https://mirrors.cloud.tencent.com/npm/@types/semver/-/semver-7.7.1.tgz", {}, "sha512-FmgJfu+MOcQ370SD0ev7EI8TlCAfKYU+B4m5T3yXc1CiRN94g/SZPtsCkk506aUDtlMnFZvasDwHHUcZUEaYuA=="],
 

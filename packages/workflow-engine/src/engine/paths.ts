@@ -1,15 +1,14 @@
-import { resolve, sep } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 
 /**
  * Determine whether target, after resolution, is within base (including equal to base).
  * Relative targets are resolved against base (does not depend on process.cwd).
- * Uses the `sep` boundary to avoid false prefix positives (e.g. `/foo` is not the parent of `/foobar`).
+ * Uses platform path semantics for roots, volume boundaries and Windows casing.
  */
 export function containsPath(base: string, target: string): boolean {
   const resolvedBase = resolve(base)
-  const resolvedTarget = resolve(resolvedBase, target)
-  if (resolvedTarget === resolvedBase) return true
-  return resolvedTarget.startsWith(resolvedBase + sep)
+  const displacement = relative(resolvedBase, resolve(resolvedBase, target))
+  return displacement !== '..' && !displacement.startsWith(`..${sep}`) && !isAbsolute(displacement)
 }
 
 /**

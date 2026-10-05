@@ -38,7 +38,7 @@ const layer = Layer.effect(
     const cache = new Map<SessionSchema.ID, string | null>()
 
     const directory = Effect.fn("SessionEnvironment.directory")(function* (sessionID: SessionSchema.ID) {
-      const result = path.join(global.config, "session-env", sessionID)
+      const result = path.join(global.config, "session-env", encodeURIComponent(sessionID).replace(/\./g, "%2E"))
       yield* fs.makeDirectory(result, { recursive: true }).pipe(Effect.orDie)
       return result
     })

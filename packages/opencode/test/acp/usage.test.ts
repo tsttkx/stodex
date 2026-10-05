@@ -4,8 +4,11 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { UsageService } from "@/acp/usage"
+import { make } from "@/acp/service"
+import { Directory } from "@/acp/directory"
+import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import { Provider } from "@/provider/provider"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { it } from "../lib/effect"
 
 const assistant = (
@@ -192,28 +195,44 @@ describe("acp usage", () => {
       UsageService.latestAssistantMessage([
         assistant({ cost: 1, modelID: "older", usageKnown: true }),
         user(),
-        assistant({ cost: 2, usageKnown: false, tokens: {
-          input: 900_000,
-          output: 800_000,
-          reasoning: 700_000,
-          cache: { read: 600_000, write: 500_000 },
-        } }),
+        assistant({
+          cost: 2,
+          usageKnown: false,
+          tokens: {
+            input: 900_000,
+            output: 800_000,
+            reasoning: 700_000,
+            cache: { read: 600_000, write: 500_000 },
+          },
+        }),
       ]),
     ).toMatchObject({ cost: 1 })
     expect(
-      UsageService.latestAssistantMessage([assistant({ cost: 1 }), assistant({ cost: 2, usageKnown: true, tokens: {
-        input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 },
-      } })]),
+      UsageService.latestAssistantMessage([
+        assistant({ cost: 1 }),
+        assistant({
+          cost: 2,
+          usageKnown: true,
+          tokens: {
+            input: 0,
+            output: 0,
+            reasoning: 0,
+            cache: { read: 0, write: 0 },
+          },
+        }),
+      ]),
     ).toMatchObject({ cost: 2 })
   })
 
   test("calculates total session cost without explicitly unknown values", () => {
-    expect(UsageService.totalSessionCost([
-      assistant({ cost: 1.25, costKnown: true }),
-      user(),
-      assistant({ cost: 2.5 }),
-      assistant({ cost: 999, costKnown: false }),
-    ])).toBe(3.75)
+    expect(
+      UsageService.totalSessionCost([
+        assistant({ cost: 1.25, costKnown: true }),
+        user(),
+        assistant({ cost: 2.5 }),
+        assistant({ cost: 999, costKnown: false }),
+      ]),
+    ).toBe(3.75)
   })
 
   it.effect("loads context limits from providers and caches by directory/provider/model", () => {
@@ -369,3 +388,176 @@ describe("acp usage", () => {
     )
   })
 })
+it.effect("context usage includes cache creation tokens", () => {
+  const updates: SessionNotification[] = []
+  return Effect.gen(function* () {
+    const usage = yield* UsageService.Service
+    yield* usage.sendUpdate({ connection: connection(updates), sessionID: "ses_cache", directory: "/workspace" })
+    expect(updates).toHaveLength(1)
+    expect(updates[0]?.update).toMatchObject({ sessionUpdate: "usage_update", used: 35, size: 128_000 })
+  }).pipe(
+    Effect.provide(
+      fakeLayer({
+        messages: Effect.succeed([
+          assistant({ cost: 1, tokens: { input: 10, output: 20, reasoning: 7, cache: { read: 5, write: 20 } } }),
+        ]),
+      }),
+    ),
+  )
+})
+
+for (const missing of ["failure", "missing"] as const) {
+  it.effect("context limit recovers from transient " + missing, () => {
+    const calls = { count: 0 }
+    return Effect.gen(function* () {
+      const usage = yield* UsageService.Service
+      const input = {
+        directory: "/workspace",
+        providerID: ProviderV2.ID.make("anthropic"),
+        modelID: ModelV2.ID.make("claude-sonnet"),
+      }
+      expect(yield* usage.contextLimit(input)).toBeUndefined()
+      expect(yield* usage.contextLimit(input)).toBe(128_000)
+      expect(yield* usage.contextLimit(input)).toBe(128_000)
+      expect(calls.count).toBe(2)
+    }).pipe(
+      Effect.provide(
+        fakeLayer({
+          providers: () =>
+            Effect.suspend(() => {
+              calls.count++
+              if (calls.count > 1) return Effect.succeed(providers())
+              return missing === "failure" ? Effect.fail(new Error("temporary failure")) : Effect.succeed({})
+            }),
+        }),
+      ),
+    )
+  })
+}
+
+it.live("ACP SDK prompt fallback includes cache creation in the context update", () =>
+  Effect.gen(function* () {
+    const updates: SessionNotification[] = []
+    const cleanup: (() => void)[] = []
+    const message = {
+      ...assistant({ cost: 1, tokens: { input: 10, output: 20, reasoning: 7, cache: { read: 5, write: 20 } } }).info,
+      id: "msg_cache",
+      sessionID: "ses_cache",
+    }
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          hostname: "127.0.0.1",
+          fetch: (request) => {
+            const url = new URL(request.url)
+            if (url.pathname === "/global/event")
+              return new Response(
+                new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode(": ready\n\n"))
+                  },
+                }),
+                { headers: { "content-type": "text/event-stream" } },
+              )
+            if (url.pathname === "/session") return Response.json({ id: "ses_cache" })
+            if (url.pathname === "/session/ses_cache/message")
+              return Response.json(
+                request.method === "GET" ? [{ info: message, parts: [] }] : { info: message, parts: [] },
+              )
+            if (url.pathname === "/config/providers")
+              return Response.json({ providers: Object.values(providers()), default: { anthropic: "claude-sonnet" } })
+            return new Response("unexpected route " + url.pathname, { status: 404 })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.promise(async () => {
+          await server.stop(true)
+        }),
+    )
+    yield* Effect.addFinalizer(() => Effect.sync(() => cleanup.forEach((stop) => stop())))
+    const snapshot = Directory.build({
+      directory: "/workspace",
+      providers: providers(),
+      modes: [],
+      defaultModeID: "general",
+      commands: [],
+    })
+    const service = make({
+      sdk: createOpencodeClient({ baseUrl: server.url.origin }),
+      connection: connection(updates),
+      directory: Directory.Service.of({
+        get: () => Effect.succeed(snapshot),
+        refresh: () => Effect.succeed(snapshot),
+        variants: Directory.variants,
+      }),
+      eventSubscription: (subscription) => cleanup.push(() => subscription.stop()),
+    })
+    const session = yield* service.newSession({ cwd: "/workspace", mcpServers: [] })
+    const response = yield* service.prompt({
+      sessionId: session.sessionId,
+      prompt: [{ type: "text", text: "fixture" }],
+    })
+    expect(response.stopReason).toBe("end_turn")
+    const usage = updates.filter((item) => item.update.sessionUpdate === "usage_update")
+    expect(usage).toHaveLength(1)
+    expect(usage[0]?.update).toMatchObject({ used: 35, size: 128_000 })
+  }),
+)
+
+it.effect("concurrent context loads share successful results and keep directories separate", () => {
+  const calls: string[] = []
+  return Effect.gen(function* () {
+    const usage = yield* UsageService.Service
+    const input = { providerID: ProviderV2.ID.make("anthropic"), modelID: ModelV2.ID.make("claude-sonnet") }
+    const results = yield* Effect.all(
+      Array.from({ length: 12 }, (_, index) => usage.contextLimit({ ...input, directory: `/workspace-${index % 3}` })),
+      { concurrency: "unbounded" },
+    )
+    expect(results).toEqual(Array.from({ length: 12 }, () => 128_000))
+    expect(calls.toSorted()).toEqual(["/workspace-0", "/workspace-1", "/workspace-2"])
+  }).pipe(
+    Effect.provide(
+      fakeLayer({
+        providers: (directory) =>
+          Effect.sync(() => {
+            calls.push(directory)
+            return providers()
+          }),
+      }),
+    ),
+  )
+})
+
+it.effect("interrupted context lookup can be retried", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>()
+    const calls = { count: 0 }
+    yield* Effect.gen(function* () {
+      const usage = yield* UsageService.Service
+      const input = {
+        directory: "/workspace",
+        providerID: ProviderV2.ID.make("anthropic"),
+        modelID: ModelV2.ID.make("claude-sonnet"),
+      }
+      const pending = yield* usage.contextLimit(input).pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+      yield* Fiber.interrupt(pending)
+      expect(yield* usage.contextLimit(input)).toBe(128_000)
+      expect(calls.count).toBe(2)
+    }).pipe(
+      Effect.provide(
+        fakeLayer({
+          providers: () =>
+            Effect.gen(function* () {
+              calls.count++
+              if (calls.count > 1) return providers()
+              yield* Deferred.succeed(started, undefined)
+              return yield* Effect.never
+            }),
+        }),
+      ),
+    )
+  }),
+)

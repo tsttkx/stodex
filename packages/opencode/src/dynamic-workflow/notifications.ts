@@ -47,5 +47,8 @@ function buildMessage(run: DynamicWorkflowRunProgress) {
     taskType: WORKFLOW_TASK_TYPE,
     status,
     summary: `Workflow "${run.workflowName}" ${statusText}${error}`,
+    ...(run.returnValue === undefined ? {} : {
+      result: typeof run.returnValue === "string" ? run.returnValue : JSON.stringify(run.returnValue),
+    }),
   })
 }

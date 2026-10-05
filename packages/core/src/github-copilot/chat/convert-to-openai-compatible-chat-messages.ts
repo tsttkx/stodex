@@ -95,7 +95,7 @@ export function convertToOpenAICompatibleChatMessages(prompt: LanguageModelV3Pro
               break
             }
             case "reasoning": {
-              if (part.text) reasoningText = part.text
+              if (part.text) reasoningText = (reasoningText ?? "") + part.text
               break
             }
             case "tool-call": {

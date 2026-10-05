@@ -6,13 +6,7 @@ import type { PermissionV1 } from "../v1/permission"
 
 export const Behavior = Schema.Literals(["allow", "deny", "ask"])
 export type Behavior = typeof Behavior.Type
-export const Destination = Schema.Literals([
-  "userSettings",
-  "projectSettings",
-  "localSettings",
-  "session",
-  "cliArg",
-])
+export const Destination = Schema.Literals(["userSettings", "projectSettings", "localSettings", "session", "cliArg"])
 export type Destination = typeof Destination.Type
 export const Mode = Schema.Literals(["acceptEdits", "bypassPermissions", "default", "dontAsk", "plan"])
 export type Mode = typeof Mode.Type
@@ -59,7 +53,7 @@ export function resolveToolName(name: string, available: readonly string[]) {
     WebSearch: "websearch",
     Write: "write",
   }
-  const canonical = aliases[name] ?? name
+  const canonical = Object.hasOwn(aliases, name) ? aliases[name]! : name
   return (
     available.find((tool) => tool === canonical) ??
     available.find((tool) => tool.toLowerCase() === canonical.toLowerCase()) ??
@@ -92,7 +86,15 @@ export function settingsRules(settings: Settings, available: readonly string[]):
 export function rulesSettings(rules: PermissionV1.Ruleset, permissionMode?: Mode): Settings {
   return {
     permission: rules.reduce<Record<string, Record<string, Behavior>>>((result, rule) => {
-      result[rule.permission] = { ...result[rule.permission], [rule.pattern]: rule.action }
+      Object.defineProperty(result, rule.permission, {
+        value: {
+          ...(Object.hasOwn(result, rule.permission) ? result[rule.permission] : {}),
+          [rule.pattern]: rule.action,
+        },
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
       return result
     }, {}),
     ...(permissionMode ? { permissionMode } : {}),
@@ -118,12 +120,19 @@ export function apply(settings: Settings, update: Update, available: readonly st
       : update.type === "replaceRules"
         ? [...current.filter((rule) => rule.action !== update.behavior), ...changed]
         : current.filter(
-            (rule) =>
-              !keys.has(ruleKey(rule)) || ("behavior" in update && rule.action !== update.behavior),
+            (rule) => !keys.has(ruleKey(rule)) || ("behavior" in update && rule.action !== update.behavior),
           )
   return {
     permission: next.reduce<Record<string, Record<string, Behavior>>>((result, rule) => {
-      result[rule.permission] = { ...result[rule.permission], [rule.pattern]: rule.action }
+      Object.defineProperty(result, rule.permission, {
+        value: {
+          ...(Object.hasOwn(result, rule.permission) ? result[rule.permission] : {}),
+          [rule.pattern]: rule.action,
+        },
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
       return result
     }, {}),
     ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}),
@@ -142,8 +151,7 @@ function permissionConfig(input: unknown): Record<string, Record<string, Behavio
           permission,
           Object.fromEntries(
             Object.entries(value).filter(
-              (entry): entry is [string, Behavior] =>
-                entry[1] === "allow" || entry[1] === "ask" || entry[1] === "deny",
+              (entry): entry is [string, Behavior] => entry[1] === "allow" || entry[1] === "ask" || entry[1] === "deny",
             ),
           ),
         ],

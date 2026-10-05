@@ -36,6 +36,41 @@ const instructionLayer = (input: {
   ])
 
 describe("InstructionContext", () => {
+  it.live("bounds auto-memory by UTF-8 bytes in the actual loaded context", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const global = path.join(tmp.path, "global")
+          const memory = path.join(tmp.path, "memory")
+          yield* Effect.promise(() =>
+            Bun.write(path.join(global, "stodex.json"), JSON.stringify({ autoMemoryDirectory: memory })),
+          )
+          yield* Effect.promise(() => Bun.write(path.join(memory, "MEMORY.md"), "界".repeat(10000)))
+          const context = yield* SystemContextRegistry.Service.pipe(
+            Effect.flatMap((service) => service.load()),
+            Effect.provide(
+              instructionLayer({
+                config: global,
+                locationServiceLayer: Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+                ),
+              }),
+            ),
+          )
+          const baseline = (yield* SystemContext.initialize(context)).baseline
+          expect(baseline).toContain("Only part of it was loaded")
+          expect(baseline).toContain("界".repeat(8333))
+          expect(baseline).not.toContain("界".repeat(8334))
+          expect(yield* Effect.promise(() => Bun.file(path.join(memory, "MEMORY.md")).text())).toBe("界".repeat(10000))
+        }),
+      ),
+    ),
+  )
+
   it.live("loads global and upward project STODEX.md files as one aggregate context", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

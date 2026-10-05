@@ -32,7 +32,28 @@ const keys = new Set([
 
 export function isV1(input: unknown) {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return false
-  return Object.keys(input).some((key) => keys.has(key))
+  return Object.keys(input).some((key) => keys.has(key)) || legacySections(input).length > 0
+}
+
+export function split(input: Record<string, unknown>) {
+  const legacy = new Set(legacySections(input))
+  const shared = new Set(["mcp", "skills", "compaction"])
+  return {
+    legacy: Object.fromEntries(Object.entries(input).filter(([key]) => !shared.has(key) || legacy.has(key))),
+    current: Object.fromEntries(Object.entries(input).filter(([key]) => !legacy.has(key))),
+  }
+}
+
+function legacySections(input: object) {
+  return Object.entries(input).flatMap(([key, value]) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return []
+    if (key === "skills" && ["paths", "urls"].some((field) => Object.hasOwn(value, field))) return [key]
+    if (key === "compaction" && ["preserve_recent_tokens", "reserved", "tail_turns"].some((field) => Object.hasOwn(value, field))) return [key]
+    if (key === "mcp" && Object.values(value).some((server) =>
+      server && typeof server === "object" && (Object.hasOwn(server, "type") || Object.hasOwn(server, "enabled")),
+    )) return [key]
+    return []
+  })
 }
 
 export function migrate(info: typeof ConfigV1.Info.Type) {

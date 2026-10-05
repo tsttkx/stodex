@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { containsPath, sanitizeWorkflowName } from '../engine/paths.js'
 
 test('containsPath: target equals base → true', () => {
@@ -31,6 +31,19 @@ test('containsPath: relative target resolved against base', () => {
   const base = join(tmpdir(), 'a')
   expect(containsPath(base, 'sub/file.ts')).toBe(true)
   expect(containsPath(base, '../b/file.ts')).toBe(false)
+})
+
+test('containsPath: filesystem root contains descendants', () => {
+  const root = parse(tmpdir()).root
+  expect(containsPath(root, join(root, 'project', 'workflow.ts'))).toBe(true)
+  expect(containsPath(root, 'project/workflow.ts')).toBe(true)
+})
+
+test.skipIf(process.platform !== 'win32')('containsPath: Windows paths honor filesystem case and volume boundaries', () => {
+  expect(containsPath('C:\\Project', 'c:\\project\\workflow.ts')).toBe(true)
+  expect(containsPath('C:\\Project', 'C:\\ProjectSibling\\workflow.ts')).toBe(false)
+  expect(containsPath('C:\\Project', 'D:\\Project\\workflow.ts')).toBe(false)
+  expect(containsPath('C:\\Project', 'c:\\project\\..\\outside.ts')).toBe(false)
 })
 
 test('sanitizeWorkflowName: valid identifier → original value', () => {

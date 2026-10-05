@@ -1,0 +1,449 @@
+{
+  "status": "seeded-api-continuation-passed-no-live-boundary-rejection-not-performance-proof",
+  "plan": "specs/static-workflow-boundary-recovery-plan.json",
+  "root": "D:/stodex-tests/general-boundary-recovery-d1-1790681499505",
+  "model": "tiaohe/gpt-5.6-luna",
+  "policy": "baseline",
+  "acceptedMs": 470212,
+  "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+  "sources": [
+    {
+      "file": "workflow-general-benchmark.ts",
+      "sha256": "f481169029671a5c9856dc46c27d739895cdd33c9ea79be46d7ad87974b44550"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-cli.ts",
+      "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/notes-api.ts",
+      "sha256": "b1d7404f4f87f3dafac854c7825575f0e815c5dd001c92025676a670a66e1dbd"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+      "sha256": "4cd6ce428dc77774e84d80d59ed5a9140d10eabb5de4554d181baf454200641c"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+      "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/planning-host.ts",
+      "sha256": "e06a7c9ccee4dd470ae0b14f77062f04c5ff8998d6ccede7f4d1f2dc4b49b19f"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/headless-environment.ts",
+      "sha256": "47765217db512b65180d2a0e4e2c98ffeeb8242c395cbcda70ff17b111f3650e"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/planning-records.ts",
+      "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+      "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+      "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-fixture.ts",
+      "sha256": "443244a02f16299b8638dcd5ac7f9f6fffe4af4def7550b2d131d13b5b03d317"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/events.ts",
+      "sha256": "20b7d23a903ef8fb08c800d6ffa85c9fd6a1722686416e52c996fd0a0eff23c0"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/report.ts",
+      "sha256": "2d654207b0f314dd57ff28d2cfc061fe5f5d1a15bdc44545f8451c93de2ad080"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/cli.ts",
+      "sha256": "8b6832333d275cdddc618213fff0dcb629152f5a278f9cff0405a7f21e274b94"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/events.test.ts",
+      "sha256": "90c33fbcd506c70072a132149a8149aeec8742e15e067ec72c93a790b8ebbb96"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/report.test.ts",
+      "sha256": "c0e0a217b431fb96e589f2d5837ce5c5ae092286bd792944eeb0208c51a9f232"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/cli.test.ts",
+      "sha256": "ee861d96f5b4b41ee26e9f90af3a0f38c3736af6d34b03c5d7e6c61a8200e6b5"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/README.md",
+      "sha256": "779c1ac7dbcb0e57077ac1aba3bac78f5ec67be82948098ca32d58f0ade697d1"
+    }
+  ],
+  "immutable": [
+    {
+      "file": "AGENTS.md",
+      "sha256": "687530c0d1fcc2495347b5d9e43c49b5bf4edb94ce8a4548e657c6404bd47bb0"
+    },
+    {
+      "file": "app/package.json",
+      "sha256": "0c27c2759d52f0061316f05060dee0bb9084b548be3224792932fb247c7595df"
+    }
+  ],
+  "seed": {
+    "workspace": "D:\\stodex-tests\\general-reviewer-api-local-a1-1790680453976\\workspace",
+    "files": [
+      {
+        "file": "app/src/store.ts",
+        "sha256": "ec8e821435b5fd31fdeba8a479d43a14a0c5b06bdd8196f3ad7f6b259a599cbd",
+        "finalSHA256": "6394917fa90c7ce8782db8de22ab5b44b7937751fc715f02f2efc20a24f7c395",
+        "changed": true
+      },
+      {
+        "file": "app/src/server.ts",
+        "sha256": "229983f95b785e09082e7a2c645da760673a81f55a12bca05d29c092495f8efd",
+        "finalSHA256": "a3b12e2600e84f8d38e390fc05d7a41c05a5edcb88a265280ff15388c7e60ce1",
+        "changed": true
+      },
+      {
+        "file": "app/src/main.ts",
+        "sha256": "518724c897aa70fa81e26130a5d7e0f4fe1fa9b0d2350c7688fab7a14dd0201e",
+        "finalSHA256": "518724c897aa70fa81e26130a5d7e0f4fe1fa9b0d2350c7688fab7a14dd0201e",
+        "changed": false
+      },
+      {
+        "file": "app/test/api.test.ts",
+        "sha256": "62523e929dc07f28d6d6ffa09d61ad1da3604b4da49ae52ae994b7f0372db1cf",
+        "finalSHA256": "366ff6f43d7e39f150eecada0a655f19aa786c4631f7bc3f45083002f380628a",
+        "changed": true
+      },
+      {
+        "file": "app/test/storage.test.ts",
+        "sha256": "000d2a63809294d6b1f94e03d7eb2ac9027105eb8ea0b0a4c928a20a15829b79",
+        "finalSHA256": "6e5d70a7ca87ce3829a3246114ff04b648b7bb620cc1fe2d94b5872ecb473249",
+        "changed": true
+      },
+      {
+        "file": "app/README.md",
+        "sha256": "8032b3101b1f1c904321910f4bc355749be3a3be6d1b468674a9822d1b6d2187",
+        "finalSHA256": "8032b3101b1f1c904321910f4bc355749be3a3be6d1b468674a9822d1b6d2187",
+        "changed": false
+      }
+    ]
+  },
+  "tokens": {
+    "input": 412259,
+    "output": 19896,
+    "total": 432155
+  },
+  "providerRequests": 23,
+  "cachedInputSubset": 312320,
+  "roles": [
+    {
+      "role": "worker",
+      "turns": 11,
+      "recordedTokens": 231868,
+      "unknownTurns": 0
+    },
+    {
+      "role": "main",
+      "turns": 3,
+      "recordedTokens": 12320,
+      "unknownTurns": 0
+    },
+    {
+      "role": "reviewer",
+      "turns": 8,
+      "recordedTokens": 187135,
+      "unknownTurns": 0
+    }
+  ],
+  "auxiliaryOrUnattributedTokens": 832,
+  "jobs": [
+    {
+      "id": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+      "role": "worker",
+      "status": "completed",
+      "elapsedMs": 207249,
+      "belowNineMinutes": true
+    },
+    {
+      "id": "ses_f130d6862ffeWWalP5DXyjMuPr",
+      "role": "reviewer",
+      "status": "completed",
+      "elapsedMs": 234171,
+      "belowNineMinutes": true
+    }
+  ],
+  "effortAudit": {
+    "passed": true,
+    "policy": "baseline",
+    "requests": [
+      {
+        "index": 1,
+        "role": "other",
+        "effort": "high"
+      },
+      {
+        "index": 2,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 3,
+        "role": "other",
+        "effort": "high"
+      },
+      {
+        "index": 4,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 5,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 6,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 7,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 8,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 9,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 10,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 11,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 12,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 13,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "expected": "high"
+      },
+      {
+        "index": 14,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 15,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 16,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 17,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 18,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 19,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 20,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 21,
+        "role": "reviewer",
+        "effort": "high",
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "expected": "high"
+      },
+      {
+        "index": 22,
+        "role": "other",
+        "effort": "high"
+      },
+      {
+        "index": 23,
+        "role": "other",
+        "effort": "high"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "taskID": "notes-api",
+        "role": "worker",
+        "dispatchKey": "exe_01m3peyj5cd6tvse0mtmgneyrp/notes-api#1",
+        "requests": [
+          2,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ]
+      },
+      {
+        "id": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "taskID": "notes-api",
+        "role": "reviewer",
+        "dispatchKey": "exe_01m3peyj5cd6tvse0mtmgneyrp/notes-api#2",
+        "requests": [
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ]
+      }
+    ]
+  },
+  "attribution": {
+    "root": "D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505",
+    "jobs": [
+      {
+        "jobID": "ses_f13109674ffe6ew3FTVF2Q4C2r",
+        "role": "worker",
+        "elapsedMs": 207249,
+        "requests": 11,
+        "providerTransportMs": 198024,
+        "toolExecutionMs": 7115,
+        "unattributedMs": 2706,
+        "toolCalls": 15,
+        "toolsWithTiming": 15,
+        "toolCounts": {
+          "read": 6,
+          "glob": 1,
+          "bash": 4,
+          "apply_patch": 4
+        }
+      },
+      {
+        "jobID": "ses_f130d6862ffeWWalP5DXyjMuPr",
+        "role": "reviewer",
+        "elapsedMs": 234171,
+        "requests": 8,
+        "providerTransportMs": 224076,
+        "toolExecutionMs": 8483,
+        "unattributedMs": 1945,
+        "toolCalls": 18,
+        "toolsWithTiming": 18,
+        "toolCounts": {
+          "read": 10,
+          "bash": 7,
+          "coordinator_review_verdict": 1
+        }
+      }
+    ],
+    "interpretation": "Per-job union of captured HTTP transport and persisted tool intervals. Transport includes provider queue, network and generation; it is not pure model compute. Unattributed gaps are not automatically scheduler delay. Parallel intervals are not added twice. No hypothetical token savings."
+  },
+  "deliveredSummary": "**交付摘要**\n\nWorkflow `notes-api` 已成功完成，1/1 个任务通过验收门禁。\n\n**完成内容**\n\n实现了持久化 Notes HTTP 服务，包含：\n\n- CRUD 操作\n- ETag 乐观并发控制\n- 软删除与恢复\n- 筛选与分页\n- 原子 JSON 存储\n- 服务重启后的数据恢复\n\n**正式产物**\n\n- `D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\workspace\\app\\src\\store.ts`\n- `D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\workspace\\app\\src\\server.ts`\n- `D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\workspace\\app\\src\\main.ts`\n- `D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\workspace\\app\\test\\api.test.ts`\n- `D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\workspace\\app\\test\\storage.test.ts`\n- `D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\workspace\\app\\README.md`\n\n**验证证据**\n\n验收方式为 `executable_check`。已执行 `bun test`，7 项测试全部通过，共 50 个断言通过。\n\n**剩余风险**\n\n交接记录未列出具体遗留风险。当前可确认的验证范围仅为上述 `bun test` 结果，未提供其他命令、环境覆盖范围或性能验证信息。",
+  "acceptance": {
+    "stdout": "{\"passed\":true,\"scope\":\"Actual HTTP, concurrent mutation, restart persistence and corrupt-store rejection; no mocks or claims of universal defect coverage\"}\n",
+    "stderr": "",
+    "exitCode": 0,
+    "signal": null
+  },
+  "reviewerEvidence": "D:\\stodex-tests\\general-boundary-recovery-d1-1790681499505\\reviewer-probe-evidence.json",
+  "reviewerProbeCorrection": "A first independent restart probe requested the stopped server URL and failed with ConnectionRefused. A subsequent corrected probe passed before the final PASS. Invalid CLI exit 2 was expected and is not an application failure. All calls remain in measured time and tokens.",
+  "scriptedBoundaryReplies": [],
+  "liveBoundaryRecoveryProven": false,
+  "validation": {
+    "testsPassed": 27,
+    "assertions": 91,
+    "packageTypecheckExit": 0,
+    "preflight": "D:/stodex-tests/general-boundary-recovery-preflight-1790681380937",
+    "preflightProviderRequests": 0,
+    "actualPermissionService": "Grouped reject returns CorrectedError/RejectedError, empties pending requests and leaves the subsequent directory decision as ask; no grant was added."
+  },
+  "cleanup": {
+    "nativeExit": 0,
+    "hostsRemaining": 0,
+    "drained": true
+  },
+  "cumulativeApiAttempts": {
+    "roots": [
+      "D:/stodex-tests/general-reviewer-api-b1-1790678806734",
+      "D:/stodex-tests/general-reviewer-api-local-a1-1790680453976",
+      "D:/stodex-tests/general-boundary-recovery-d1-1790681499505"
+    ],
+    "requests": 63,
+    "tokens": 1122551,
+    "completedFromScratch": 0,
+    "completedSeededContinuations": 1
+  },
+  "decision": "The complete seeded API passed independent full review, Main delivery and the strengthened frozen external acceptance. No external-directory request occurred, so the benchmark's rejection response did not execute in this model trial. Do not call this recovery-after-rejection or compare the continuation time with from-scratch attempts. Keep adaptive Reviewer default-off; a separately registered matched full-task comparison remains necessary."
+}

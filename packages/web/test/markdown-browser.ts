@@ -35,8 +35,13 @@ after(async () => {
 async function render(input: string) {
   await page.evaluate(
     (text) =>
-      new Promise<void>((resolve) => {
-        document.addEventListener("rendered", () => resolve(), { once: true })
+      new Promise<void>((resolve, reject) => {
+        const done = () => { clearTimeout(timer); resolve() }
+        const timer = setTimeout(() => {
+          document.removeEventListener("rendered", done)
+          reject(new Error("Markdown rendering did not complete"))
+        }, 5000)
+        document.addEventListener("rendered", done, { once: true })
         document.dispatchEvent(new CustomEvent("markdown", { detail: text }))
       }),
     input,
@@ -87,4 +92,12 @@ test("shared Markdown preserves formatting, highlighted code and protected exter
     expect((await link.getAttribute("rel"))?.split(" ")).toContain("noopener")
     expect((await link.getAttribute("rel"))?.split(" ")).toContain("noreferrer")
   }
+})
+
+for (const language of ["fixture-unknown-language", "constructor", "__proto__"])
+test(`unknown code language ${language} falls back to plain text without dropping the message`, async () => {
+  await render(`Before\n\n\`\`\`${language}\nconst value = '<safe>'\n\`\`\`\n\nAfter`)
+  expect(await page.locator("#content").textContent()).toContain("Before")
+  expect(await page.locator("#content pre code").textContent()).toContain("const value = '<safe>'")
+  expect(await page.locator("#content").textContent()).toContain("After")
 })

@@ -1,4 +1,4 @@
-import { createContext, createSignal, splitProps, useContext } from "solid-js"
+import { createContext, createSignal, onCleanup, splitProps, useContext } from "solid-js"
 import type { JSX } from "solid-js/jsx-runtime"
 import { makeResizeObserver } from "@solid-primitives/resize-observer"
 import { IconCheckCircle, IconHashtag } from "../icons"
@@ -44,13 +44,42 @@ export function formatCount(value: number, locale: string, singular: string, plu
 interface AnchorProps extends JSX.HTMLAttributes<HTMLDivElement> {
   id: string
 }
+
+export function createCopyFeedback(duration = 3000) {
+  const [copied, setCopied] = createSignal(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let request = 0
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+    clearTimeout(timer)
+  })
+  return {
+    copied,
+    async copy(text: string) {
+      if (disposed) return
+      const current = ++request
+      clearTimeout(timer)
+      setCopied(false)
+      if (!text || !navigator.clipboard) return
+      const success = await navigator.clipboard.writeText(text).then(
+        () => true,
+        () => false,
+      )
+      if (!success || disposed || current !== request) return
+      setCopied(true)
+      timer = setTimeout(() => setCopied(false), duration)
+    },
+  }
+}
+
 export function AnchorIcon(props: AnchorProps) {
   const [local, rest] = splitProps(props, ["id", "children"])
-  const [copied, setCopied] = createSignal(false)
+  const feedback = createCopyFeedback()
   const messages = useShareMessages()
 
   return (
-    <div {...rest} data-element-anchor title={messages.link_to_message} data-status={copied() ? "copied" : ""}>
+    <div {...rest} data-element-anchor title={messages.link_to_message} data-status={feedback.copied() ? "copied" : ""}>
       <a
         href={`#${local.id}`}
         onClick={(e) => {
@@ -60,12 +89,7 @@ export function AnchorIcon(props: AnchorProps) {
           const hash = anchor.getAttribute("href") || ""
           const { origin, pathname, search } = window.location
 
-          navigator.clipboard
-            .writeText(`${origin}${pathname}${search}${hash}`)
-            .catch((err) => console.error("Copy failed", err))
-
-          setCopied(true)
-          setTimeout(() => setCopied(false), 3000)
+          void feedback.copy(`${origin}${pathname}${search}${hash}`)
         }}
       >
         {local.children}

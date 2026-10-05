@@ -112,6 +112,7 @@ function runCommand(command: string, args: string[], opts: RunWslOptions = {}) {
 
 function runInteractiveCommand(command: string, args: string[], opts: RunWslOptions = {}, defaultTimeoutMs: number) {
   return new Promise<WslCommandResult>((resolve, reject) => {
+    opts.signal?.throwIfAborted()
     const child = pty.spawn(command, args, {
       name: "xterm-color",
       cols: 80,

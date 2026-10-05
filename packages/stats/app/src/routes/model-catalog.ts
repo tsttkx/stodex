@@ -72,7 +72,7 @@ export function findModelCatalogEntry(catalog: ModelCatalog, model: string, lab?
   return (
     catalog.models.find((entry) => entry.id.toLowerCase() === normalizedId) ??
     catalog.models.find((entry) => (lab ? entry.lab === catalogLabSlug(lab) : true) && entry.slug === leaf) ??
-    catalog.models.find((entry) => entry.slug === leaf)
+    (lab ? undefined : catalog.models.find((entry) => entry.slug === leaf))
   )
 }
 

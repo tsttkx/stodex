@@ -65,6 +65,8 @@ import type {
   SessionsCommitOutput,
   SessionsContextInput,
   SessionsContextOutput,
+  SessionsBackgroundTasksInput,
+  SessionsBackgroundTasksOutput,
   SessionsShellsInput,
   SessionsShellsOutput,
   SessionsShellOutputInput,
@@ -262,7 +264,6 @@ export function make(options: ClientOptions) {
             throw new ClientError("Transport", { cause })
           }
           buffer += decoder.decode(next.value, { stream: !next.done })
-          if (buffer.length > 1_048_576) throw new ClientError("MalformedResponse")
           const trailingCarriageReturn = !next.done && buffer.endsWith("\r")
           if (trailingCarriageReturn) buffer = buffer.slice(0, -1)
           buffer = buffer.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
@@ -270,6 +271,7 @@ export function make(options: ClientOptions) {
           if (next.done && buffer !== "") buffer += "\n\n"
           let boundary = buffer.indexOf("\n\n")
           while (boundary >= 0) {
+            if (boundary > 1_048_576) throw new ClientError("MalformedResponse")
             const block = buffer.slice(0, boundary)
             buffer = buffer.slice(boundary + 2)
             const data = block
@@ -285,6 +287,7 @@ export function make(options: ClientOptions) {
             }
             boundary = buffer.indexOf("\n\n")
           }
+          if (buffer.length > 1_048_576) throw new ClientError("MalformedResponse")
           if (next.done) return
         }
       } finally {
@@ -732,6 +735,17 @@ export function make(options: ClientOptions) {
             path: `/api/session/${encodeURIComponent(input.sessionID)}/context`,
             successStatus: 200,
             declaredStatuses: [404, 500, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      backgroundTasks: (input: SessionsBackgroundTasksInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsBackgroundTasksOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/background-tasks`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
             empty: false,
           },
           requestOptions,

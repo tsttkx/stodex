@@ -29,7 +29,7 @@ export function truncateEntrypointContent(raw: string): EntrypointTruncation {
   const trimmed = raw.trim()
   const contentLines = trimmed.split("\n")
   const lineCount = contentLines.length
-  const byteCount = trimmed.length
+  const byteCount = Buffer.byteLength(trimmed, "utf8")
   const wasLineTruncated = lineCount > MAX_ENTRYPOINT_LINES
   const wasByteTruncated = byteCount > MAX_ENTRYPOINT_BYTES
   if (!wasLineTruncated && !wasByteTruncated) {
@@ -38,9 +38,12 @@ export function truncateEntrypointContent(raw: string): EntrypointTruncation {
 
   const lineTruncated = wasLineTruncated ? contentLines.slice(0, MAX_ENTRYPOINT_LINES).join("\n") : trimmed
   const truncated = (() => {
-    if (lineTruncated.length <= MAX_ENTRYPOINT_BYTES) return lineTruncated
-    const cutAt = lineTruncated.lastIndexOf("\n", MAX_ENTRYPOINT_BYTES)
-    return lineTruncated.slice(0, cutAt > 0 ? cutAt : MAX_ENTRYPOINT_BYTES)
+    if (Buffer.byteLength(lineTruncated, "utf8") <= MAX_ENTRYPOINT_BYTES) return lineTruncated
+    const prefix = new TextDecoder().decode(Buffer.from(lineTruncated, "utf8").subarray(0, MAX_ENTRYPOINT_BYTES), {
+      stream: true,
+    })
+    const cutAt = prefix.lastIndexOf("\n")
+    return cutAt > 0 ? prefix.slice(0, cutAt) : prefix
   })()
   const reason = (() => {
     if (wasByteTruncated && !wasLineTruncated) {

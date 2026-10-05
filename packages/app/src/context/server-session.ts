@@ -212,9 +212,11 @@ export function createServerSession(client: OpencodeClient, options?: { retry?: 
           .filter(([, status]) => status.type !== "idle")
           .map(([sessionID]) => sessionID),
       ])
+      const visited = new Set<string>()
       for (const sessionID of preserve) {
         let current = data.info[sessionID]
-        while (current) {
+        while (current && !visited.has(current.id)) {
+          visited.add(current.id)
           preserve.add(current.id)
           current = current.parentID ? data.info[current.parentID] : undefined
         }

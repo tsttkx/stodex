@@ -1,0 +1,778 @@
+{
+  "status": "cli-screen-rejected-stop-replication-not-adopted",
+  "plan": "specs/static-workflow-reference-artifacts-plan.json",
+  "model": "tiaohe/gpt-5.6-luna",
+  "actualOrder": [
+    "D:/stodex-tests/general-reference-b1-1790672928649",
+    "D:/stodex-tests/general-reference-a1-1790673266408"
+  ],
+  "rows": [
+    {
+      "root": "D:/stodex-tests/general-reference-a1-1790673266408",
+      "policy": "baseline",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "60437ba42a77120e2930052337cd17a326d07f3d91cec3f2b6144d35736ba3c1",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "1f4d1cbb3d11fd6412e3eec2d3c135c219e88216d36ba03e32103ba336c3c53b"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "1ff32da3dbcf55d57922cb537170696d40371a6d0a34a035804ef29a7dd19f5c"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+          "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c96000e6fb076eec09c36b13bb2b33ba53b098845e9a16987191715fedfec6d4"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "afee96f64cbc32f4f717053f1bc59575f202639640aa97870772c0adbb549ab7"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "5e7464042c99917a18743f917b3a00f0c56e63fe8ce643ab1d6a2ed97e37e081"
+        }
+      ],
+      "acceptedMs": 281313,
+      "tokens": 233049,
+      "inputTokens": 221975,
+      "outputTokens": 11074,
+      "cachedInputSubset": 149504,
+      "uncachedInput": 72471,
+      "providerRequests": 19,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 7,
+          "recordedTokens": 86658,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12124,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 8,
+          "recordedTokens": 133457,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f138e3a2effedMwFS8KDlSsX1M",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 136327
+        },
+        {
+          "id": "ses_f138c20eaffemSGc9hE6iy3L9w",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 117399
+        }
+      ],
+      "auxiliaryTokens": 810,
+      "verdicts": [
+        "PASS"
+      ],
+      "requestDeliveryAudit": {
+        "passed": true,
+        "policy": "baseline",
+        "rows": [
+          {
+            "index": 1,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 2,
+            "role": "other"
+          },
+          {
+            "index": 3,
+            "role": "other"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+            "inlineSourceCharacters": 110,
+            "allowedPaths": 1
+          },
+          {
+            "index": 10,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 11,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 12,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 13,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 14,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 15,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 16,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 17,
+            "role": "reviewer",
+            "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+            "inlineSourceCharacters": 6990,
+            "allowedPaths": 7
+          },
+          {
+            "index": 18,
+            "role": "other"
+          },
+          {
+            "index": 19,
+            "role": "other"
+          }
+        ]
+      },
+      "histories": [
+        {
+          "jobID": "ses_f138e3a2effedMwFS8KDlSsX1M",
+          "role": "worker",
+          "calls": [
+            {
+              "tool": "read",
+              "file": ".stodex/executions/exe_01m3p739tr7xn5917wpn50ftnh/artifacts/log-cli/task-contract-345798e256f69e9e6ce24b4057773f1a5b96172e6c9971470b020cc02b1ca4a4.json",
+              "limit": 4000
+            },
+            {
+              "tool": "read",
+              "file": "app",
+              "limit": 200
+            },
+            {
+              "tool": "read",
+              "file": "app/AGENTS.md",
+              "limit": 400
+            },
+            {
+              "tool": "read",
+              "file": "app/package.json",
+              "limit": 100
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "bash"
+            }
+          ],
+          "interpretation": "Calls replayed in the final request; the final response's calls are not included. Full raw requests/responses remain authoritative."
+        },
+        {
+          "jobID": "ses_f138c20eaffemSGc9hE6iy3L9w",
+          "role": "reviewer",
+          "calls": [
+            {
+              "tool": "read",
+              "file": ".stodex/executions/exe_01m3p739tr7xn5917wpn50ftnh/artifacts/log-cli/task-contract-345798e256f69e9e6ce24b4057773f1a5b96172e6c9971470b020cc02b1ca4a4.json",
+              "limit": 4000
+            },
+            {
+              "tool": "read",
+              "file": "app/src/events.ts",
+              "limit": 400
+            },
+            {
+              "tool": "read",
+              "file": "app/src/report.ts",
+              "limit": 400
+            },
+            {
+              "tool": "read",
+              "file": "app/src/cli.ts",
+              "limit": 300
+            },
+            {
+              "tool": "read",
+              "file": "app/test/events.test.ts",
+              "limit": 500
+            },
+            {
+              "tool": "read",
+              "file": "app/test/report.test.ts",
+              "limit": 500
+            },
+            {
+              "tool": "read",
+              "file": "app/test/cli.test.ts",
+              "limit": 500
+            },
+            {
+              "tool": "read",
+              "file": "app/README.md",
+              "limit": 300
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "read",
+              "file": "app/package.json",
+              "limit": 200
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "bash"
+            },
+            {
+              "tool": "read",
+              "file": "AGENTS.md",
+              "limit": 200
+            },
+            {
+              "tool": "bash"
+            },
+            {
+              "tool": "bash"
+            },
+            {
+              "tool": "bash"
+            }
+          ],
+          "interpretation": "Calls replayed in the final request; the final response's calls are not included. Full raw requests/responses remain authoritative."
+        }
+      ]
+    },
+    {
+      "root": "D:/stodex-tests/general-reference-b1-1790672928649",
+      "policy": "reference-artifacts",
+      "frozenAcceptancePassed": true,
+      "hostSHA256": "60437ba42a77120e2930052337cd17a326d07f3d91cec3f2b6144d35736ba3c1",
+      "graphSHA256": "00ea6e409a60c98aa2b72cb389cdc6960dc8e2cb2576df3bce5820fef7688019",
+      "sources": [
+        {
+          "file": "workflow-general-benchmark.ts",
+          "sha256": "1f4d1cbb3d11fd6412e3eec2d3c135c219e88216d36ba03e32103ba336c3c53b"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/log-cli.ts",
+          "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/notes-api.ts",
+          "sha256": "775e442cabf03fba8391fb7f14cdec441b3fa8a1f5af7ef59ae2b5a04bdf7fd6"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+          "sha256": "1ff32da3dbcf55d57922cb537170696d40371a6d0a34a035804ef29a7dd19f5c"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+          "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-host.ts",
+          "sha256": "c96000e6fb076eec09c36b13bb2b33ba53b098845e9a16987191715fedfec6d4"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/planning-records.ts",
+          "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+          "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+        },
+        {
+          "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+          "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+        }
+      ],
+      "immutable": [
+        {
+          "file": "AGENTS.md",
+          "sha256": "afee96f64cbc32f4f717053f1bc59575f202639640aa97870772c0adbb549ab7"
+        },
+        {
+          "file": "app/package.json",
+          "sha256": "5e7464042c99917a18743f917b3a00f0c56e63fe8ce643ab1d6a2ed97e37e081"
+        }
+      ],
+      "acceptedMs": 301430,
+      "tokens": 265082,
+      "inputTokens": 253389,
+      "outputTokens": 11693,
+      "cachedInputSubset": 156672,
+      "uncachedInput": 96717,
+      "providerRequests": 22,
+      "roles": [
+        {
+          "role": "worker",
+          "turns": 9,
+          "recordedTokens": 124201,
+          "unknownTurns": 0
+        },
+        {
+          "role": "main",
+          "turns": 3,
+          "recordedTokens": 12082,
+          "unknownTurns": 0
+        },
+        {
+          "role": "reviewer",
+          "turns": 9,
+          "recordedTokens": 127977,
+          "unknownTurns": 0
+        }
+      ],
+      "jobs": [
+        {
+          "id": "ses_f1393649bffeuvHYgbnjyskbHu",
+          "role": "worker",
+          "status": "completed",
+          "elapsedMs": 161456
+        },
+        {
+          "id": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+          "role": "reviewer",
+          "status": "completed",
+          "elapsedMs": 115412
+        }
+      ],
+      "auxiliaryTokens": 822,
+      "verdicts": [
+        "PASS"
+      ],
+      "requestDeliveryAudit": {
+        "passed": true,
+        "policy": "reference-artifacts",
+        "rows": [
+          {
+            "index": 1,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 2,
+            "role": "other"
+          },
+          {
+            "index": 3,
+            "role": "other"
+          },
+          {
+            "index": 4,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 5,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 6,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 7,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 8,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 9,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 10,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 11,
+            "role": "worker",
+            "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 1
+          },
+          {
+            "index": 12,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 13,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 14,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 15,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 16,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 17,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 18,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 19,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 20,
+            "role": "reviewer",
+            "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+            "inlineSourceCharacters": 0,
+            "allowedPaths": 7
+          },
+          {
+            "index": 21,
+            "role": "other"
+          },
+          {
+            "index": 22,
+            "role": "other"
+          }
+        ]
+      },
+      "histories": [
+        {
+          "jobID": "ses_f1393649bffeuvHYgbnjyskbHu",
+          "role": "worker",
+          "calls": [
+            {
+              "tool": "read",
+              "file": ".stodex/executions/exe_01m3p6rzztk6zh7sdfby9haeh5/artifacts/log-cli/task-contract-345798e256f69e9e6ce24b4057773f1a5b96172e6c9971470b020cc02b1ca4a4.json",
+              "limit": 2000
+            },
+            {
+              "tool": "read",
+              "file": "app",
+              "limit": 2000
+            },
+            {
+              "tool": "read",
+              "file": "app/package.json",
+              "limit": 2000
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "read",
+              "file": "app/src",
+              "limit": 2000
+            },
+            {
+              "tool": "read",
+              "file": "app/test",
+              "limit": 2000
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "read",
+              "file": "app/AGENTS.md",
+              "limit": 2000
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "apply_patch"
+            },
+            {
+              "tool": "bash"
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "read",
+              "file": "app/src/events.ts",
+              "limit": 300
+            },
+            {
+              "tool": "read",
+              "file": "app/src/report.ts",
+              "limit": 300
+            },
+            {
+              "tool": "read",
+              "file": "app/src/cli.ts",
+              "limit": 300
+            }
+          ],
+          "interpretation": "Calls replayed in the final request; the final response's calls are not included. Full raw requests/responses remain authoritative."
+        },
+        {
+          "jobID": "ses_f1390ea84ffezCiXzrXnRY9ZLo",
+          "role": "reviewer",
+          "calls": [
+            {
+              "tool": "read",
+              "file": ".stodex/executions/exe_01m3p6rzztk6zh7sdfby9haeh5/artifacts/log-cli/task-contract-345798e256f69e9e6ce24b4057773f1a5b96172e6c9971470b020cc02b1ca4a4.json",
+              "limit": 4000
+            },
+            {
+              "tool": "read",
+              "file": "app/src/events.ts",
+              "limit": 400
+            },
+            {
+              "tool": "read",
+              "file": "app/src/report.ts",
+              "limit": 400
+            },
+            {
+              "tool": "read",
+              "file": "app/src/cli.ts",
+              "limit": 500
+            },
+            {
+              "tool": "read",
+              "file": "app/test/events.test.ts",
+              "limit": 500
+            },
+            {
+              "tool": "read",
+              "file": "app/test/report.test.ts",
+              "limit": 500
+            },
+            {
+              "tool": "read",
+              "file": "app/test/cli.test.ts",
+              "limit": 600
+            },
+            {
+              "tool": "read",
+              "file": "app/README.md",
+              "limit": 400
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "read",
+              "file": "app/package.json",
+              "limit": 200
+            },
+            {
+              "tool": "read",
+              "file": "app/AGENTS.md",
+              "limit": 200
+            },
+            {
+              "tool": "glob"
+            },
+            {
+              "tool": "read",
+              "file": "AGENTS.md",
+              "limit": 300
+            },
+            {
+              "tool": "bash"
+            },
+            {
+              "tool": "bash"
+            },
+            {
+              "tool": "bash"
+            }
+          ],
+          "interpretation": "Calls replayed in the final request; the final response's calls are not included. Full raw requests/responses remain authoritative."
+        }
+      ]
+    }
+  ],
+  "timeChangePercent": 7.15110926263629,
+  "tokenChangePercent": 13.745178052684203,
+  "totalTokens": 498131,
+  "decision": "Stop per registered rule: candidate is both slower and more token-expensive on the first matched pair. Keep experimental implementation disabled. Do not continue API/UI trials for this rejected policy.",
+  "interpretation": "One complete CLI pair, not statistical proof of universal inferiority. Both full reviews and frozen external checks passed; no repair dispatch occurred, so repair coverage is unproven. Fixed graph excludes planning. The candidate includes English on-demand dispatch guidance, so this does not isolate prompt language. Cached counts are input subsets, not extra tokens or measured currency savings.",
+  "validation": {
+    "testsPassed": 21,
+    "assertions": 311,
+    "packageTypecheckExit": 0,
+    "preflight": "D:/stodex-tests/general-reference-preflight-1790672897710",
+    "preflightProviderRequests": 0,
+    "productionChanged": false
+  },
+  "remaining": [
+    "A new general candidate with better complete-delivery tradeoffs",
+    "Real defect repair and independent re-review",
+    "Cross-domain stability, full planning and external benchmark evidence"
+  ]
+}

@@ -32,6 +32,24 @@ function line(file: string, id: string, time: number): LineComment {
 }
 
 describe("comments session indexing", () => {
+  test.each(["constructor", "__proto__", "toString"])("supports comment operations for file %s", (file) => {
+    createRoot((dispose) => {
+      const comments = createCommentSessionForTest()
+      expect(comments.list(file)).toEqual([])
+      const added = comments.add({ file, comment: "first", selection: { start: 1, end: 1 } })
+      expect(comments.list(file).map((item) => item.id)).toEqual([added.id])
+      comments.update(file, added.id, "updated")
+      expect(comments.all().map((item) => item.comment)).toEqual(["updated"])
+      comments.remove(file, added.id)
+      expect(comments.list(file)).toEqual([])
+      comments.replace([line(file, "restored", 1)])
+      expect(comments.list(file).map((item) => item.id)).toEqual(["restored"])
+      comments.clear()
+      expect(comments.list(file)).toEqual([])
+      dispose()
+    })
+  })
+
   test("keeps file list behavior and aggregate chronological order", () => {
     createRoot((dispose) => {
       const now = Date.now()

@@ -1,5 +1,36 @@
 import { describe, expect, test } from 'bun:test'
-import { adjustHunkLineNumbers, getPatchFromContents } from '../diff'
+import { adjustHunkLineNumbers, getPatchFromContents, getPatchForDisplay } from '../diff'
+import { applyPatch } from 'diff'
+
+test.each([
+  ['&\n', '<<:AMPERSAND_TOKEN:>>\n'],
+  ['$\n', '<<:DOLLAR_TOKEN:>>\n'],
+  ['before\n', '<<:AMPERSAND_TOKEN:>> & <<:DOLLAR_TOKEN:>> $\n'],
+  ["$& $$ $` $' $1\n", "$1 $' $` $$ $&\n"],
+] as const)('diff paths preserve literal strings: %s', (source, destination) => {
+  const patches = [
+    getPatchFromContents({ filePath: 'example.txt', oldContent: source, newContent: destination }),
+    getPatchForDisplay({ filePath: 'example.txt', fileContents: source,
+      edits: [{ old_string: source, new_string: destination }] }),
+  ]
+  for (const hunks of patches) {
+    expect(hunks.length).toBeGreaterThan(0)
+    expect(applyPatch(source, {
+      oldFileName: 'example.txt', newFileName: 'example.txt', oldHeader: undefined, newHeader: undefined, hunks,
+    })).toBe(destination)
+  }
+})
+
+test.each([false, true])('display edits keep literal targets and replacements with replace_all=%s', replace_all => {
+  const source = '<<:DOLLAR_TOKEN:>>\n\t$ $ and &\n'
+  const hunks = getPatchForDisplay({
+    filePath: 'example.txt', fileContents: source,
+    edits: [{ old_string: '$', new_string: '$&', replace_all }],
+  })
+  expect(applyPatch('<<:DOLLAR_TOKEN:>>\n  $ $ and &\n', {
+    oldFileName: 'example.txt', newFileName: 'example.txt', oldHeader: undefined, newHeader: undefined, hunks,
+  })).toBe(replace_all ? '<<:DOLLAR_TOKEN:>>\n  $& $& and &\n' : '<<:DOLLAR_TOKEN:>>\n  $& $ and &\n')
+})
 
 describe('adjustHunkLineNumbers', () => {
   test('shifts hunk line numbers by offset', () => {

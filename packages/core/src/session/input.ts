@@ -227,9 +227,22 @@ export const cancelPendingInteractive = Effect.fn("SessionInput.cancelPendingInt
   db: DatabaseService,
   events: EventV2.Interface,
   sessionID: SessionSchema.ID,
-  inputIDs: ReadonlyArray<SessionMessage.ID>,
+  // Runtime close omits IDs to cancel all pending interactive inputs; an explicit
+  // list keeps ordinary interruption limited to the caller's submitted inputs.
+  inputIDs?: ReadonlyArray<SessionMessage.ID>,
 ) {
-  const cancelled = yield* Effect.forEach([...new Set(inputIDs)], (id) => Effect.gen(function* () {
+  const ids = inputIDs ?? (yield* db
+    .select({ id: SessionInputTable.id })
+    .from(SessionInputTable)
+    .where(and(
+      eq(SessionInputTable.session_id, sessionID),
+      isNull(SessionInputTable.promoted_seq),
+      isNull(SessionInputTable.cancelled_seq),
+      eq(SessionInputTable.held, false),
+    ))
+    .all()
+    .pipe(Effect.orDie)).map(row => SessionMessage.ID.make(row.id))
+  const cancelled = yield* Effect.forEach([...new Set(ids)], (id) => Effect.gen(function* () {
     // Recheck under event publication's transaction in case promotion won the race.
     yield* events.publishComputed(SessionEvent.PromptDecided, Effect.gen(function* () {
       const current = yield* find(db, id)
@@ -353,7 +366,8 @@ const publish = Effect.fn("SessionInput.publish")(function* (
     // Agent and Team admissions carry trusted sender metadata. Read the
     // durable event; prompt text and process-local event metadata are not provenance.
     const admission =
-      id.startsWith("msg_agent_progress_") || id.startsWith("msg_team_") || id.startsWith("msg_cross_")
+      id.startsWith("msg_agent_progress_") || id.startsWith("msg_team_") || id.startsWith("msg_cross_") ||
+      id.startsWith("msg_workflow_notification_")
         ? yield* db
           .select({ data: EventTable.data })
           .from(EventTable)
@@ -374,7 +388,11 @@ const publish = Effect.fn("SessionInput.publish")(function* (
       admission?.data.messageID === id &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata) &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.origin) &&
-      ((id.startsWith("msg_cross_") &&
+      ((id.startsWith("msg_workflow_notification_") &&
+        admission.data.metadata.workflowNotification === true &&
+        admission.data.metadata.taskNotification === true &&
+        admission.data.metadata.origin.kind === "task-notification") ||
+        (id.startsWith("msg_cross_") &&
         (admission.data.metadata.origin.kind === "cross-session-message" ||
           admission.data.metadata.origin.kind === "cross-session-status")) ||
         (admission.data.metadata.ordinaryTaskProgress === true &&

@@ -164,7 +164,7 @@ export function useKeybindings(
         case 'match':
           // Chord completed (if any) - clear pending state
           keybindingContext.setPendingChord(null)
-          if (result.action in handlers) {
+          if (Object.hasOwn(handlers, result.action)) {
             const handler = handlers[result.action]
             if (handler && handler() !== false) {
               event.stopImmediatePropagation()

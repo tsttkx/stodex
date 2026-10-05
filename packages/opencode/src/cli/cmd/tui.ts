@@ -8,7 +8,7 @@ import { errorMessage } from "@opencode-ai/tui/util/error"
 import { withTimeout } from "@/util/timeout"
 import { withNetworkOptions, resolveNetworkOptionsNoConfig, hasArg } from "@/cli/network"
 import { Filesystem } from "@/util/filesystem"
-import type { GlobalEvent } from "@opencode-ai/sdk/v2"
+import { createOpencodeClient, type GlobalEvent } from "@opencode-ai/sdk/v2"
 import type { EventSource } from "@opencode-ai/tui/context/sdk"
 import { writeHeapSnapshot } from "v8"
 import { ServerAuth } from "@/server/auth"
@@ -188,23 +188,24 @@ async function input(value?: string) {
   return piped + "\n" + value
 }
 
-function saveTuiSetting(update: Record<string, unknown>) {
-  const file = path.join(Global.make().config, "tui.json")
-  void (async () => {
-    const existing = await Filesystem.readText(file).then((text) => {
-      try {
-        const value: unknown = JSON.parse(text)
-        return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
-      } catch {
-        return {}
-      }
-    }).catch(() => ({} as Record<string, unknown>))
-    await Filesystem.write(file, JSON.stringify({ ...existing, ...update }, null, 2))
-  })()
-}
-
-function saveTuiTheme(setting: "auto" | "dark" | "light" | "dark-daltonized" | "light-daltonized" | "dark-ansi" | "light-ansi") {
-  saveTuiSetting({ theme: setting })
+export async function saveTuiSetting(update: Record<string, unknown>, directory = Global.make().config) {
+  const { Flock } = await import("@opencode-ai/core/util/flock")
+  const { ConfigParse } = await import("@/config/parse")
+  const { applyEdits, modify } = await import("jsonc-parser")
+  await using lock = await Flock.acquire(`tui-settings:${Filesystem.resolve(directory)}`, { timeoutMs: 10_000 })
+  // JSONC loads after JSON, so edit it when both files exist.
+  const file = path.join(directory, await Filesystem.exists(path.join(directory, "tui.jsonc")) ? "tui.jsonc" : "tui.json")
+  const text = await Filesystem.readText(file).catch((error: unknown) => {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return "{}"
+    throw error
+  })
+  const content = text.trim() ? text : "{}"
+  const value = ConfigParse.jsonc(content, file)
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`TUI configuration must be an object: ${file}`)
+  await Filesystem.write(file, Object.entries(update).reduce((current, [key, value]) => applyEdits(
+    current,
+    modify(current, [key], value, { formattingOptions: { insertSpaces: true, tabSize: 2 } }),
+  ), content))
 }
 
 export function resolveThreadDirectory(project?: string, envPWD = process.env.PWD, cwd = process.cwd()) {
@@ -340,8 +341,17 @@ export const TuiThreadCommand = cmd({
       const cwd = Filesystem.resolve(process.cwd())
 
       process.env.OPENCODE_CLIENT = "tui"
+      const { preload, run } = await import("../tui/layer")
+      let configuration: Promise<import("@/config/tui").Resolved> | undefined
+      const loadConfiguration = () => configuration ??= (async () => {
+        const { TuiConfig } = await import("@/config/tui")
+        return TuiConfig.get()
+      })()
       const network = resolveNetworkOptionsNoConfig(args)
       const external = hasArg("--port") || hasArg("--hostname") || network.mdns === true
+      // Worktree entry reads location configuration during prepare. Finish its
+      // migration first; ordinary startup can overlap it with host startup.
+      if (!external && args.worktree !== undefined) await loadConfiguration()
       const client = external ? createWorkerClient(await target(), false) : undefined
       const local = external
         ? undefined
@@ -353,6 +363,10 @@ export const TuiThreadCommand = cmd({
               continue: args.continue,
               agent: args.agent,
               worktree: args.worktree,
+              onSpawn: () => {
+                void loadConfiguration().catch(() => undefined)
+                void preload().catch(() => undefined)
+              },
             })
           })()
       const reload = () => {
@@ -361,10 +375,18 @@ export const TuiThreadCommand = cmd({
       }
       process.on("SIGUSR2", reload)
 
+      const preparing = new AbortController()
+      const settings = { pending: Promise.resolve(), errors: [] as unknown[] }
+      const saveSetting = (update: Record<string, unknown>) => {
+        settings.pending = settings.pending
+          .then(() => saveTuiSetting(update))
+          .catch((error: unknown) => { settings.errors.push(error) })
+      }
       let stopped = false
       const stop = async () => {
         if (stopped) return
         stopped = true
+        preparing.abort()
         process.off("SIGUSR2", reload)
         if (local) await local.stop()
         if (client) {
@@ -376,8 +398,7 @@ export const TuiThreadCommand = cmd({
       try {
 
       const prompt = await input(args.prompt)
-      const { TuiConfig } = await import("@/config/tui")
-      const config = await TuiConfig.get()
+      const config = await loadConfiguration()
 
         const headers = external ? ServerAuth.headers() : local?.headers
 
@@ -394,6 +415,18 @@ export const TuiThreadCommand = cmd({
               events: undefined,
               headers,
             }
+
+        // The real bootstrap request below will read the current model list.
+        // Initialize its shared backend services while validation and Ink start.
+        if (local) void createOpencodeClient({
+          baseUrl: transport.url,
+          directory: cwd,
+          headers,
+        }).config.providers({}, { throwOnError: true, signal: preparing.signal }).catch(() => undefined)
+
+        // Importing the UI blocks this thread. Start backend preparation first
+        // so host readiness and model initialization can overlap that import.
+        void preload().catch(() => undefined)
 
         try {
           await validateSession({
@@ -416,7 +449,6 @@ export const TuiThreadCommand = cmd({
         }, 1000).unref?.()
       }
         const { Effect } = await import("effect")
-        const { run } = await import("../tui/layer")
         const { createLegacyTuiPluginHost } = await import("@/plugin/tui/runtime")
         const pluginHost = createLegacyTuiPluginHost()
         await Effect.runPromise(
@@ -435,8 +467,8 @@ export const TuiThreadCommand = cmd({
             headers: transport.headers,
             events: transport.events,
             host: local?.host,
-            saveTheme: saveTuiTheme,
-            saveSyntaxHighlightingDisabled: (disabled) => saveTuiSetting({ syntax_highlighting_disabled: disabled }),
+            saveTheme: (theme) => saveSetting({ theme }),
+            saveSyntaxHighlightingDisabled: (disabled) => saveSetting({ syntax_highlighting_disabled: disabled }),
             args: {
               continue: local ? false : args.continue,
               sessionID: local?.sessionID ?? args.session,
@@ -457,6 +489,8 @@ export const TuiThreadCommand = cmd({
           }),
         )
       } finally {
+        await settings.pending
+        for (const error of settings.errors) UI.error(`Failed to save TUI settings: ${errorMessage(error)}`)
         await stop()
       }
     } finally {

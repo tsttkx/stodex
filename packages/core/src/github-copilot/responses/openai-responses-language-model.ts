@@ -557,11 +557,21 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV3 {
         }
 
         case "local_shell_call": {
+          hasFunctionCall = true
           content.push({
             type: "tool-call",
             toolCallId: part.call_id,
             toolName: "local_shell",
-            input: JSON.stringify({ action: part.action } satisfies z.infer<typeof localShellInputSchema>),
+            input: JSON.stringify({
+              action: {
+                type: "exec",
+                command: part.action.command,
+                timeoutMs: part.action.timeout_ms,
+                user: part.action.user,
+                workingDirectory: part.action.working_directory,
+                env: part.action.env,
+              },
+            } satisfies z.infer<typeof localShellInputSchema>),
             providerMetadata: {
               copilot: {
                 itemId: part.id,
@@ -865,6 +875,8 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV3 {
               controller.enqueue({ type: "raw", rawValue: chunk.rawValue })
             }
 
+            if (finishReason.unified === "error") return
+
             // handle failed chunk parsing / validation:
             if (!chunk.success) {
               finishReason = {
@@ -1010,7 +1022,7 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV3 {
                 controller.enqueue({
                   type: "tool-call",
                   toolCallId: value.item.id,
-                  toolName: "web_search",
+                  toolName: webSearchToolName ?? "web_search",
                   input: JSON.stringify({ action: value.item.action }),
                   providerExecuted: true,
                 })
@@ -1018,7 +1030,7 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV3 {
                 controller.enqueue({
                   type: "tool-result",
                   toolCallId: value.item.id,
-                  toolName: "web_search",
+                  toolName: webSearchToolName ?? "web_search",
                   result: { status: value.item.status },
                 })
               } else if (value.item.type === "computer_call") {
@@ -1087,6 +1099,7 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV3 {
                 })
               } else if (value.item.type === "local_shell_call") {
                 ongoingToolCalls[value.output_index] = undefined
+                hasFunctionCall = true
 
                 controller.enqueue({
                   type: "tool-call",
@@ -1294,7 +1307,11 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV3 {
                 })
               }
             } else if (isErrorChunk(value)) {
+              finishReason = { unified: "error", raw: value.code }
               controller.enqueue({ type: "error", error: value })
+            } else if (isResponseFailedChunk(value)) {
+              finishReason = { unified: "error", raw: value.response.error?.code }
+              controller.enqueue({ type: "error", error: value.response.error ?? { message: "Response failed" } })
             }
           },
 
@@ -1382,6 +1399,13 @@ const responseFinishedChunkSchema = z.object({
     incomplete_details: z.object({ reason: z.string() }).nullish(),
     usage: usageSchema,
     service_tier: z.string().nullish(),
+  }),
+})
+
+const responseFailedChunkSchema = z.object({
+  type: z.literal("response.failed"),
+  response: z.object({
+    error: z.object({ code: z.string(), message: z.string() }).nullish(),
   }),
 })
 
@@ -1552,9 +1576,10 @@ const responseReasoningSummaryTextDeltaSchema = z.object({
   delta: z.string(),
 })
 
-const openaiResponsesChunkSchema = z.union([
+const responseChunkSchemas = [
   textDeltaChunkSchema,
   responseFinishedChunkSchema,
+  responseFailedChunkSchema,
   responseCreatedChunkSchema,
   responseOutputItemAddedSchema,
   responseOutputItemDoneSchema,
@@ -1566,7 +1591,15 @@ const openaiResponsesChunkSchema = z.union([
   responseReasoningSummaryPartAddedSchema,
   responseReasoningSummaryTextDeltaSchema,
   errorChunkSchema,
-  z.object({ type: z.string() }).loose(), // fallback for unknown chunks
+] as const
+
+const openaiResponsesChunkSchema = z.union([
+  ...responseChunkSchemas,
+  // Unknown event types are forward compatible; malformed known events must fail validation.
+  z
+    .object({ type: z.string() })
+    .loose()
+    .refine((chunk) => !responseChunkSchemas.some((schema) => schema.shape.type.safeParse(chunk.type).success)),
 ])
 
 type ExtractByType<T, K extends T extends { type: infer U } ? U : never> = T extends { type: K } ? T : never
@@ -1660,6 +1693,12 @@ function isResponseReasoningSummaryTextDeltaChunk(
 
 function isErrorChunk(chunk: z.infer<typeof openaiResponsesChunkSchema>): chunk is z.infer<typeof errorChunkSchema> {
   return chunk.type === "error"
+}
+
+function isResponseFailedChunk(
+  chunk: z.infer<typeof openaiResponsesChunkSchema>,
+): chunk is z.infer<typeof responseFailedChunkSchema> {
+  return chunk.type === "response.failed"
 }
 
 type ResponsesModelConfig = {

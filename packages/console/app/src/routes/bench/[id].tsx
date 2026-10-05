@@ -1,80 +1,10 @@
 import { Title } from "@solidjs/meta"
 import { createAsync, query, useParams } from "@solidjs/router"
-import { createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import { Database, eq } from "@opencode-ai/console-core/drizzle/index.js"
 import { BenchmarkTable } from "@opencode-ai/console-core/schema/benchmark.sql.js"
 import { useI18n } from "~/context/i18n"
-
-interface TaskSource {
-  repo: string
-  from: string
-  to: string
-}
-
-interface Judge {
-  score: number
-  rationale: string
-  judge: string
-}
-
-interface ScoreDetail {
-  criterion: string
-  weight: number
-  average: number
-  variance?: number
-  judges?: Judge[]
-}
-
-interface RunUsage {
-  input: number
-  output: number
-  cost: number
-}
-
-interface Run {
-  task: string
-  model: string
-  agent: string
-  score: {
-    final: number
-    base: number
-    penalty: number
-  }
-  scoreDetails: ScoreDetail[]
-  usage?: RunUsage
-  duration?: number
-}
-
-interface Prompt {
-  commit: string
-  prompt: string
-}
-
-interface AverageUsage {
-  input: number
-  output: number
-  cost: number
-}
-
-interface Task {
-  averageScore: number
-  averageDuration?: number
-  averageUsage?: AverageUsage
-  model?: string
-  agent?: string
-  summary?: string
-  runs?: Run[]
-  task: {
-    id: string
-    source: TaskSource
-    prompts?: Prompt[]
-  }
-}
-
-interface BenchmarkResult {
-  averageScore: number
-  tasks: Task[]
-}
+import { parseBenchmark, type BenchmarkTask } from "~/lib/benchmark"
 
 async function getTaskDetail(benchmarkId: string, taskId: string) {
   "use server"
@@ -82,9 +12,9 @@ async function getTaskDetail(benchmarkId: string, taskId: string) {
     tx.select().from(BenchmarkTable).where(eq(BenchmarkTable.id, benchmarkId)).limit(1),
   )
   if (!rows[0]) return null
-  const parsed = JSON.parse(rows[0].result) as BenchmarkResult
-  const task = parsed.tasks.find((t) => t.task.id === taskId)
-  return task ?? null
+  const task = parseBenchmark(rows[0].result)?.tasks.find((t) => t.task.id === taskId)
+  // Preserve raw result fields without interpreting user keys as serializer metadata.
+  return task ? JSON.stringify(task) : null
 }
 
 const queryTaskDetail = query(getTaskDetail, "benchmark.task.detail")
@@ -102,12 +32,23 @@ function formatDuration(ms: number): string {
 export default function BenchDetail() {
   const params = useParams()
   const i18n = useI18n()
-  const [benchmarkId, taskId] = (params.id ?? "").split(":")
-  const task = createAsync(() => queryTaskDetail(benchmarkId, taskId))
+  const ids = createMemo(() => {
+    const [benchmark, ...task] = (params.id ?? "").split(":")
+    try {
+      return { benchmark, task: decodeURIComponent(task.join(":")) }
+    } catch {
+      return { benchmark, task: task.join(":") }
+    }
+  })
+  const detail = createAsync(() => queryTaskDetail(ids().benchmark, ids().task))
+  const task = createMemo(() => {
+    const value = detail()
+    return value ? (JSON.parse(value) as BenchmarkTask) : null
+  })
 
   return (
     <main data-page="bench-detail">
-      <Title>{i18n.t("bench.detail.title", { task: taskId })}</Title>
+      <Title>{i18n.t("bench.detail.title", { task: ids().task })}</Title>
       <div style={{ padding: "1rem" }}>
         <Show when={task()} fallback={<p>{i18n.t("bench.detail.notFound")}</p>}>
           <div style={{ "margin-bottom": "1rem" }}>
@@ -182,7 +123,9 @@ export default function BenchDetail() {
           <div style={{ "margin-bottom": "1rem" }}>
             <div>
               <strong>{i18n.t("bench.detail.labels.averageDuration")}: </strong>
-              {task()?.averageDuration ? formatDuration(task()!.averageDuration!) : i18n.t("bench.detail.na")}
+              {task()?.averageDuration !== undefined
+                ? formatDuration(task()!.averageDuration!)
+                : i18n.t("bench.detail.na")}
             </div>
             <div>
               <strong>{i18n.t("bench.detail.labels.averageScore")}: </strong>
@@ -190,7 +133,9 @@ export default function BenchDetail() {
             </div>
             <div>
               <strong>{i18n.t("bench.detail.labels.averageCost")}: </strong>
-              {task()?.averageUsage?.cost ? `$${task()!.averageUsage!.cost.toFixed(4)}` : i18n.t("bench.detail.na")}
+              {task()?.averageUsage?.cost !== undefined
+                ? `$${task()!.averageUsage!.cost.toFixed(4)}`
+                : i18n.t("bench.detail.na")}
             </div>
           </div>
 
@@ -244,10 +189,10 @@ export default function BenchDetail() {
                           {run.score.final.toFixed(3)} ({run.score.base.toFixed(3)} - {run.score.penalty.toFixed(3)})
                         </td>
                         <td style={{ border: "1px solid #ccc", padding: "0.5rem" }}>
-                          {run.usage?.cost ? `$${run.usage.cost.toFixed(4)}` : i18n.t("bench.detail.na")}
+                          {run.usage?.cost !== undefined ? `$${run.usage.cost.toFixed(4)}` : i18n.t("bench.detail.na")}
                         </td>
                         <td style={{ border: "1px solid #ccc", padding: "0.5rem" }}>
-                          {run.duration ? formatDuration(run.duration) : i18n.t("bench.detail.na")}
+                          {run.duration !== undefined ? formatDuration(run.duration) : i18n.t("bench.detail.na")}
                         </td>
                         <For each={run.scoreDetails}>
                           {(detail) => (

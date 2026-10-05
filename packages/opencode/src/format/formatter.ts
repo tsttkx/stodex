@@ -3,6 +3,7 @@ import type { InstanceContext } from "../project/instance-context"
 import { Filesystem } from "@/util/filesystem"
 import { Process } from "@/util/process"
 import { which } from "@opencode-ai/core/util/which"
+import path from "node:path"
 
 export interface Context extends Pick<InstanceContext, "directory" | "worktree"> {
   experimentalOxfmt: boolean
@@ -367,7 +368,8 @@ export const pint: Info = {
         require?: Record<string, string>
         "require-dev"?: Record<string, string>
       }>(item)
-      if (json.require?.["laravel/pint"] || json["require-dev"]?.["laravel/pint"]) return ["./vendor/bin/pint", "$FILE"]
+      if (json.require?.["laravel/pint"] || json["require-dev"]?.["laravel/pint"])
+        return [path.join(path.dirname(item), "vendor", "bin", "pint"), "$FILE"]
     }
     return false
   },

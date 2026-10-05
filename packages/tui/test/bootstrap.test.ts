@@ -1,6 +1,42 @@
 import { expect, test } from "bun:test"
-import { bootstrap } from "../src-ink/bootstrap"
+import { bootstrap, loadBootstrapCore } from "../src-ink/bootstrap"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+
+test("targeted bootstrap reads child ownership before status without requesting the full list", async () => {
+  const children = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  const target = { id: "ses_root", slug: "root", projectID: "project", directory: "D:/project", title: "Root", version: "1", time: { created: 1, updated: 1 } }
+  const child = { ...target, id: "ses_child", parentID: target.id }
+  const requests: string[] = []
+  const queries: URLSearchParams[] = []
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    const pathname = new URL(request.url).pathname
+    requests.push(pathname)
+    if (pathname.endsWith("/children")) {
+      queries.push(new URL(request.url).searchParams)
+      requested.resolve()
+      await children.promise
+      return Response.json([child])
+    }
+    if (pathname === "/session/status") return Response.json({ [child.id]: { type: "busy" } })
+    if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
+    return Response.json([])
+  } })
+  try {
+    const core = loadBootstrapCore(createOpencodeClient({ baseUrl: server.url.toString() }), undefined, undefined, target)
+    await requested.promise
+    expect(requests).not.toContain("/session/status")
+    children.resolve()
+    const loaded = await core
+    expect(loaded[2].data).toEqual([target, child])
+    expect(loaded[3].data).toEqual({ [child.id]: { type: "busy" } })
+    expect(requests).not.toContain("/session")
+    expect(queries[0]?.get("includeForkTranscript")).toBe("false")
+  } finally {
+    children.resolve()
+    server.stop(true)
+  }
+})
 
 test("bootstrap prioritizes core data and loads skills independently of slow MCP commands", async () => {
   const providers = Promise.withResolvers<void>()

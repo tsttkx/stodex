@@ -59,7 +59,7 @@ export async function runWorkflow(
     return { status: 'failed', error }
   }
 
-  const workflowName = opts.workflowName ?? parsed.meta?.name ?? 'workflow'
+  const workflowName = parsed.meta?.name ?? opts.workflowName ?? 'workflow'
 
   const controller = new AbortController()
   const ctx = createEngineContext({

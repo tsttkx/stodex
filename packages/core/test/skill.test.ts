@@ -45,6 +45,38 @@ description: ${description}
 }
 
 describe("SkillV2", () => {
+  it.live("uses the containing directory when SKILL.md omits frontmatter name", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await Bun.write(
+              path.join(tmp.path, "local", "review", "SKILL.md"),
+              "---\ndescription: Review changes\n---\nReview body",
+            )
+            await Bun.write(
+              path.join(tmp.path, "remote", "deploy", "SKILL.md"),
+              "---\ndescription: Deploy changes\n---\nDeploy body",
+            )
+          })
+          urls.set("https://example.test/nameless/", [AbsolutePath.make(path.join(tmp.path, "remote", "deploy"))])
+          const skill = yield* SkillV2.Service
+          yield* skill.transform((draft) => {
+            draft.source({ type: "directory", path: AbsolutePath.make(path.join(tmp.path, "local")) })
+            draft.source({ type: "url", url: "https://example.test/nameless/" })
+          })
+          expect((yield* skill.list()).map((item) => ({ name: item.name, content: item.content }))).toEqual([
+            { name: "review", content: "Review body" },
+            { name: "deploy", content: "Deploy body" },
+          ])
+        }),
+      ),
+    ),
+  )
+
   it.live("reload prevents an older in-flight source from repopulating the current cache", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -181,6 +213,7 @@ hooks:
           expect(yield* skill.list()).toEqual([
             SkillV2.Info.make({
               name: "foo",
+              description: "# foo",
               slash: true,
               location: AbsolutePath.make(path.join(first, "foo.md")),
               content: "# foo",

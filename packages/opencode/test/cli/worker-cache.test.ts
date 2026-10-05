@@ -1,10 +1,33 @@
 import { expect, test } from "bun:test"
-import { utimes } from "node:fs/promises"
+import { rename, utimes } from "node:fs/promises"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { buildWorkerCache } from "../../script/worker-build"
 import { cachedWorker } from "../../src/cli/tui/worker-cache"
+import { launchCommand } from "../../src/cli/session-host-launch"
 import { tmpdir } from "../fixture/fixture"
+
+test("worker cache accepts equivalent entry paths while still rejecting missing records and changed files", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "worker.ts")
+  const outdir = path.join(dir.path, "dist")
+  const manifest = pathToFileURL(path.join(outdir, "cache.json"))
+  await Bun.write(entry, 'console.log("entry-alias")')
+  await Bun.sleep(2)
+  const built = await buildWorkerCache({ entry, outdir })
+  const expected = path.join(outdir, built.entry)
+  expect(await cachedWorker(manifest)).toBe(expected)
+  await Bun.write(manifest, JSON.stringify({ ...built, entry: `unused/../${built.entry}` }))
+  expect(await cachedWorker(manifest)).toBe(expected)
+  const aliased = { ...built, files: built.files.map(file => file.path === built.entry ? { ...file, path: `./${file.path}` } : file) }
+  await Bun.write(manifest, JSON.stringify(aliased))
+  expect(await cachedWorker(manifest)).toBe(expected)
+  await Bun.write(manifest, JSON.stringify({ ...built, files: built.files.filter(file => file.path !== built.entry) }))
+  expect(await cachedWorker(manifest)).toBeUndefined()
+  await Bun.write(manifest, JSON.stringify(aliased))
+  await Bun.write(expected, 'console.log("modified entry")')
+  expect(await cachedWorker(manifest)).toBeUndefined()
+}, 15_000)
 
 test("worker cache tracks real build inputs while reading configuration at runtime", async () => {
   await using dir = await tmpdir()
@@ -81,6 +104,40 @@ test("worker cache preserves a nested worker and invalidates it with the build",
   expect(await cachedWorker(manifest)).toBeUndefined()
 }, 15_000)
 
+test("split UI cache preserves external module identity and verifies lazy chunks", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "index.ts")
+  const lazy = path.join(dir.path, "lazy.ts")
+  const shared = path.join(dir.path, "node_modules", "shared-runtime", "index.js")
+  const outdir = path.join(dir.path, "dist", "ink")
+  await Bun.write(path.join(dir.path, "node_modules", "shared-runtime", "package.json"), JSON.stringify({ name: "shared-runtime", type: "module", exports: "./index.js" }))
+  await Bun.write(shared, "export const identity = {}")
+  await Bun.write(lazy, 'export const value = "LAZY_CHUNK"')
+  await Bun.write(entry, 'export { identity } from "shared-runtime"; export const load = () => import("./lazy"); export function preservedPublicName() { return process.env.UI_CACHE_RUNTIME_VALUE }')
+  const built = await buildWorkerCache({
+    entry, outdir, splitting: true,
+    external: ["shared-runtime"],
+    minify: { syntax: true, whitespace: true, identifiers: false },
+  })
+  const manifest = pathToFileURL(path.join(outdir, "cache.json"))
+  const cached = await cachedWorker(manifest)
+  expect(cached).toBe(path.join(outdir, "index.js"))
+  expect(built.files.some(file => path.resolve(outdir, file.path) === lazy)).toBe(true)
+  expect(built.files.some(file => path.resolve(outdir, file.path) === shared)).toBe(false)
+  const chunks = built.files.filter(file => path.dirname(path.resolve(outdir, file.path)) === outdir && file.path.endsWith(".js") && file.path !== built.entry)
+  expect(chunks.length).toBeGreaterThan(0)
+  const child = Bun.spawn([process.execPath, "-e", `
+    const source = await import(${JSON.stringify(pathToFileURL(shared).href)});
+    const cached = await import(${JSON.stringify(pathToFileURL(cached!).href)});
+    console.log(JSON.stringify({ same: source.identity === cached.identity, lazy: (await cached.load()).value, name: cached.preservedPublicName.name, runtime: cached.preservedPublicName() }));
+  `], { env: { ...process.env, UI_CACHE_RUNTIME_VALUE: "runtime-value" }, stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(10_000) })
+  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+  expect(JSON.parse(stdout)).toEqual({ same: true, lazy: "LAZY_CHUNK", name: "preservedPublicName", runtime: "runtime-value" })
+  await Bun.file(path.resolve(outdir, chunks[0]!.path)).delete()
+  expect(await cachedWorker(manifest)).toBeUndefined()
+}, 15_000)
+
 test("worker cache rejects changed dependencies, missing assets and incompatible manifests", async () => {
   await using dir = await tmpdir()
   const entry = path.join(dir.path, "worker.ts")
@@ -112,3 +169,145 @@ test("worker cache rejects changed dependencies, missing assets and incompatible
   await Bun.write(dependency, "updated dependencies")
   expect(await cachedWorker(manifest)).toBeUndefined()
 }, 15_000)
+
+test("native Session host cache launches without Bun and keeps running builds intact when rebuilt", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "src", "host.ts")
+  const source = pathToFileURL(path.join(dir.path, "src", "cli.ts"))
+  const outdir = path.join(dir.path, "dist", "session-host")
+  const config = path.join(dir.path, "settings.json")
+  const nested = path.join(dir.path, "src", "script-worker.ts")
+  await Bun.write(config, JSON.stringify({ model: "first" }))
+  await Bun.write(path.join(dir.path, ".env"), "STODEX_CACHE_TEST_LOCAL=destination-only\nSTODEX_CACHE_TEST_OVERRIDE=from-file\n")
+  await Bun.write(nested, 'postMessage("NESTED_WORKER_OK")')
+  await Bun.write(entry, `
+    if (process.argv.includes("--child")) {
+      console.log("NESTED_HOST_OK")
+      process.exit(0)
+    }
+    const worker = new Worker("./script-worker.ts", { type: "module" })
+    const workerResult = await new Promise((resolve, reject) => {
+      worker.onmessage = (event) => { worker.terminate(); resolve(event.data) }
+      worker.onerror = (error) => reject(new Error(error.message))
+    })
+    const child = Bun.spawn([process.execPath, "--child"], { stdout: "pipe", stderr: "pipe" })
+    const nestedResult = await new Response(child.stdout).text()
+    if (await child.exited !== 0) throw new Error(await new Response(child.stderr).text())
+    console.log(JSON.stringify({ executable: process.execPath, config: await Bun.file(process.argv[2]).json(), workerResult, nestedResult: nestedResult.trim(), local: process.env.STODEX_CACHE_TEST_LOCAL, override: process.env.STODEX_CACHE_TEST_OVERRIDE }))
+    await Bun.stdin.text()
+  `)
+  const fallback = [process.execPath, "run", "--conditions=browser", fileURLToPath(source)]
+  const resolve = () => launchCommand({ executable: process.execPath, entrypoint: "test.ts", source })
+  const launcher = path.join(dir.path, "launcher.ts")
+  const launcherDirectory = path.join(dir.path, "dist", "worker")
+  await Bun.write(launcher, `
+    import { launchCommand } from ${JSON.stringify(fileURLToPath(new URL("../../src/cli/session-host-launch.ts", import.meta.url)))}
+    console.log(JSON.stringify(await launchCommand()))
+  `)
+  const bundled = await buildWorkerCache({ entry: launcher, outdir: launcherDirectory, define: { OPENCODE_SOURCE_CLI: JSON.stringify(fileURLToPath(source)) } })
+  const bundledCommand = async () => {
+    const child = Bun.spawn([process.execPath, path.join(launcherDirectory, bundled.entry)], { stdout: "pipe", stderr: "pipe" })
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    return JSON.parse(stdout)
+  }
+  expect(await resolve()).toEqual(fallback)
+  expect(await bundledCommand()).toEqual(fallback)
+  const built = await buildWorkerCache({ entry, workers: [nested], outdir, executable: true })
+  const executable = path.resolve(outdir, built.entry)
+  expect(await resolve()).toEqual([executable])
+  expect(await bundledCommand()).toEqual([executable])
+  expect(await launchCommand({ executable, entrypoint: "/$bunfs/root/host.js", source })).toEqual([executable])
+  await rename(nested, `${nested}.held`)
+  const running = Bun.spawn([executable, config], { cwd: dir.path, env: { ...process.env, STODEX_CACHE_TEST_OVERRIDE: "inherited" }, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+  try {
+    const reader = running.stdout.getReader()
+    const output = await reader.read()
+    if (output.done) throw new Error(await new Response(running.stderr).text())
+    expect(output.done).toBe(false)
+    expect(JSON.parse(new TextDecoder().decode(output.value))).toEqual({
+      executable, config: { model: "first" }, workerResult: "NESTED_WORKER_OK", nestedResult: "NESTED_HOST_OK", local: "destination-only", override: "inherited",
+    })
+    reader.releaseLock()
+    await rename(`${nested}.held`, nested)
+    const rebuilt = await buildWorkerCache({ entry, workers: [nested], outdir, executable: true })
+    expect(rebuilt.entry).not.toBe(built.entry)
+    expect(await Bun.file(executable).exists()).toBe(true)
+    expect(running.exitCode).toBeNull()
+    expect(await resolve()).toEqual([path.resolve(outdir, rebuilt.entry)])
+    await Bun.write(config, JSON.stringify({ model: "second" }))
+    expect(await resolve()).toEqual([path.resolve(outdir, rebuilt.entry)])
+    await Bun.write(nested, 'postMessage("NESTED_WORKER_CHANGED")')
+    expect(await resolve()).toEqual(fallback)
+    expect(await bundledCommand()).toEqual(fallback)
+  } finally {
+    running.stdin.end()
+    await running.exited
+  }
+}, 60_000)
+
+test("a bundled TUI worker falls back to the actual source CLI when the host cache is missing", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "worker.ts")
+  const source = path.join(dir.path, "src", "cli.ts")
+  const outdir = path.join(dir.path, "dist", "worker")
+  await Bun.write(entry, `
+    import { launchCommand } from ${JSON.stringify(fileURLToPath(new URL("../../src/cli/session-host-launch.ts", import.meta.url)))}
+    console.log(JSON.stringify(await launchCommand()))
+  `)
+  const built = await buildWorkerCache({ entry, outdir, define: { OPENCODE_SOURCE_CLI: JSON.stringify(source) } })
+  const child = Bun.spawn([process.execPath, path.join(outdir, built.entry)], { stdout: "pipe", stderr: "pipe" })
+  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+  expect(JSON.parse(stdout)).toEqual([process.execPath, "run", "--conditions=browser", source])
+})
+
+test.each([["JavaScript", false], ["native", true]] as const)("CodeMode %s worker runs outside the source directory", async (_label, executable) => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "host.ts")
+  const outdir = path.join(dir.path, "dist")
+  await Bun.write(entry, `
+    import { Effect, Schema } from ${JSON.stringify(fileURLToPath(import.meta.resolve("effect")))}
+    import { CodeMode, Tool } from ${JSON.stringify(fileURLToPath(new URL("../../../codemode/src/index.ts", import.meta.url)))}
+    const runtime = CodeMode.make({ tools: { echo: Tool.make({
+      description: "Echo", input: Schema.Struct({ value: Schema.String }), output: Schema.String,
+      run: (input) => Effect.succeed(input.value),
+    }) } })
+    const result = await Effect.runPromise(runtime.execute('return await tools.echo({ value: "embedded worker" })'))
+    const timeout = await Effect.runPromise(CodeMode.execute({
+      code: 'return /^(a+)+$/.test("a".repeat(28)+"!")', limits: { timeoutMs: 20 },
+    }))
+    console.log(JSON.stringify({ result, timeout }))
+  `)
+  const options = {
+    entry,
+    workers: [fileURLToPath(new URL("../../../codemode/src/interpreter/program-worker.ts", import.meta.url))],
+    outdir,
+    executable,
+    define: executable ? { OPENCODE_CODEMODE_WORKER_PATH: JSON.stringify("./program-worker.ts") } : undefined,
+  }
+  // Bun's compiler caches inputs across builds; a fresh compiler process matches the CLI build boundary.
+  const compiler = Bun.spawn([process.execPath, "-e", `
+    import { buildWorkerCache } from ${JSON.stringify(fileURLToPath(new URL("../../script/worker-build.ts", import.meta.url)))}
+    console.log(JSON.stringify(await buildWorkerCache(${JSON.stringify(options)})))
+  `], {
+    stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(45_000),
+  })
+  const [buildCode, buildOutput, buildError] = await Promise.all([
+    compiler.exited, new Response(compiler.stdout).text(), new Response(compiler.stderr).text(),
+  ])
+  expect({ code: buildCode, stderr: buildError }).toEqual({ code: 0, stderr: "" })
+  const built = JSON.parse(buildOutput)
+  const target = path.join(outdir, built.entry)
+  const child = Bun.spawn(executable ? [target] : [process.execPath, target], {
+    cwd: dir.path, stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(15_000),
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ])
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+  expect(JSON.parse(stdout)).toEqual({
+    result: { ok: true, value: "embedded worker", toolCalls: [{ name: "echo" }] },
+    timeout: { ok: false, error: { kind: "TimeoutExceeded", message: "Execution timed out after 20ms." }, toolCalls: [] },
+  })
+}, 60_000)

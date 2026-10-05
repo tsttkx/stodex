@@ -1,0 +1,775 @@
+{
+  "measuredAt": "2026-09-22T04:41:58.121Z",
+  "boundary": "Before manager.ensure (including cache choice/validation) through target GET plus real bootstrap and complete legacy/projected history responses. UI first frame is not measured.",
+  "source": {
+    "mode": "source",
+    "boundary": "Before manager.ensure (including production launch selection) through target GET plus real bootstrap and ALL legacy/projected history responses. UI first frame is not measured.",
+    "verification": {
+      "privateInbox": 0,
+      "projectedCountsUnchanged": true,
+      "allSamplesComplete": true,
+      "originalDatabase": "readonly backup only"
+    },
+    "limitations": [
+      "Two observations per history; fresh stopped-afterwards host process; filesystem and DB caches warm.",
+      "Backup outside timer. Actual histories mapped into an empty private directory, with no original credentials/providers/plugins/MCP/memory/dream.",
+      "No runtime/open or prompts. The final request trace entry config GET is a post-timer guard.",
+      "Bun SQLite final snapshot check failed with Windows WAL IOERR after all four valid samples; independent Python sqlite3 verification succeeded.",
+      "UI harness did not open picker in the provider-disabled environment; not Enter-to-render latency."
+    ],
+    "results": [
+      {
+        "run": 1,
+        "scenario": "real-small",
+        "counts": {
+          "projected": 39,
+          "legacy": 0,
+          "children": 15
+        },
+        "hostEnsureMs": 8837.5938,
+        "afterEnsureToDataReadyMs": 5588.211599999999,
+        "ensureToDataReadyMs": 14425.8054,
+        "projected": 39,
+        "legacy": 0,
+        "children": 15,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1134,
+            "elapsedMs": 914.9275999999991
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 1424.991399999999
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 10702,
+            "elapsedMs": 1580.2704000000012
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 1663.5607
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 1663.783800000001
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 1710.0852000000014
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 1710.2538000000004
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 1710.2464
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 1742.2857999999997
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 754.0960000000014
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 4470.499599999999
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1100877,
+            "elapsedMs": 4563.908600000001
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 87.08899999999994
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 33.47580000000016
+          }
+        ]
+      },
+      {
+        "run": 1,
+        "scenario": "real-long",
+        "counts": {
+          "projected": 286,
+          "legacy": 0,
+          "children": 74
+        },
+        "hostEnsureMs": 8559.634899999997,
+        "afterEnsureToDataReadyMs": 4897.6149000000005,
+        "ensureToDataReadyMs": 13457.249799999998,
+        "projected": 286,
+        "legacy": 0,
+        "children": 74,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1142,
+            "elapsedMs": 1079.3704999999973
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 81.03509999999733
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 53703,
+            "elapsedMs": 339.0506999999998
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 418.66229999999996
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 418.7882000000027
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 460.057499999999
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 460.23939999999857
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 460.22450000000026
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 486.9298000000017
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 148.27709999999934
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 3410.194800000001
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1784757,
+            "elapsedMs": 3665.3377
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 595188,
+            "elapsedMs": 95.39969999999812
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 14.753100000001723
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 31.118099999999686
+          }
+        ]
+      },
+      {
+        "run": 2,
+        "scenario": "real-small",
+        "counts": {
+          "projected": 39,
+          "legacy": 0,
+          "children": 15
+        },
+        "hostEnsureMs": 8625.924599999998,
+        "afterEnsureToDataReadyMs": 4469.098700000002,
+        "ensureToDataReadyMs": 13095.0233,
+        "projected": 39,
+        "legacy": 0,
+        "children": 15,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1134,
+            "elapsedMs": 974.0397000000012
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 80.99240000000282
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 10702,
+            "elapsedMs": 172.29409999999916
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 238.98680000000604
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 239.14189999999508
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 298.86179999999877
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 298.99830000000657
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 298.98540000000503
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 305.7678999999989
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 152.60529999999562
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 3303.8081999999995
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1100877,
+            "elapsedMs": 3404.7877000000008
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 70.72890000000189
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 39.76980000000185
+          }
+        ]
+      },
+      {
+        "run": 2,
+        "scenario": "real-long",
+        "counts": {
+          "projected": 286,
+          "legacy": 0,
+          "children": 74
+        },
+        "hostEnsureMs": 7824.034299999999,
+        "afterEnsureToDataReadyMs": 4556.8764999999985,
+        "ensureToDataReadyMs": 12380.910799999998,
+        "projected": 286,
+        "legacy": 0,
+        "children": 74,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1142,
+            "elapsedMs": 895.2234000000026
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 70.48380000000179
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 53703,
+            "elapsedMs": 350.0195999999996
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 438.08460000000196
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 438.2286000000022
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 480.70130000000063
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 480.8957999999984
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 480.9099999999962
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 500.92840000000433
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 151.21310000000085
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 3275.0504
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1784757,
+            "elapsedMs": 3479.0026
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 595188,
+            "elapsedMs": 130.88470000000234
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 22.519600000006903
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 40.67240000000311
+          }
+        ]
+      }
+    ]
+  },
+  "nativeCache": {
+    "date": "2026-09-22T04:41:58.121Z",
+    "mode": "native-cache",
+    "boundary": "Before manager.ensure (including cache choice/validation) through target GET plus real bootstrap and complete legacy/projected history responses. UI first frame is not measured.",
+    "limitations": [
+      "Two observations per launch mode/history; not a latency guarantee.",
+      "One shared private DB snapshot, native/source each use a new stopped-afterwards host process.",
+      "Backup is outside timing. Snapshot retains actual messages but remaps directory/project placement into an empty temporary directory.",
+      "All providers, plugins, MCP, memory/dream and original credentials are absent; original user configuration and live background work are not reproduced.",
+      "Private inbox admissions removed; runtime/open and prompt execution are never requested during this measurement.",
+      "Initial cache validation is also used to verify mode before the timed ensure; executable/filesystem caches are warm.",
+      "TuiRoot interaction harness did not open the picker under the no-provider environment, so this reports the real data-ready boundary only."
+    ],
+    "results": [
+      {
+        "run": 1,
+        "scenario": "real-small",
+        "counts": {
+          "projected": 39,
+          "legacy": 0,
+          "children": 15
+        },
+        "hostEnsureMs": 2623.5976,
+        "afterEnsureToDataReadyMs": 3698.5002999999997,
+        "ensureToDataReadyMs": 6322.0979,
+        "projected": 39,
+        "legacy": 0,
+        "children": 15,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1134,
+            "elapsedMs": 842.7811000000002
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 60.94450000000052
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 10702,
+            "elapsedMs": 182.5101999999997
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 252.03499999999985
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 252.48320000000058
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 547.6554999999998
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 547.8072000000002
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 547.8087000000005
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 676.3293999999996
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 522.8168000000005
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 2677.7812999999996
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1100877,
+            "elapsedMs": 2776.8297000000002
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 53.939000000000306
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 39.37720000000081
+          }
+        ]
+      },
+      {
+        "run": 1,
+        "scenario": "real-long",
+        "counts": {
+          "projected": 286,
+          "legacy": 0,
+          "children": 74
+        },
+        "hostEnsureMs": 2718.0877999999993,
+        "afterEnsureToDataReadyMs": 4139.3447000000015,
+        "ensureToDataReadyMs": 6857.432500000001,
+        "projected": 286,
+        "legacy": 0,
+        "children": 74,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1142,
+            "elapsedMs": 812.0164999999997
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 65.58139999999912
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 53703,
+            "elapsedMs": 624.7530999999999
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 683.568299999999
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 684.2024999999994
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 725.1044999999995
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 725.3051999999989
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 725.3849000000009
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 849.7013999999999
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 234.0609000000004
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 2798.6743000000006
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1784757,
+            "elapsedMs": 3121.3504999999986
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 595188,
+            "elapsedMs": 146.84729999999945
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 34.44160000000193
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 27.95839999999953
+          }
+        ]
+      },
+      {
+        "run": 2,
+        "scenario": "real-small",
+        "counts": {
+          "projected": 39,
+          "legacy": 0,
+          "children": 15
+        },
+        "hostEnsureMs": 2667.6345,
+        "afterEnsureToDataReadyMs": 3433.4261000000006,
+        "ensureToDataReadyMs": 6101.060600000001,
+        "projected": 39,
+        "legacy": 0,
+        "children": 15,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1134,
+            "elapsedMs": 863.0838000000003
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 58.1820000000007
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 10702,
+            "elapsedMs": 133.66259999999966
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 186.84219999999914
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 186.97760000000198
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 225.6779000000024
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 226.48419999999896
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 226.52419999999984
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 335.92179999999644
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 213.45950000000084
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 2378.628499999999
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1100877,
+            "elapsedMs": 2478.4880999999987
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 75.81869999999981
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 43.97999999999956
+          }
+        ]
+      },
+      {
+        "run": 2,
+        "scenario": "real-long",
+        "counts": {
+          "projected": 286,
+          "legacy": 0,
+          "children": 74
+        },
+        "hostEnsureMs": 2692.9747000000025,
+        "afterEnsureToDataReadyMs": 4111.268899999999,
+        "ensureToDataReadyMs": 6804.243600000002,
+        "projected": 286,
+        "legacy": 0,
+        "children": 74,
+        "requests": [
+          {
+            "path": "/session/:session",
+            "bytes": 1142,
+            "elapsedMs": 891.0757999999987
+          },
+          {
+            "path": "/session/:session/message",
+            "bytes": 2,
+            "elapsedMs": 71.6726000000017
+          },
+          {
+            "path": "/session/:session/children",
+            "bytes": 53703,
+            "elapsedMs": 342.1352000000006
+          },
+          {
+            "path": "/permission",
+            "bytes": 2,
+            "elapsedMs": 405.52089999999953
+          },
+          {
+            "path": "/question",
+            "bytes": 2,
+            "elapsedMs": 405.67039999999906
+          },
+          {
+            "path": "/config/permission-source/userSettings",
+            "bytes": 17,
+            "elapsedMs": 452.07970000000205
+          },
+          {
+            "path": "/config/permission-source/projectSettings",
+            "bytes": 17,
+            "elapsedMs": 452.9189000000006
+          },
+          {
+            "path": "/config/permission-source/localSettings",
+            "bytes": 17,
+            "elapsedMs": 452.9756000000016
+          },
+          {
+            "path": "/agent",
+            "bytes": 78149,
+            "elapsedMs": 598.6036999999997
+          },
+          {
+            "path": "/session/status",
+            "bytes": 2,
+            "elapsedMs": 261.9429999999993
+          },
+          {
+            "path": "/config/providers",
+            "bytes": 29,
+            "elapsedMs": 2775.2497000000003
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 1784757,
+            "elapsedMs": 3033.9984000000004
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 595188,
+            "elapsedMs": 98.23430000000008
+          },
+          {
+            "path": "/api/session/:session/message",
+            "bytes": 50,
+            "elapsedMs": 60.278199999997014
+          },
+          {
+            "path": "/config",
+            "bytes": 258,
+            "elapsedMs": 26.036199999998644
+          }
+        ]
+      }
+    ]
+  },
+  "limitations": [
+    "Source observations preceded the final Core import-cycle correction required for compiled runtime correctness; native observations use that final correction. This compares the measured pre-cache path with the resulting cached path, not a controlled isolated speed effect of one line change.",
+    "Two observations per target per mode, measured source first then native on one private copy; warm filesystem/database caches and order effects are possible.",
+    "Source results passed all data-ready checks; a subsequent Bun Windows WAL verification errored, and independent Python SQLite validation passed. Native complete test and Python validation exited zero.",
+    "Failed intermediate native builds returned HTTP500 and were repaired; they are correctness failures, not performance samples.",
+    "Original providers/plugins/credentials are excluded; no prompt or runtime/open is sent; no model is available. Real UI Enter-to-first-frame timing remains unmeasured."
+  ],
+  "intermediateNativeFailure": {
+    "route": "GET /api/session/:session/message and config/providers",
+    "error": "TypeError: undefined is not an object in schema resolve; fixed before final native samples"
+  },
+  "finalSourceHashes": {
+    "packages/core/src/agent.ts": "31669f1ceafd47cb0ca71584a4b480f808b860d1b1c152e8b670604dea3de43a",
+    "packages/opencode/src/cli/session-host.ts": "d121c77ad6065a181fe6ec8a37bfd4e532c6ca2c4e93257fffa2ae2a5534a9b9",
+    "packages/opencode/src/cli/session-host-entry.ts": "500c68727625941d2fbbceccdd590087f962b696bfc7fed72912e289709e5c91",
+    "packages/opencode/src/cli/session-host-launch.ts": "2ebd38ecb5104136394f5e9e7345909422f0bef79583d438b4004647c8b9767f",
+    "packages/opencode/src/session/session.ts": "5915dd62472d0ea2e9c354aaf1dc56c285d9e2d1a6c29c4fcc7e6e379eb9792a",
+    "packages/tui/src-ink/bootstrap.ts": "29075cc52ca3b53872512bf3c87d313b28da4b509a336862edd29d4cd298df88",
+    "packages/tui/src-ink/state.tsx": "f2c951a41aa934de2530dc2c7c6f9a518ee7f00ab9f079ab310da427e8ee0db3"
+  }
+}

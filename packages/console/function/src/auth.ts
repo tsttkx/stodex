@@ -103,7 +103,7 @@ export default {
       }),
       subjects,
       async success(ctx, response) {
-        console.log(response)
+        console.log("Authentication completed", { provider: response.provider })
 
         let subject: string | undefined
         let email: string | undefined

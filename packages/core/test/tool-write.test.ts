@@ -25,6 +25,7 @@ const sessionID = SessionV2.ID.make("ses_write_tool_test")
 const assertions: PermissionV2.AssertInput[] = []
 const writes: string[] = []
 let denyAction: string | undefined
+let afterMissingRead = (_target: string): Effect.Effect<void> => Effect.void
 
 const permission = Layer.succeed(
   PermissionV2.Service,
@@ -47,6 +48,7 @@ const reset = () => {
   assertions.length = 0
   writes.length = 0
   denyAction = undefined
+  afterMissingRead = () => Effect.void
 }
 
 const filesystem = Layer.effect(
@@ -55,6 +57,18 @@ const filesystem = Layer.effect(
     const fs = yield* FSUtil.Service
     return FSUtil.Service.of({
       ...fs,
+      readFile: (target) =>
+        fs
+          .readFile(target)
+          .pipe(
+            Effect.catch((error) =>
+              error.reason._tag === "NotFound"
+                ? afterMissingRead(target).pipe(Effect.andThen(Effect.fail(error)))
+                : Effect.fail(error),
+            ),
+          ),
+      writeFileString: (target, content, options) =>
+        fs.writeFileString(target, content, options).pipe(Effect.tap(() => Effect.sync(() => writes.push(target)))),
       writeWithDirs: (target, content, mode) =>
         Effect.sync(() => writes.push(target)).pipe(Effect.andThen(fs.writeWithDirs(target, content, mode))),
     })
@@ -114,6 +128,75 @@ const primeRead = (pathName: string, content: string) =>
 const it = testEffect(Layer.empty)
 
 describe("WriteTool", () => {
+  it.live("keeps repeated writes readable after normalizing supplied BOMs", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) =>
+        Effect.gen(function* () {
+          reset()
+          const target = path.join(tmp.path, "bom.txt")
+          yield* withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              for (const content of ["\uFEFF\uFEFFfirst", "\uFEFFsecond", "third"]) {
+                expect((yield* executeTool(registry, call({ path: target, content }))).type).toBe("text")
+                expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(
+                  `\uFEFF${content.replace(/^\uFEFF+/, "")}`,
+                )
+              }
+            }),
+          )
+        }),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
+  it.live("does not replace a file created after the initial missing-file read", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) =>
+        Effect.gen(function* () {
+          reset()
+          const target = path.join(tmp.path, "appeared.txt")
+          afterMissingRead = (file) =>
+            file === target
+              ? Effect.promise(() => fs.writeFile(target, "concurrent owner")).pipe(Effect.orDie)
+              : Effect.void
+          const result = yield* withTool(tmp.path, (registry) =>
+            executeTool(registry, call({ path: target, content: "overwrite" })),
+          )
+          expect(result.type).toBe("error")
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("concurrent owner")
+        }),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
+  it.live("does not overwrite modified contents when modification time is preserved or moved backwards", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) =>
+        Effect.gen(function* () {
+          reset()
+          const target = path.join(tmp.path, "preserved-time.txt")
+          yield* Effect.promise(() => fs.writeFile(target, "before"))
+          const info = yield* Effect.promise(() => fs.stat(target))
+          yield* withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              yield* primeRead(target, "before")
+              yield* Effect.promise(() => fs.writeFile(target, "changed"))
+              yield* Effect.promise(() => fs.utimes(target, info.atime, new Date(info.mtimeMs - 1000)))
+              expect(yield* executeTool(registry, call({ path: target, content: "overwrite" }))).toMatchObject({
+                type: "error",
+                value: expect.stringContaining("modified since read"),
+              })
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("changed")
+            }),
+          )
+        }),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
   it.live("registers and creates a relative file through FileMutation once", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),

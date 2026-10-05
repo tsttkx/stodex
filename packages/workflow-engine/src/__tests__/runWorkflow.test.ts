@@ -96,6 +96,25 @@ test('end-to-end: script returns agent result, status completed', async () => {
   }
 })
 
+test('script metadata name takes precedence over the outer workflow title', async () => {
+  const { ports, events } = portsWithEvents(tmpdir(), new Map())
+  const result = await runWorkflow({
+    script: `export const meta = { name: 'check-project', description: '检查项目。' }; return 1`,
+    workflowName: 'Outer title',
+    runId: 'meta-precedence',
+    ports,
+    host: createHostHandle(null),
+    signal: new AbortController().signal,
+    cwd: tmpdir(),
+    budgetTotal: 100,
+  })
+  expect(result.status).toBe('completed')
+  expect(events.find(event => event.type === 'run_started')).toMatchObject({
+    workflowName: 'check-project',
+    meta: { name: 'check-project', description: '检查项目。' },
+  })
+})
+
 test('end-to-end: direct terminal agent failure marks the workflow failed', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
   try {

@@ -214,8 +214,8 @@ export function getEntry(store: string, key: string): string | null {
  * with file system access could write any size).
  *
  * Bytes are read from a single fd, not the whole file. Result is decoded as
- * UTF-8 with truncate-at-codepoint-boundary semantics handled by the caller
- * (truncateUtf8 in LocalMemoryRecallTool).
+ * UTF-8, omitting an incomplete trailing codepoint when truncated. The caller
+ * applies its presentation cap after stripping untrusted control characters.
  */
 export function getEntryBounded(
   store: string,
@@ -255,7 +255,10 @@ export function getEntryBounded(
   // EOF-during-read as truncation. Use subarray(0, offset) so the value
   // length matches what we actually read (no trailing zero bytes).
   const truncated = total > maxBytes || offset < readBytes
-  return { value: buf.subarray(0, offset).toString('utf8'), truncated }
+  return {
+    value: new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf.subarray(0, offset), { stream: truncated }),
+    truncated,
+  }
 }
 
 /** Delete an entry from a store. Returns true if it existed. */
@@ -273,9 +276,9 @@ export function listEntries(store: string): string[] {
   validateStoreName(store)
   const storeDir = getStoreDir(store)
   if (!existsSync(storeDir)) return []
-  return readdirSync(storeDir)
-    .filter(f => f.endsWith('.md'))
-    .map(f => f.slice(0, -3))
+  return readdirSync(storeDir, { withFileTypes: true })
+    .filter(f => !f.isDirectory() && f.name.endsWith('.md'))
+    .map(f => f.name.slice(0, -3))
     .sort()
 }
 
@@ -309,10 +312,10 @@ export function listEntriesBounded(
   // grow beyond `maxEntries` items.
   const top: string[] = []
   let totalMd = 0
-  for (const f of readdirSync(storeDir)) {
-    if (!f.endsWith('.md')) continue
+  for (const f of readdirSync(storeDir, { withFileTypes: true })) {
+    if (f.isDirectory() || !f.name.endsWith('.md')) continue
     totalMd++
-    const key = f.slice(0, -3)
+    const key = f.name.slice(0, -3)
     if (top.length < maxEntries) {
       // Insert in sorted position (linear scan, K bounded so cheap)
       let i = 0

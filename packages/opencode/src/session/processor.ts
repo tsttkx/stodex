@@ -105,13 +105,13 @@ const layer = Layer.effect(
         assistantMessage: input.assistantMessage,
         sessionID: input.sessionID,
         model: input.model,
-        toolcalls: {},
+        toolcalls: Object.create(null),
         shouldBreak: false,
         snapshot: initialSnapshot,
         blocked: false,
         needsCompaction: false,
         currentText: undefined,
-        reasoningMap: {},
+        reasoningMap: Object.create(null),
       }
       let aborted = false
 
@@ -574,7 +574,7 @@ const layer = Layer.effect(
             time: { start: part.time.start ?? end, end },
           })
         }
-        ctx.reasoningMap = {}
+        ctx.reasoningMap = Object.create(null)
 
         yield* Effect.forEach(
           Object.values(ctx.toolcalls),
@@ -599,7 +599,7 @@ const layer = Layer.effect(
             },
           })
         }
-        ctx.toolcalls = {}
+        ctx.toolcalls = Object.create(null)
         ctx.assistantMessage.time.completed = Date.now()
         yield* session.updateMessage(ctx.assistantMessage)
       })
@@ -643,7 +643,7 @@ const layer = Layer.effect(
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
             ctx.currentText = undefined
-            ctx.reasoningMap = {}
+            ctx.reasoningMap = Object.create(null)
             yield* status.set(ctx.sessionID, { type: "busy" })
             const stream = llm.stream(streamInput)
             let hasFinishReason = false

@@ -45,6 +45,72 @@ const withStore = <A, E, R>(
 const it = testEffect(Layer.empty)
 
 describe("ToolOutputStore", () => {
+  it.live("keeps artifacts independent across ambiguous and repeated provider IDs", () =>
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const inputs = [
+          { sessionID: SessionV2.ID.make("ses_output_a"), toolCallID: "b" },
+          { sessionID: SessionV2.ID.make("ses_output"), toolCallID: "a_b" },
+          { sessionID: SessionV2.ID.make("ses_output_a"), toolCallID: "b" },
+          { sessionID: SessionV2.ID.make("ses_output_a"), toolCallID: "B" },
+        ]
+        const results = yield* Effect.forEach(inputs, (input, index) =>
+          store.persist({ ...input, content: `output-${index}` }),
+        )
+        expect(new Set(results.map((result) => result.filepath)).size).toBe(inputs.length)
+        for (const [index, result] of results.entries()) {
+          expect(yield* fs.readFileString(result.filepath)).toBe(`output-${index}`)
+          expect(result.preview).toBe(`output-${index}`)
+        }
+      }),
+    ),
+  )
+
+  it.live("retains output with long Unicode provider IDs", () =>
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const result = yield* store.persist({ sessionID, toolCallID: "call-" + "界".repeat(300), content: "retained" })
+        expect(yield* fs.readFileString(result.filepath)).toBe("retained")
+      }),
+    ),
+  )
+
+  it.live("keeps overlapping captures and persisted output independent for the same call ID", () =>
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const input = { sessionID, toolCallID: "repeated" }
+        const saved = yield* store.persist({ ...input, content: "saved output" })
+        const first = store.capture!(input)
+        const second = store.capture!(input)
+        first.append(new TextEncoder().encode("first stream"))
+        second.append(new TextEncoder().encode("second stream"))
+        yield* first.spill()
+        yield* second.spill()
+        const results = yield* Effect.all([first.finalize({ persist: true }), second.finalize({ persist: true })])
+        expect(new Set([saved.filepath, first.filepath, second.filepath]).size).toBe(3)
+        expect(results.map((result) => result?.filepath)).toEqual([first.filepath, second.filepath])
+        expect(yield* fs.readFileString(saved.filepath)).toBe("saved output")
+        expect(yield* fs.readFileString(first.filepath)).toBe("first stream")
+        expect(yield* fs.readFileString(second.filepath)).toBe("second stream")
+        expect(yield* first.finalize({ persist: true })).toEqual(results[0])
+      }),
+    ),
+  )
+
+  it.live("refuses to overwrite a file that already occupies a capture path", () =>
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const capture = store.capture!({ sessionID, toolCallID: "occupied" })
+        yield* fs.writeWithDirs(capture.filepath, "existing content")
+        capture.append(new TextEncoder().encode("new output"))
+        const result = yield* capture.spill().pipe(Effect.exit)
+        yield* capture.finalize({ persist: false }).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(yield* fs.readFileString(capture.filepath)).toBe("existing content")
+      }),
+    ),
+  )
+
   it.live("measures persisted Unicode output and limits previews in UTF-8 bytes", () =>
     withStore(({ store, fs }) =>
       Effect.gen(function* () {
@@ -252,7 +318,9 @@ describe("ToolOutputStore", () => {
         capture.append(second)
         const result = yield* capture.finalize({ persist: true })
         if (!result) throw new Error("expected persisted capture")
-        expect(yield* fs.readFileString(result.filepath)).toBe("head\n" + "x".repeat(ToolOutputStore.MAX_BYTES) + "\ntail")
+        expect(yield* fs.readFileString(result.filepath)).toBe(
+          "head\n" + "x".repeat(ToolOutputStore.MAX_BYTES) + "\ntail",
+        )
         expect(result.hasMore).toBe(true)
       }),
     ),
@@ -279,18 +347,20 @@ describe("ToolOutputStore", () => {
   )
 
   it.live("keeps finalization idempotent when background promotion arrives after completion", () =>
-    withStore(({ store, fs }) => Effect.gen(function* () {
-      const capture = store.capture!({ sessionID, toolCallID: "call-late-promotion" })
-      capture.append(new TextEncoder().encode("already completed"))
-      const result = yield* capture.finalize({ persist: true })
-      yield* capture.spill()
-      expect(yield* capture.finalize({ persist: true })).toEqual(result)
-      expect(yield* fs.readFileString(capture.filepath)).toBe("already completed")
-      const foreground = store.capture!({ sessionID, toolCallID: "call-late-foreground" })
-      foreground.append(new TextEncoder().encode("short output"))
-      yield* foreground.finalize({ persist: false })
-      yield* foreground.spill()
-      expect(yield* fs.exists(foreground.filepath)).toBe(false)
-    })),
+    withStore(({ store, fs }) =>
+      Effect.gen(function* () {
+        const capture = store.capture!({ sessionID, toolCallID: "call-late-promotion" })
+        capture.append(new TextEncoder().encode("already completed"))
+        const result = yield* capture.finalize({ persist: true })
+        yield* capture.spill()
+        expect(yield* capture.finalize({ persist: true })).toEqual(result)
+        expect(yield* fs.readFileString(capture.filepath)).toBe("already completed")
+        const foreground = store.capture!({ sessionID, toolCallID: "call-late-foreground" })
+        foreground.append(new TextEncoder().encode("short output"))
+        yield* foreground.finalize({ persist: false })
+        yield* foreground.spill()
+        expect(yield* fs.exists(foreground.filepath)).toBe(false)
+      }),
+    ),
   )
 })

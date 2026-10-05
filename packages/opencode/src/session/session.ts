@@ -10,6 +10,9 @@ import type { ProviderMetadata, Usage } from "@opencode-ai/llm"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Database } from "@opencode-ai/core/database/database"
 import { EventV2Bridge } from "@/event-v2-bridge"
+import { EventV2 } from "@opencode-ai/core/event"
+import { Location } from "@opencode-ai/core/location"
+import { SessionShareDeleteTable, SessionShareTable } from "@opencode-ai/core/share/sql"
 import { SessionV2 } from "@opencode-ai/core/session"
 import * as SessionExecutionLocal from "@opencode-ai/core/session/execution/local"
 import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
@@ -416,6 +419,12 @@ export class BusyError extends Schema.TaggedErrorClass<BusyError>()("SessionBusy
 
 export type NotFound = NotFoundError
 
+type SetShareInput = {
+  sessionID: SessionID
+  share: Info["share"]
+  expectedShare?: { id: string; secret: string; url: string } | null
+}
+
 export const RecentActivity = Schema.Struct({ sessionID: SessionID, prompt: Schema.String })
 
 export interface Interface {
@@ -436,7 +445,7 @@ export interface Interface {
   readonly fork: (input: { sessionID: SessionID; id?: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
-  readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
+  readonly setTitle: (input: { sessionID: SessionID; title: string; automatic?: boolean }) => Effect.Effect<void>
   readonly setArchived: (input: { sessionID: SessionID; time?: number }) => Effect.Effect<void>
   readonly setMetadata: (input: typeof SetMetadataInput.Type) => Effect.Effect<void>
   readonly setAgentModel: (input: {
@@ -453,11 +462,11 @@ export interface Interface {
   }) => Effect.Effect<void>
   readonly clearRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly setSummary: (input: { sessionID: SessionID; summary: Info["summary"] }) => Effect.Effect<void>
-  readonly setShare: (input: { sessionID: SessionID; share: Info["share"] }) => Effect.Effect<void>
+  readonly setShare: (input: SetShareInput) => Effect.Effect<void>
   readonly setWorkspace: (input: { sessionID: SessionID; workspaceID: Info["workspaceID"] }) => Effect.Effect<void>
   readonly diff: (sessionID: SessionID) => Effect.Effect<Snapshot.FileDiff[]>
   readonly messages: (input: { sessionID: SessionID; limit?: number }) => Effect.Effect<SessionV1.WithParts[], NotFound>
-  readonly children: (parentID: SessionID) => Effect.Effect<Info[]>
+  readonly children: (parentID: SessionID, input?: { includeForkTranscript?: boolean }) => Effect.Effect<Info[]>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void, NotFound>
   readonly updateMessage: <T extends SessionV1.Info>(msg: T) => Effect.Effect<T>
   readonly removeMessage: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<MessageID>
@@ -712,9 +721,12 @@ const layer: Layer.Layer<
       return rows.map((row) => ({ ...fromRow(row), project: projects.get(row.project_id) ?? null }))
     })
 
-    const children = Effect.fn("Session.children")(function* (parentID: SessionID) {
+    const children = Effect.fn("Session.children")(function* (parentID: SessionID, input?: { includeForkTranscript?: boolean }) {
       const rows = yield* db
-        .select()
+        .select({
+          ...getTableColumns(SessionTable),
+          metadata: selectedSessionMetadata(input?.includeForkTranscript),
+        })
         .from(SessionTable)
         .where(and(eq(SessionTable.parent_id, parentID)))
         .all()
@@ -753,7 +765,53 @@ const layer: Layer.Layer<
           ),
         )
 
-        yield* events.publish(SessionV1.Event.Deleted, { sessionID, info: session })
+        const deletedID = EventV2.ID.create()
+        const project =
+          yield *
+          db
+            .select({ worktree: ProjectTable.worktree })
+            .from(ProjectTable)
+            .where(eq(ProjectTable.id, session.projectID))
+            .get()
+            .pipe(Effect.orDie)
+        yield *
+          events.publishComputed(
+            SessionV1.Event.Deleted,
+            Effect.gen(function* () {
+              const share = yield* db
+                .select({
+                  share_id: SessionShareTable.id,
+                  secret: SessionShareTable.secret,
+                  url: SessionShareTable.url,
+                  destination: SessionShareTable.destination,
+                  project_id: SessionTable.project_id,
+                  directory: SessionTable.directory,
+                  workspace_id: SessionTable.workspace_id,
+                })
+                .from(SessionShareTable)
+                .innerJoin(SessionTable, eq(SessionShareTable.session_id, SessionTable.id))
+                .where(eq(SessionShareTable.session_id, sessionID))
+                .get()
+                .pipe(Effect.orDie)
+              if (share)
+                yield* db
+                  .insert(SessionShareDeleteTable)
+                  .values({ id: deletedID, session_id: sessionID, ...share })
+                  .run()
+                  .pipe(Effect.orDie)
+              return { sessionID, info: session }
+            }),
+            {
+              id: deletedID,
+              location: project
+                ? new Location.Info({
+                    directory: AbsolutePath.make(session.directory),
+                    workspaceID: session.workspaceID,
+                    project: { id: session.projectID, directory: AbsolutePath.make(project.worktree) },
+                  })
+                : { directory: AbsolutePath.make(session.directory), workspaceID: session.workspaceID },
+            },
+          )
         yield* events.remove(sessionID)
       } catch (error) {
         yield* Effect.logError("failed to remove session", { sessionID, error })
@@ -891,8 +949,9 @@ const layer: Layer.Layer<
       yield* patch(sessionID, { time: { updated: Date.now() } }).pipe(Effect.orDie)
     })
 
-    const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string }) {
-      yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
+    const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string; automatic?: boolean }) {
+      const current = yield* get(input.sessionID).pipe(Effect.orDie)
+      yield* patch(input.sessionID, { title: input.title, ...(!input.automatic ? { metadata: { ...current.metadata, manualTitle: input.title } } : {}) }).pipe(Effect.orDie)
     })
 
     const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {
@@ -948,8 +1007,36 @@ const layer: Layer.Layer<
       yield* patch(input.sessionID, { time: { updated: Date.now() }, summary: input.summary }).pipe(Effect.orDie)
     })
 
-    const setShare = Effect.fn("Session.setShare")(function* (input: { sessionID: SessionID; share: Info["share"] }) {
-      yield* patch(input.sessionID, { share: input.share ?? null, time: { updated: Date.now() } }).pipe(Effect.orDie)
+    const setShare = Effect.fn("Session.setShare")(function* (input: SetShareInput) {
+      if (input.expectedShare === undefined) {
+        yield* patch(input.sessionID, { share: input.share ?? null, time: { updated: Date.now() } }).pipe(Effect.orDie)
+        return
+      }
+      // Ownership and its public URL must be observed in the same durable transaction.
+      yield* events.publishComputed(
+        SessionV1.Event.Updated,
+        Effect.gen(function* () {
+          const active = yield* db
+            .select()
+            .from(SessionShareTable)
+            .where(eq(SessionShareTable.session_id, input.sessionID))
+            .get()
+            .pipe(Effect.orDie)
+          if (input.expectedShare === null && active) return
+          if (
+            input.expectedShare &&
+            (active?.id !== input.expectedShare.id ||
+              active.secret !== input.expectedShare.secret ||
+              active.url !== input.expectedShare.url)
+          )
+            return
+          const current = yield* get(input.sessionID).pipe(Effect.orDie)
+          return {
+            sessionID: input.sessionID,
+            info: { ...current, share: input.share, time: { ...current.time, updated: Date.now() } },
+          }
+        }),
+      )
     })
 
     const setWorkspace = Effect.fn("Session.setWorkspace")(function* (input: {
@@ -1112,7 +1199,10 @@ function listByProject(
   } else if (input.path !== undefined) {
     const conds = [
       eq(SessionTable.path, input.path),
-      like(SessionTable.path, sql.param(`${input.path}/%`, SessionTable.path)),
+      sql`${SessionTable.path} like ${sql.param(
+        `${input.path.replaceAll("!", "!!").replaceAll("%", "!%").replaceAll("_", "!_")}/%`,
+        SessionTable.path,
+      )} escape '!'`,
     ]
 
     conditions.push(
@@ -1140,11 +1230,7 @@ function listByProject(
   return db
     .select({
       ...getTableColumns(SessionTable),
-      // List consumers need session metadata, not the embedded child transcript.
-      // Project in SQLite so large histories never cross the DB/HTTP boundary.
-      metadata: input.includeForkTranscript === false
-        ? sql`json_remove(${SessionTable.metadata}, '$.forkTranscript')`.mapWith(SessionTable.metadata)
-        : SessionTable.metadata,
+      metadata: selectedSessionMetadata(input.includeForkTranscript),
     })
     .from(SessionTable)
     .where(and(...conditions))
@@ -1155,6 +1241,18 @@ function listByProject(
       Effect.orDie,
       Effect.map((rows) => rows.map(fromRow)),
     )
+}
+
+function selectedSessionMetadata(includeForkTranscript?: boolean) {
+  if (includeForkTranscript !== false) return SessionTable.metadata
+  // Keep the discriminator used by Task/Team ownership without decoding or
+  // transferring the large inherited transcript, system prompt, and tool data.
+  return sql`case
+    when json_type(${SessionTable.metadata}, '$.forkTranscript.querySource') = 'text'
+    then json_set(json_remove(${SessionTable.metadata}, '$.forkTranscript'), '$.forkTranscript',
+      json_object('querySource', json_extract(${SessionTable.metadata}, '$.forkTranscript.querySource')))
+    else json_remove(${SessionTable.metadata}, '$.forkTranscript')
+  end`.mapWith(SessionTable.metadata)
 }
 
 export const node = LayerNode.make({

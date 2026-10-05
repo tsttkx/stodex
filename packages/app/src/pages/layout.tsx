@@ -147,7 +147,7 @@ export default function LegacyLayout(props: ParentProps) {
   const currentDir = createMemo(() => route().dir)
 
   const [state, setState] = createStore({
-    autoselect: !initialDirectory,
+    autoselect: !initialDirectory && !params.id,
     busyWorkspaces: {} as Record<string, boolean>,
     hoverProject: undefined as string | undefined,
     scrollSessionKey: undefined as string | undefined,
@@ -539,7 +539,7 @@ export default function LegacyLayout(props: ParentProps) {
   const [autoselecting] = createResource(async () => {
     await ready.promise
     await layout.ready.promise
-    if (!untrack(() => state.autoselect)) return
+    if (!untrack(() => state.autoselect && !params.id)) return
 
     const list = layout.projects.list()
     const last = server.projects.last()
@@ -1523,10 +1523,15 @@ export default function LegacyLayout(props: ParentProps) {
 
     onMount(() => {
       serverSDK()
-        .client.vcs.status({ directory: props.directory })
+        .client.worktree.status({ directory: props.directory })
         .then((x) => {
-          const files = x.data ?? []
-          const dirty = files.length > 0
+          if (
+            !x.data ||
+            ![x.data.changedFiles, x.data.commits].every((count) => Number.isSafeInteger(count) && count >= 0)
+          ) {
+            throw new Error("Invalid worktree status")
+          }
+          const dirty = x.data.changedFiles > 0 || x.data.commits > 0
           setData({ status: "ready", dirty })
         })
         .catch(() => {
@@ -1591,10 +1596,15 @@ export default function LegacyLayout(props: ParentProps) {
 
     onMount(() => {
       serverSDK()
-        .client.vcs.status({ directory: props.directory })
+        .client.worktree.status({ directory: props.directory })
         .then((x) => {
-          const files = x.data ?? []
-          const dirty = files.length > 0
+          if (
+            !x.data ||
+            ![x.data.changedFiles, x.data.commits].every((count) => Number.isSafeInteger(count) && count >= 0)
+          ) {
+            throw new Error("Invalid worktree status")
+          }
+          const dirty = x.data.changedFiles > 0 || x.data.commits > 0
           setState({ status: "ready", dirty })
           void refresh()
         })
@@ -1620,8 +1630,7 @@ export default function LegacyLayout(props: ParentProps) {
     const archivedLabel = () => {
       const count = archivedCount()
       if (count === 0) return language.t("workspace.reset.archived.none")
-      if (count === 1) return language.t("workspace.reset.archived.one")
-      return language.t("workspace.reset.archived.many", { count })
+      return language.plural("workspace.reset.archived", count)
     }
 
     return (

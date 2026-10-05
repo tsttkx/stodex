@@ -57,6 +57,30 @@ const expectToolResult = (body: AnthropicMessages.AnthropicMessagesBody): Anthro
 }
 
 describe("Anthropic Messages route", () => {
+  for (const type of ["__proto__", "constructor", "toString"]) {
+    it.effect(`ignores unknown content block type ${type}`, () =>
+      Effect.gen(function* () {
+        const response = yield* LLMClient.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                {
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type, tool_use_id: "unknown_1", content: {} },
+                },
+                { type: "content_block_stop", index: 0 },
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 0 } },
+              ),
+            ),
+          ),
+        )
+        expect(response.message.content).toEqual([])
+        expect(response.finishReason).toBe("stop")
+      }),
+    )
+  }
+
   it.effect("prepares Anthropic Messages target", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare(request)

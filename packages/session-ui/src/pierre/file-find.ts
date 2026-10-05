@@ -293,8 +293,8 @@ export function createFileFind(opts: CreateFileFindOptions) {
   }
 
   const setHighlights = (ranges: Range[], currentIndex: number) => {
-    const api = (globalThis as unknown as { CSS?: { highlights?: any }; Highlight?: any }).CSS?.highlights
-    const Highlight = (globalThis as unknown as { Highlight?: any }).Highlight
+    const api = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS?.highlights
+    const Highlight = (globalThis as { Highlight?: typeof globalThis.Highlight }).Highlight
     if (!api || typeof Highlight !== "function") return false
 
     api.delete("opencode-find")
@@ -303,8 +303,11 @@ export function createFileFind(opts: CreateFileFindOptions) {
     const active = ranges[currentIndex]
     if (active) api.set("opencode-find-current", new Highlight(active))
 
-    const rest = ranges.filter((_, i) => i !== currentIndex)
-    if (rest.length > 0) api.set("opencode-find", new Highlight(...rest))
+    const rest = new Highlight()
+    ranges.forEach((range, index) => {
+      if (index !== currentIndex) rest.add(range)
+    })
+    if (rest.size > 0) api.set("opencode-find", rest)
     return true
   }
 

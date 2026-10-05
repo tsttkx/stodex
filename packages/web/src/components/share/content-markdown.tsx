@@ -28,7 +28,7 @@ export function ContentMarkdown(props: Props) {
     >
       <div data-slot="markdown" ref={overflow.ref} innerHTML={html()} />
 
-      {!props.expand && overflow.status && (
+      {!props.expand && (overflow.status || expanded()) && (
         <button
           type="button"
           data-component="text-button"

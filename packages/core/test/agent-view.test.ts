@@ -35,6 +35,121 @@ import { Snapshot } from "../src/snapshot"
 import { SystemContextBuiltIns } from "../src/system-context/builtins"
 import { tmpdir } from "./fixture/tmpdir"
 
+test("Agent View observes host work before completion, including disconnected list and peek", async () => {
+  await using temp = await tmpdir()
+  const config = path.join(temp.path, "config")
+  await mkdir(config)
+  await Bun.write(path.join(config, "stodex.json"), JSON.stringify({ autoMemoryEnabled: false, autoDreamEnabled: false }))
+  const observations = new Map<string, Pick<AgentView.Info, "status" | "preview">>()
+  const calls: Array<{ sessionID: string; connected: boolean; descendants?: ReadonlySet<string> }> = []
+  const failures = new Set<string>()
+  const connections: AgentHost.Connection[] = []
+  await Effect.gen(function* () {
+    const sessions = yield* SessionV2.Service
+    const events = yield* EventV2.Service
+    const view = yield* AgentView.Service
+    const jobs = yield* BackgroundJob.Service
+    const locations = yield* LocationServiceMap.Service
+    const root = yield* sessions.create({
+      location: { directory: AbsolutePath.make(temp.path) },
+      metadata: { agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false } },
+    })
+    const child = yield* sessions.create({ location: root.location, parentID: root.id })
+    const other = yield* sessions.create({ location: root.location })
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* events.publish(SessionEvent.Step.Started, {
+      sessionID: root.id, assistantMessageID, agent: "build",
+      model: { providerID: ProviderV2.ID.make("controlled"), id: ModelV2.ID.make("agent-view-test") },
+      timestamp: yield* DateTime.now,
+    })
+    yield* events.publish(SessionEvent.Step.Ended, {
+      sessionID: root.id, assistantMessageID, finish: "stop", cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      timestamp: yield* DateTime.now,
+    })
+    expect((yield* view.status(root.id)).status).toBe("completed")
+    observations.set(root.id, { status: "working", preview: "Static Workflow is planning" })
+    expect(yield* view.status(root.id)).toMatchObject({ status: "working", preview: "Static Workflow is planning" })
+    expect(calls.at(-1)?.descendants).toEqual(new Set([root.id, child.id]))
+    expect((yield* view.status(other.id)).status).toBe("idle")
+
+    const questions = yield* Effect.gen(function* () { return yield* QuestionV2.Service }).pipe(
+      Effect.provide(locations.get(root.location).pipe(Layer.orDie)),
+    )
+    const question = yield* questions.ask({
+      sessionID: child.id,
+      questions: [{ header: "Plan", question: "Confirm the blueprint?", options: [{ label: "Confirm", description: "Proceed" }] }],
+    }).pipe(Effect.forkScoped)
+    const pending = yield* questions.list().pipe(Effect.repeat({ until: items => items.length > 0 }))
+    expect(yield* view.status(root.id)).toMatchObject({ status: "needs_input", preview: "Confirm the blueprint?" })
+    yield* questions.reply({ requestID: pending[0]!.id, answers: [["Confirm"]] })
+    yield* Fiber.join(question)
+
+    observations.set(root.id, { status: "idle", preview: "Static Workflow paused" })
+    const running = yield* jobs.start({ type: "agent", metadata: { sessionID: child.id }, run: Effect.never })
+    expect((yield* view.status(root.id)).status).toBe("working")
+    yield* jobs.cancel(running.id)
+    expect(yield* view.status(root.id)).toMatchObject({ status: "idle", preview: "Static Workflow paused" })
+    expect((yield* view.list()).find(item => item.sessionID === root.id)).toMatchObject({
+      status: "idle", connected: false, preview: "Static Workflow paused",
+    })
+    expect(calls.at(-1)).toMatchObject({ sessionID: root.id, connected: false })
+    expect(calls.at(-1)?.descendants).toBeUndefined()
+    expect((yield* view.peek(root.id)).info.status).toBe("idle")
+
+    connections.push({ sessionID: root.id, hostID: "unavailable", pid: process.pid + 1,
+      url: "http://127.0.0.1:1", headers: {}, directory: temp.path, version: "test", background: true })
+    expect((yield* view.list())[0]).toMatchObject({ status: "idle", connected: false })
+    expect((yield* view.peek(root.id)).info).toMatchObject({ status: "idle", connected: false })
+    connections.length = 0
+    failures.add(root.id)
+    expect(yield* view.status(root.id)).toMatchObject({
+      status: "idle", preview: "Workflow status unavailable; retrying", error: "Workflow state unavailable",
+    })
+    const healthy = yield* sessions.create({
+      location: root.location,
+      metadata: { agentView: { background: true, sourceDirectory: temp.path, createdAt: 13, pinned: false } },
+    })
+    expect(yield* view.list()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionID: root.id, status: "idle", error: "Workflow state unavailable" }),
+      expect.objectContaining({ sessionID: healthy.id, status: "idle" }),
+    ]))
+    expect((yield* view.peek(root.id)).info).toMatchObject({ status: "idle", error: "Workflow state unavailable" })
+    failures.clear()
+    observations.delete(root.id)
+    expect((yield* view.status(root.id)).status).toBe("completed")
+    expect((yield* view.list()).find(item => item.sessionID === root.id)?.error).toBeUndefined()
+    yield* view.stop(root.id)
+    observations.set(root.id, { status: "working" })
+    expect((yield* view.status(root.id)).status).toBe("stopped")
+  }).pipe(
+    Effect.provide(AppNodeBuilder.build(
+      LayerNode.group([AgentView.node, SessionV2.node, EventV2.node, BackgroundJob.node, LocationServiceMap.node]),
+      [
+        [Global.node, Global.layerWith({ config, data: path.join(temp.path, "data") })],
+        [AgentView.activityNode, Layer.succeed(AgentView.Activity, {
+          read: input => {
+            calls.push(input)
+            return failures.has(input.sessionID)
+              ? Effect.fail(new AgentView.Error({ message: "Workflow state unavailable" }))
+              : Effect.succeed(observations.get(input.sessionID))
+          },
+        })],
+        [AgentHost.node, Layer.succeed(AgentHost.Service, AgentHost.Service.of({
+          ensure: () => Effect.die("unused"), list: () => Effect.succeed(connections),
+          retain: () => Effect.die("unused"), stop: () => Effect.die("unused"),
+        }))],
+        [SessionExecution.node, SessionExecutionLocal.node],
+        [Snapshot.node, Snapshot.noopLayer],
+        [SystemContextBuiltIns.node, Layer.empty],
+      ],
+    )),
+    Effect.scoped,
+    Effect.timeout("20 seconds"),
+    Effect.runPromise,
+  )
+}, 30_000)
+
 const final: LLMEvent[] = [
   LLMEvent.stepStart({ index: 0 }),
   LLMEvent.textStart({ id: "answer" }),
@@ -327,11 +442,22 @@ test("Agent View uses the live runner and questions, survives detach, and preser
         }),
     )
     hostState.url = server.url.origin
-    const dispatched = yield* view.dispatch({
+    const dispatch = {
       directory: temp.path,
       prompt: "DISPATCH_INTERACTIVE",
       agent: AgentV2.ID.make("build"),
-    })
+      sessionID: SessionSchema.ID.create(),
+      messageID: SessionMessage.ID.create(),
+    }
+    const dispatched = yield* view.dispatch(dispatch)
+    const admission = yield* SessionInput.find(database.db, dispatch.messageID)
+    expect(admission?.sessionID).toBe(dispatch.sessionID)
+    expect((yield* view.dispatch(dispatch)).sessionID).toBe(dispatched.sessionID)
+    expect(received).toHaveLength(1)
+    expect(yield* SessionInput.find(database.db, dispatch.messageID)).toEqual(admission)
+    expect((yield* view.dispatch({ ...dispatch, prompt: "CHANGED_REQUEST" }).pipe(Effect.flip)).message)
+      .toContain("different request")
+    expect(received).toHaveLength(1)
     yield* view.reply({
       sessionID: dispatched.sessionID,
       messageID: SessionMessage.ID.create(),
@@ -525,6 +651,7 @@ test("Agent View keeps running Bash, Monitor, and ordinary jobs scoped to the ro
     const events = yield* EventV2.Service
     const view = yield* AgentView.Service
     const jobs = yield* BackgroundJob.Service
+    const database = yield* Database.Service
     const root = yield* sessions.create({
       location: { directory: AbsolutePath.make(temp.path) },
       metadata: {
@@ -588,6 +715,67 @@ test("Agent View keeps running Bash, Monitor, and ordinary jobs scoped to the ro
     expect((yield* jobs.get(stopping.id))?.status).toBe("cancelled")
     expect((yield* view.status(root.id)).status).toBe("stopped")
     expect(unrelatedJobs).toHaveLength(3)
+    for (const team of [false, true]) {
+      const target = yield* sessions.create({
+        location: root.location,
+        agent: AgentV2.ID.make("build"),
+        metadata: { agentView: { background: true, sourceDirectory: temp.path, createdAt: 12, pinned: false } },
+      })
+      if (team) yield* sessions.openRuntime(target.id)
+      const pending = yield* sessions.prompt({
+        sessionID: target.id,
+        prompt: { text: "STOP_BEFORE_PROMOTION", execution: { interactive: true } },
+        resume: false,
+      })
+      const programmatic = yield* sessions.prompt({
+        sessionID: target.id,
+        prompt: { text: "KEEP_PROGRAMMATIC_INPUT", execution: { interactive: false } },
+        resume: false,
+      })
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const lateID = SessionMessage.ID.create()
+      const command = yield* jobs.start({
+        type: "agent-view-command",
+        metadata: { sessionID: target.id, sessionId: target.id, agentViewCommand: true },
+        run: Effect.gen(function* () {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+          yield* sessions.prompt({
+            sessionID: target.id,
+            id: lateID,
+            prompt: { text: "ADMITTED_DURING_STOP", execution: { interactive: true } },
+            resume: false,
+          })
+          return "admitted"
+        }).pipe(Effect.uninterruptible),
+      })
+      const otherCommand = yield* jobs.start({
+        type: "agent-view-command",
+        metadata: { sessionID: unrelated.id, sessionId: unrelated.id, agentViewCommand: true },
+        run: Effect.never,
+      })
+      yield* Deferred.await(entered)
+      expect((yield* view.status(target.id)).status).toBe("working")
+      const stop = yield* view.stop(target.id).pipe(Effect.forkChild)
+      yield* Effect.gen(function* () {
+        while ((yield* jobs.get(command.id))?.status !== "cancelled") yield* Effect.sleep("5 millis")
+      }).pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(stop)
+      expect((yield* jobs.get(command.id))?.status).toBe("cancelled")
+      expect((yield* sessions.get(target.id)).metadata?.interactive).toBe(false)
+      expect((yield* sessions.get(target.id)).metadata?.agentViewCommandEpoch).toBe(1)
+      expect((yield* SessionInput.find(database.db, pending.id))?.cancelledSeq).toBeDefined()
+      expect((yield* SessionInput.find(database.db, lateID))?.cancelledSeq).toBeDefined()
+      expect((yield* SessionInput.find(database.db, programmatic.id))?.cancelledSeq).toBeUndefined()
+      expect((yield* view.status(target.id)).status).toBe("stopped")
+      expect((yield* jobs.get(otherCommand.id))?.status).toBe("running")
+      yield* sessions.openRuntime(target.id)
+      expect((yield* sessions.get(target.id)).metadata?.agentViewCommandEpoch).toBe(1)
+      expect((yield* SessionInput.find(database.db, pending.id))?.cancelledSeq).toBeDefined()
+      yield* jobs.cancel(otherCommand.id)
+    }
     for (const job of unrelatedJobs) {
       expect((yield* jobs.get(job.id))?.status).toBe("running")
       yield* jobs.cancel(job.id)
@@ -596,7 +784,7 @@ test("Agent View keeps running Bash, Monitor, and ordinary jobs scoped to the ro
   }).pipe(
     Effect.provide(
       AppNodeBuilder.build(
-        LayerNode.group([AgentView.node, SessionV2.node, EventV2.node, BackgroundJob.node]),
+        LayerNode.group([AgentView.node, SessionV2.node, EventV2.node, BackgroundJob.node, Database.node]),
         [
           [Global.node, Global.layerWith({ config, data: path.join(temp.path, "data") })],
           [

@@ -58,4 +58,19 @@ describe("MemoryExtraction CCB tool permissions", () => {
     expect((await decide({ name: "bash" }, { command: "Set-Content outside.md nope" })).behavior).toBe("deny")
     expect((await decide({ name: "task" }, {})).behavior).toBe("deny")
   })
+
+  test("allows double-dot-prefixed memory filenames while rejecting parent and sibling paths", async () => {
+    for (const name of ["write", "edit"]) {
+      for (const filePath of [path.join(memoryDir, "..notes.md"), path.join("memory", "..archive", "note.md")]) {
+        expect((await decide({ name }, { filePath })).behavior).toBe("allow")
+      }
+      for (const filePath of [
+        path.join(memoryDir, "..", "outside.md"),
+        path.join(worktree, "memory-sibling", "note.md"),
+        path.join("memory", "..", "outside.md"),
+      ]) {
+        expect((await decide({ name }, { filePath })).behavior).toBe("deny")
+      }
+    }
+  })
 })

@@ -74,6 +74,10 @@ export class SQLiteEffectPreparedQuery<
     private isInTransaction: Effect.Effect<boolean> = Effect.succeed(false),
   ) {
     this.effectExecuteMethod = executeMethod
+    // RC2's JIT mapper uses prototype-bearing lookup objects and object literal keys.
+    if (this.fields?.some((field) => field.path.some((key) => Object.hasOwn(Object.prototype, key)))) {
+      this.useJitMappers = false
+    }
     this.cacheConfig =
       cache.strategy() === "all" && cacheConfig === undefined ? { enabled: true, autoInvalidate: true } : cacheConfig
     if (!this.cacheConfig?.enabled) {

@@ -1,5 +1,5 @@
 import { beforeAll, expect, mock, test } from "bun:test"
-import { createRoot, createSignal } from "solid-js"
+import { createMemo, createRoot, createSignal } from "solid-js"
 import { ServerScope } from "../src/utils/server-scope"
 
 const context = { init: (): unknown => undefined }
@@ -40,7 +40,10 @@ beforeAll(async () => {
 test.each(["constructor", "__proto__", "toString"])(
   "file state loads prototype-named file %s after directory changes",
   async (name) => {
-    const state = createRoot((dispose) => ({ dispose, file: context.init() as ReturnType<typeof files.useFile> }))
+    const state = createRoot((dispose) => {
+      const file = context.init() as ReturnType<typeof files.useFile>
+      return { dispose, file, content: createMemo(() => file.get(name)?.content?.content) }
+    })
     try {
       for (const next of ["first", "second"]) {
         setDirectory(`/file-state-${name}-${next}`)
@@ -52,6 +55,7 @@ test.each(["constructor", "__proto__", "toString"])(
           loading: false,
           content: { content: "fixture" },
         })
+        expect(state.content()).toBe("fixture")
       }
     } finally {
       state.dispose()

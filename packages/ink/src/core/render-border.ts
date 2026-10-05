@@ -5,6 +5,7 @@ import type { DOMNode } from './dom.js'
 import type Output from './output.js'
 import { stringWidth } from './stringWidth.js'
 import type { Color } from './styles.js'
+import sliceAnsi from './utils/sliceAnsi.js'
 
 export type BorderTextOptions = {
   content: string // Pre-rendered string with ANSI color codes
@@ -43,7 +44,9 @@ function embedTextInBorder(
   const borderLength = borderLine.length
 
   if (textLength >= borderLength - 2) {
-    return ['', text.substring(0, borderLength), '']
+    const clipped = sliceAnsi(text, 0, borderLength)
+    // A wide character can straddle the final cell; keep its whole grapheme out.
+    return ['', stringWidth(clipped) > borderLength ? sliceAnsi(text, 0, borderLength - 1) : clipped, '']
   }
 
   let position: number

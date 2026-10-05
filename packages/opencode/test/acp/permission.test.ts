@@ -106,6 +106,7 @@ function permissionAsked(
   input: {
     permission?: string
     metadata?: Record<string, unknown>
+    always?: string[]
     tool?: { messageID: string; callID: string }
   } = {},
 ) {
@@ -118,7 +119,7 @@ function permissionAsked(
       permission: input.permission ?? "bash",
       patterns: ["*"],
       metadata: input.metadata ?? { command: "printf hello" },
-      always: [],
+      always: input.always ?? [],
       ...(input.tool ? { tool: input.tool } : {}),
     },
   } as PermissionEvent
@@ -228,7 +229,9 @@ describe("acp permissions", () => {
     const harness = createHarness()
     await createSession(harness.session, "ses_a")
 
-    harness.subscription.handle(permissionAsked("ses_a", "perm_1", { tool: { messageID: "msg_1", callID: "call_1" } }))
+    harness.subscription.handle(
+      permissionAsked("ses_a", "perm_1", { tool: { messageID: "msg_1", callID: "call_1" }, always: ["*"] }),
+    )
 
     await pollUntil(() => harness.replies.length === 1, "permission was never replied")
 
@@ -452,7 +455,7 @@ describe("acp permissions", () => {
     await createSession(harness.session, "ses_a")
 
     harness.subscription.handle(permissionAsked("ses_a", "perm_1"))
-    harness.subscription.handle(permissionAsked("ses_a", "perm_2"))
+    harness.subscription.handle(permissionAsked("ses_a", "perm_2", { always: ["*"] }))
 
     await pollUntil(() => harness.requests.length === 1, "first permission was never requested")
     expect(harness.requests.map((request) => request.toolCall.toolCallId)).toEqual(["perm_1"])

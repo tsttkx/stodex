@@ -296,6 +296,13 @@
       [data-slot="billing-info"] {
         flex-shrink: 0;
         margin-left: auto;
+
+        [data-slot="form-error"] {
+          display: block;
+          color: var(--color-danger);
+          font-size: var(--font-size-sm);
+          margin-top: var(--space-2);
+        }
       }
 
       [data-slot="balance"] {

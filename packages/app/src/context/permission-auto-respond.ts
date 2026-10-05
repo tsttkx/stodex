@@ -12,12 +12,22 @@ export function directoryAcceptKey(directory: string) {
 function accepted(autoAccept: Record<string, boolean>, sessionID: string, directory?: string) {
   const key = acceptKey(sessionID, directory)
   const directoryKey = directory ? directoryAcceptKey(directory) : undefined
-  return autoAccept[key] ?? autoAccept[sessionID] ?? (directoryKey ? autoAccept[directoryKey] : undefined)
+  return (
+    savedApproval(autoAccept, key) ??
+    savedApproval(autoAccept, sessionID) ??
+    (directoryKey ? savedApproval(autoAccept, directoryKey) : undefined)
+  )
 }
 
 export function isDirectoryAutoAccepting(autoAccept: Record<string, boolean>, directory: string) {
   const key = directoryAcceptKey(directory)
-  return autoAccept[key] ?? false
+  return savedApproval(autoAccept, key) ?? false
+}
+
+function savedApproval(autoAccept: Record<string, boolean>, key: string) {
+  if (!Object.hasOwn(autoAccept, key)) return
+  const value = autoAccept[key]
+  return typeof value === "boolean" ? value : undefined
 }
 
 function sessionLineage(session: { id: string; parentID?: string }[], sessionID: string) {

@@ -5,11 +5,13 @@ import { Plugin } from "@/plugin"
 import { ConfigOutputStyle } from "@opencode-ai/core/config/output-style"
 import { Hook } from "@opencode-ai/core/hook"
 import { AgentV2 } from "@opencode-ai/core/agent"
+import { PermissionV2 } from "@opencode-ai/core/permission"
 import { Catalog } from "@opencode-ai/core/catalog"
 import { CommandV2 } from "@opencode-ai/core/command"
 import { Integration } from "@opencode-ai/core/integration"
 import { StatusLine } from "@opencode-ai/core/status-line"
 import { Global } from "@opencode-ai/core/global"
+import { AppProcess } from "@opencode-ai/core/process"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Location } from "@opencode-ai/core/location"
 import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
@@ -22,8 +24,9 @@ import { which } from "@opencode-ai/core/util/which"
 import { Provider } from "@/provider/provider"
 import { CatalogProjection } from "@/provider/catalog-projection"
 import * as InstanceState from "@/effect/instance-state"
-import { Effect } from "effect"
+import { Effect, RcMap } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
+import { ChildProcess } from "effect/unstable/process"
 import path from "path"
 import { InstanceHttpApi } from "../api"
 import { markInstanceForDisposal } from "../lifecycle"
@@ -35,9 +38,13 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
     const pluginSvc = yield* Plugin.Service
     const agentSvc = yield* Agent.Service
     const installation = yield* Installation.Service
+    const appProcess = yield* AppProcess.Service
     const locations = yield* LocationServiceMap.Service
 
-    const runConfigChangeHook = Effect.fn("ConfigHttpApi.runConfigChangeHook")(function* (filePath: string) {
+    const runConfigChangeHook = Effect.fn("ConfigHttpApi.runConfigChangeHook")(function* (
+      filePath: string,
+      source: Hook.ConfigChangeInput["source"] = "local_settings",
+    ) {
       const instance = yield* InstanceState.context
       const workspaceID = yield* InstanceState.workspaceID
       const location = Location.Ref.make({
@@ -50,8 +57,8 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
             hooks.configChange?.({
               // Config updates are outside a transcript; keep configured/registered hooks addressable without
               // attaching the change to an arbitrary user session.
-              sessionID: SessionV2.ID.make("stodex-config-change"),
-              source: "local_settings",
+              sessionID: SessionV2.ID.make("ses_stodex_config_change"),
+              source,
               filePath,
             }) ?? Effect.succeed({ executions: [], blockingErrors: [] }),
         ),
@@ -75,7 +82,7 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
 
     const update = Effect.fn("ConfigHttpApi.update")(function* (ctx) {
       const instance = yield* InstanceState.context
-      yield* runConfigChangeHook(path.join(instance.directory, ".stodex", "stodex.json"))
+      yield* runConfigChangeHook(Config.localConfigFile(instance.directory))
       yield* configSvc.update(ctx.payload)
       yield* markInstanceForDisposal(yield* InstanceState.context)
       return ctx.payload
@@ -86,12 +93,54 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
     })
 
     const permissionSourceUpdate = Effect.fn("ConfigHttpApi.permissionSourceUpdate")(function* (ctx) {
+      const source: Config.PermissionSource = ctx.params.source
+      yield* runConfigChangeHook(
+        yield* configSvc.permissionSourceFile(source),
+        (
+          {
+            userSettings: "user_settings",
+            projectSettings: "project_settings",
+            localSettings: "local_settings",
+          } as const
+        )[source],
+      )
       const permission = yield* configSvc.updatePermissionSource({
-        source: ctx.params.source,
+        source,
         permission: ctx.payload.permission,
         permissionMode: ctx.payload.permissionMode,
       })
       yield* agentSvc.reload()
+      const instance = yield* InstanceState.context
+      const workspaceID = yield* InstanceState.workspaceID
+      const location = Location.Ref.make({
+        directory: AbsolutePath.make(instance.directory),
+        ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
+      })
+      const affected =
+        source === "userSettings"
+          ? [
+              location,
+              ...Array.from(yield* RcMap.keys(locations.rcMap)).filter(
+                (ref) =>
+                  path.resolve(ref.directory) !== path.resolve(location.directory) ||
+                  ref.workspaceID !== location.workspaceID,
+              ),
+            ]
+          : [location]
+      yield* Effect.forEach(
+        affected,
+        (ref) =>
+          Effect.gen(function* () {
+            const { Config } = yield* Effect.promise(() => import("@opencode-ai/core/config"))
+            const config = yield* Config.Service
+            const agents = yield* AgentV2.Service
+            const permissions = yield* PermissionV2.Service
+            yield* config.reload?.() ?? Effect.void
+            yield* agents.reload()
+            yield* permissions.reload?.() ?? Effect.void
+          }).pipe(Effect.provide(locations.get(ref)), Effect.orDie),
+        { concurrency: 4, discard: true },
+      )
       return permission
     })
 
@@ -102,13 +151,16 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
         directory: AbsolutePath.make(directory),
         ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
       })
-      const [providers, catalog] = yield* Effect.all([
-        providerSvc.list(),
-        Effect.gen(function* () {
-          const service = yield* Catalog.Service
-          return { providers: yield* service.provider.available(), models: yield* service.model.available() }
-        }).pipe(Effect.provide(locations.get(location)), Effect.orDie),
-      ], { concurrency: "unbounded" })
+      const [providers, catalog] = yield* Effect.all(
+        [
+          providerSvc.list(),
+          Effect.gen(function* () {
+            const service = yield* Catalog.Service
+            return { providers: yield* service.provider.available(), models: yield* service.model.available() }
+          }).pipe(Effect.provide(locations.get(location)), Effect.orDie),
+        ],
+        { concurrency: "unbounded" },
+      )
       const projected = Object.fromEntries(
         catalog.providers.map((provider) => [
           provider.id,
@@ -168,6 +220,18 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
       const invokedBinary = process.argv[1] || process.execPath || process.argv[0] || "unknown"
       const installationPath = Installation.isLocal() ? process.cwd() : invokedBinary
       const searchPath = which(process.platform === "win32" ? "rg.exe" : "rg")
+      const searchWorking = searchPath
+        ? yield* appProcess
+            .run(ChildProcess.make(searchPath, ["--version"], { stdin: "ignore", extendEnv: true }), {
+              timeout: 5_000,
+              maxOutputBytes: 1_024,
+              maxErrorBytes: 1_024,
+            })
+            .pipe(
+              Effect.map((result) => result.exitCode === 0 && result.stdout.toString().startsWith("ripgrep ")),
+              Effect.catchCause(() => Effect.succeed(false)),
+            )
+        : false
       const searchRelative = searchPath ? path.relative(Global.Path.bin, searchPath) : undefined
       const searchIsBuiltin =
         searchRelative !== undefined &&
@@ -207,7 +271,7 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
         configInstallMethod: method,
         ...(method === "brew" || method === "scoop" || method === "choco" ? { packageManager: method } : {}),
         ripgrepStatus: {
-          working: searchPath !== null,
+          working: searchWorking,
           mode: searchIsBuiltin ? ("builtin" as const) : ("system" as const),
           systemPath: searchIsBuiltin ? null : searchPath,
         },

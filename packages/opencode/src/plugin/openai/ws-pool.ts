@@ -18,6 +18,7 @@ interface PoolEntry {
   lifetime: AbortController
   socket?: WebSocket
   connectedAt?: number
+  connectionKey?: string
   lastUsedAt: number
   busy: boolean
   fallback: boolean
@@ -43,8 +44,12 @@ export function createWebSocketFetch(options?: CreateWebSocketFetchOptions) {
 
   async function websocketFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = input instanceof URL ? input.toString() : typeof input === "string" ? input : input.url
-    const internalHeaders = OpenAIWebSocket.normalizeHeaders(init?.headers)
-    const httpInit = withoutInternalHeaders(init)
+    const internalHeaders = OpenAIWebSocket.normalizeHeaders(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    )
+    const httpInit = withoutInternalHeaders(
+      input instanceof Request && init?.headers === undefined ? { ...init, headers: input.headers } : init,
+    )
 
     if (init?.method !== "POST" || !new URL(url).pathname.endsWith("/responses")) {
       return httpFetch(input, httpInit)
@@ -234,8 +239,16 @@ async function socket(
   maxConnectionAge: number,
   signal?: AbortSignal | null,
 ) {
+  // Headers belong to the handshake; sending a new response frame cannot update them.
+  const connectionKey = JSON.stringify([
+    OpenAIWebSocket.toWebSocketUrl(url),
+    Object.entries(headers)
+      .filter(([key]) => key !== "content-length")
+      .sort(([a], [b]) => a.localeCompare(b)),
+  ])
   if (
     entry.socket?.readyState === WebSocket.OPEN &&
+    entry.connectionKey === connectionKey &&
     entry.connectedAt &&
     Date.now() - entry.connectedAt < maxConnectionAge
   ) {
@@ -250,6 +263,7 @@ async function socket(
     signal: signal ?? undefined,
   })
   entry.connectedAt = Date.now()
+  entry.connectionKey = connectionKey
   return next
 }
 
@@ -260,6 +274,7 @@ function invalidate(entry: PoolEntry) {
     entry.socket = undefined
   }
   entry.connectedAt = undefined
+  entry.connectionKey = undefined
 }
 
 export function withoutInternalHeaders<T extends { headers?: HeadersInit }>(init: T | undefined): T | undefined {

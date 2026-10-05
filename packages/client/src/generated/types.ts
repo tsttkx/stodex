@@ -2631,6 +2631,10 @@ export type SessionsContextOutput = {
   >
 }["data"]
 
+export type SessionsBackgroundTasksInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionsBackgroundTasksOutput = { readonly data: ReadonlyArray<string> }["data"]
+
 export type SessionsShellsInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
 export type SessionsShellsOutput = {

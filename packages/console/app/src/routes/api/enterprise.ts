@@ -4,16 +4,16 @@ import { Resource } from "@opencode-ai/console-resource"
 import { i18n } from "~/i18n"
 import { localeFromRequest } from "~/lib/language"
 import { createLead } from "~/lib/salesforce"
+import { z } from "zod"
 
-interface EnterpriseFormData {
-  name: string
-  role: string
-  company?: string
-  email: string
-  phone?: string
-  alias?: string
-  message: string
-}
+const EnterpriseFormData = z.object({
+  name: z.string().trim().min(1),
+  role: z.string().trim().min(1),
+  company: z.string().optional(),
+  email: z.string().min(1),
+  phone: z.string().optional(),
+  message: z.string().trim().min(1),
+})
 
 const EMAIL_OCTOPUS_LIST_ID = "1b381e5e-39bd-11f1-ba4a-cdd4791f0c43"
 
@@ -61,16 +61,22 @@ function subscribe(email: string, fullName: string) {
 export async function POST(event: APIEvent) {
   const dict = i18n(localeFromRequest(event.request))
   try {
-    const body = (await event.request.json()) as EnterpriseFormData
-    const trap = typeof body.alias === "string" ? body.alias.trim() : ""
-
-    if (trap) {
+    const input: unknown = await event.request.json().catch(() => undefined)
+    if (
+      input &&
+      typeof input === "object" &&
+      "alias" in input &&
+      typeof input.alias === "string" &&
+      input.alias.trim()
+    ) {
       return Response.json({ success: true, message: dict["enterprise.form.success.submitted"] }, { status: 200 })
     }
 
-    if (!body.name || !body.role || !body.email || !body.message) {
+    const parsed = EnterpriseFormData.safeParse(input)
+    if (!parsed.success) {
       return Response.json({ error: dict["enterprise.form.error.allFieldsRequired"] }, { status: 400 })
     }
+    const body = parsed.data
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
     if (!emailRegex.test(body.email)) {
@@ -78,12 +84,12 @@ export async function POST(event: APIEvent) {
     }
 
     const emailContent = `
-${body.message}<br><br>
+${escapeHtml(body.message)}<br><br>
 --<br>
-${body.name}<br>
-${body.role}<br>
-${body.company ? `${body.company}<br>` : ""}${body.email}<br>
-${body.phone ? `${body.phone}<br>` : ""}`.trim()
+${escapeHtml(body.name)}<br>
+${escapeHtml(body.role)}<br>
+${body.company ? `${escapeHtml(body.company)}<br>` : ""}${escapeHtml(body.email)}<br>
+${body.phone ? `${escapeHtml(body.phone)}<br>` : ""}`.trim()
 
     const [lead, mail, octopus] = await Promise.all([
       createLead({
@@ -126,4 +132,13 @@ ${body.phone ? `${body.phone}<br>` : ""}`.trim()
     console.error("Error processing enterprise form:", error)
     return Response.json({ error: dict["enterprise.form.error.internalServer"] }, { status: 500 })
   }
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
 }

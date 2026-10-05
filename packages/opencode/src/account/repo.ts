@@ -1,5 +1,5 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { eq } from "drizzle-orm"
+import { and, eq, isNull } from "drizzle-orm"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Effect, Layer, Option, Schema, Context } from "effect"
 
@@ -23,6 +23,7 @@ export interface Interface {
     accessToken: AccessToken
     refreshToken: RefreshToken
     expiry: Option.Option<number>
+    expected?: Pick<AccountRow, "url" | "access_token" | "refresh_token" | "token_expiry">
   }) => Effect.Effect<void, AccountRepoError>
   readonly persistAccount: (input: {
     id: AccountID
@@ -116,9 +117,30 @@ const layer = Layer.effect(
             refresh_token: input.refreshToken,
             token_expiry: Option.getOrNull(input.expiry),
           })
-          .where(eq(AccountTable.id, input.accountID))
-          .run(),
-      ).pipe(Effect.asVoid),
+          .where(
+            and(
+              eq(AccountTable.id, input.accountID),
+              ...(input.expected
+                ? [
+                    eq(AccountTable.url, input.expected.url),
+                    eq(AccountTable.access_token, input.expected.access_token),
+                    eq(AccountTable.refresh_token, input.expected.refresh_token),
+                    input.expected.token_expiry === null
+                      ? isNull(AccountTable.token_expiry)
+                      : eq(AccountTable.token_expiry, input.expected.token_expiry),
+                  ]
+                : []),
+            ),
+          )
+          .returning({ id: AccountTable.id })
+          .get(),
+      ).pipe(
+        Effect.flatMap((updated) =>
+          input.expected && !updated
+            ? Effect.fail(new AccountRepoError({ message: "Account authentication changed during token refresh" }))
+            : Effect.void,
+        ),
+      ),
     )
 
     const persistAccount = Effect.fn("AccountRepo.persistAccount")((input) =>

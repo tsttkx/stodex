@@ -16,6 +16,7 @@ import { config } from "~/config"
 import { useI18n } from "~/context/i18n"
 import { useLanguage } from "~/context/language"
 import { LocaleLinks } from "~/component/locale-links"
+import { createCopyFeedback } from "~/lib/copy-feedback"
 
 function CopyStatus() {
   return (
@@ -30,16 +31,10 @@ export default function Home() {
   const i18n = useI18n()
   const language = useLanguage()
   const _githubData = createAsync(() => github())
+  const copy = createCopyFeedback()
   const handleCopyClick = (event: Event) => {
     const button = event.currentTarget as HTMLButtonElement
-    const text = button.textContent
-    if (text) {
-      void navigator.clipboard.writeText(text)
-      button.setAttribute("data-copied", "")
-      setTimeout(() => {
-        button.removeAttribute("data-copied")
-      }, 1500)
-    }
+    void copy(button, button.textContent)
   }
 
   return (

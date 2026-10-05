@@ -19,6 +19,7 @@ import { ToolRegistry } from "@opencode-ai/core/tool/registry"
 import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
 import { ReadTool } from "@opencode-ai/core/tool/read"
 import { ReadToolFileSystem } from "@opencode-ai/core/tool/read-filesystem"
+import { ReadState } from "@opencode-ai/core/tool/read-state"
 import { testEffect } from "./lib/effect"
 import { toolIdentity, executeTool, settleTool, toolDefinitions } from "./lib/tool"
 
@@ -130,7 +131,7 @@ const unavailableImage = Layer.succeed(
   Image.Service.of({ normalize: () => Effect.fail(new Image.ResizerUnavailableError()) }),
 )
 const readLayer = <E>(imageLayer: Layer.Layer<Image.Service, E>) =>
-  AppNodeBuilder.build(LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, ReadTool.node]), [
+  AppNodeBuilder.build(LayerNode.group([ToolRegistry.node, ToolRegistry.toolsNode, ReadTool.node, ReadState.node]), [
     [ReadToolFileSystem.node, reader],
     [PermissionV2.node, permission],
     [Config.node, config],
@@ -146,6 +147,42 @@ const itWithoutResizer = testEffect(readLayer(unavailableImage))
 const sessionID = SessionV2.ID.make("ses_read_tool_test")
 
 describe("ReadTool", () => {
+  it.effect("records paged reads as partial and replaces earlier full-read state", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const state = yield* ReadState.Service
+      const target = path.join(process.cwd(), "README.md")
+      yield* state.set({
+        sessionID,
+        agent: toolIdentity.agent,
+        path: target,
+        content: "old full contents",
+        timestamp: 1,
+        isPartialView: false,
+      })
+      readResult = new ReadToolFileSystem.TextPage({
+        type: "text-page",
+        content: "only line two",
+        mime: "text/plain",
+        offset: 2,
+        truncated: true,
+        next: 3,
+      })
+      const result = yield* settleTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "read-page", name: "read", input: { path: "README.md", offset: 2, limit: 1 } },
+      })
+      expect(result.result.type).toBe("json")
+      expect(yield* state.get({ sessionID, agent: toolIdentity.agent, path: target })).toMatchObject({
+        content: "only line two",
+        offset: 2,
+        limit: 1,
+        isPartialView: true,
+      })
+    }),
+  )
+
   beforeEach(() => {
     assertions.length = 0
     readCalls.length = 0

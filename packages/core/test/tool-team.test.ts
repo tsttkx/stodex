@@ -37,7 +37,8 @@ const messagingAgent = Effect.gen(function* () {
 const sessionStore = Layer.succeed(
   SessionStore.Service,
   SessionStore.Service.of({
-    get: (id) => Effect.succeed(id === sessionID || id === workerSessionID ? ({ id } as SessionSchema.Info) : undefined),
+    get: (id) =>
+      Effect.succeed(id === sessionID || id === workerSessionID ? ({ id } as SessionSchema.Info) : undefined),
     permissions: () => Effect.succeed([]),
     context: () => Effect.succeed([]),
     runnerContext: () => Effect.succeed([]),
@@ -47,6 +48,87 @@ const sessionStore = Layer.succeed(
 )
 
 describe("Claude Team tools", () => {
+  test.each(["research team", "existing"])("returns the persisted lead identity for %s", async (requested) => {
+    await using tmp = await tmpdir()
+    const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
+    const layer = AppNodeBuilder.build(
+      LayerNode.group([
+        AgentV2.node,
+        ToolRegistry.node,
+        ToolRegistry.toolsNode,
+        TeamStore.node,
+        TeamCreateTool.node,
+        SendMessageTool.node,
+      ]),
+      [
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path, config: tmp.path })],
+        [Location.node, Layer.succeed(Location.Service, Location.Service.of(location(ref)))],
+        [SessionStore.node, sessionStore],
+        [SessionExecution.node, SessionExecution.noopLayer],
+        [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
+      ],
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* messagingAgent
+        const teams = yield* TeamStore.Service
+        const registry = yield* ToolRegistry.Service
+        if (requested === "existing")
+          yield* teams.create({
+            name: requested,
+            leadAgentId: "other-lead",
+            leadSessionID: "ses_other_lead",
+            leadAgentType: "general",
+            cwd: tmp.path,
+          })
+        const result = yield* settleTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "create-team", name: "TeamCreate", input: { team_name: requested } },
+        })
+        expect(result.result.type).not.toBe("error")
+        const output = Schema.decodeUnknownSync(TeamCreateTool.Output)(result.output?.structured)
+        const saved = yield* teams.get(output.team_name)
+        if (!saved) throw new Error("Created team is missing")
+        expect(output.team_name).not.toBe(requested)
+        expect(output.lead_agent_id).toBe(saved.leadAgentId)
+        expect(saved.members.find((member) => member.agentId === output.lead_agent_id)?.sessionID).toBe(sessionID)
+        const disk = yield* Effect.promise(() => Bun.file(output.team_file_path).json())
+        expect(disk.leadAgentId).toBe(output.lead_agent_id)
+        yield* teams.addMember({
+          teamName: output.team_name,
+          member: {
+            agentId: "worker",
+            name: "worker",
+            agentType: "general",
+            sessionID: workerSessionID,
+            cwd: tmp.path,
+            joinedAt: Date.now(),
+            status: "active",
+          },
+        })
+        const deliveries: string[] = []
+        const sent = yield* settleTool(registry, {
+          sessionID: workerSessionID,
+          ...toolIdentity,
+          sendTeamMessage: (input) =>
+            Effect.sync(() => {
+              deliveries.push(input.targetSessionID)
+              return { inputID: "delivered" }
+            }),
+          call: {
+            type: "tool-call",
+            id: "message-lead",
+            name: "SendMessage",
+            input: { to: output.lead_agent_id, summary: "ready", message: "Ready for work" },
+          },
+        })
+        expect(Schema.decodeUnknownSync(SendMessageTool.Output)(sent.output?.structured).success).toBe(true)
+        expect(deliveries).toEqual([sessionID])
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    )
+  })
+
   test("creates one team, dispatches SendMessage callbacks, and rejects duplicate leadership", async () => {
     await using tmp = await tmpdir()
     const ref = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
@@ -230,7 +312,9 @@ describe("Claude Team tools", () => {
         expect(Schema.decodeUnknownSync(SendMessageTool.Output)(broadcast.output?.structured).recipients).toEqual([
           "worker-2",
         ])
-        expect(deliveries.map((delivery) => delivery.targetSessionID)).toEqual([SessionSchema.ID.make("ses_team_worker_2")])
+        expect(deliveries.map((delivery) => delivery.targetSessionID)).toEqual([
+          SessionSchema.ID.make("ses_team_worker_2"),
+        ])
         const deleted = yield* settleTool(registry, {
           sessionID,
           ...toolIdentity,

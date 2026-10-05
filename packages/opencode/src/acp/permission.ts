@@ -58,6 +58,9 @@ export class Handler {
       return
     }
 
+    const options = permission.always.length
+      ? permissionOptions
+      : permissionOptions.filter((option) => option.optionId !== "always")
     const result = await this.input.connection
       .requestPermission({
         sessionId: permission.sessionID,
@@ -66,7 +69,7 @@ export class Handler {
           toolName: permission.permission,
           input: permission.metadata,
         }),
-        options: permissionOptions,
+        options,
       })
       .catch(async () => {
         await this.reply(permission.id, "reject", session.cwd)
@@ -75,7 +78,7 @@ export class Handler {
 
     if (!result) return
 
-    const reply = selectedReply(result)
+    const reply = selectedReply(result, options)
     if (reply !== "once" && reply !== "always") {
       await this.reply(permission.id, "reject", session.cwd)
       return
@@ -216,9 +219,11 @@ async function diffContentForPatch(filepath: string, diff: string, displayPath =
   }
 }
 
-function selectedReply(result: RequestPermissionResponse): Reply {
+function selectedReply(result: RequestPermissionResponse, options: PermissionOption[]): Reply {
   if (result.outcome.outcome !== "selected") return "reject"
-  if (result.outcome.optionId === "once" || result.outcome.optionId === "always") return result.outcome.optionId
+  const choice = result.outcome.optionId
+  if (!options.some((option) => option.optionId === choice)) return "reject"
+  if (choice === "once" || choice === "always") return choice
   return "reject"
 }
 

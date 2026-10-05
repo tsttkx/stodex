@@ -10,7 +10,13 @@ export type UsageProduct = "All Users" | "Zen" | "Go" | "Enterprise"
 export type TokenProduct = "Zen" | "Go" | "Enterprise"
 export type UsageRange = "1D" | "1W" | "2W" | "1M" | "2M" | "3M" | "YTD" | "ALL"
 export type UsagePoint = { date: string; segments: { model: string; value: number }[] }
-export type MarketDay = { date: string; total: number; authors: { author: string; share: number; tokens: number }[] }
+export type MarketDay = {
+  date: string
+  start: number
+  end: number
+  total: number
+  authors: { author: string; share: number; tokens: number }[]
+}
 export type LeaderboardEntry = {
   model: string
   provider: string
@@ -23,7 +29,7 @@ export type TokenCostEntry = { model: string; total: number; input: number; outp
 export type CacheRatioEntry = { model: string; ratio: number; cached: number; uncached: number; total: number }
 export type SessionCostEntry = { model: string; cost: number; tokens: number }
 export type CountryEntry = { country: string; continent: string; tokens: number; share: number; rank: number }
-export type ModelUsagePoint = { date: string; tokens: number; users: number; sessions: number; cost: number }
+export type ModelUsagePoint = { date: string; start: number; tokens: number; users: number; sessions: number; cost: number }
 export type ModelMixEntry = { label: string; tokens: number; share: number }
 export type ModelPeerEntry = {
   model: string
@@ -321,9 +327,9 @@ function buildStatsHomeData(
   const periods = [...normalized, ...providers, ...geo]
   if (periods.length === 0) return emptyStatsHomeData()
 
-  const earliest = Math.min(...periods.map((row) => row.periodStart))
-  const latest = Math.max(...periods.map((row) => row.periodStart))
-  const latestUpdate = Math.max(...periods.map((row) => row.updatedAt))
+  const earliest = periods.reduce((value, row) => Math.min(value, row.periodStart), Infinity)
+  const latest = periods.reduce((value, row) => Math.max(value, row.periodStart), -Infinity)
+  const latestUpdate = periods.reduce((value, row) => Math.max(value, row.updatedAt), -Infinity)
 
   return {
     updatedAt: new Date(latestUpdate).toISOString(),
@@ -383,9 +389,9 @@ function buildStatsModelData(
   const modelScopedRows = normalized.filter(
     (row) => row.model === model && (!providerParam || providerMatches(row.provider, providerParam)),
   )
-  const earliest = Math.min(...normalized.map((row) => row.periodStart))
-  const latest = Math.max(...normalized.map((row) => row.periodStart))
-  const latestUpdate = Math.max(...modelScopedRows.map((row) => row.updatedAt))
+  const earliest = normalized.reduce((value, row) => Math.min(value, row.periodStart), Infinity)
+  const latest = normalized.reduce((value, row) => Math.max(value, row.periodStart), -Infinity)
+  const latestUpdate = modelScopedRows.reduce((value, row) => Math.max(value, row.updatedAt), -Infinity)
   const window = getWindow("2M", earliest, latest)
   const rankWindow = getWindow("1W", earliest, latest)
   const currentRows = rowsForProduct(modelScopedRows, SITE_PRODUCT, window.start, window.end)
@@ -452,9 +458,9 @@ function buildStatsLabData(providerParam: string, modelRows: ModelStatMetric[]):
   const providerRows = normalized.filter((row) => providerMatches(row.provider, provider))
   if (providerRows.length === 0) return null
 
-  const earliest = Math.min(...normalized.map((row) => row.periodStart))
-  const latest = Math.max(...normalized.map((row) => row.periodStart))
-  const latestUpdate = Math.max(...providerRows.map((row) => row.updatedAt))
+  const earliest = normalized.reduce((value, row) => Math.min(value, row.periodStart), Infinity)
+  const latest = normalized.reduce((value, row) => Math.max(value, row.periodStart), -Infinity)
+  const latestUpdate = providerRows.reduce((value, row) => Math.max(value, row.updatedAt), -Infinity)
   const window = getWindow("2M", earliest, latest)
   const currentRows = rowsForProduct(providerRows, SITE_PRODUCT, window.start, window.end)
   const previousRows = rowsForProduct(providerRows, SITE_PRODUCT, window.previousStart, window.previousEnd)
@@ -597,6 +603,8 @@ function buildMarketShare(rows: ProviderMetricRow[], product: UsageProduct, rang
       {
         date: bucket.label,
         total: round(totalTokens / 1_000_000_000_000, 6),
+        start: bucket.start,
+        end: bucket.end,
         authors: withOther.map((item) => ({
           author: item.provider === "Other" ? "Other" : formatProvider(item.provider),
           share: round((item.tokens / totalTokens) * 100, 1),
@@ -684,6 +692,7 @@ function buildModelUsage(rows: StatMetricRow[], window: DateWindow, range: Usage
     return {
       date: bucket.label,
       tokens: aggregate.totalTokens,
+      start: bucket.start,
       users: aggregate.uniqueUsers,
       sessions: aggregate.sessions,
       cost: round(microcentsToDollars(aggregate.totalCostMicrocents), 2),

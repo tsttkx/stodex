@@ -3,7 +3,7 @@ export * as HookHttp from "./http"
 import axios from "axios"
 import { HttpsProxyAgent } from "https-proxy-agent"
 import { ConfigHook } from "../config/hook"
-import { ssrfGuardedLookup } from "./ssrf-guard"
+import { isBlockedAddress, ssrfGuardedLookup } from "./ssrf-guard"
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1_000
 
@@ -66,6 +66,15 @@ export async function execute(
       ok: false,
       body: "",
       error: `HTTP hook blocked: ${hook.url} does not match any pattern in allowedHttpHookUrls`,
+    }
+
+  // IP literals bypass DNS lookup, including alternative IPv4 spellings.
+  const hostname = URL.parse(hook.url)?.hostname.replace(/^\[|\]$/g, "")
+  if (hostname && isBlockedAddress(hostname))
+    return {
+      ok: false,
+      body: "",
+      error: `HTTP hook blocked: ${hostname} is a private/link-local address. Loopback is allowed for local dev.`,
     }
 
   const controller = new AbortController()

@@ -1,0 +1,45 @@
+diff --git a/src/create-tool-name-mapping.ts b/src/create-tool-name-mapping.ts
+index bcd2f10c..972fa817 100644
+--- a/src/create-tool-name-mapping.ts
++++ b/src/create-tool-name-mapping.ts
+@@ -55,8 +55,8 @@ export function createToolNameMapping({
+     tool: LanguageModelV3ProviderTool,
+   ) => string | undefined;
+ }): ToolNameMapping {
+-  const customToolNameToProviderToolName: Record<string, string> = {};
+-  const providerToolNameToCustomToolName: Record<string, string> = {};
++  const customToolNameToProviderToolName: Record<string, string> = Object.create(null);
++  const providerToolNameToCustomToolName: Record<string, string> = Object.create(null);
+ 
+   for (const tool of tools) {
+     if (tool.type === 'provider') {
+diff --git a/dist/index.js b/dist/index.js
+index 1f739438..52b80656 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -156,8 +156,8 @@ function createToolNameMapping({
+   resolveProviderToolName
+ }) {
+   var _a2;
+-  const customToolNameToProviderToolName = {};
+-  const providerToolNameToCustomToolName = {};
++  const customToolNameToProviderToolName = Object.create(null);
++  const providerToolNameToCustomToolName = Object.create(null);
+   for (const tool2 of tools) {
+     if (tool2.type === "provider") {
+       const providerToolName = (_a2 = resolveProviderToolName == null ? void 0 : resolveProviderToolName(tool2)) != null ? _a2 : tool2.id in providerToolNames ? providerToolNames[tool2.id] : void 0;
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 23b70606..98db6a11 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -54,8 +54,8 @@ function createToolNameMapping({
+   resolveProviderToolName
+ }) {
+   var _a2;
+-  const customToolNameToProviderToolName = {};
+-  const providerToolNameToCustomToolName = {};
++  const customToolNameToProviderToolName = Object.create(null);
++  const providerToolNameToCustomToolName = Object.create(null);
+   for (const tool2 of tools) {
+     if (tool2.type === "provider") {
+       const providerToolName = (_a2 = resolveProviderToolName == null ? void 0 : resolveProviderToolName(tool2)) != null ? _a2 : tool2.id in providerToolNames ? providerToolNames[tool2.id] : void 0;

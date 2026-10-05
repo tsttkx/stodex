@@ -184,8 +184,8 @@ export const make = Effect.gen(function* () {
             ? path.join(repository.gitDirectory, "locked")
             : undefined
         const lockValue = lock ? (yield* fs.readFileStringSafe(lock))?.trim() : undefined
-        const owner = lockValue?.match(new RegExp(`^stodex:${input.childID}:(\\d+)$`))
-        const stale = !!owner && !alive(Number(owner[1]))
+        const owner = lockValue?.match(/^stodex:([\s\S]*):(\d+)$/)
+        const stale = owner?.[1] === input.childID && !alive(Number(owner[2]))
         if (lockValue && lockValue !== reason && !stale)
           return yield* new TaskExecutionError({ message: `Worktree is already locked: ${directory}` })
         if (lock && stale)
@@ -389,7 +389,7 @@ function safeHookPath(fs: FSUtil.Interface, value: string, origin: string) {
         message: `Worktree hook returned an invalid independent directory: ${resolved}`,
       })
     const relative = path.relative(origin, resolved)
-    if (!relative.startsWith("..") && !path.isAbsolute(relative)) {
+    if (FSUtil.contains(origin, resolved)) {
       const segments = relative.split(path.sep)
       for (let index = 0; index < segments.length; index++) {
         const parent = path.join(origin, ...segments.slice(0, index))
@@ -403,7 +403,12 @@ function safeHookPath(fs: FSUtil.Interface, value: string, origin: string) {
           })
       }
     }
-    return AbsolutePath.make(yield* fs.realPath(resolved))
+    const physical = yield* fs.realPath(resolved)
+    if (!path.relative(yield* fs.realPath(origin), physical))
+      return yield* new TaskExecutionError({
+        message: `Worktree hook returned the original directory: ${resolved}`,
+      })
+    return AbsolutePath.make(physical)
   })
 }
 

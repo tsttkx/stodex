@@ -90,6 +90,30 @@ const onceBus = Effect.fn("EditToolTest.onceBus")(function* (def: typeof Watcher
 })
 
 describe("tool.edit", () => {
+  it.instance("replaceAll rejects a whitespace search that has no matching text", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "no-whitespace.txt")
+      yield* put(filepath, "abc")
+      expect(
+        (yield* fail({ filePath: filepath, oldString: "   ", newString: "replacement", replaceAll: true })).message,
+      ).toContain("Could not find oldString")
+      expect(yield* load(filepath)).toBe("abc")
+    }),
+  )
+
+  it.instance("replaceAll preserves literal dollar expressions in replacement text", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "literal-replacement.txt")
+      yield* put(filepath, "before foo between foo after")
+      const replacement = "$& $$ $` $' $1 ${name}"
+
+      yield* run({ filePath: filepath, oldString: "foo", newString: replacement, replaceAll: true })
+      expect(yield* load(filepath)).toBe(`before ${replacement} between ${replacement} after`)
+    }),
+  )
+
   describe("creating new files", () => {
     it.instance("creates new file when oldString is empty", () =>
       Effect.gen(function* () {

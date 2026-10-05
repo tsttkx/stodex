@@ -55,6 +55,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "0.71.2",
     "@types/bun": "catalog:",
     "@typescript/native-preview": "catalog:"
   },

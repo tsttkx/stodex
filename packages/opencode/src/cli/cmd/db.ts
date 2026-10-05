@@ -1,9 +1,10 @@
 import type { Argv } from "yargs"
-import { spawn } from "child_process"
 import { Database } from "@opencode-ai/core/database/database"
+import { AppProcess } from "@opencode-ai/core/process"
 import { Effect } from "effect"
+import { ChildProcess } from "effect/unstable/process"
 import { sql } from "drizzle-orm"
-import { effectCmd } from "../effect-cmd"
+import { effectCmd, fail } from "../effect-cmd"
 
 const QueryCommand = effectCmd({
   command: "$0 [query]",
@@ -35,10 +36,18 @@ const QueryCommand = effectCmd({
       }
       return
     }
-    const child = spawn("sqlite3", [Database.path()], {
-      stdio: "inherit",
-    })
-    yield* Effect.promise(() => new Promise((resolve) => child.on("close", resolve)))
+    const appProcess = yield* AppProcess.Service
+    const result = yield* appProcess
+      .run(
+        ChildProcess.make("sqlite3", [Database.path()], {
+          extendEnv: true,
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit",
+        }),
+      )
+      .pipe(Effect.catch((error) => fail(`Unable to start sqlite3: ${error.message}`)))
+    if (result.exitCode !== 0) yield* fail(`sqlite3 exited with code ${result.exitCode}`, result.exitCode)
   }),
 })
 

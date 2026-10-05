@@ -44,6 +44,9 @@ it.live("forwards located live deltas without loading missing or large session m
     })
 
     // A large, unreadable fork snapshot makes any accidental full-row read observable.
+    // This isolated in-memory corruption fixture bypasses the JSON expression
+    // index, which would otherwise reject the damaged bytes before publication.
+    yield* database.db.run(sql`DROP INDEX session_task_isolation_directory_idx`)
     yield* database.db.run(
       sql`UPDATE session SET metadata = ${'{"forkTranscript":"' + "x".repeat(260_000)} WHERE id = ${session.id}`,
     )

@@ -11,7 +11,9 @@ import { UI } from "../ui"
 import { MCP } from "../../mcp"
 import { McpAuth } from "../../mcp/auth"
 import { McpOAuthProvider } from "../../mcp/oauth-provider"
+import { McpRuntime } from "../../mcp/runtime"
 import { Config } from "@/config/config"
+import { ConfigParse } from "@/config/parse"
 import { ConfigMCPV1 } from "@opencode-ai/core/v1/config/mcp"
 import { InstanceRef } from "@/effect/instance-ref"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -20,6 +22,7 @@ import { Global } from "@opencode-ai/core/global"
 import { ConfigDirectory } from "@opencode-ai/core/config/directory"
 import { modify, applyEdits } from "jsonc-parser"
 import { Filesystem } from "@/util/filesystem"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { Effect } from "effect"
 
 function getAuthStatusIcon(status: MCP.AuthStatus): string {
@@ -403,7 +406,8 @@ async function resolveConfigPath(baseDir: string, global = false) {
     )
   }
 
-  for (const candidate of candidates) {
+  // Later config sources override earlier ones when loading.
+  for (const candidate of candidates.toReversed()) {
     if (await Filesystem.exists(candidate)) {
       return candidate
     }
@@ -413,21 +417,79 @@ async function resolveConfigPath(baseDir: string, global = false) {
   return candidates[0]
 }
 
-async function addMcpToConfig(name: string, mcpConfig: ConfigMCPV1.Info, configPath: string) {
-  let text = "{}"
-  if (await Filesystem.exists(configPath)) {
-    text = await Filesystem.readText(configPath)
+async function addMcpToConfig(name: string, mcpConfig: ConfigMCPV1.Info, configPath: string, signal: AbortSignal) {
+  return Flock.withLock(
+    `config-file:${process.platform === "win32" ? path.resolve(configPath).toLowerCase() : path.resolve(configPath)}`,
+    async () => {
+      const text = (await Filesystem.exists(configPath)) ? await Filesystem.readText(configPath) : "{}"
+      // Validate the latest source under the same lock as the other config writers.
+      ConfigParse.jsonc(text, configPath)
+      const edits = modify(text, ["mcp", name], mcpConfig, {
+        formattingOptions: { tabSize: 2, insertSpaces: true },
+      })
+      const result = applyEdits(text, edits)
+      ConfigParse.jsonc(result, configPath)
+      await Filesystem.write(configPath, result)
+      return configPath
+    },
+    { dir: path.join(Global.make().state, "locks"), signal },
+  )
+}
+
+function parseMcpCommand(input: string) {
+  const command: string[] = []
+  let argument = ""
+  let quote = ""
+  let started = false
+  // This input becomes argv, not a shell script. Keep variables, globs and
+  // operators literal, and preserve backslashes in Windows paths.
+  for (let index = 0; index < input.length; index++) {
+    const character = input[index]
+    if (character === "\\" && quote !== "'") {
+      const start = index
+      while (input[index + 1] === "\\") index++
+      const count = index - start + 1
+      started = true
+      if (input[index + 1] === '"') {
+        argument += "\\".repeat(Math.floor(count / 2))
+        if (count % 2) argument += '"'
+        if (!(count % 2)) quote = quote ? "" : '"'
+        index++
+        continue
+      }
+      if (count === 1 && !quote && input[index + 1] && /[\s']/.test(input[index + 1])) {
+        argument += input[++index]
+        continue
+      }
+      argument += "\\".repeat(count)
+      continue
+    }
+    if (quote) {
+      if (character === quote) {
+        quote = ""
+        continue
+      }
+      argument += character
+      continue
+    }
+    if (character === '"' || character === "'") {
+      quote = character
+      started = true
+      continue
+    }
+    if (/\s/.test(character)) {
+      if (started) command.push(argument)
+      argument = ""
+      started = false
+      continue
+    }
+    argument += character
+    started = true
   }
-
-  // Use jsonc-parser to modify while preserving comments
-  const edits = modify(text, ["mcp", name], mcpConfig, {
-    formattingOptions: { tabSize: 2, insertSpaces: true },
-  })
-  const result = applyEdits(text, edits)
-
-  await Filesystem.write(configPath, result)
-
-  return configPath
+  if (quote) return { error: "Close the quoted argument" }
+  if (started) command.push(argument)
+  if (!command[0]) return { error: "Command is required" }
+  return { command }
 }
 
 export const McpAddCommand = effectCmd({
@@ -457,7 +519,7 @@ export const McpAddCommand = effectCmd({
     const maybeCtx = yield* InstanceRef
     if (!maybeCtx) return yield* Effect.die("InstanceRef not provided")
     const ctx = maybeCtx
-    yield* Effect.promise(async () => {
+    yield* Effect.promise(async (signal) => {
       const command = args["--"] ?? []
       if (!args.name && (args.url || args.env?.length || args.header?.length || command.length)) {
         throw new Error("A server name is required for non-interactive MCP configuration")
@@ -499,7 +561,7 @@ export const McpAddCommand = effectCmd({
             }
 
         const configPath = await resolveConfigPath(Global.make().config, true)
-        await addMcpToConfig(args.name, mcpConfig, configPath)
+        await addMcpToConfig(args.name, mcpConfig, configPath, signal)
         prompts.log.success(`MCP server "${args.name}" added to ${configPath}`)
         return
       }
@@ -564,16 +626,18 @@ export const McpAddCommand = effectCmd({
         const command = await prompts.text({
           message: "Enter command to run",
           placeholder: "e.g., npx -y @modelcontextprotocol/server-filesystem",
-          validate: (x) => (x && x.length > 0 ? undefined : "Required"),
+          validate: (x) => parseMcpCommand(x ?? "").error,
         })
         if (prompts.isCancel(command)) throw new UI.CancelledError()
+        const parsed = parseMcpCommand(command)
+        if (!parsed.command) throw new Error(parsed.error)
 
         const mcpConfig: ConfigMCPV1.Info = {
           type: "local",
-          command: command.split(" "),
+          command: parsed.command,
         }
 
-        await addMcpToConfig(name, mcpConfig, configPath)
+        await addMcpToConfig(name, mcpConfig, configPath, signal)
         prompts.log.success(`MCP server "${name}" added to ${configPath}`)
         prompts.outro("MCP server added successfully")
         return
@@ -651,7 +715,7 @@ export const McpAddCommand = effectCmd({
           }
         }
 
-        await addMcpToConfig(name, mcpConfig, configPath)
+        await addMcpToConfig(name, mcpConfig, configPath, signal)
         prompts.log.success(`MCP server "${name}" added to ${configPath}`)
       }
 
@@ -681,7 +745,7 @@ export const McpDebugCommand = effectCmd({
             entry: auth.get(args.name),
           })
         : undefined
-    yield* Effect.promise(async () => {
+    yield* Effect.promise(async (parent) => {
       UI.empty()
       prompts.intro("MCP OAuth Debug")
 
@@ -734,11 +798,21 @@ export const McpDebugCommand = effectCmd({
 
       const spinner = prompts.spinner()
       spinner.start("Testing connection...")
+      const timeout = serverConfig.timeout ?? McpRuntime.numberSetting("MCP_TIMEOUT", 30_000)
+      const controller = new AbortController()
+      const signal = AbortSignal.any([parent, controller.signal])
+      // Bound the complete diagnostic, including response bodies and OAuth discovery.
+      const timer = setTimeout(
+        () => controller.abort(new DOMException("MCP connection timed out", "TimeoutError")),
+        timeout,
+      )
+      timer.unref()
 
       // Test basic HTTP connectivity first
       try {
         const response = await fetch(serverConfig.url, {
           method: "POST",
+          signal,
           headers: {
             ...serverConfig.headers,
             "Content-Type": "application/json",
@@ -765,6 +839,7 @@ export const McpDebugCommand = effectCmd({
         }
 
         if (response.status === 401) {
+          await response.body?.cancel()
           prompts.log.info("Initial unauthenticated check returned 401, so this server requires OAuth")
 
           // Try to discover OAuth metadata
@@ -790,6 +865,11 @@ export const McpDebugCommand = effectCmd({
           const transport = new StreamableHTTPClientTransport(new URL(serverConfig.url), {
             authProvider,
             requestInit: serverConfig.headers ? { headers: serverConfig.headers } : undefined,
+            fetch: (url, init) =>
+              fetch(url, {
+                ...init,
+                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+              }),
           })
 
           try {
@@ -797,9 +877,8 @@ export const McpDebugCommand = effectCmd({
               name: "stodex-debug",
               version: InstallationVersion,
             })
-            await client.connect(transport)
+            await client.connect(transport, { signal, timeout })
             prompts.log.success("Connection successful (already authenticated)")
-            await client.close()
           } catch (error) {
             if (error instanceof UnauthorizedError) {
               prompts.log.info(`OAuth flow triggered: ${error.message}`)
@@ -814,10 +893,16 @@ export const McpDebugCommand = effectCmd({
             } else {
               prompts.log.error(`Connection error: ${error instanceof Error ? error.message : String(error)}`)
             }
+          } finally {
+            await transport.close()
           }
         } else if (response.status >= 200 && response.status < 300) {
           prompts.log.success("Server responded successfully (no auth required or already authenticated)")
-          const body = await response.text()
+          // An SSE response is a persistent stream; the status already completes this HTTP check.
+          const sse =
+            response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream"
+          if (sse) await response.body?.cancel()
+          const body = sse ? "" : await response.text()
           try {
             const json = JSON.parse(body)
             if (json.result?.serverInfo) {
@@ -836,6 +921,9 @@ export const McpDebugCommand = effectCmd({
       } catch (error) {
         spinner.stop("Connection failed", 1)
         prompts.log.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        clearTimeout(timer)
+        controller.abort()
       }
 
       prompts.outro("Debug complete")

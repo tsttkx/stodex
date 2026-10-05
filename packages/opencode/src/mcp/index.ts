@@ -219,7 +219,17 @@ export const ServerDetails = Schema.Struct({
 
 // Store transports for OAuth servers to allow finishing auth
 type TransportWithAuth = StreamableHTTPClientTransport | SSEClientTransport
-const pendingOAuthTransports = new Map<string, { transport: TransportWithAuth; provider?: McpOAuthPendingProvider }>()
+type PendingOAuthTransport = { transport: TransportWithAuth; provider?: McpOAuthPendingProvider }
+
+const closeOAuthTransport = (pending: PendingOAuthTransport) =>
+  Effect.gen(function* () {
+    const provider = pending.provider
+    if (provider) {
+      const oauthState = yield* Effect.promise(() => provider.state())
+      McpOAuthCallback.cancelPending(oauthState)
+    }
+    yield* Effect.tryPromise(() => pending.transport.close()).pipe(Effect.ignore)
+  })
 
 // Prompt cache types
 type PromptInfo = Awaited<ReturnType<MCPClient["listPrompts"]>>["prompts"][number]
@@ -365,10 +375,21 @@ const layer = Layer.effect(
     const question = yield* Question.Service
     const flock = yield* EffectFlock.Service
     const filesystem = yield* FSUtil.Service
+    const oauthTransports = yield* InstanceState.make(() =>
+      Effect.acquireRelease(
+        Effect.sync(() => new Map<string, PendingOAuthTransport>()),
+        (pending) => {
+          const entries = [...pending.values()]
+          pending.clear()
+          return Effect.forEach(entries, closeOAuthTransport, { concurrency: "unbounded", discard: true })
+        },
+      ),
+    )
     const elicitationContexts = new WeakMap<MCPClient, ElicitationContext>()
     const activeClients = new WeakSet<MCPClient>()
     const isolatedClients = new Map<MCPClient, Set<MCPClient>>()
     const retiredClients = new WeakSet<MCPClient>()
+    const connectionAttempts = new WeakMap<SessionState, Map<string, object>>()
     const clientKeys = new WeakMap<MCPClient, string>()
     const elicitationKey = (client: MCPClient, elicitationID: string) => {
       if (!clientKeys.has(client)) clientKeys.set(client, crypto.randomUUID())
@@ -701,6 +722,7 @@ const layer = Layer.effect(
       key: string,
       mcp: ConfigMCPV1.Info & { type: "remote" },
     ) {
+      const pendingOAuthTransports = yield* InstanceState.get(oauthTransports)
       const oauthDisabled = mcp.oauth === false
       const oauthConfig = typeof mcp.oauth === "object" ? mcp.oauth : undefined
       const url = remoteURL(mcp.url)
@@ -1078,11 +1100,11 @@ const layer = Layer.effect(
         const projectSettings = Object.values(cfg.mcp_origins ?? {}).some((source) => source.endsWith(".mcp.json"))
           ? yield* ConfigMcpProject.settings(directory).pipe(Effect.provideService(FSUtil.Service, filesystem)) : {}
         const s: State = {
-          config: {},
-          status: {},
-          clients: {},
-          defs: {},
-          instructions: {},
+          config: Object.create(null),
+          status: Object.create(null),
+          clients: Object.create(null),
+          defs: Object.create(null),
+          instructions: Object.create(null),
           sessions: new Map(),
         }
 
@@ -1114,15 +1136,16 @@ const layer = Layer.effect(
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            connectionAttempts.delete(s)
             stopRecovery(s)
             for (const session of s.sessions.values()) stopRecovery(session.state)
             const clients = [
               ...Object.values(s.clients),
               ...Array.from(s.sessions.values()).flatMap((session) => Object.values(session.state.clients)),
             ]
-            s.clients = {}
-            s.defs = {}
-            s.instructions = {}
+            s.clients = Object.create(null)
+            s.defs = Object.create(null)
+            s.instructions = Object.create(null)
             s.sessions.clear()
             yield* Effect.forEach(
               clients,
@@ -1141,7 +1164,6 @@ const layer = Layer.effect(
                 }),
               { concurrency: "unbounded" },
             )
-            pendingOAuthTransports.clear()
           }),
         )
 
@@ -1150,6 +1172,7 @@ const layer = Layer.effect(
     )
 
     function closeClient(s: SessionState, name: string) {
+      connectionAttempts.get(s)?.delete(name)
       stopRecovery(s, name)
       const client = s.clients[name]
       delete s.clients[name]
@@ -1210,7 +1233,7 @@ const layer = Layer.effect(
 
       const cfg = yield* cfgSvc.get()
       const config = cfg.mcp ?? {}
-      const result: Record<string, Status> = {}
+      const result: Record<string, Status> = Object.create(null)
 
       if (!view.strict) {
         for (const [key, mcp] of Object.entries(config)) {
@@ -1353,7 +1376,8 @@ const layer = Layer.effect(
           const s = yield* InstanceState.get(state)
           const previous = s.sessions.get(sessionID)
           const fingerprint = JSON.stringify([config, strict, definition])
-          if (definition && previous?.fingerprint === fingerprint)
+          const unchanged = definition && previous?.fingerprint === fingerprint
+          if (unchanged && !Object.values(previous.state.status).some((status) => status.status === "failed"))
       return yield* status(sessionID)
           const ancestors = new Set([sessionID])
           let ancestor = definition?.parentID
@@ -1368,14 +1392,14 @@ const layer = Layer.effect(
           if (restricted && !definition.parentID)
       return yield* status(sessionID)
           const allowed = restricted || definition?.source === "plugin" ? {} : config
-          const base = definition && !definition.parentID ? previous?.state : undefined
+          const base = unchanged || (definition && !definition.parentID) ? previous?.state : undefined
           if (!base) yield* releaseSessionUnlocked(sessionID)
           const configured: SessionState = base ?? {
-            config: {},
-            status: {},
-            clients: {},
-            defs: {},
-            instructions: {},
+            config: Object.create(null),
+            status: Object.create(null),
+            clients: Object.create(null),
+            defs: Object.create(null),
+            instructions: Object.create(null),
           }
           s.sessions.set(sessionID, {
             strict: base ? previous!.strict : strict,
@@ -1390,6 +1414,7 @@ const layer = Layer.effect(
             ([name, mcp]) =>
               Effect.gen(function* () {
                 if (JSON.stringify(configured.config[name]) === JSON.stringify(mcp) && configured.clients[name]) return
+                yield* closeClient(configured, name)
                 configured.config[name] = mcp
                 if (mcp.enabled === false) {
                   configured.status[name] = { status: "disabled" }
@@ -1408,9 +1433,19 @@ const layer = Layer.effect(
 
     const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info) {
       const s = yield* InstanceState.get(state)
+      const pending = connectionAttempts.get(s) ?? new Map<string, object>()
+      const attempt = {}
+      pending.set(name, attempt)
+      connectionAttempts.set(s, pending)
       stopRecovery(s, name)
       const result = yield* create(name, mcp)
 
+      // A later disconnect or reconfiguration owns this server's final state.
+      if (connectionAttempts.get(s)?.get(name) !== attempt) {
+        if (result.mcpClient) yield* closeOwnedClients(result.mcpClient)
+        return s.status[name] ?? { status: "disabled" as const }
+      }
+      pending.delete(name)
       s.status[name] = result.status
       if (!result.mcpClient) {
         yield* closeClient(s, name)
@@ -1472,8 +1507,13 @@ const layer = Layer.effect(
       return s.config[name]?.timeout ?? staticTimeout ?? fallback
     }
 
+    function blockedByPolicy(s: SessionState, name: string, config: ConfigV1.Info) {
+      const server = s.config[name] ?? config.mcp?.[name]
+      return server && isMcpConfigured(server) ? McpPolicy.blocked(name, server, config) : undefined
+    }
+
     const tools: Interface["tools"] = Effect.fn("MCP.tools")(function* (sessionID?: string) {
-      const result: Record<string, McpTool> = {}
+      const result: Record<string, McpTool> = Object.create(null)
       const entries: Array<{ server: string; name: string; tool: McpTool }> = []
       const current = yield* InstanceState.get(state)
       const view = sessionView(current, sessionID)
@@ -1497,13 +1537,19 @@ const layer = Layer.effect(
         for (const def of listed) {
           const invoke: NonNullable<McpTool["invoke"]> = async (args, context, options) => {
             options?.signal?.throwIfAborted()
-            const currentPolicy = await Effect.runPromiseWith(effectContext)(cfgSvc.get(), { signal: options?.signal })
-            const blocked =
-              mcpConfig && isMcpConfigured(mcpConfig)
-                ? McpPolicy.blocked(clientName, mcpConfig, currentPolicy)
-                : undefined
-            if (blocked) throw new Error(blocked)
-            if (retiredClients.has(client)) throw new Error(`MCP server ${clientName} is disconnected`)
+            const requireClient = async () => {
+              const currentPolicy = await Effect.runPromiseWith(effectContext)(cfgSvc.get(), { signal: options?.signal })
+              const available = sessionView(current, typeof context === "string" ? context : context.sessionID).state
+              if (
+                retiredClients.has(client) ||
+                available.status[clientName]?.status !== "connected" ||
+                available.clients[clientName] !== client
+              )
+                throw new Error(`MCP server ${clientName} is disconnected or disabled for this session`)
+              const blocked = blockedByPolicy(available, clientName, currentPolicy)
+              if (blocked) throw new Error(blocked)
+            }
+            await requireClient()
             const isolated = activeClients.has(client)
             // Reverse requests on stdio do not identify their originating tools/call.
             // Lease one client per active call; overlapping calls keep their own connection.
@@ -1524,7 +1570,7 @@ const layer = Layer.effect(
                 isolatedClients.set(client, owned)
               }
               options?.signal?.throwIfAborted()
-              if (retiredClients.has(client)) throw new Error(`MCP server ${clientName} is disconnected`)
+              await requireClient()
               elicitationContexts.set(
                 selected,
                 typeof context === "string"
@@ -1631,7 +1677,10 @@ const layer = Layer.effect(
         const cfg = yield* cfgSvc.get()
         return yield* Effect.forEach(
           Object.entries(s.clients).filter(
-            ([name]) => s.status[name]?.status === "connected" && (!targetClientName || name === targetClientName),
+            ([name]) =>
+              s.status[name]?.status === "connected" &&
+              (!targetClientName || name === targetClientName) &&
+              !blockedByPolicy(s, name, cfg),
           ),
           ([clientName, client]) =>
             McpCatalog.fetch(
@@ -1682,12 +1731,17 @@ const layer = Layer.effect(
       sessionID?: string,
     ) {
       const view = sessionView(yield* InstanceState.get(state), sessionID)
-      const client = view.state.clients[clientName]
-      if (!client) {
+      const client = Object.hasOwn(view.state.clients, clientName) ? view.state.clients[clientName] : undefined
+      if (!client || view.state.status[clientName]?.status !== "connected") {
         yield* Effect.logWarning(`client not found for ${label}`, { clientName })
         return undefined
       }
       const cfg = yield* cfgSvc.get()
+      const blocked = blockedByPolicy(view.state, clientName, cfg)
+      if (blocked) {
+        yield* Effect.logWarning(blocked)
+        return undefined
+      }
       return yield* Effect.tryPromise({
         try: () =>
           fn(client, requestTimeout(view.state, clientName, cfg.mcp?.[clientName], cfg.experimental?.mcp_timeout)),
@@ -1738,7 +1792,7 @@ const layer = Layer.effect(
       if (s.config[mcpName]) return s.config[mcpName]
 
       const cfg = yield* cfgSvc.get()
-      const mcpConfig = cfg.mcp?.[mcpName]
+      const mcpConfig = cfg.mcp && Object.hasOwn(cfg.mcp, mcpName) ? cfg.mcp[mcpName] : undefined
       if (!mcpConfig || !isMcpConfigured(mcpConfig)) return undefined
       return mcpConfig
     })
@@ -1750,11 +1804,15 @@ const layer = Layer.effect(
     })
 
     const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string) {
+      const pendingOAuthTransports = yield* InstanceState.get(oauthTransports)
       const mcpConfig = yield* requireMcpConfig(mcpName)
       if (mcpConfig.type !== "remote") throw new Error(`MCP server ${mcpName} is not a remote server`)
       if (mcpConfig.oauth === false) throw new Error(`MCP server ${mcpName} has OAuth explicitly disabled`)
       const url = remoteURL(mcpConfig.url)
       if (!url) throw new Error(`Invalid MCP URL for "${mcpName}"`)
+      const previous = pendingOAuthTransports.get(mcpName)
+      pendingOAuthTransports.delete(mcpName)
+      if (previous) yield* closeOAuthTransport(previous)
 
       // OAuth config is optional - if not provided, we'll use auto-discovery
       const oauthConfig = typeof mcpConfig.oauth === "object" ? mcpConfig.oauth : undefined
@@ -1767,10 +1825,6 @@ const layer = Layer.effect(
       // Start the callback server with custom redirectUri if configured
       yield* Effect.promise(() => McpOAuthCallback.ensureRunning(effectiveRedirectUri))
 
-      const oauthState = Array.from(crypto.getRandomValues(new Uint8Array(32)))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("")
-      yield* auth.updateOAuthState(mcpName, oauthState)
       let capturedUrl: URL | undefined
       const authProvider = new McpOAuthPendingProvider(
         mcpName,
@@ -1789,6 +1843,7 @@ const layer = Layer.effect(
         },
         auth,
       )
+      const oauthState = yield* Effect.promise(() => authProvider.state())
 
       const headers = yield* getMcpServerHeaders(mcpName, mcpConfig)
       const transport = new StreamableHTTPClientTransport(url, {
@@ -1843,31 +1898,39 @@ const layer = Layer.effect(
         }
 
         const s = yield* InstanceState.get(state)
-        yield* auth.clearOAuthState(mcpName)
         return yield* storeClient(s, mcpName, client, listed, client.getInstructions()?.trim(), mcpConfig.timeout)
       }
 
-      const callbackPromise = McpOAuthCallback.waitForCallback(result.oauthState, mcpName)
-      onAuthorization?.(result.authorizationUrl)
+      const pendingOAuthTransports = yield* InstanceState.get(oauthTransports)
+      const pending = pendingOAuthTransports.get(mcpName)
+      if (!pending) throw new Error("OAuth authorization was cancelled or replaced")
+      return yield* Effect.acquireUseRelease(
+        Effect.promise(() => McpOAuthCallback.prepareCallback(result.oauthState, pending.provider?.redirectUrl)),
+        (callback) => Effect.gen(function* () {
+          if (pendingOAuthTransports.get(mcpName) !== pending) {
+            throw new Error("OAuth authorization was cancelled or replaced")
+          }
+          onAuthorization?.(result.authorizationUrl)
 
-      yield* browser.open(result.authorizationUrl).pipe(
-        Effect.catch(() => {
-          return events.publish(BrowserOpenFailed, { mcpName, url: result.authorizationUrl }).pipe(Effect.ignore)
+          yield* browser.open(result.authorizationUrl).pipe(
+            Effect.catch(() => {
+              return events.publish(BrowserOpenFailed, { mcpName, url: result.authorizationUrl }).pipe(Effect.ignore)
+            }),
+          )
+
+          const code = yield* Effect.promise(() => callback.code)
+          const storedState = yield* Effect.promise(() => pending.provider?.state() ?? Promise.resolve(undefined))
+          if (pendingOAuthTransports.get(mcpName) !== pending || storedState !== result.oauthState) {
+            throw new Error("OAuth state mismatch - potential CSRF attack")
+          }
+          return yield* finishAuth(mcpName, code)
         }),
+        () => Effect.sync(() => McpOAuthCallback.cancelPending(result.oauthState)),
       )
-
-      const code = yield* Effect.promise(() => callbackPromise)
-
-      const storedState = yield* auth.getOAuthState(mcpName)
-      if (storedState !== result.oauthState) {
-        yield* auth.clearOAuthState(mcpName)
-        throw new Error("OAuth state mismatch - potential CSRF attack")
-      }
-      yield* auth.clearOAuthState(mcpName)
-      return yield* finishAuth(mcpName, code)
     })
 
     const finishAuth = Effect.fn("MCP.finishAuth")(function* (mcpName: string, authorizationCode: string) {
+      const pendingOAuthTransports = yield* InstanceState.get(oauthTransports)
       yield* requireMcpConfig(mcpName)
       const pending = pendingOAuthTransports.get(mcpName)
       if (!pending) throw new Error(`No pending OAuth flow for MCP server: ${mcpName}`)
@@ -1883,9 +1946,14 @@ const layer = Layer.effect(
       )
 
       if (error) return { status: "failed", error: `OAuth completion failed: ${error}` } satisfies Status
+      if (pendingOAuthTransports.get(mcpName) !== pending) {
+        return { status: "failed", error: "OAuth authorization was cancelled or replaced" } satisfies Status
+      }
 
       yield* Effect.promise(() => pending.provider?.commit() ?? Promise.resolve())
-      yield* auth.clearCodeVerifier(mcpName)
+      if (pendingOAuthTransports.get(mcpName) !== pending) {
+        return { status: "failed", error: "OAuth authorization was cancelled or replaced" } satisfies Status
+      }
       pendingOAuthTransports.delete(mcpName)
 
       const mcpConfig = yield* requireMcpConfig(mcpName)
@@ -1894,9 +1962,11 @@ const layer = Layer.effect(
     })
 
     const removeAuth = Effect.fn("MCP.removeAuth")(function* (mcpName: string) {
-      yield* auth.remove(mcpName)
-      McpOAuthCallback.cancelPending(mcpName)
+      const pendingOAuthTransports = yield* InstanceState.get(oauthTransports)
+      const pending = pendingOAuthTransports.get(mcpName)
       pendingOAuthTransports.delete(mcpName)
+      yield* auth.remove(mcpName)
+      if (pending) yield* closeOAuthTransport(pending)
     })
 
     const supportsOAuth = Effect.fn("MCP.supportsOAuth")(function* (mcpName: string) {
@@ -1917,7 +1987,7 @@ const layer = Layer.effect(
       if (!mcpConfig || !isMcpConfigured(mcpConfig) || mcpConfig.type !== "remote") return "not_authenticated"
       const entry = yield* auth.getForUrl(mcpName, mcpConfig.url)
       if (!entry?.tokens) return "not_authenticated"
-      if (entry.tokens.expiresAt && entry.tokens.expiresAt < Date.now() / 1000) return "expired"
+      if (entry.tokens.expiresAt !== undefined && entry.tokens.expiresAt <= Date.now() / 1000) return "expired"
       return "authenticated"
     })
 

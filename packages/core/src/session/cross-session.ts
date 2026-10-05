@@ -360,9 +360,12 @@ export const layer: Layer.Layer<
           if (!live.has(sessionID)) return
           const session = yield* store.get(sessionID)
           if (!session) return
-          const policy = yield* settings(session)
           yield* finishDecisions(sessionID)
           const waiting = yield* held(sessionID)
+          // Opening an empty inbox must not prepare the entire Location runtime.
+          // Durable decisions are still reconciled even when nothing is held.
+          if (waiting.length === 0) return
+          const policy = yield* settings(session)
           for (const input of waiting.slice(0, Math.max(0, waiting.length - MAX_HELD))) {
             cancelApproval(input.id)
             yield* decide(

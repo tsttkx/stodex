@@ -27,6 +27,7 @@ import { getRequestEvent } from "solid-js/web"
 import type { FeatureCollection, GeometryObject, GeoJsonProperties } from "geojson"
 import type { GeometryCollection, Topology } from "topojson-specification"
 import { runStatsEffect } from "../stats-runtime"
+import { formatMarketDate, formatMarketRange } from "../market-date"
 import { LocaleLinks } from "../component/locale-links"
 import { useI18n } from "../context/i18n"
 import { useLanguage } from "../context/language"
@@ -1598,7 +1599,7 @@ function isMarketMobileLabelHidden(index: number, count: number) {
 }
 
 function formatMarketMobileDate(label: string) {
-  return marketDateParts(label).start
+  return label.split(" - ")[0] ?? label
 }
 
 function formatTrillions(value: number) {
@@ -1606,33 +1607,6 @@ function formatTrillions(value: number) {
   if (value < 0.001) return `${Number((value * 1_000_000).toFixed(value >= 0.00001 ? 0 : 1))}M`
   if (value < 1) return `${Number((value * 1_000).toFixed(value >= 0.01 ? 0 : 1))}B`
   return `${value.toFixed(value >= 10 ? 0 : 1)}T`
-}
-
-function formatMarketDate(day: MarketDay | undefined, fallback: string) {
-  if (!day) return fallback
-  return formatMarketDateLabel(day.date)
-}
-
-function formatMarketRange(data: MarketDay[], fallback: string) {
-  const first = data[0]?.date
-  const last = data[data.length - 1]?.date
-  if (!first || !last) return fallback
-  const start = marketDateParts(first).start
-  const end = marketDateParts(last).end
-  if (start === end) return formatMarketDateLabel(start)
-  return `${start} ${new Date().getFullYear()} → ${end} ${new Date().getFullYear()}`
-}
-
-function formatMarketDateLabel(label: string) {
-  const parts = marketDateParts(label)
-  const year = new Date().getFullYear()
-  if (parts.start === parts.end) return `${parts.start} ${year}`
-  return `${parts.start} ${year} → ${parts.end} ${year}`
-}
-
-function marketDateParts(label: string) {
-  const [start, end] = label.split(" - ")
-  return { start: start ?? label, end: end ?? start ?? label }
 }
 
 function TokenCostSection(props: { data: StatsHomeData["tokenCost"]; catalog: ModelCatalog | null }) {

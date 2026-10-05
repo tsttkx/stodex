@@ -1,3 +1,9 @@
+[data-slot="model-toggle"] [data-slot="form-error"] {
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+  line-height: 1.4;
+}
+
 [data-slot="models-list"] {
   display: flex;
   flex-direction: column;

@@ -10,7 +10,7 @@ import React from "react"
 import stripAnsi from "strip-ansi"
 import figures from "figures"
 import { ClaudeResumePanel } from "../src-ink/claude-resume-panel"
-import { claudeFirstPromptTitle, claudeSessionDisplayTitle } from "../src-ink/claude-resume"
+import { claudeFirstPromptTitle, claudeSessionDisplayTitle, resumePromptText } from "../src-ink/claude-resume"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 
 test("Claude resume titles prefer readable session context over generated defaults", () => {
@@ -22,11 +22,63 @@ test("Claude resume titles prefer readable session context over generated defaul
   expect(claudeSessionDisplayTitle({ ...generated, title: generated.id }, "Recover readable legacy title")).toBe(
     "Recover readable legacy title",
   )
-  expect(claudeSessionDisplayTitle({ ...generated, title: "ses_01J9EJ7WYF4D3A8H8P4XQ9KC1N" }, "Opaque legacy title")).toBe(
-    "Opaque legacy title",
-  )
+  expect(
+    claudeSessionDisplayTitle({ ...generated, title: "ses_01J9EJ7WYF4D3A8H8P4XQ9KC1N" }, "Opaque legacy title"),
+  ).toBe("Opaque legacy title")
   expect(claudeSessionDisplayTitle(generated)).toBe("")
   expect(claudeFirstPromptTitle(`${"a".repeat(55)}\nsecond line`)).toBe(`${"a".repeat(50)}…`)
+})
+
+test.each([
+  "Start a friendly conversation",
+  "Start a new conversation",
+  "Awaiting coding task",
+  "Start coding session",
+  "/exit",
+])("resume recovers real context for %s without hiding sessions or replacing manual titles", (title) => {
+  const value = session("ses_historical", title)
+  expect(claudeSessionDisplayTitle(value, "修复网页搜索结果排版")).toBe("修复网页搜索结果排版")
+  expect(claudeSessionDisplayTitle(value)).toBe(title)
+  expect(claudeSessionDisplayTitle({ ...value, metadata: { manualTitle: title } }, "Other task")).toBe(title)
+})
+
+test("resume selects real user task text after greetings and command output", () => {
+  expect(
+    resumePromptText([
+      { type: "text", text: "Internal instructions", synthetic: true },
+      { type: "text", text: "Ignored", ignored: true },
+      { type: "text", text: "/exit" },
+      { type: "text", text: "<local-command-stdout>Done</local-command-stdout>" },
+      { type: "text", text: "你好！" },
+      { type: "text", text: "修复网页搜索结果排版" },
+      { type: "text", text: "继续" },
+    ]),
+  ).toBe("修复网页搜索结果排版")
+  expect(resumePromptText([{ type: "text", text: "hello" }])).toBe("hello")
+  expect(resumePromptText([{ type: "text", text: "/exit" }])).toBeUndefined()
+})
+
+test.each([
+  {
+    title: "Start coding session",
+    prompts: ["helo", "helo", "看一下今日 的各大舆论平台的 热搜", "分析一下舆论"],
+    task: "看一下今日 的各大舆论平台的 热搜",
+  },
+  {
+    title: "Awaiting coding task",
+    prompts: ["i", "看一下 无畏契约 上海冠军赛 分析， 16 强 8 强 4 强 冠军预测", "继续"],
+    task: "看一下 无畏契约 上海冠军赛 分析， 16 强 8 强 4 强 冠军预测",
+  },
+  {
+    title: "Start a friendly conversation",
+    prompts: ["helo", "请你看一下各大平台的热搜", "分析一下舆论"],
+    task: "请你看一下各大平台的热搜",
+  },
+  { title: "Start a new conversation", prompts: ["helo", "看一下本文件夹的内容"], task: "看一下本文件夹的内容" },
+])("resume uses the real recorded request for $title", ({ title, prompts, task }) => {
+  const text = resumePromptText(prompts.map((text) => ({ type: "text", text })))
+  expect(text).toBe(task)
+  expect(claudeSessionDisplayTitle(session("ses_history", title), text)).toBe(task)
 })
 
 test("Claude resume panel keeps upstream search, rename, selection, and readable labels", async () => {
@@ -41,9 +93,7 @@ test("Claude resume panel keeps upstream search, rename, selection, and readable
     sessions: [legacy, custom, current],
     currentSessionID: current.id,
     loadMetadata: async (value) =>
-      value.id === legacy.id
-        ? { firstPrompt: "Legacy renderer investigation", messageCount: 7 }
-        : { messageCount: 3 },
+      value.id === legacy.id ? { firstPrompt: "Legacy renderer investigation", messageCount: 7 } : { messageCount: 3 },
     onSelect: (sessionID) => selected.push(sessionID),
     onRename: async (sessionID, title) => {
       renamed.push([sessionID, title])
@@ -64,11 +114,11 @@ test("Claude resume panel keeps upstream search, rename, selection, and readable
     expect(list).toContain(`${figures.pointer}Legacyrendererinvestigation`)
     await Bun.sleep(80)
     harness.stdin.write("\u001b[B")
-    const next = await waitForFrame(harness, frame => frame.includes(`${figures.pointer}Readablecustomtitle`))
+    const next = await waitForFrame(harness, (frame) => frame.includes(`${figures.pointer}Readablecustomtitle`))
     expect(next).not.toContain(`${figures.pointer}Legacyrendererinvestigation`)
     await Bun.sleep(80)
     harness.stdin.write("\u001b[A")
-    await waitForFrame(harness, frame => frame.includes(`${figures.pointer}Legacyrendererinvestigation`))
+    await waitForFrame(harness, (frame) => frame.includes(`${figures.pointer}Legacyrendererinvestigation`))
 
     for (const character of "legacy") harness.stdin.write(character)
     const search = await waitForFrame(
@@ -95,6 +145,94 @@ test("Claude resume panel keeps upstream search, rename, selection, and readable
   }
 })
 
+test("resume rename reports a failed save and permits a retry", async () => {
+  let calls = 0
+  const harness = renderResume({
+    sessions: [session("ses_rename_error", "Original title")],
+    loadMetadata: async () => ({ messageCount: 1 }),
+    onRename: async () => {
+      if (++calls === 1) throw new Error("Rename storage unavailable")
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
+    await Bun.sleep(80)
+    harness.stdin.write("\u0012")
+    await waitForFrame(harness, (frame) => frame.includes("Renamesession:"))
+    harness.stdin.write("\r")
+    const failed = await waitForFrame(harness, (frame) => frame.includes("Renamestorageunavailable"))
+    expect(failed).toContain("Renamesession:")
+    expect(failed).toContain("Originaltitle")
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
+    expect(calls).toBe(2)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("resume rename submits once and ignores completion after cancelling that edit", async () => {
+  const pending = Promise.withResolvers<void>()
+  let calls = 0
+  const harness = renderResume({
+    sessions: [session("ses_rename_late", "Original title")],
+    loadMetadata: async () => ({ messageCount: 1 }),
+    onRename: () => {
+      calls++
+      return pending.promise
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
+    await Bun.sleep(80)
+    harness.stdin.write("\u0012")
+    await waitForFrame(harness, (frame) => frame.includes("Renamesession:"))
+    harness.stdin.write("\r")
+    await waitFor(() => calls > 0)
+    harness.stdin.write("\r")
+    await Bun.sleep(30)
+    expect(calls).toBe(1)
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
+    harness.stdin.write("\u0012")
+    await waitForFrame(harness, (frame) => frame.includes("Renamesession:"))
+    pending.resolve()
+    await Bun.sleep(30)
+    expect(await currentFrame(harness)).toContain("Renamesession:")
+  } finally {
+    pending.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test.each(["😀", "👩‍💻", "é"])("resume search edits the complete grapheme %s", async (value) => {
+  const harness = renderResume({
+    sessions: [session("ses_unicode", `a${value}b`)],
+    loadMetadata: async () => ({ messageCount: 1 }),
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
+    harness.stdin.write(`a${value}b`)
+    await waitForFrame(harness, (frame) => frame.includes("TypetoSearch"))
+    harness.stdin.write("\u001b[D")
+    await Bun.sleep(30)
+    harness.stdin.write("\u001b[D")
+    await Bun.sleep(30)
+    expect(await currentFrame(harness)).not.toContain("�")
+    harness.stdin.write("\u001b[C")
+    await Bun.sleep(30)
+    harness.stdin.write("\u007f")
+    await waitForFrame(harness, (frame) => frame.includes("⌕ab"))
+    harness.stdin.write("\u001b")
+    await waitForFrame(harness, (frame) => frame.includes(`a${value}b`))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("one unreadable resume session does not leave the whole panel loading", async () => {
   const visible = session("ses_visible", "Readable surviving session")
   const broken = session("ses_broken", "New session - 2026-08-29T10:20:30.000Z")
@@ -109,6 +247,28 @@ test("one unreadable resume session does not leave the whole panel loading", asy
     const frame = await waitForFrame(harness, (value) => value.includes("Readablesurvivingsession"))
     expect(frame).not.toContain("Loadingconversations")
     expect(frame).not.toContain(broken.id)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("historical greeting titles render and search by their real task in resume", async () => {
+  const selected: string[] = []
+  const harness = renderResume({
+    sessions: [session("ses_old_greeting", "Start a friendly conversation")],
+    loadMetadata: async () => ({ firstPrompt: "Repair web search rendering", messageCount: 280 }),
+    onSelect: (id) => selected.push(id),
+  })
+  try {
+    const frame = await waitForFrame(harness, (value) => value.includes("Repairwebsearchrendering"))
+    expect(frame).not.toContain("Startafriendlyconversation")
+    expect(frame).toContain("280messages")
+    harness.stdin.write("web")
+    await waitForFrame(harness, (value) => value.includes("TypetoSearch") && value.includes("Repairwebsearchrendering"))
+    harness.stdin.write("\r")
+    await waitFor(() => selected.length === 1)
+    expect(selected).toEqual(["ses_old_greeting"])
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -133,7 +293,7 @@ test("Claude resume panel finishes immediately when no conversations can be resu
   }
 })
 
-test.each([100, 60])("resume list, search and rename share the modal frame at %s columns", async columns => {
+test.each([100, 60])("resume list, search and rename share the modal frame at %s columns", async (columns) => {
   const previous = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
   const harness = renderResume({
@@ -145,26 +305,97 @@ test.each([100, 60])("resume list, search and rename share the modal frame at %s
   const checkFrame = () => {
     const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream)
     const screen = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
-    const rows = Array.from({ length: screen.height }, (_, y) => Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""))
-    expect(rows.filter(row => /^[─▔]+$/.test(row.trim()))).toEqual(["▔".repeat(columns)])
+    const rows = Array.from({ length: screen.height }, (_, y) =>
+      Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""),
+    )
+    expect(rows.filter((row) => /^[─▔]+$/.test(row.trim()))).toEqual(["▔".repeat(columns)])
     return rows.join("\n")
   }
   try {
-    await waitForFrame(harness, frame => frame.includes("Ctrl+Rtorename"))
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
     expect(checkFrame()).toContain(`${figures.pointer} Session 0`)
     await Bun.sleep(80)
     harness.stdin.write("1")
-    await waitForFrame(harness, frame => frame.includes("TypetoSearch"))
+    await waitForFrame(harness, (frame) => frame.includes("TypetoSearch"))
     checkFrame()
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("Ctrl+Rtorename"))
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
     harness.stdin.write("\u0012")
-    await waitForFrame(harness, frame => frame.includes("Entertosave"))
+    await waitForFrame(harness, (frame) => frame.includes("Entertosave"))
     expect(checkFrame()).toContain("Rename session:")
     harness.stdin.write("\u001b")
-    await waitForFrame(harness, frame => frame.includes("Ctrl+Rtorename"))
+    await waitForFrame(harness, (frame) => frame.includes("Ctrl+Rtorename"))
     checkFrame()
   } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previous
+  }
+})
+
+test.each(["cancel", "failure"])("resume shows the compact progress panel and handles %s", async (outcome) => {
+  const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const pending = Promise.withResolvers<void>()
+  const completed: Array<string | undefined> = []
+  const harness = renderResume({
+    modal: true,
+    sessions: [session("ses_compact_resume", "Target session hidden while resuming")],
+    loadMetadata: async () => ({ messageCount: 7 }),
+    onSelect: () => pending.promise,
+    onDone: (message) => completed.push(message),
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Targetsessionhiddenwhileresuming"))
+    await Bun.sleep(80)
+    harness.stdin.write("\r")
+    const frame = await waitForFrame(harness, (value) => value.includes("Resumingconversation…"))
+    expect(frame).toContain("Resumesession")
+    expect(frame).not.toContain("Read-only")
+    expect(frame).not.toContain("Targetsessionhiddenwhileresuming")
+    expect(frame).not.toContain("Search")
+    expect(frame).not.toContain("Entertoselect")
+    const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream)
+    const screen = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
+    const divider = Array.from({ length: screen.height }, (_, y) =>
+      Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""),
+    ).findIndex((line) => /^▔+$/.test(line.trim()))
+    expect(divider).toBeGreaterThan(20)
+    for (const size of [
+      { columns: 60, rows: 18 },
+      { columns: 120, rows: 36 },
+      { columns: 100, rows: 30 },
+    ]) {
+      Object.assign(harness.stdout, size)
+      harness.stdout.emit("resize")
+      await waitFor(() => {
+        const frame = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
+        return frame.width === size.columns && frame.height === size.rows
+      })
+      const resized = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
+      const lines = Array.from({ length: resized.height }, (_, y) =>
+        Array.from({ length: resized.width }, (_, x) => cellAt(resized, x, y)?.char ?? "").join(""),
+      )
+      expect(lines.join("\n")).toContain("Resume session")
+      expect(lines.join("\n")).toContain("Resuming conversation…")
+      expect(lines.join("\n")).not.toContain("Target session")
+      expect(lines.findIndex((line) => /^▔+$/.test(line.trim()))).toBeGreaterThan(size.rows - 10)
+    }
+    if (outcome === "cancel") {
+      harness.stdin.write("\u001b")
+      await waitFor(() => completed.length === 1)
+      expect(completed).toEqual(["Resume cancelled"])
+      pending.resolve()
+    }
+    if (outcome === "failure") {
+      pending.reject(new Error("Cannot restore this session"))
+      const failed = await waitForFrame(harness, (value) => value.includes("Cannotrestorethissession"))
+      expect(failed).toContain("Targetsessionhiddenwhileresuming")
+      expect(failed).not.toContain("Resumingconversation…")
+    }
+  } finally {
+    pending.resolve()
     harness.instance.unmount()
     harness.instance.cleanup()
     if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
@@ -200,12 +431,32 @@ function renderResume({
   })
   const chunks: string[] = []
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
-  const panel = <ClaudeResumePanel sessions={sessions} currentSessionID={currentSessionID} loadMetadata={loadMetadata} onRename={onRename} onSelect={onSelect} onDone={onDone} />
+  const panel = (
+    <ClaudeResumePanel
+      sessions={sessions}
+      currentSessionID={currentSessionID}
+      loadMetadata={loadMetadata}
+      onRename={onRename}
+      onSelect={onSelect}
+      onDone={onDone}
+    />
+  )
   const instance = renderSync(
     <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={() => () => {}}>
       <ThemeProvider initialState="dark">
         <ClaudeAppStateProvider>
-          {modal ? <AlternateScreen><FullscreenLayout scrollRef={React.createRef<ScrollBoxHandle>()} scrollable={null} bottom={null} modal={panel} /></AlternateScreen> : panel}
+          {modal ? (
+            <AlternateScreen>
+              <FullscreenLayout
+                scrollRef={React.createRef<ScrollBoxHandle>()}
+                scrollable={null}
+                bottom={null}
+                modal={panel}
+              />
+            </AlternateScreen>
+          ) : (
+            panel
+          )}
         </ClaudeAppStateProvider>
       </ThemeProvider>
     </KeybindingSetup>,

@@ -1,5 +1,4 @@
-import { Message, Model, Part, Session, SnapshotFileDiff } from "@opencode-ai/sdk/v2"
-import { iife } from "@opencode-ai/core/util/iife"
+import type { Message, Model, Part, Session, SnapshotFileDiff } from "@opencode-ai/sdk/v2"
 import z from "zod"
 import { Storage } from "./storage"
 
@@ -41,6 +40,8 @@ export namespace Share {
 
   type Snapshot = {
     data: Data[]
+    info?: Info
+    state?: "deleting" | "deleted"
   }
 
   type Compaction = {
@@ -75,8 +76,11 @@ export namespace Share {
       .map(([, item]) => item)
   }
 
-  async function readSnapshot(shareID: string) {
-    return (await Storage.read<Snapshot>(["share_snapshot", shareID]))?.data
+  async function owner(shareID: string, snapshot: Snapshot | undefined) {
+    if (snapshot?.state === "deleted") throw new Errors.NotFound(shareID)
+    const info = snapshot?.info ?? (await Storage.read<Info>(["share", shareID]))
+    if (!info) throw new Errors.NotFound(shareID)
+    return info
   }
 
   async function legacy(shareID: string) {
@@ -107,24 +111,30 @@ export namespace Share {
       sessionID: body.sessionID,
       secret: crypto.randomUUID(),
     }
-    await Storage.mutate<Info>(["share", info.id], (current) => {
-      if (current) throw new Errors.AlreadyExists(info.id)
-      return info
+    await Storage.mutate<Snapshot>(["share_snapshot", info.id], async (current) => {
+      if (current?.state !== "deleted" && (current?.info || (await Storage.read<Info>(["share", info.id]))))
+        throw new Errors.AlreadyExists(info.id)
+      return { info, data: [] }
     })
-    await Storage.mutate<Snapshot>(["share_snapshot", info.id], (current) => current ?? { data: [] })
     return info
   })
 
   export async function get(id: string) {
-    return Storage.read<Info>(["share", id])
+    const snapshot = await Storage.read<Snapshot>(["share_snapshot", id])
+    if (snapshot?.state === "deleted") return undefined
+    return snapshot?.info ?? Storage.read<Info>(["share", id])
   }
 
   export const remove = fn(Info.pick({ id: true, secret: true }), async (body) => {
-    const share = await get(body.id)
-    if (!share) throw new Errors.NotFound(body.id)
-    if (share.secret !== body.secret) throw new Errors.InvalidSecret(body.id)
-    await Storage.remove(["share", body.id])
-    await Promise.all([Storage.remove(["share_snapshot", body.id]), Storage.remove(["share_compaction", body.id])])
+    const admitted = await Storage.mutate<Snapshot>(["share_snapshot", body.id], async (current) => {
+      if (current?.state === "deleted") return current
+      const info = await owner(body.id, current)
+      if (info.secret !== body.secret) throw new Errors.InvalidSecret(body.id)
+      return { info, data: [], state: "deleting" }
+    })
+    // CAS still verifies this marker's version; a recreated owner must validate its own secret.
+    if (admitted.state === "deleted") return
+    await Storage.remove(["share_compaction", body.id])
     const groups = await Promise.all([
       Storage.list({ prefix: ["share_event", body.id] }),
       Storage.list({ prefix: ["share_data", body.id] }),
@@ -132,6 +142,17 @@ export namespace Share {
     for (const item of groups.flat()) {
       await Storage.remove(item)
     }
+    // New shares and syncs use only the snapshot; delayed legacy cleanup cannot
+    // remove a new owner's data. Keep the secret until cleanup can be retried.
+    await Storage.remove(["share", body.id])
+    await Storage.mutate<Snapshot>(["share_snapshot", body.id], async (current) => {
+      if (current?.state === "deleted") return current
+      const info = await owner(body.id, current)
+      if (info.secret !== body.secret) throw new Errors.InvalidSecret(body.id)
+      // Removing the object would let an old If-None-Match write resurrect it.
+      // Retain only the deletion marker, without content or ownership metadata.
+      return { data: [], state: "deleted" }
+    })
   })
 
   export const removeAdmin = fn(Info.pick({ id: true }), async (body) => {
@@ -146,66 +167,33 @@ export namespace Share {
       data: Data.array(),
     }),
     async (input) => {
-      const share = await get(input.share.id)
-      if (!share) throw new Errors.NotFound(input.share.id)
-      if (share.secret !== input.share.secret) throw new Errors.InvalidSecret(input.share.id)
-      await Storage.mutate<Snapshot>(["share_snapshot", input.share.id], async (current) => ({
-        data: merge(current?.data ?? (await legacy(input.share.id)), input.data),
-      }))
+      await Storage.mutate<Snapshot>(["share_snapshot", input.share.id], async (current) => {
+        const info = await owner(input.share.id, current)
+        if (info.secret !== input.share.secret) throw new Errors.InvalidSecret(input.share.id)
+        if (current?.state === "deleting") throw new Errors.NotFound(input.share.id)
+        return { info, data: merge(current?.data ?? (await legacy(input.share.id)), input.data) }
+      })
     },
   )
 
-  export async function data(shareID: string) {
-    const snapshot = await readSnapshot(shareID)
-    if (snapshot) return snapshot
-    return (
-      await Storage.mutate<Snapshot>(
-        ["share_snapshot", shareID],
-        async (current) => current ?? { data: await legacy(shareID) },
-      )
-    ).data
+  export async function load(shareID: string) {
+    const snapshot = await Storage.read<Snapshot>(["share_snapshot", shareID])
+    if (snapshot?.state) throw new Errors.NotFound(shareID)
+    if (snapshot?.info) return { info: snapshot.info, data: snapshot.data }
+    const migrated = await Storage.mutate<Snapshot>(["share_snapshot", shareID], async (current) => {
+      const info = await owner(shareID, current)
+      if (current?.state === "deleting") throw new Errors.NotFound(shareID)
+      return { info, data: current?.data ?? (await legacy(shareID)) }
+    })
+    return { info: migrated.info!, data: migrated.data }
   }
 
-  export const syncOld = fn(
-    z.object({
-      share: Info.pick({ id: true, secret: true }),
-      data: Data.array(),
-    }),
-    async (input) => {
-      const share = await get(input.share.id)
-      if (!share) throw new Errors.NotFound(input.share.id)
-      if (share.secret !== input.share.secret) throw new Errors.InvalidSecret(input.share.id)
-      const promises = []
-      for (const item of input.data) {
-        promises.push(
-          iife(async () => {
-            switch (item.type) {
-              case "session":
-                await Storage.write(["share_data", input.share.id, "session"], item.data)
-                break
-              case "message": {
-                const data = item.data as Message
-                await Storage.write(["share_data", input.share.id, "message", data.id], item.data)
-                break
-              }
-              case "part": {
-                const data = item.data as Part
-                await Storage.write(["share_data", input.share.id, "part", data.messageID, data.id], item.data)
-                break
-              }
-              case "session_diff":
-                await Storage.write(["share_data", input.share.id, "session_diff"], item.data)
-                break
-              case "model":
-                await Storage.write(["share_data", input.share.id, "model"], item.data)
-                break
-            }
-          }),
-        )
-      }
-      await Promise.all(promises)
-    },
-  )
+  export async function data(shareID: string) {
+    return (await load(shareID)).data
+  }
+
+  // Keep the legacy entrypoint behind the same ownership and deletion boundary.
+  export const syncOld = sync
 
   export const Errors = {
     NotFound: class extends Error {

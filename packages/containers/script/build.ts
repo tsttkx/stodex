@@ -49,25 +49,27 @@ for (const name of images) {
   if (name === "bun-node") {
     if (push) {
       console.log(
-        `docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg BUN_VERSION=${bun} --push .`,
+        `docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} --build-arg BUN_VERSION=${bun} --push .`,
       )
-      await $`docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg BUN_VERSION=${bun} --push .`
+      await $`docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} --build-arg BUN_VERSION=${bun} --push .`
     }
     if (!push) {
-      console.log(`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg BUN_VERSION=${bun} .`)
-      await $`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg BUN_VERSION=${bun} .`
+      console.log(
+        `docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} --build-arg BUN_VERSION=${bun} .`,
+      )
+      await $`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} --build-arg BUN_VERSION=${bun} .`
     }
   }
   if (name !== "base" && name !== "bun-node") {
     if (push) {
       console.log(
-        `docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --push .`,
+        `docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} --push .`,
       )
-      await $`docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --push .`
+      await $`docker buildx build --platform ${platform} -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} --push .`
     }
     if (!push) {
-      console.log(`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} .`)
-      await $`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} .`
+      console.log(`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} .`)
+      await $`docker build -f ${file} -t ${image} --build-arg REGISTRY=${reg} --build-arg TAG=${tag} .`
     }
   }
 

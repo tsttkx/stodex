@@ -391,6 +391,15 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         ),
     )
     .add(
+      HttpApiEndpoint.post("session.backgroundTasks", "/api/session/:sessionID/background-tasks", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Array(Schema.String) }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.backgroundTasks", summary: "Move foreground tasks to the background" })),
+    )
+    .add(
       HttpApiEndpoint.get("session.shells", "/api/session/:sessionID/shell", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Schema.Array(BackgroundShell) }),

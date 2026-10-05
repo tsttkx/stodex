@@ -30,55 +30,49 @@ export namespace Database {
 
   const TransactionContext = Context.create<{
     tx: TxOrDb
-    effects: (() => void | Promise<void>)[]
+    effects: (() => unknown)[]
+    transaction: boolean
   }>()
 
   export async function use<T>(callback: (trx: TxOrDb) => Promise<T>) {
-    try {
-      const { tx } = TransactionContext.use()
-      return tx.transaction(callback)
-    } catch (err) {
-      if (err instanceof Context.NotFound) {
-        const effects: (() => void | Promise<void>)[] = []
-        const result = await TransactionContext.provide(
-          {
-            effects,
-            tx: client(),
-          },
-          () => callback(client()),
-        )
-        await Promise.all(effects.map((x) => x()))
-        return result
-      }
-      throw err
-    }
+    const current = context()
+    if (current) return callback(current.tx)
+    const effects: (() => unknown)[] = []
+    const tx = client()
+    const result = await TransactionContext.provide({ tx, effects, transaction: false }, () => callback(tx))
+    await Promise.all(effects.map((effect) => effect()))
+    return result
   }
   export async function fn<Input, T>(callback: (input: Input, trx: TxOrDb) => Promise<T>) {
     return (input: Input) => use(async (tx) => callback(input, tx))
   }
 
-  export async function effect(effect: () => any | Promise<any>) {
-    try {
-      const { effects } = TransactionContext.use()
-      effects.push(effect)
-    } catch {
-      await effect()
+  export async function effect(effect: () => unknown) {
+    const current = context()
+    if (current) {
+      current.effects.push(effect)
+      return
     }
+    await effect()
   }
 
   export async function transaction<T>(callback: (tx: TxOrDb) => Promise<T>, config?: MySqlTransactionConfig) {
+    const current = context()
+    if (current?.transaction) return callback(current.tx)
+    const effects: (() => unknown)[] = []
+    const result = await (current?.tx ?? client()).transaction(
+      (tx) => TransactionContext.provide({ tx, effects, transaction: true }, () => callback(tx)),
+      config,
+    )
+    await Promise.all(effects.map((effect) => effect()))
+    return result
+  }
+
+  function context() {
     try {
-      const { tx } = TransactionContext.use()
-      return callback(tx)
+      return TransactionContext.use()
     } catch (err) {
-      if (err instanceof Context.NotFound) {
-        const effects: (() => void | Promise<void>)[] = []
-        const result = await client().transaction(async (tx) => {
-          return TransactionContext.provide({ tx, effects }, () => callback(tx))
-        }, config)
-        await Promise.all(effects.map((x) => x()))
-        return result
-      }
+      if (err instanceof Context.NotFound) return undefined
       throw err
     }
   }

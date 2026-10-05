@@ -2,9 +2,12 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import path from "path"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { isDefaultSessionTitle, isSessionTitlePrompt } from "@opencode-ai/core/session/runner/session-title"
 import os from "os"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
+import { SessionRetry } from "./retry"
+import { CompletionCheck } from "./completion-check"
 import { SessionRevert } from "./revert"
 import { Session } from "./session"
 import { Agent } from "../agent/agent"
@@ -140,7 +143,10 @@ export interface Interface {
   readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError>
-  readonly command: (input: CommandInput, execution?: CommandExecution) => Effect.Effect<SessionV1.WithParts, Image.Error>
+  readonly command: (
+    input: CommandInput,
+    execution?: CommandExecution,
+  ) => Effect.Effect<SessionV1.WithParts, Image.Error>
   readonly resolvePromptParts: (template: string) => Effect.Effect<PromptInput["parts"]>
 }
 
@@ -274,16 +280,19 @@ const layer = Layer.effect(
       modelID: ModelV2.ID
     }) {
       if (input.session.parentID) return
-      if (!Session.isDefaultTitle(input.session.title)) return
+      if (!isDefaultSessionTitle(input.session.title) || input.session.metadata?.manualTitle === input.session.title)
+        return
 
       const real = (m: SessionV1.WithParts) =>
-        m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
-      const idx = input.history.findIndex(real)
-      if (idx === -1) return
-      if (input.history.filter(real).length !== 1) return
-
-      const context = input.history.slice(0, idx + 1)
-      const firstUser = context[idx]
+        m.info.role === "user" &&
+        m.parts.some(
+          (p) =>
+            (p.type === "text" && !p.synthetic && !p.ignored && isSessionTitlePrompt(p.text)) || p.type === "subtask",
+        )
+      const context = input.history
+        .filter(real)
+        .filter((_, index, messages) => index < 10 || index === messages.length - 1)
+      const firstUser = context[0]
       if (!firstUser || firstUser.info.role !== "user") return
       const firstInfo = firstUser.info
 
@@ -309,7 +318,14 @@ const layer = Layer.effect(
           model: mdl,
           sessionID: input.session.id,
           retries: 2,
-          messages: [{ role: "user", content: "Generate a title for this conversation:\n" }, ...msgs],
+          messages: [
+            {
+              role: "user",
+              content:
+                "Generate a title for this conversation. Use the user's language and concrete task. If there is only a greeting or readiness check, return no title.\n",
+            },
+            ...msgs,
+          ],
         })
         .pipe(
           Stream.filter(LLMEvent.is.textDelta),
@@ -322,10 +338,12 @@ const layer = Layer.effect(
         .split("\n")
         .map((line) => line.trim())
         .find((line) => line.length > 0)
-      if (!cleaned) return
+      if (!cleaned || isDefaultSessionTitle(cleaned)) return
       const t = cleaned.length > 100 ? cleaned.substring(0, 97) + "..." : cleaned
+      const current = yield* sessions.get(input.session.id)
+      if (current.title !== input.session.title || current.metadata?.manualTitle === current.title) return
       yield* sessions
-        .setTitle({ sessionID: input.session.id, title: t })
+        .setTitle({ sessionID: input.session.id, title: t, automatic: true })
         .pipe(Effect.catchCause((cause) => Effect.logError("failed to generate title", { error: Cause.squash(cause) })))
     })
 
@@ -1151,60 +1169,64 @@ const layer = Layer.effect(
       return yield* loop({ sessionID: input.sessionID })
     })
 
-    const prefetchRelevantMemories = Effect.fn("SessionPrompt.prefetchRelevantMemories")(function* (input: {
-      session: Session.Info
-      user: SessionV1.User
-      messages: SessionV1.WithParts[]
-      memoryDir: string
-      directory: string
-    }) {
-      const query = input.messages
-        .findLast((message) => message.info.role === "user" && message.info.id === input.user.id)
-        ?.parts.filter((part): part is SessionV1.TextPart => part.type === "text" && !part.synthetic)
-        .map((part) => part.text)
-        .join("\n") ?? ""
-      if (!query || !/\s/.test(query.trim())) return []
-      const surfaced = MemoryRelevance.collectSurfaced(input.messages)
-      if (surfaced.totalBytes >= MemoryRelevance.MAX_SESSION_BYTES) return []
-      const alreadyInContext = new Set([
-        ...surfaced.paths,
-        ...MemoryRelevance.contextPaths(input.messages, input.memoryDir, input.directory),
-      ])
-      const headers = (yield* Effect.promise(() => MemoryScan.files(input.memoryDir, new AbortController().signal))).filter(
-        (memory) => !alreadyInContext.has(memory.filePath),
-      )
-      if (!headers.length) return []
-      const model =
-        (yield* provider.getSmallModel(input.user.model.providerID)) ??
-        (yield* provider.getModel(input.user.model.providerID, input.user.model.modelID))
-      const output = yield* llm
-        .stream({
-          agent: MEMORY_RELEVANCE_AGENT,
-          user: input.user,
-          system: [],
-          small: true,
-          tools: {},
-          model,
-          sessionID: input.session.id,
-          retries: 2,
-          messages: [
-            {
-              role: "user",
-              content: MemoryRelevance.request(
-                query,
-                headers,
-                MemoryRelevance.recentSuccessfulTools(input.messages, input.user.id),
-              ),
-            },
-          ],
-        })
-        .pipe(
-          Stream.filter(LLMEvent.is.textDelta),
-          Stream.map((event) => event.text),
-          Stream.mkString,
-        )
-      return yield* Effect.promise(() => MemoryRelevance.read(MemoryRelevance.selected(output, headers)))
-    }, Effect.catchCause(() => Effect.succeed([] as MemoryRelevance.Surfaced[])))
+    const prefetchRelevantMemories = Effect.fn("SessionPrompt.prefetchRelevantMemories")(
+      function* (input: {
+        session: Session.Info
+        user: SessionV1.User
+        messages: SessionV1.WithParts[]
+        memoryDir: string
+        directory: string
+      }) {
+        const query =
+          input.messages
+            .findLast((message) => message.info.role === "user" && message.info.id === input.user.id)
+            ?.parts.filter((part): part is SessionV1.TextPart => part.type === "text" && !part.synthetic)
+            .map((part) => part.text)
+            .join("\n") ?? ""
+        if (!query || !/\s/.test(query.trim())) return []
+        const surfaced = MemoryRelevance.collectSurfaced(input.messages)
+        if (surfaced.totalBytes >= MemoryRelevance.MAX_SESSION_BYTES) return []
+        const alreadyInContext = new Set([
+          ...surfaced.paths,
+          ...MemoryRelevance.contextPaths(input.messages, input.memoryDir, input.directory),
+        ])
+        const headers = (yield* Effect.promise(() =>
+          MemoryScan.files(input.memoryDir, new AbortController().signal),
+        )).filter((memory) => !alreadyInContext.has(memory.filePath))
+        if (!headers.length) return []
+        const model =
+          (yield* provider.getSmallModel(input.user.model.providerID)) ??
+          (yield* provider.getModel(input.user.model.providerID, input.user.model.modelID))
+        const output = yield* llm
+          .stream({
+            agent: MEMORY_RELEVANCE_AGENT,
+            user: input.user,
+            system: [],
+            small: true,
+            tools: {},
+            model,
+            sessionID: input.session.id,
+            retries: 2,
+            messages: [
+              {
+                role: "user",
+                content: MemoryRelevance.request(
+                  query,
+                  headers,
+                  MemoryRelevance.recentSuccessfulTools(input.messages, input.user.id),
+                ),
+              },
+            ],
+          })
+          .pipe(
+            Stream.filter(LLMEvent.is.textDelta),
+            Stream.map((event) => event.text),
+            Stream.mkString,
+          )
+        return yield* Effect.promise(() => MemoryRelevance.read(MemoryRelevance.selected(output, headers)))
+      },
+      Effect.catchCause(() => Effect.succeed([] as MemoryRelevance.Surfaced[])),
+    )
 
     const attachRelevantMemories = Effect.fn("SessionPrompt.attachRelevantMemories")(function* (
       messages: SessionV1.WithParts[],
@@ -1271,7 +1293,9 @@ const layer = Layer.effect(
         MemoryExtraction.advance(input.extraction)
         return
       }
-      const headers = yield* Effect.promise(() => MemoryScan.files(input.extraction.memoryDir, new AbortController().signal))
+      const headers = yield* Effect.promise(() =>
+        MemoryScan.files(input.extraction.memoryDir, new AbortController().signal),
+      )
       const result = yield* Effect.promise(() =>
         ForkedAgent.runForkedAgent({
           promptMessages: [
@@ -1320,9 +1344,7 @@ const layer = Layer.effect(
         if (!next) return
         yield* drain(next)
       })
-      yield* drain(input).pipe(
-        Effect.ensuring(Effect.sync(() => MemoryExtraction.release(input.extraction.sessionID))),
-      )
+      yield* drain(input).pipe(Effect.ensuring(Effect.sync(() => MemoryExtraction.release(input.extraction.sessionID))))
     })
 
     const extractSessionMemory = Effect.fn("SessionPrompt.extractSessionMemory")(function* (input: {
@@ -1439,7 +1461,9 @@ const layer = Layer.effect(
         Effect.fnUntraced(function* (sessionID) {
           return {
             sessionID,
-            messages: input.messages ? yield* input.messages(sessionID) : yield* sessions.messages({ sessionID }).pipe(Effect.orDie),
+            messages: input.messages
+              ? yield* input.messages(sessionID)
+              : yield* sessions.messages({ sessionID }).pipe(Effect.orDie),
           }
         }),
         { concurrency: 4 },
@@ -1471,31 +1495,33 @@ const layer = Layer.effect(
 
       const abortController = new AbortController()
       const completed = yield* Deferred.make<void>()
-      const dream = yield* sessions.create({
-        parentID: input.session.id,
-        title: "dreaming",
-        agent: input.user.agent,
-        model: {
-          id: input.user.model.modelID,
-          providerID: input.user.model.providerID,
-          variant: input.user.model.variant,
-        },
-        metadata: {
-          memoryInternal: "dream",
-          memoryDream: {
-            status: "running",
-            sessionsReviewing: acquired.sessionIDs.length,
-            priorMtime: acquired.priorMtime,
-            startTime: Date.now(),
+      const dream = yield* sessions
+        .create({
+          parentID: input.session.id,
+          title: "dreaming",
+          agent: input.user.agent,
+          model: {
+            id: input.user.model.modelID,
+            providerID: input.user.model.providerID,
+            variant: input.user.model.variant,
           },
-        },
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.promise(() => MemoryDreamLock.rollback(memoryRoot, acquired.priorMtime)).pipe(
-            Effect.andThen(Effect.failCause(cause)),
+          metadata: {
+            memoryInternal: "dream",
+            memoryDream: {
+              status: "running",
+              sessionsReviewing: acquired.sessionIDs.length,
+              priorMtime: acquired.priorMtime,
+              startTime: Date.now(),
+            },
+          },
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.promise(() => MemoryDreamLock.rollback(memoryRoot, acquired.priorMtime)).pipe(
+              Effect.andThen(Effect.failCause(cause)),
+            ),
           ),
-        ),
-      )
+        )
       dreamAbortControllers.set(dream.id, { abortController, completed })
       const dreamBridge = yield* EffectBridge.make()
       yield* Effect.gen(function* () {
@@ -1687,12 +1713,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         sys.mcp(agent, input.session.permission),
       ])
       return ForkedAgent.createCacheSafeParams({
-        system: [
-          ...env,
-          ...instructions,
-          ...(mcpInstructions ? [mcpInstructions] : []),
-          ...(skills ? [skills] : []),
-        ],
+        system: [...env, ...instructions, ...(mcpInstructions ? [mcpInstructions] : []), ...(skills ? [skills] : [])],
         toolUseContext: {
           session: input.session,
           user: input.user,
@@ -1741,13 +1762,12 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         const forkBridge = yield* EffectBridge.make()
         let structured: unknown
         let step = 0
+        const completion = { feedbacks: 0 }
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
         const hooks = hooksFor(session)
         const globalConfig = yield* config.getGlobal()
         const mainMemory =
-          !session.parentID &&
-          session.metadata?.["memoryInternal"] === undefined &&
-          MemoryPaths.enabled(globalConfig)
+          !session.parentID && session.metadata?.["memoryInternal"] === undefined && MemoryPaths.enabled(globalConfig)
         const enrichedAgents = new Map<string, Agent.Info>()
         let relevantStarted = false
         let relevantFiber: Fiber.Fiber<MemoryRelevance.Surfaced[], never> | undefined
@@ -1806,10 +1826,54 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
 
           if (
             lastAssistant?.finish &&
+            // A truncated provider stream can leave partial reasoning/tool input
+            // with an unknown finish. Continue from persisted history instead of
+            // ending the child job and forcing a full coordinator redispatch.
+            (lastAssistant.finish !== "unknown" || lastAssistant.error) &&
             !["tool-calls"].includes(lastAssistant.finish) &&
             !hasToolCalls &&
             lastUser.id < lastAssistant.id
           ) {
+            if (!lastAssistant.error && CompletionCheck.active(sessionID)) {
+              const checked = yield* Effect.exit(CompletionCheck.evaluate(sessionID, msgs))
+              if (Exit.isFailure(checked)) {
+                if (Cause.hasInterruptsOnly(checked.cause)) return yield* Effect.interrupt
+                lastAssistant.error = new SessionV1.APIError({
+                  message: `Submission verification unavailable: ${String(Cause.squash(checked.cause))}`,
+                  isRetryable: false,
+                }).toObject()
+                lastAssistant.finish = "error"
+                yield* sessions.updateMessage(lastAssistant)
+                yield* events.publish(Session.Event.Error, { sessionID, error: lastAssistant.error })
+                break
+              }
+              const decision = checked.value
+              if (!decision.ok) {
+                if (completion.feedbacks >= 2) {
+                  lastAssistant.error = new SessionV1.APIError({
+                    message: `Submission verification incomplete after two feedback rounds: ${decision.reason}`,
+                    isRetryable: false,
+                  }).toObject()
+                  lastAssistant.finish = "error"
+                  yield* sessions.updateMessage(lastAssistant)
+                  yield* events.publish(Session.Event.Error, { sessionID, error: lastAssistant.error })
+                  break
+                }
+                completion.feedbacks++
+                const message = yield* sessions.updateMessage({
+                  ...lastUser, id: MessageID.ascending(), time: { created: Date.now() },
+                })
+                yield* sessions.updatePart({
+                  id: PartID.ascending(), messageID: message.id, sessionID,
+                  type: "text", synthetic: true,
+                  text: `Task submission feedback (${completion.feedbacks}/2):\n${decision.feedback}`,
+                  metadata: { completionFeedback: true },
+                } satisfies SessionV1.TextPart)
+                // Stay in this drain: no new child, no tool replay, and no reset
+                // of the existing provider-turn allowance or role permissions.
+                continue
+              }
+            }
             const orphan = lastAssistantMsg?.parts.find(
               (part): part is SessionV1.ToolPart => part.type === "tool" && isOrphanedInterruptedTool(part),
             )
@@ -1822,6 +1886,24 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               })
             }
             yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
+            break
+          }
+
+          const incomplete = msgs
+            .filter((message) => message.info.role === "assistant" && message.info.id > lastUser.id)
+            .slice(-SessionRetry.RETRY_MAX_ATTEMPTS)
+          if (
+            lastAssistant &&
+            incomplete.length === SessionRetry.RETRY_MAX_ATTEMPTS &&
+            incomplete.every((message) => message.info.role === "assistant" && message.info.finish === "unknown" && !message.info.error)
+          ) {
+            lastAssistant.error = new SessionV1.APIError({
+              message: "Provider streams repeatedly ended without a completion event",
+              isRetryable: false,
+            }).toObject()
+            lastAssistant.finish = "error"
+            yield* sessions.updateMessage(lastAssistant)
+            yield* events.publish(Session.Event.Error, { sessionID, error: lastAssistant.error })
             break
           }
 
@@ -1872,7 +1954,8 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             throw error
           }
           const cachedAgent = enrichedAgents.get(baseAgent.name)
-          const agent = cachedAgent ??
+          const agent =
+            cachedAgent ??
             (yield* Effect.promise(() =>
               AgentMemory.enrich({ agent: baseAgent, instance: ctx, globalConfig, main: mainMemory }),
             ))
@@ -2044,6 +2127,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               )
               ContextProfile.record(sessionID, {
                 step,
+                tool_schema_stage: "registered",
                 components: {
                   agent_prompt: estimate(agent.prompt ?? ""),
                   environment: estimate(env),
@@ -2067,7 +2151,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
                     (total, message) =>
                       total +
                       (message.info.role === "assistant" &&
-                        (!("usageKnown" in message.info) || message.info.usageKnown !== false)
+                      (!("usageKnown" in message.info) || message.info.usageKnown !== false)
                         ? message.info.tokens.output + message.info.tokens.reasoning
                         : 0),
                     0,
@@ -2234,12 +2318,16 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       }
       if (input.command === Command.Default.SUMMARY) {
         const ctx = yield* InstanceState.context
-        const messages = execution ? yield* execution.messages(input.sessionID) : yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
-          Effect.provideService(Database.Service, database),
-        )
+        const messages = execution
+          ? yield* execution.messages(input.sessionID)
+          : yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+              Effect.provideService(Database.Service, database),
+            )
         const user = MessageV2.latest(messages).user
         if (!user) {
-          const model = input.model ? Provider.parseModel(input.model) : yield* (execution?.model ?? currentModel)(input.sessionID)
+          const model = input.model
+            ? Provider.parseModel(input.model)
+            : yield* (execution?.model ?? currentModel)(input.sessionID)
           const agent = input.agent ?? (yield* agents.defaultInfo()).name
           const fallback: SessionV1.User = {
             id: MessageID.ascending(),
@@ -2257,20 +2345,27 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
           })
         }
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-        const cacheSafeParams = execution ? undefined :
-          CacheSafeParamsSlot.getLastCacheSafeParams(input.sessionID) ??
-          (yield* rebuildCacheSafeParams({ session, messages, user }))
-        const result = execution ? yield* execution.summary(input) : yield* extractSessionMemory({
-          session,
-          messages,
-          user,
-          instance: ctx,
-          cacheSafeParams: cacheSafeParams!,
-          force: true,
-        })
-        const content = execution ? ("content" in result ? result.content : undefined) : result.success
-          ? yield* Effect.promise(() => SessionMemory.content({ instance: ctx, sessionID: input.sessionID }))
-          : null
+        const cacheSafeParams = execution
+          ? undefined
+          : (CacheSafeParamsSlot.getLastCacheSafeParams(input.sessionID) ??
+            (yield* rebuildCacheSafeParams({ session, messages, user })))
+        const result = execution
+          ? yield* execution.summary(input)
+          : yield* extractSessionMemory({
+              session,
+              messages,
+              user,
+              instance: ctx,
+              cacheSafeParams: cacheSafeParams!,
+              force: true,
+            })
+        const content = execution
+          ? "content" in result
+            ? result.content
+            : undefined
+          : result.success
+            ? yield* Effect.promise(() => SessionMemory.content({ instance: ctx, sessionID: input.sessionID }))
+            : null
         const text = !result.success
           ? `Failed to generate session summary: ${"error" in result ? result.error : "unknown error"}`
           : !content?.trim()
@@ -2290,15 +2385,16 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         })
         return output
       }
-      if (
-        input.command === Command.Default.LOCAL_MEMORY ||
-        input.command === Command.Default.LOCAL_MEMORY_ALIAS
-      ) {
-        const messages = execution ? yield* execution.messages(input.sessionID) : yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
-          Effect.provideService(Database.Service, database),
-        )
+      if (input.command === Command.Default.LOCAL_MEMORY || input.command === Command.Default.LOCAL_MEMORY_ALIAS) {
+        const messages = execution
+          ? yield* execution.messages(input.sessionID)
+          : yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+              Effect.provideService(Database.Service, database),
+            )
         const current = MessageV2.latest(messages).user
-        const model = input.model ? Provider.parseModel(input.model) : yield* (execution?.model ?? currentModel)(input.sessionID)
+        const model = input.model
+          ? Provider.parseModel(input.model)
+          : yield* (execution?.model ?? currentModel)(input.sessionID)
         const user: SessionV1.User = current ?? {
           id: MessageID.ascending(),
           sessionID: input.sessionID,
@@ -2346,16 +2442,16 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         : input.command === Command.Default.STATUSLINE
           ? StatusLine.commandPrompt(input.arguments)
           : dream && dreamContext && dreamGlobalConfig
-          ? MemoryDreamPrompt.manual(
-              MemoryPaths.auto({ instance: dreamContext, globalConfig: dreamGlobalConfig }),
-              MemoryPaths.transcripts(dreamContext),
-              input.arguments,
-            )
-          : remember
-            ? MemoryRememberPrompt.build(input.arguments)
-          : yield* Effect.promise(async () => cmd.template)
+            ? MemoryDreamPrompt.manual(
+                MemoryPaths.auto({ instance: dreamContext, globalConfig: dreamGlobalConfig }),
+                MemoryPaths.transcripts(dreamContext),
+                input.arguments,
+              )
+            : remember
+              ? MemoryRememberPrompt.build(input.arguments)
+              : yield* Effect.promise(async () => cmd.template)
 
-      const placeholders = batch ? [] : templateCommand.match(placeholderRegex) ?? []
+      const placeholders = batch ? [] : (templateCommand.match(placeholderRegex) ?? [])
       let last = 0
       for (const item of placeholders) {
         const value = Number(item.slice(1))
@@ -2365,12 +2461,12 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
       const withArgs = batch
         ? templateCommand
         : templateCommand.replaceAll(placeholderRegex, (_, index) => {
-        const position = Number(index)
-        const argIndex = position - 1
-        if (argIndex >= args.length) return ""
-        if (position === last) return args.slice(argIndex).join(" ")
-        return args[argIndex]
-      })
+            const position = Number(index)
+            const argIndex = position - 1
+            if (argIndex >= args.length) return ""
+            if (position === last) return args.slice(argIndex).join(" ")
+            return args[argIndex]
+          })
       const usesArgumentsPlaceholder = templateCommand.includes("$ARGUMENTS")
       // Batch already embeds the literal instruction; it is not another command template.
       let template = batch ? withArgs : withArgs.replaceAll("$ARGUMENTS", input.arguments)
@@ -2388,12 +2484,22 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
 
       const shellMatches = batch ? [] : ConfigMarkdown.shell(template)
       if (shellMatches.length > 0) {
+        const { buffer } = yield* Effect.promise(() => import("node:stream/consumers"))
         const cfg = yield* config.get()
         const sh = Shell.preferred(cfg.shell)
-        const results = yield* Effect.promise(() =>
-          Promise.all(
-            shellMatches.map(async ([, cmd]) => (await Process.text([cmd], { shell: sh, nothrow: true })).text),
-          ),
+        const results = yield* Effect.forEach(
+          shellMatches,
+          ([, cmd]) =>
+            Effect.acquireUseRelease(
+              Effect.sync(() => Process.spawn([cmd], { shell: sh, stdout: "pipe", stderr: "pipe" })),
+              (proc) =>
+                Effect.promise(async () => {
+                  const [, stdout] = await Promise.all([proc.exited, buffer(proc.stdout!), buffer(proc.stderr!)])
+                  return stdout.toString()
+                }),
+              (proc) => Effect.promise(() => Process.stop(proc)),
+            ),
+          { concurrency: "unbounded" },
         )
         let index = 0
         template = template.replace(bashRegex, () => results[index++])

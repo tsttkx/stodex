@@ -452,8 +452,23 @@ export const runtimeOptions = (model: Model) => {
   }
 }
 
+// Provider request IDs can be shared by catalog aliases with different pricing.
+// Keep the selected identity with the resolved instance, including inherited fork models.
+const catalogModelIDs = new WeakMap<Model, ModelV2.ID>()
+
+export const reference = (model: Model): ModelV2.Ref => ({
+  id: catalogModelIDs.get(model) ?? ModelV2.ID.make(model.id),
+  providerID: ProviderV2.ID.make(model.provider),
+})
+
 export const resolve = (session: SessionSchema.Info, model: ModelV2.Info, credential?: Credential.Value) =>
-  withVariant(model, session.model?.variant).pipe(Effect.flatMap((model) => fromCatalogModel(model, credential)))
+  withVariant(model, session.model?.variant).pipe(
+    Effect.flatMap((model) => fromCatalogModel(model, credential)),
+    Effect.map((resolved) => {
+      catalogModelIDs.set(resolved, model.id)
+      return resolved
+    }),
+  )
 
 export const supported = (model: ModelV2.Info) =>
   model.api.type === "aisdk" &&
@@ -512,7 +527,10 @@ export const locationLayer = Layer.effect(
     return Service.of({
       baseInstructions: (model) => BaseInstructions.select(model.id),
       cost: Effect.fn("SessionRunnerModel.cost")(function* (model, tokens) {
-        const info = yield* catalog.model.get(ProviderV2.ID.make(model.provider), ModelV2.ID.make(model.id))
+        const info = yield* catalog.model.get(
+          ProviderV2.ID.make(model.provider),
+          catalogModelIDs.get(model) ?? ModelV2.ID.make(model.id),
+        )
         return info ? usageCost(info, tokens) : undefined
       }),
       resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, agent) {

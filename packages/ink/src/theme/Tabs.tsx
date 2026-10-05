@@ -83,15 +83,17 @@ export function Tabs({
 }: TabsProps): React.ReactNode {
   const { columns: terminalWidth } = useTerminalSize();
   const tabs = children.map(child => [child.props.id ?? child.props.title, child.props.title]);
-  const defaultTabIndex = defaultTab ? tabs.findIndex(tab => defaultTab === tab[0]) : 0;
-
   // Support both controlled and uncontrolled modes
   const isControlled = controlledSelectedTab !== undefined;
-  const [internalSelectedTab, setInternalSelectedTab] = useState(defaultTabIndex !== -1 ? defaultTabIndex : 0);
+  const [internalSelectedTab, setInternalSelectedTab] = useState(defaultTab ?? tabs[0]?.[0]);
 
-  // In controlled mode, find the index of the controlled tab
-  const controlledTabIndex = isControlled ? tabs.findIndex(tab => tab[0] === controlledSelectedTab) : -1;
-  const selectedTabIndex = isControlled ? (controlledTabIndex !== -1 ? controlledTabIndex : 0) : internalSelectedTab;
+  // Keep the selected identity when tabs reorder; removed tabs fall back to
+  // the first available tab, including after an empty loading state.
+  const selectedTabIndex = Math.max(0, tabs.findIndex(tab => tab[0] === (controlledSelectedTab ?? internalSelectedTab)));
+  const selectedTabId = tabs[selectedTabIndex]?.[0];
+  useEffect(() => {
+    if (!isControlled && internalSelectedTab !== selectedTabId) setInternalSelectedTab(selectedTabId);
+  }, [isControlled, internalSelectedTab, selectedTabId]);
 
   const modalScrollRef = useModalScrollRef();
 
@@ -114,13 +116,14 @@ export function Tabs({
   const optedIn = optInCount > 0;
 
   const handleTabChange = (offset: number) => {
+    if (tabs.length === 0) return;
     const newIndex = (selectedTabIndex + tabs.length + offset) % tabs.length;
     const newTabId = tabs[newIndex]?.[0];
 
-    if (isControlled && onTabChange && newTabId) {
+    if (isControlled && onTabChange && newTabId !== undefined) {
       onTabChange(newTabId);
     } else {
-      setInternalSelectedTab(newIndex);
+      setInternalSelectedTab(newTabId);
     }
     // Tab switching is a header action — stay focused so the user can keep
     // cycling. The newly mounted tab can blur via its own interaction.
@@ -183,7 +186,7 @@ export function Tabs({
   return (
     <TabsContext.Provider
       value={{
-        selectedTab: tabs[selectedTabIndex]![0],
+        selectedTab: selectedTabId,
         width: contentWidth,
         headerFocused,
         focusHeader,
@@ -233,10 +236,10 @@ export function Tabs({
           // Inside the modal slot: own the ScrollBox here so the tabs
           // header row above sits OUTSIDE the scroll area — it can never
           // scroll off. The ref reaches REPL's ScrollKeybindingHandler via
-          // ModalContext. Keyed by selectedTabIndex → remounts on tab
+          // ModalContext. Keyed by selectedTabId → remounts on tab
           // switch, resetting scrollTop to 0 without scrollTo() timing games.
           <Box width={contentWidth} marginTop={hidden ? 0 : 1} flexShrink={0}>
-            <ScrollBox key={selectedTabIndex} ref={modalScrollRef} flexDirection="column" flexShrink={0}>
+            <ScrollBox key={selectedTabId} ref={modalScrollRef} flexDirection="column" flexShrink={0}>
               {children}
             </ScrollBox>
           </Box>

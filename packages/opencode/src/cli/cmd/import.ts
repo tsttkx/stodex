@@ -1,7 +1,6 @@
 import type { Session as SDKSession, Message, Part } from "@opencode-ai/sdk/v2"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Session } from "@/session/session"
-import { MessageV2 } from "../../session/message-v2"
 import { CliError, effectCmd } from "../effect-cmd"
 import { Database } from "@opencode-ai/core/database/database"
 import { SessionTable, MessageTable, PartTable } from "@opencode-ai/core/session/sql"
@@ -10,11 +9,23 @@ import { ShareNext } from "@/share/share-next"
 import { EOL } from "os"
 import path from "path"
 import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
+import { eq } from "drizzle-orm"
 import type { InstanceContext } from "@/project/instance-context"
 
 const decodeMessageInfo = Schema.decodeUnknownSync(SessionV1.Info)
 const decodePart = Schema.decodeUnknownSync(SessionV1.Part)
+const decodeShareData = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Union([
+      Schema.Struct({ type: Schema.Literal("session"), data: Session.Info }),
+      Schema.Struct({ type: Schema.Literal("message"), data: SessionV1.Info }),
+      Schema.Struct({ type: Schema.Literal("part"), data: SessionV1.Part }),
+      Schema.Struct({ type: Schema.Literal("session_diff"), data: Schema.Unknown }),
+      Schema.Struct({ type: Schema.Literal("model"), data: Schema.Unknown }),
+    ]),
+  ),
+)
 
 /** Discriminated union returned by the ShareNext API (GET /api/shares/:id/data) */
 export type ShareData =
@@ -46,20 +57,29 @@ export function shouldAttachShareAuthHeaders(shareUrl: string, accountBaseUrl: s
  *
  * This groups parts by their messageID to reconstruct the hierarchy before writing to disk.
  */
-export function transformShareData(shareData: ShareData[]): {
+export function transformShareData(input: unknown): {
   info: SDKSession
   messages: Array<{ info: Message; parts: Part[] }>
 } | null {
-  const sessionItem = shareData.find((d) => d.type === "session")
-  if (!sessionItem) return null
+  const decoded = decodeShareData(input)
+  if (Option.isNone(decoded)) return null
+  const shareData = decoded.value as readonly ShareData[]
+  const sessions = shareData.filter((item) => item.type === "session")
+  if (sessions.length !== 1) return null
+  const sessionItem = sessions[0]!
 
   const messageMap = new Map<string, Message>()
   const partMap = new Map<string, Part[]>()
+  const partIDs = new Set<string>()
 
   for (const item of shareData) {
     if (item.type === "message") {
+      if (item.data.sessionID !== sessionItem.data.id || messageMap.has(item.data.id)) return null
       messageMap.set(item.data.id, item.data)
-    } else if (item.type === "part") {
+    }
+    if (item.type === "part") {
+      if (item.data.sessionID !== sessionItem.data.id || partIDs.has(item.data.id)) return null
+      partIDs.add(item.data.id)
       if (!partMap.has(item.data.messageID)) {
         partMap.set(item.data.messageID, [])
       }
@@ -68,6 +88,7 @@ export function transformShareData(shareData: ShareData[]): {
   }
 
   if (messageMap.size === 0) return null
+  if ([...partMap.keys()].some((id) => !messageMap.has(id))) return null
 
   return {
     info: sessionItem.data,
@@ -109,65 +130,68 @@ const runImport = Effect.fn("Cli.import.body")(function* (file: string, ctx: Ins
     const slug = parseShareUrl(file)
     if (!slug) {
       const baseUrl = yield* Effect.orDie(share.url())
-      process.stdout.write(`Invalid URL format. Expected: ${baseUrl}/share/<slug>`)
-      process.stdout.write(EOL)
-      return
+      return yield* new CliError({ message: `Invalid URL format. Expected: ${baseUrl}/share/<slug>` })
     }
 
     const baseUrl = new URL(file).origin
     const req = yield* Effect.orDie(share.request())
     const headers = shouldAttachShareAuthHeaders(file, req.baseUrl) ? req.headers : {}
 
-    const tryFetch = (url: string) =>
-      Effect.tryPromise({
-        try: () => fetch(url, { headers }),
-        catch: (e) =>
-          new CliError({
-            message: `Failed to fetch share data: ${e instanceof Error ? e.message : String(e)}`,
-          }),
-      })
-
     const dataPath = req.api.data(slug)
-    let response = yield* tryFetch(`${baseUrl}${dataPath}`)
-
-    if (!response.ok && dataPath !== `/api/share/${slug}/data`) {
-      response = yield* tryFetch(`${baseUrl}/api/share/${slug}/data`)
-    }
-
-    if (!response.ok) {
-      process.stdout.write(`Failed to fetch share data: ${response.statusText}`)
-      process.stdout.write(EOL)
-      return
-    }
-
-    const shareData = yield* Effect.tryPromise({
-      try: () => response.json() as Promise<ShareData[]>,
-      catch: () => new CliError({ message: "Share data was not valid JSON" }),
-    })
+    const shareData = yield* Effect.acquireUseRelease(
+      Effect.sync(() => new AbortController()),
+      (controller) =>
+        Effect.gen(function* () {
+          const tryFetch = (url: string) =>
+            Effect.tryPromise({
+              try: () => fetch(url, { headers, signal: controller.signal }),
+              catch: (error) =>
+                new CliError({
+                  message: `Failed to fetch share data: ${error instanceof Error ? error.message : String(error)}`,
+                }),
+            })
+          let response = yield* tryFetch(`${baseUrl}${dataPath}`)
+          if (!response.ok && dataPath !== `/api/share/${slug}/data`) {
+            yield* Effect.promise(async () => {
+              await response.body?.cancel()
+            })
+            response = yield* tryFetch(`${baseUrl}/api/share/${slug}/data`)
+          }
+          if (!response.ok)
+            return yield* new CliError({
+              message: `Failed to fetch share data: ${response.status} ${response.statusText}`,
+            })
+          return yield* Effect.tryPromise({
+            try: () => response.json() as Promise<unknown>,
+            catch: () => new CliError({ message: "Share data was not valid JSON" }),
+          })
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: "30 seconds",
+            orElse: () => Effect.fail(new CliError({ message: "Timed out fetching share data after 30 seconds" })),
+          }),
+        ),
+      (controller) => Effect.sync(() => controller.abort()),
+    )
     const transformed = transformShareData(shareData)
 
     if (!transformed) {
-      process.stdout.write(`Share not found or empty: ${slug}`)
-      process.stdout.write(EOL)
-      return
+      return yield* new CliError({ message: `Share data is invalid or empty: ${slug}` })
     }
 
     exportData = transformed
   } else {
-    exportData = (yield* fs.readJson(file).pipe(Effect.orElseSucceed(() => undefined))) as
-      | NonNullable<typeof exportData>
-      | undefined
-    if (!exportData) {
-      process.stdout.write(`File not found: ${file}`)
-      process.stdout.write(EOL)
-      return
-    }
+    exportData = (yield* fs
+      .readJson(file)
+      .pipe(
+        Effect.mapError(
+          (error) => new CliError({ message: `Failed to read session data from ${file}: ${error.message}` }),
+        ),
+      )) as NonNullable<typeof exportData> | undefined
   }
 
   if (!exportData) {
-    process.stdout.write(`Failed to read session data`)
-    process.stdout.write(EOL)
-    return
+    return yield* new CliError({ message: "Failed to read session data" })
   }
 
   const info = Schema.decodeUnknownSync(Session.Info)({
@@ -177,47 +201,69 @@ const runImport = Effect.fn("Cli.import.body")(function* (file: string, ctx: Ins
     path: path.relative(path.resolve(ctx.worktree), ctx.directory).replaceAll("\\", "/"),
   }) as Session.Info
   const row = Session.toRow(info)
+  const messages = exportData.messages
   yield* db
-    .insert(SessionTable)
-    .values(row)
-    .onConflictDoUpdate({
-      target: SessionTable.id,
-      set: { project_id: row.project_id, directory: row.directory, path: row.path },
-    })
-    .run()
+    .transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .insert(SessionTable)
+          .values(row)
+          .onConflictDoUpdate({
+            target: SessionTable.id,
+            set: { project_id: row.project_id, directory: row.directory, path: row.path },
+          })
+          .run()
+
+        for (const msg of messages) {
+          const msgInfo = decodeMessageInfo(msg.info) as SessionV1.Info
+          if (msgInfo.sessionID !== info.id)
+            return yield* new CliError({ message: "Message belongs to a different imported session" })
+          const { id, sessionID: _, ...msgData } = msgInfo
+          const existingMessage = yield* tx
+            .select({ sessionID: MessageTable.session_id })
+            .from(MessageTable)
+            .where(eq(MessageTable.id, id))
+            .get()
+          if (existingMessage && existingMessage.sessionID !== row.id)
+            return yield* new CliError({ message: "Message ID already belongs to another session" })
+          yield* tx
+            .insert(MessageTable)
+            .values({
+              id,
+              session_id: row.id,
+              time_created: msgInfo.time.created,
+              data: msgData as never,
+            })
+            .onConflictDoNothing()
+            .run()
+
+          for (const part of msg.parts) {
+            const partInfo = decodePart(part) as SessionV1.Part
+            if (partInfo.sessionID !== info.id || partInfo.messageID !== id)
+              return yield* new CliError({ message: "Part belongs to a different imported message or session" })
+            const { id: partId, sessionID: _s, messageID, ...partData } = partInfo
+            const existingPart = yield* tx
+              .select({ sessionID: PartTable.session_id, messageID: PartTable.message_id })
+              .from(PartTable)
+              .where(eq(PartTable.id, partId))
+              .get()
+            if (existingPart && (existingPart.sessionID !== row.id || existingPart.messageID !== messageID))
+              return yield* new CliError({ message: "Part ID already belongs to another message or session" })
+            yield* tx
+              .insert(PartTable)
+              .values({
+                id: partId,
+                message_id: messageID,
+                session_id: row.id,
+                data: partData,
+              })
+              .onConflictDoNothing()
+              .run()
+          }
+        }
+      }),
+    )
     .pipe(Effect.orDie)
-
-  for (const msg of exportData.messages) {
-    const msgInfo = decodeMessageInfo(msg.info) as SessionV1.Info
-    const { id, sessionID: _, ...msgData } = msgInfo
-    yield* db
-      .insert(MessageTable)
-      .values({
-        id,
-        session_id: row.id,
-        time_created: msgInfo.time?.created ?? Date.now(),
-        data: msgData as never,
-      })
-      .onConflictDoNothing()
-      .run()
-      .pipe(Effect.orDie)
-
-    for (const part of msg.parts) {
-      const partInfo = decodePart(part) as SessionV1.Part
-      const { id: partId, sessionID: _s, messageID, ...partData } = partInfo
-      yield* db
-        .insert(PartTable)
-        .values({
-          id: partId,
-          message_id: messageID,
-          session_id: row.id,
-          data: partData,
-        })
-        .onConflictDoNothing()
-        .run()
-        .pipe(Effect.orDie)
-    }
-  }
 
   process.stdout.write(`Imported session: ${exportData.info.id}`)
   process.stdout.write(EOL)

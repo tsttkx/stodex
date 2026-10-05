@@ -6,6 +6,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { LSP } from "@/lsp/lsp"
 import DESCRIPTION from "./read.txt"
 import { InstanceState } from "@/effect/instance-state"
+import { containsPath } from "../project/instance-context"
 import { assertCoordinatorPathAccess } from "./coordinator-boundary"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { Instruction } from "../session/instruction"
@@ -27,7 +28,9 @@ class ReadStop extends Schema.TaggedErrorClass<ReadStop>()("ReadStop", {}) {}
 // Schema output is identical (`type: "number"`), so the LLM view is
 // unchanged; purely CLI-facing uses must now send numbers rather than strings.
 export const Parameters = Schema.Struct({
-  filePath: Schema.String.annotate({ description: "The absolute path to the file or directory to read" }),
+  filePath: Schema.String.annotate({
+    description: "Path to the file or directory. Relative paths resolve from the current project directory.",
+  }),
   offset: Schema.optional(NonNegativeInt).annotate({
     description: "The line number to start reading from (1-indexed)",
   }),
@@ -236,6 +239,7 @@ export const ReadTool = Tool.define<
       if (!path.isAbsolute(filepath)) {
         filepath = path.resolve(instance.directory, filepath)
       }
+      const requested = process.platform === "win32" ? path.resolve(FSUtil.windowsPath(filepath)) : filepath
       if (process.platform === "win32") {
         filepath = FSUtil.normalizePath(filepath)
       }
@@ -254,6 +258,11 @@ export const ReadTool = Tool.define<
         ),
       )
 
+      // A mistyped external path cannot be read. Fail before asking for an
+      // unusable grant, without enumerating suggestions outside the workspace.
+      if (!stat && !containsPath(filepath, instance))
+        return yield* Effect.fail(new Error(`File not found: ${filepath}`))
+
       yield* assertExternalDirectoryEffect(ctx, filepath, {
         bypass: Boolean(ctx.extra?.["bypassCwdCheck"]),
         kind: stat?.type === "Directory" ? "directory" : "file",
@@ -261,7 +270,7 @@ export const ReadTool = Tool.define<
 
       yield* ctx.ask({
         permission: "read",
-        patterns: [path.relative(instance.worktree, filepath)],
+        patterns: [...new Set([requested, filepath].map((target) => path.relative(instance.worktree, target)))],
         always: ["*"],
         metadata: {},
       })
@@ -307,8 +316,13 @@ export const ReadTool = Tool.define<
       const loaded = yield* instruction.resolve(ctx.messages, filepath, ctx.messageID)
       const sample = yield* readSample(filepath, Number(stat.size), SAMPLE_BYTES)
 
-      const mime = sniffAttachmentMime(sample, FSUtil.mimeType(filepath))
+      const detectedMime = sniffAttachmentMime(sample, "")
+      const mime = detectedMime || FSUtil.mimeType(filepath)
       const isImage = SUPPORTED_IMAGE_MIMES.has(mime)
+
+      if (isPdfAttachment(mime) && !isPdfAttachment(detectedMime)) {
+        return yield* Effect.fail(new Error(`Invalid PDF file: ${filepath}. The file is missing its %PDF- header; it may be an HTML download page or a corrupt file. Read a valid PDF or a text version instead.`))
+      }
 
       if (isImage || isPdfAttachment(mime)) {
         const bytes = yield* fs.readFile(filepath)

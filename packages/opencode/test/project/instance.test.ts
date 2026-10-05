@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { InstanceRef } from "../../src/effect/instance-ref"
 import { registerDisposer } from "../../src/effect/instance-registry"
 import { InstanceBootstrap } from "../../src/project/bootstrap"
@@ -163,6 +163,50 @@ describe("InstanceStore", () => {
 
       expect(second).not.toBe(first)
       expect(cached).toBe(second)
+    }),
+  )
+
+  it.live("reload recovers when the preceding bootstrap fails", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* setBootstrap(
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+          return yield* Effect.die(new Error("preceding bootstrap failed"))
+        }),
+      )
+      const first = yield* store.load({ directory: dir }).pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      yield* setBootstrap(Effect.void)
+      const reload = yield* store.reload({ directory: dir }).pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* Deferred.succeed(release, undefined)
+      expect(Exit.isFailure(yield* Fiber.await(first))).toBe(true)
+      const next = yield* Fiber.join(reload).pipe(Effect.timeout("2 seconds"))
+      expect(next.directory).toBe(dir)
+      expect(yield* store.load({ directory: dir })).toBe(next)
+    }),
+  )
+
+  it.live("failed reload cleanup settles and allows a new load", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      yield* store.load({ directory: dir })
+      const off = registerDisposer((directory) => {
+        if (directory === dir) throw new Error("reload cleanup failed")
+        return Promise.resolve()
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(off))
+      const failed = yield* store.reload({ directory: dir }).pipe(Effect.timeout("2 seconds"), Effect.exit)
+      off()
+      expect(Exit.isFailure(failed)).toBe(true)
+      if (Exit.isFailure(failed)) expect(String(Cause.squash(failed.cause))).toContain("reload cleanup failed")
+      const next = yield* store.load({ directory: dir }).pipe(Effect.timeout("2 seconds"))
+      expect(next.directory).toBe(dir)
     }),
   )
 

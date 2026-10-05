@@ -1,5 +1,5 @@
 import { json, query, action, useParams, createAsync, useSubmission } from "@solidjs/router"
-import { createEffect, For, Show } from "solid-js"
+import { createEffect, createMemo, For, on, Show } from "solid-js"
 import { Provider } from "@opencode-ai/console-core/provider.js"
 import { withActor } from "~/context/auth.withActor"
 import { createStore } from "solid-js/store"
@@ -57,20 +57,32 @@ function ProviderRow(props: { provider: Provider }) {
   const providers = createAsync(() => listProviders(params.id!))
   const saveSubmission = useSubmission(
     saveProvider,
-    ([fd]) => (fd.get("provider") as string | null) === props.provider.key,
+    (input) => input[0].get("provider") === props.provider.key && input[0].get("workspaceID") === params.id,
   )
   const removeSubmission = useSubmission(
     removeProvider,
-    ([fd]) => (fd.get("provider") as string | null) === props.provider.key,
+    (input) => input[0].get("provider") === props.provider.key && input[0].get("workspaceID") === params.id,
   )
+  const saveError = createMemo(() => saveSubmission.result?.error || saveSubmission.error?.message)
+  const removeError = createMemo(() => {
+    const result = removeSubmission.result
+    return (result && "error" in result ? result.error : undefined) || removeSubmission.error?.message
+  })
   const [store, setStore] = createStore({ editing: false })
 
   let input: HTMLInputElement
 
   const providerData = () => providers()?.find((p) => p.provider === props.provider.key)
 
+  createEffect(
+    on(
+      () => params.id,
+      () => setStore("editing", false),
+    ),
+  )
+
   createEffect(() => {
-    if (!saveSubmission.pending && saveSubmission.result && !saveSubmission.result.error) {
+    if (!saveSubmission.pending && saveSubmission.result && !saveError()) {
       hide()
     }
   })
@@ -78,7 +90,7 @@ function ProviderRow(props: { provider: Provider }) {
   function show() {
     while (true) {
       saveSubmission.clear()
-      if (!saveSubmission.result) break
+      if (!saveSubmission.result && !saveSubmission.error) break
     }
     setStore("editing", true)
     setTimeout(() => input?.focus(), 0)
@@ -92,10 +104,7 @@ function ProviderRow(props: { provider: Provider }) {
     <tr data-slot="provider-row">
       <td data-slot="provider-name">{props.provider.name}</td>
       <td data-slot="provider-key">
-        <Show
-          when={store.editing}
-          fallback={<span>{providerData()?.credentialsDisplay ?? "-"}</span>}
-        >
+        <Show when={store.editing} fallback={<span>{providerData()?.credentialsDisplay ?? "-"}</span>}>
           <form id={`provider-form-${props.provider.key}`} action={saveProvider} method="post" data-slot="edit-form">
             <div data-slot="input-wrapper">
               <input
@@ -110,8 +119,12 @@ function ProviderRow(props: { provider: Provider }) {
                 data-form-type="other"
                 data-lpignore="true"
               />
-              <Show when={saveSubmission.result && saveSubmission.result.error}>
-                {(err) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+              <Show when={saveError()}>
+                {(err) => (
+                  <div role="alert" data-slot="form-error">
+                    {localizeError(i18n.t, err())}
+                  </div>
+                )}
               </Show>
             </div>
             <input type="hidden" name="provider" value={props.provider.key} />
@@ -143,6 +156,13 @@ function ProviderRow(props: { provider: Provider }) {
                   </button>
                 </form>
               </div>
+              <Show when={removeError()}>
+                {(err) => (
+                  <div role="alert" data-slot="form-error">
+                    {localizeError(i18n.t, err())}
+                  </div>
+                )}
+              </Show>
             </Show>
           }
         >

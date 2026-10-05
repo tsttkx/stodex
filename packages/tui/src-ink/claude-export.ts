@@ -13,10 +13,14 @@ export function formatClaudeExportTimestamp(date: Date) {
 
 export function extractClaudeFirstPrompt(messages: readonly MessageBundle[]) {
   const first = messages.find((message) => message.info.role === "user")
-  const text = first?.parts
-    .filter((part): part is Extract<MessageBundle["parts"][number], { type: "text" }> => part.type === "text" && !part.synthetic)
-    .map((part) => part.text.trim())
-    .find(Boolean) ?? ""
+  const text =
+    first?.parts
+      .filter(
+        (part): part is Extract<MessageBundle["parts"][number], { type: "text" }> =>
+          part.type === "text" && !part.synthetic,
+      )
+      .map((part) => part.text.trim())
+      .find(Boolean) ?? ""
   const line = text.split("\n")[0] ?? ""
   return line.length > 50 ? `${line.slice(0, 49)}…` : line
 }
@@ -39,7 +43,7 @@ export function defaultClaudeExportFilename(messages: readonly MessageBundle[], 
 export function ensureClaudeTextFilename(filename: string) {
   const trimmed = filename.trim()
   if (!trimmed) return "conversation.txt"
-  return trimmed.endsWith(".txt") ? trimmed : `${trimmed.replace(/\.[^.]+$/, "")}.txt`
+  return trimmed.endsWith(".txt") ? trimmed : `${trimmed.replace(/\.[^./\\]+$/, "")}.txt`
 }
 
 /** Plain-text counterpart of Claude's export renderer, using Stodex's projected message parts. */
@@ -64,7 +68,7 @@ export function renderClaudeMessagesToPlainText(messages: readonly MessageBundle
 }
 
 export function exportPathForDirectory(directory: string, filename: string) {
-  return path.join(directory, ensureClaudeTextFilename(filename))
+  return path.resolve(directory, ensureClaudeTextFilename(filename))
 }
 
 export type ClaudeExportData = {

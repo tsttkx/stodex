@@ -1,4 +1,4 @@
-import { Box, Text } from "@anthropic/ink"
+import { Box, Text, useTerminalSize } from "@anthropic/ink"
 import type { TextProps } from "@anthropic/ink"
 import React, { useCallback, useContext, useEffect, useMemo } from "react"
 import type { ReactNode } from "react"
@@ -274,11 +274,13 @@ export function getNext(queue: Notification[]) {
   )
 }
 
-export function PromptInputNotifications() {
+export function PromptInputNotifications({ position = "footer" }: { position?: "footer" | "above-input" } = {}) {
+  const { columns } = useTerminalSize()
   const notification = useAppState((state) => state.notifications.current)
   if (!notification) return null
+  if ((notification.key === "selection-copied") !== (position === "above-input")) return null
   return (
-    <Box flexShrink={1} overflow="hidden">
+    <Box flexShrink={1} overflow="hidden" {...(position === "above-input" ? { width: columns, justifyContent: "flex-end" as const, paddingRight: 2 } : {})}>
       {"jsx" in notification ? (
         <Text wrap="truncate" key={notification.key}>
           {notification.jsx}

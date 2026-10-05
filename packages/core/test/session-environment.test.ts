@@ -17,6 +17,40 @@ const withEnvironment = <A, E, R>(config: string, body: Effect.Effect<A, E, R | 
   )
 
 describe("Claude session environment", () => {
+  for (const id of [
+    "ses_forward/../../escaped",
+    "ses_backward\\..\\..\\escaped",
+    "ses_trailing.",
+    "ses_literal%2F",
+    "ses_中文",
+  ]) {
+    it.live(`isolates environment files for session ID ${id}`, () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) =>
+          withEnvironment(
+            path.join(tmp.path, "config"),
+            Effect.gen(function* () {
+              const environment = yield* SessionEnvironment.Service
+              const sessionID = SessionV2.ID.make(id)
+              const file = yield* environment.hookFilePath({ sessionID, event: "SessionStart", hookIndex: 0 })
+              expect(path.dirname(file)).toBe(
+                path.join(tmp.path, "config", "session-env", encodeURIComponent(id).replace(/\./g, "%2E")),
+              )
+              yield* Effect.promise(() => Bun.write(file, "export ISOLATED=1"))
+              expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("export ISOLATED=1")
+              const cwdFile = yield* environment.hookFilePath({ sessionID, event: "CwdChanged", hookIndex: 0 })
+              yield* Effect.promise(() => Bun.write(cwdFile, "export CWD=1"))
+              yield* environment.clearCwdFiles(sessionID)
+              expect(yield* Effect.promise(() => Bun.file(cwdFile).text())).toBe("")
+              expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("export ISOLATED=1")
+            }),
+          ),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+    )
+  }
+
   it.live("creates deterministic per-session hook file paths", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),

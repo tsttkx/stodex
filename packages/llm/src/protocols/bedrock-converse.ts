@@ -456,6 +456,7 @@ const mapUsage = (usage: BedrockUsageSchema | undefined): Usage | undefined => {
 }
 
 interface ParserState {
+  readonly failed?: boolean
   readonly tools: ToolStream.State<number>
   // Bedrock splits the finish into `messageStop` (carries `stopReason`) and
   // `metadata` (carries usage). Hold the terminal event in state so `onHalt`
@@ -592,14 +593,14 @@ const step = (state: ParserState, event: BedrockEvent) =>
         event.modelStreamErrorException?.message ??
         event.serviceUnavailableException?.message ??
         "Bedrock Converse stream error"
-      return [state, [LLMEvent.providerError({ message, retryable: true })]] as const
+      return [{ ...state, failed: true }, [LLMEvent.providerError({ message, retryable: true })]] as const
     }
 
     if (event.validationException || event.throttlingException) {
       const message =
         event.validationException?.message ?? event.throttlingException?.message ?? "Bedrock Converse error"
       return [
-        state,
+        { ...state, failed: true },
         [
           LLMEvent.providerError({
             message,
@@ -616,7 +617,7 @@ const step = (state: ParserState, event: BedrockEvent) =>
 const framing = BedrockEventStream.framing(ADAPTER)
 
 const onHalt = (state: ParserState): ReadonlyArray<LLMEvent> =>
-  state.pendingFinish
+  state.pendingFinish && !state.failed
     ? (() => {
         const events: LLMEvent[] = []
         Lifecycle.finish(state.lifecycle, events, {
@@ -651,6 +652,12 @@ export const protocol = Protocol.make({
       reasoningSignatures: {},
     }),
     step,
+    terminal: (event) =>
+      event.internalServerException !== undefined ||
+      event.modelStreamErrorException !== undefined ||
+      event.serviceUnavailableException !== undefined ||
+      event.validationException !== undefined ||
+      event.throttlingException !== undefined,
     onHalt,
   },
 })

@@ -184,6 +184,61 @@ function responseText(response: Response) {
 }
 
 describe("HttpApi UI fallback", () => {
+  it.live("keeps local server credentials out of the public asset proxy", () =>
+    Effect.gen(function* () {
+      const requests: HttpClientRequest.HttpClientRequest[] = []
+      const response = yield* uiApp({
+        password: "local-server-password",
+        disableEmbeddedWebUi: true,
+        client: httpClient(new Response("asset"), (request) => requests.push(request)),
+      }).request("/assets/main.js", {
+        headers: {
+          authorization: `Basic ${btoa("opencode:local-server-password")}`,
+          cookie: "local-session=private",
+          referer: `http://localhost/?auth_token=${btoa("opencode:local-server-password")}`,
+        },
+      })
+      expect(response.status).toBe(200)
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.headers.authorization).toBeUndefined()
+      expect(requests[0]?.headers.cookie).toBeUndefined()
+      expect(requests[0]?.headers.referer).toBeUndefined()
+    }),
+  )
+
+  it.live("keeps query authentication local while preserving asset query parameters", () =>
+    Effect.gen(function* () {
+      const requests: string[] = []
+      const token = btoa("opencode:local-server-password")
+      const response = yield* uiApp({
+        password: "local-server-password",
+        disableEmbeddedWebUi: true,
+        client: httpClient(new Response("asset"), (request) =>
+          requests.push(HttpClientRequest.toUrl(request).pipe(Option.getOrThrow).href),
+        ),
+      }).request(`/assets/main.js?auth_token=${token}&version=2&auth_token=${token}`)
+      expect(response.status).toBe(200)
+      expect(requests).toEqual(["https://app.opencode.ai/assets/main.js?version=2"])
+    }),
+  )
+
+  for (const path of ["//other.invalid/asset.js", "///other.invalid/asset.js", "/assets/main.js?version=2&mode=dark"]) {
+    it.live(`keeps the UI upstream origin and query for ${path}`, () =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+        const response = yield* uiApp({
+          disableEmbeddedWebUi: true,
+          client: httpClient(new Response("asset"), (request) =>
+            requests.push(HttpClientRequest.toUrl(request).pipe(Option.getOrThrow).href),
+          ),
+        }).request(new Request(`http://localhost${path}`))
+        expect(response.status).toBe(200)
+        expect(requests).toEqual([`https://app.opencode.ai${path}`])
+        expect(yield* responseText(response)).toBe("asset")
+      }),
+    )
+  }
+
   it.live("serves the web UI through the HTTP API app", () =>
     Effect.gen(function* () {
       let proxiedUrl: string | undefined

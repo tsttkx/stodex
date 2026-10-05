@@ -108,6 +108,63 @@ function assertion(sessionID: SessionSchema.ID, input: Partial<PermissionV2.Asse
 const reason = <A, E>(exit: Exit.Exit<A, E>) => Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "unexpected success"
 
 describe("PermissionV2 ordinary Task boundary", () => {
+  for (const mode of ["default", "acceptEdits"] as const) it.effect(`keeps a ${mode} child's explicit denial above mode defaults`, () => Effect.gen(function* () {
+    const ctx = yield* spawn(yield* setup())
+    yield* ctx.db.update(SessionTable).set({ metadata: { permissionMode: mode } })
+      .where(eq(SessionTable.id, ctx.task.childID)).run()
+    yield* ctx.sessions.setPermissions!(ctx.task.childID, [
+      { action: "edit", resource: "private/*", effect: "deny" },
+      { action: "edit", resource: "*", effect: mode === "acceptEdits" ? "allow" : "ask", origin: "mode" },
+    ])
+    expect(yield* ctx.permission.ask(assertion(ctx.task.childID, { action: "edit", resources: ["private/key.txt"] })))
+      .toMatchObject({ effect: "deny" })
+    expect(yield* ctx.permission.list()).toEqual([])
+  }))
+
+  it.effect("keeps a live ordinary parent's plan mode as a mutation ceiling for existing children", () => Effect.gen(function* () {
+    const ctx = yield* spawn(yield* setup())
+    yield* ctx.db.update(SessionTable).set({ metadata: { permissionMode: "plan" } })
+      .where(eq(SessionTable.id, ctx.parentSessionID)).run()
+    for (const action of ["edit", "bash"]) {
+      expect(yield* ctx.permission.ask(assertion(ctx.task.childID, { action, resources: ["unsafe"] })))
+        .toMatchObject({ effect: "deny" })
+    }
+  }))
+
+  it.effect("keeps a planning parent's ceiling when a fresh child selects another mode", () => Effect.gen(function* () {
+    const ctx = yield* spawn(yield* setup({ mode: "plan" }))
+    yield* ctx.db.update(SessionTable).set({ metadata: { permissionMode: "acceptEdits" } })
+      .where(eq(SessionTable.id, ctx.task.childID)).run()
+    yield* ctx.sessions.setPermissions!(ctx.task.childID, allow)
+    for (const action of ["edit", "bash"])
+      expect(yield* ctx.permission.ask(assertion(ctx.task.childID, { action, resources: ["unsafe"] })))
+        .toMatchObject({ effect: "deny" })
+    expect(yield* ctx.permission.ask(assertion(ctx.task.childID))).toMatchObject({ effect: "allow" })
+  }))
+
+  it.effect("keeps generated workflow denials when a planning child also has explicit allow rules", () => Effect.gen(function* () {
+    const ctx = yield* spawn(yield* setup({ mode: "plan", inherited: [
+      { action: "workflow.start", resource: "*", effect: "allow" }, ...PermissionModeRules.planRules,
+    ] }))
+    expect(yield* ctx.permission.ask(assertion(ctx.task.childID, { action: "workflow.start", resources: ["*"] })))
+      .toMatchObject({ effect: "deny" })
+  }))
+
+  it.effect("lets a child switched to metadata plan write only its own plan file", () => Effect.gen(function* () {
+    const ctx = yield* spawn(yield* setup())
+    yield* ctx.db.update(SessionTable).set({ metadata: { permissionMode: "plan" } })
+      .where(eq(SessionTable.id, ctx.task.childID)).run()
+    yield* ctx.sessions.setPermissions!(ctx.task.childID, PermissionModeRules.planRules)
+    const row = yield* ctx.db.select({ slug: SessionTable.slug, timeCreated: SessionTable.time_created })
+      .from(SessionTable).where(eq(SessionTable.id, ctx.task.childID)).get()
+    const mutation = yield* LocationMutation.Service
+    const plan = yield* mutation.resolve({ path: SessionPlan.getPlanFilePath(row!), kind: "file" })
+    expect(yield* ctx.permission.ask(assertion(ctx.task.childID, { action: "edit", resources: [plan.resource] })))
+      .toMatchObject({ effect: "allow" })
+    expect(yield* ctx.permission.ask(assertion(ctx.task.childID, { action: "edit", resources: ["file.ts"] })))
+      .toMatchObject({ effect: "deny" })
+  }))
+
   it.effect("keeps the pre-fork and cloned authorization identical and reads live DB, agent, mode and saved rules", () => Effect.gen(function* () {
     const ctx = yield* spawn(yield* setup({ inherited: PermissionModeRules.autoRules, mode: "auto" }))
     const guard = ctx.input.guard

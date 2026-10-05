@@ -6,6 +6,7 @@ import { Cause, Context, Effect, Layer, Schema, Scope } from "effect"
 import { ModelV2 } from "./model"
 import { ProviderV2 } from "./provider"
 import { State } from "./state"
+import { isDeepStrictEqual } from "node:util"
 
 type SDK = any
 
@@ -151,8 +152,14 @@ export const locationLayer = Layer.effect(
   Effect.gen(function* () {
     let sdkHooks: ((event: SDKEvent) => Effect.Effect<void> | void)[] = []
     let languageHooks: ((event: LanguageEvent) => Effect.Effect<void> | void)[] = []
-    const languages = new Map<string, LanguageModelV3>()
-    const sdks = new Map<string, SDK>()
+    const languages = new Map<string, { model: ModelV2.Info; language: LanguageModelV3 }>()
+    const sdks = new Map<string, { api: ModelV2.Info["api"]; body: ModelV2.Info["request"]["body"]; sdk: SDK }>()
+    let generation = 0
+    const invalidate = () => {
+      generation++
+      languages.clear()
+      sdks.clear()
+    }
 
     const register = <Event>(
       hooks: () => ((event: Event) => Effect.Effect<void> | void)[],
@@ -161,11 +168,14 @@ export const locationLayer = Layer.effect(
       Effect.fn("AISDK.hook")(function* (callback: (event: Event) => Effect.Effect<void> | void) {
         const scope = yield* Scope.Scope
         let active = true
-        update([...hooks(), callback])
+        const registered = (event: Event) => callback(event)
+        update([...hooks(), registered])
+        invalidate()
         const dispose = Effect.sync(() => {
           if (!active) return
           active = false
-          update(hooks().filter((item) => item !== callback))
+          update(hooks().filter((item) => item !== registered))
+          invalidate()
         })
         yield* Scope.addFinalizer(scope, dispose)
         return { dispose }
@@ -196,35 +206,40 @@ export const locationLayer = Layer.effect(
       runSDK: (event) => run(sdkHooks, event),
       runLanguage: (event) => run(languageHooks, event),
       language: Effect.fn("AISDK.language")(function* (model) {
-        const key = `${model.providerID}/${model.id}/${model.request.variant ?? "default"}`
+        const key = JSON.stringify([model.providerID, model.id, model.request.variant ?? null])
         const existing = languages.get(key)
-        if (existing) return existing
+        if (existing && isDeepStrictEqual(existing.model, model)) return existing.language
         if (model.api.type !== "aisdk")
           return yield* new InitError({
             providerID: model.providerID,
             cause: new Error(`Unsupported api ${model.api.type}`),
           })
 
+        const current = generation
         const options = prepareOptions(model, model.api.package)
         const sdkKey = JSON.stringify({
           providerID: model.providerID,
           api: model.api,
           options,
         })
+        const cached = sdks.get(sdkKey)
         const sdk =
-          sdks.get(sdkKey) ??
-          (yield* service.runSDK({ model, package: model.api.package, options }).pipe(initError(model.providerID))).sdk
+          cached && isDeepStrictEqual(cached.api, model.api) && isDeepStrictEqual(cached.body, model.request.body)
+            ? cached.sdk
+            : (yield* service.runSDK({ model, package: model.api.package, options }).pipe(initError(model.providerID)))
+                .sdk
         if (!sdk)
           return yield* new InitError({
             providerID: model.providerID,
             cause: new Error("No AISDK provider plugin returned an SDK"),
           })
-        sdks.set(sdkKey, sdk)
+        if (generation === current) sdks.set(sdkKey, { api: model.api, body: model.request.body, sdk })
         const result = yield* service.runLanguage({ model, sdk, options }).pipe(initError(model.providerID))
         const language = yield* Effect.sync(() => result.language ?? sdk.languageModel(model.api.id)).pipe(
           initError(model.providerID),
         )
-        languages.set(key, language)
+        // A plugin may reload while an SDK hook is awaiting; do not repopulate the invalidated cache.
+        if (generation === current) languages.set(key, { model, language })
         return language
       }),
     })

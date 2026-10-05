@@ -107,15 +107,16 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
           Effect.gen(function* () {
             const text = item.content.includes(0)
               ? Option.none<string>()
-              : yield* Effect.sync(() => new TextDecoder("utf-8", { fatal: true }).decode(item.content)).pipe(
-                  Effect.option,
-                )
+              : yield* Effect.try({
+                  try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(item.content),
+                  catch: (cause) => cause,
+                }).pipe(Effect.option)
             return { item, text }
           }),
         ),
         Effect.map(({ item, text }) =>
           Option.isSome(text)
-            ? { type: "text" as const, content: text.value.trim() }
+            ? { type: "text" as const, content: text.value }
             : {
                 type: "binary" as const,
                 content: Buffer.from(item.content).toString("base64"),

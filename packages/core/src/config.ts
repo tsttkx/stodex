@@ -6,6 +6,7 @@ import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Permission } from "@opencode-ai/schema/permission"
 import { FSUtil } from "./fs-util"
+import { EffectFlock } from "./util/effect-flock"
 import { Global } from "./global"
 import { Location } from "./location"
 import { Policy } from "./policy"
@@ -26,14 +27,13 @@ import { ConfigProvider } from "./config/provider"
 import { ConfigReference } from "./config/reference"
 import { ConfigToolOutput } from "./config/tool-output"
 import { ConfigWatcher } from "./config/watcher"
-import { ConfigOutputStyle } from "./config/output-style"
 import { ConfigClaudeSettings } from "./config/claude-settings"
 import { ClaudePermissionUpdate } from "./permission/claude-update"
 import { ConfigV1 } from "./v1/config/config"
 import { ConfigMigrateV1 } from "./v1/config/migrate"
 import { Database } from "./database/database"
 import { SessionTable } from "./session/sql"
-import { eq } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 
 export class Info extends Schema.Class<Info>("Config.Info")({
   $schema: Schema.optional(Schema.String).annotate({
@@ -218,6 +218,8 @@ function claudeSettingSources(): ClaudeSettingSource[] | undefined {
 export interface Interface {
   /** Returns location config documents and supplemental directories from lowest to highest priority. */
   readonly entries: () => Effect.Effect<Entry[]>
+  /** Refresh cached documents while preserving the running Location services. */
+  readonly reload?: () => Effect.Effect<void>
   readonly getPermissionSource?: (source: PermissionSource) => Effect.Effect<PermissionSourceInfo>
   readonly updatePermissionSource?: (input: {
     readonly source: PermissionSource
@@ -231,15 +233,26 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
+    const flock = yield* EffectFlock.Service
     const global = yield* Global.Service
     const location = yield* Location.Service
     const policy = yield* Policy.Service
     const database = yield* Effect.serviceOption(Database.Service)
     const placements = Option.isSome(database)
       ? yield* database.value.db
-          .select({ metadata: SessionTable.metadata })
+          .select({
+            // Fork transcripts can dwarf the placement binding. Keep those bytes
+            // inside SQLite instead of decoding every session's metadata in JS.
+            metadata: sql`json_object('taskIsolation', json_extract(${SessionTable.metadata}, '$.taskIsolation'))`
+              .mapWith(SessionTable.metadata),
+          })
           .from(SessionTable)
-          .where(eq(SessionTable.directory, location.directory))
+          .where(and(
+            eq(SessionTable.directory, location.directory),
+            sql`json_type(${SessionTable.metadata}, '$.taskIsolation') = 'object'`,
+            // JSON null is still a present Static Workflow key.
+            sql`json_type(${SessionTable.metadata}, '$.staticWorkflow') IS NULL`,
+          ))
           .all()
           .pipe(Effect.orDie)
       : []
@@ -293,7 +306,7 @@ const layer = Layer.effect(
             : sourceDirectory
       const candidates = names.map((name) => path.join(directory, name))
       const existing = yield* Effect.filter(candidates, fs.existsSafe)
-      return existing[0] ?? candidates[0]
+      return existing.at(-1) ?? candidates[0]
     })
 
     const getPermissionSource = Effect.fn("Config.getPermissionSource")(function* (source: PermissionSource) {
@@ -315,43 +328,50 @@ const layer = Layer.effect(
       readonly settings: PermissionSourceInfo
     }) {
       const file = yield* permissionSourceFile(input.source)
-      const before = (yield* fs.readFileStringSafe(file).pipe(Effect.orDie)) ?? "{}"
-      const errors: ParseError[] = []
-      const parsed: unknown = parse(before, errors, { allowTrailingComma: true })
-      if (errors.length || !parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        return yield* Effect.die(new Error(`Cannot update permissions in invalid configuration: ${file}`))
-      const withPermission = applyEdits(
-        before,
-        modify(before, ["permission"], input.settings.permission, {
-          formattingOptions: { insertSpaces: true, tabSize: 2 },
-        }),
-      )
-      const updated = applyEdits(
-        withPermission,
-        modify(withPermission, ["permission_mode"], input.settings.permissionMode, {
-          formattingOptions: { insertSpaces: true, tabSize: 2 },
-        }),
-      )
-      if (updated !== before) yield* fs.writeWithDirs(file, updated).pipe(Effect.orDie)
-      return input.settings
+      return yield* flock
+        .withLock(
+          Effect.gen(function* () {
+            const before = (yield* fs.readFileStringSafe(file).pipe(Effect.orDie)) ?? "{}"
+            const errors: ParseError[] = []
+            const parsed: unknown = parse(before, errors, { allowTrailingComma: true })
+            if (errors.length || !parsed || typeof parsed !== "object" || Array.isArray(parsed))
+              return yield* Effect.die(new Error(`Cannot update permissions in invalid configuration: ${file}`))
+            const withPermission = applyEdits(
+              before,
+              modify(before, ["permission"], input.settings.permission, {
+                formattingOptions: { insertSpaces: true, tabSize: 2 },
+              }),
+            )
+            const updated = applyEdits(
+              withPermission,
+              modify(withPermission, ["permission_mode"], input.settings.permissionMode, {
+                formattingOptions: { insertSpaces: true, tabSize: 2 },
+              }),
+            )
+            if (updated !== before) yield* fs.writeWithDirs(file, updated).pipe(Effect.orDie)
+            return input.settings
+          }),
+          `config-file:${process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file)}`,
+        )
+        .pipe(Effect.orDie)
     })
 
-    const loadFile = Effect.fnUntraced(function* (filepath: string) {
-      const text = yield* fs.readFileStringSafe(filepath)
-      if (!text) return
-
+    const parseDocument = (text: string, filepath?: string) => {
       const errors: ParseError[] = []
       const input: unknown = parse(text, errors, { allowTrailingComma: true })
       if (errors.length) return
+      const sections = ConfigMigrateV1.isV1(input) && typeof input === "object" && input !== null
+        ? ConfigMigrateV1.split(Object.fromEntries(Object.entries(input)))
+        : undefined
 
       const info = Option.getOrUndefined(
-        ConfigMigrateV1.isV1(input)
-          ? decodeV1Info(input).pipe(
+        sections
+          ? decodeV1Info(sections.legacy).pipe(
               Option.map(ConfigMigrateV1.migrate),
               Option.flatMap((migrated) =>
                 decodeInfo(migrated).pipe(
                   Option.map((decoded) => {
-                    const current = Option.getOrUndefined(decodeInfo(input))
+                    const current = Option.getOrUndefined(decodeInfo(sections.current))
                     if (!current) return decoded
                     const overrides = Object.fromEntries(
                       Object.entries(current).filter(([, value]) => value !== undefined),
@@ -365,11 +385,16 @@ const layer = Layer.effect(
       )
       if (!info) return
       return new Document({ type: "document", path: filepath, info })
+    }
+
+    const loadFile = Effect.fnUntraced(function* (filepath: string) {
+      const text = yield* fs.readFileStringSafe(filepath)
+      return text ? parseDocument(text, filepath) : undefined
     })
 
     const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath) {
       return [
-        ...(yield* Effect.forEach(names, (file) => loadFile(path.join(directory, file))).pipe(
+        ...(yield* Effect.forEach(names, (file) => loadFile(path.join(directory, file)), { concurrency: 4 }).pipe(
           Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)),
         )),
         new Directory({ type: "directory", path: directory }),
@@ -387,79 +412,88 @@ const layer = Layer.effect(
       return new Document({ type: "document", path: filepath, info })
     })
 
-    const globalDirectory = AbsolutePath.make(global.config)
-    const locationIsGlobal = path.resolve(sourceDirectory) === path.resolve(global.config)
-    // Read configuration once when this location opens. Later calls reuse these
-    // values until the location is reopened.
-    const discovered = locationIsGlobal
-      ? []
-      : yield* fs
-          .up({
-            targets: [...ConfigDirectory.names, ...names.toReversed()],
-            start: sourceDirectory,
-            stop: sourceRoot,
-          })
-          .pipe(Effect.orDie)
-    const directories = [
-      ...(sourceEnabled("userSettings") ? [globalDirectory] : []),
-      ...discovered
-        .filter(ConfigDirectory.is)
-        .toReversed()
-        .filter((directory) =>
-          path.resolve(directory) === path.resolve(sourceDirectory, ConfigDirectory.primary)
-            ? sourceEnabled("localSettings")
-            : sourceEnabled("projectSettings"),
-        )
-        .map((directory) => AbsolutePath.make(directory)),
-    ]
-    // A config closer to the opened directory should win over one higher up.
-    // Search starts nearby, so reverse the results before applying them.
-    const directPaths = sourceEnabled("projectSettings")
-      ? discovered.filter((item) => !ConfigDirectory.is(item)).toReversed()
-      : []
-    const direct = yield* Effect.forEach(directPaths, loadFile).pipe(
-      Effect.orDie,
-      Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)),
-    )
-    const supplementary = yield* Effect.forEach(directories, loadDirectory).pipe(Effect.orDie)
-    // Apply general settings first and more specific settings last:
-    // Apply general settings first and more specific settings last:
-    // global config, project files, then `.stodex` files.
-    const additionalDirectories = ConfigClaudeSettings.additionalDirectoriesFromEnvironment()
-    const additional = additionalDirectories.length
-      ? [
-          new Document({
-            type: "document",
-            info: new Info({
-              skills: additionalDirectories.map((directory) => path.join(directory, ".stodex", "skills")),
+    const load = Effect.fn("Config.load")(function* () {
+      const globalDirectory = AbsolutePath.make(global.config)
+      const locationIsGlobal = path.resolve(sourceDirectory) === path.resolve(global.config)
+      const discovered = locationIsGlobal
+        ? []
+        : yield* fs
+            .up({
+              targets: [...ConfigDirectory.names, ...names.toReversed()],
+              start: sourceDirectory,
+              stop: sourceRoot,
+            })
+            .pipe(Effect.orDie)
+      const directories = [
+        ...(sourceEnabled("userSettings") ? [globalDirectory] : []),
+        ...discovered
+          .filter(ConfigDirectory.is)
+          .toReversed()
+          .filter((directory) =>
+            path.resolve(directory) === path.resolve(sourceDirectory, ConfigDirectory.primary)
+              ? sourceEnabled("localSettings")
+              : sourceEnabled("projectSettings"),
+          )
+          .map((directory) => AbsolutePath.make(directory)),
+      ]
+      // A config closer to the opened directory should win over one higher up.
+      // Search starts nearby, so reverse the results before applying them.
+      const directPaths = sourceEnabled("projectSettings")
+        ? discovered.filter((item) => !ConfigDirectory.is(item)).toReversed()
+        : []
+      const direct = yield* Effect.forEach(directPaths, loadFile, { concurrency: 4 }).pipe(
+        Effect.orDie,
+        Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)),
+      )
+      const supplementary = yield* Effect.forEach(directories, loadDirectory, { concurrency: 4 }).pipe(Effect.orDie)
+      // Apply general settings first and more specific settings last:
+      // global config, project files, then `.stodex` files.
+      const additionalDirectories = ConfigClaudeSettings.additionalDirectoriesFromEnvironment()
+      const additional = additionalDirectories.length
+        ? [
+            new Document({
+              type: "document",
+              info: new Info({
+                skills: additionalDirectories.map((directory) => path.join(directory, ".stodex", "skills")),
+              }),
             }),
-          }),
-        ]
-      : []
-    const flagSettings = process.env.STODEX_CLAUDE_FLAG_SETTINGS
-      ? yield* loadClaudeSettings(process.env.STODEX_CLAUDE_FLAG_SETTINGS).pipe(
-          Effect.map((document) => (document ? [document] : [])),
-        )
-      : []
-    const configs = [
-      ...additional,
-      ...(sourceEnabled("userSettings") ? (supplementary[0] ?? []) : []),
-      ...direct,
-      ...(sourceEnabled("userSettings") ? supplementary.slice(1).flat() : supplementary.flat()),
-      ...flagSettings,
-    ]
-    // Rules use the opposite order so a user-global rule can override a
-    // repository rule. Statement order inside each file stays unchanged.
-    yield* policy.load(
-      configs
-        .filter((config): config is Document => config.type === "document")
-        .toReversed()
-        .flatMap((config) => config.info.experimental?.policies ?? []),
-    )
+          ]
+        : []
+      const flagSettings = process.env.STODEX_CLAUDE_FLAG_SETTINGS
+        ? yield* loadClaudeSettings(process.env.STODEX_CLAUDE_FLAG_SETTINGS).pipe(
+            Effect.map((document) => (document ? [document] : [])),
+          )
+        : []
+      const inline = process.env.STODEX_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT
+      const inlineDocument = inline ? parseDocument(inline) : undefined
+      const configs = [
+        ...additional,
+        ...(sourceEnabled("userSettings") ? (supplementary[0] ?? []) : []),
+        ...direct,
+        ...(sourceEnabled("userSettings") ? supplementary.slice(1).flat() : supplementary.flat()),
+        ...(inlineDocument ? [inlineDocument] : []),
+        ...flagSettings,
+      ]
+      // Rules use the opposite order so a user-global rule can override a
+      // repository rule. Statement order inside each file stays unchanged.
+      yield* policy.load(
+        configs
+          .filter((config): config is Document => config.type === "document")
+          .toReversed()
+          .flatMap((config) => config.info.experimental?.policies ?? []),
+      )
+
+      return configs
+    })
+    const configs = yield* load()
 
     return Service.of({
       entries: Effect.fn("Config.entries")(function* () {
         return configs
+      }),
+      reload: Effect.fn("Config.reload")(function* () {
+        const next = yield* load().pipe(Effect.orDie)
+        configs.splice(0, configs.length, ...next)
       }),
       getPermissionSource,
       updatePermissionSource,
@@ -472,5 +506,5 @@ export const locationLayer = layer.pipe(Layer.provideMerge(Policy.locationLayer)
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [FSUtil.node, Global.node, Location.node, Policy.node, Database.node],
+  deps: [FSUtil.node, EffectFlock.node, Global.node, Location.node, Policy.node, Database.node],
 })

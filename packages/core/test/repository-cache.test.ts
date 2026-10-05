@@ -15,6 +15,31 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(Layer.empty)
 
 describe("RepositoryCache", () => {
+  ;[false, true]
+    .flatMap((refresh) => [false, true].map((exists) => ({ refresh, exists })))
+    .forEach((input) => {
+      it.live(`does not reuse or refresh a parent checkout (${JSON.stringify(input)})`, () =>
+        withRemote((fixture) =>
+          Effect.gen(function* () {
+            const parent = path.join(fixture.root, "repos")
+            yield* Effect.promise(async () => {
+              await git(fixture.root, "clone", fixture.remote, parent)
+              await fs.writeFile(path.join(parent, "README.md"), "keep parent edits\n")
+              if (input.exists) await fs.mkdir(Repository.cachePath(parent, fixture.reference), { recursive: true })
+            })
+            const cache = yield* RepositoryCache.Service
+            const result = yield* cache.ensure({ reference: fixture.reference, refresh: input.refresh })
+
+            expect(yield* read(path.join(parent, "README.md"))).toBe("keep parent edits\n")
+            expect(result.status).toBe("cloned")
+            expect(yield* exists(path.join(result.localPath, ".git"))).toBe(true)
+            expect(yield* read(path.join(result.localPath, "README.md"))).toBe("one\n")
+            expect((yield* cache.ensure({ reference: fixture.reference })).status).toBe("cached")
+          }).pipe(Effect.provide(cacheLayer(fixture.root))),
+        ),
+      )
+    })
+
   it.live("replaces a stale cache directory before cloning", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {

@@ -176,33 +176,29 @@ export namespace Billing {
   }
 
   export const redeemCoupon = async (email: string, type: (typeof CouponType)[number]) => {
-    // validate coupon type
-    await (async () => {
-      if (type === "GO1MONTH50") return
-      const coupon = await Database.use((tx) =>
-        tx
+    return Database.transaction(async (tx) => {
+      if (type !== "GO1MONTH50") {
+        const coupon = await tx
           .select()
           .from(CouponTable)
           .where(and(eq(CouponTable.email, email), eq(CouponTable.type, type)))
-          .then((rows) => rows[0]),
-      )
-      if (!coupon) throw new Error("Invalid coupon code")
-      if (coupon.timeRedeemed) throw new Error("Coupon already redeemed")
-    })()
+          .for("update")
+          .then((rows) => rows[0])
+        if (!coupon) throw new Error("Invalid coupon code")
+        if (coupon.timeRedeemed) throw new Error("Coupon already redeemed")
+      }
 
-    // handle coupon type
-    if (type === "BUILDATHON") await grantCredit(Actor.workspace(), 500)
+      if (type === "BUILDATHON") await grantCredit(Actor.workspace(), 500)
 
-    await Database.use((tx) =>
-      tx
+      await tx
         .insert(CouponTable)
         .values({ email, type, timeRedeemed: sql`now()` })
         .onDuplicateKeyUpdate({
           set: {
             timeRedeemed: sql`now()`,
           },
-        }),
-    )
+        })
+    })
   }
 
   export const setMonthlyLimit = fn(z.number(), async (input) => {
@@ -408,23 +404,24 @@ export namespace Billing {
           !e.message.includes("You cannot combine currencies on a single customer")
         )
           throw e
+        if (!billing.customerID) throw e
 
-        // get pending payment intent
-        const intents = await Billing.stripe().paymentIntents.search({
-          query: `-status:'canceled' AND -status:'processing' AND -status:'succeeded' AND customer:'${billing.customerID}'`,
-        })
-        if (intents.data.length === 0) throw e
-
-        for (const intent of intents.data) {
-          // get checkout session
-          const sessions = await Billing.stripe().checkout.sessions.list({
-            customer: billing.customerID!,
+        // Search is eventually consistent. List current customer records and let
+        // the SDK paginate both collections before retrying the checkout once.
+        let expired = false
+        for await (const intent of Billing.stripe().paymentIntents.list({ customer: billing.customerID, limit: 100 })) {
+          if (intent.status === "canceled" || intent.status === "processing" || intent.status === "succeeded") continue
+          for await (const session of Billing.stripe().checkout.sessions.list({
+            customer: billing.customerID,
             payment_intent: intent.id,
-          })
-
-          // delete pending payment intent
-          await Billing.stripe().checkout.sessions.expire(sessions.data[0].id)
+            status: "open",
+            limit: 100,
+          })) {
+            await Billing.stripe().checkout.sessions.expire(session.id)
+            expired = true
+          }
         }
+        if (!expired) throw e
 
         const session = await createSession()
         return session.url
@@ -459,6 +456,21 @@ export namespace Billing {
     }),
     async (input) => {
       const { paymentID } = input
+
+      const payment = await Database.use((tx) =>
+        tx
+          .select({ id: PaymentTable.id })
+          .from(PaymentTable)
+          .where(
+            and(
+              eq(PaymentTable.workspaceID, Actor.workspace()),
+              eq(PaymentTable.paymentID, paymentID),
+              isNull(PaymentTable.timeDeleted),
+            ),
+          )
+          .then((rows) => rows[0]),
+      )
+      if (!payment) throw new Error("Payment not found")
 
       const intent = await Billing.stripe().paymentIntents.retrieve(paymentID)
       if (!intent.latest_charge) throw new Error("No charge found")
@@ -547,9 +559,17 @@ export namespace Billing {
           .where(eq(BillingTable.subscriptionID, subscriptionID))
           .then((rows) => rows[0]?.workspaceID),
       )
-      if (!workspaceID) throw new Error("Workspace ID not found for subscription")
+      if (!workspaceID) return
 
       await Database.transaction(async (tx) => {
+        const current = await tx
+          .select({ subscriptionID: BillingTable.subscriptionID })
+          .from(BillingTable)
+          .where(eq(BillingTable.workspaceID, workspaceID))
+          .for("update")
+          .then((rows) => rows[0])
+        // A delayed cancellation must not remove a replacement subscription.
+        if (current?.subscriptionID !== subscriptionID) return
         await tx
           .update(BillingTable)
           .set({ subscriptionID: null, subscription: null })
@@ -572,9 +592,17 @@ export namespace Billing {
           .where(eq(BillingTable.liteSubscriptionID, subscriptionID))
           .then((rows) => rows[0]?.workspaceID),
       )
-      if (!workspaceID) throw new Error("Workspace ID not found for subscription")
+      if (!workspaceID) return
 
       await Database.transaction(async (tx) => {
+        const current = await tx
+          .select({ subscriptionID: BillingTable.liteSubscriptionID })
+          .from(BillingTable)
+          .where(eq(BillingTable.workspaceID, workspaceID))
+          .for("update")
+          .then((rows) => rows[0])
+        // A delayed cancellation must not remove a replacement subscription.
+        if (current?.subscriptionID !== subscriptionID) return
         await tx
           .update(BillingTable)
           .set({ liteSubscriptionID: null, lite: null })

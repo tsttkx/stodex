@@ -6,6 +6,7 @@ import { makeLocationNode } from "../effect/app-node"
 import { FileSystem } from "../filesystem"
 import { FSUtil } from "../fs-util"
 import { Location } from "../location"
+import { LocationMutation } from "../location-mutation"
 import { PermissionV2 } from "../permission"
 import { Ripgrep } from "../ripgrep"
 import { RelativePath } from "../schema"
@@ -56,6 +57,7 @@ const layer = Layer.effectDiscard(
     const ripgrep = yield* Ripgrep.Service
     const location = yield* Location.Service
     const permission = yield* PermissionV2.Service
+    const mutation = yield* LocationMutation.Service
 
     yield* tools
       .register({
@@ -66,14 +68,12 @@ const layer = Layer.effectDiscard(
           output: Output,
           structured: Output,
           toStructuredOutput: ({ input, output }) =>
-            output
-              .slice(0, input.limit ?? 250)
-              .map((match) =>
-                FileSystem.Match.make({
-                  ...match,
-                  entry: FileSystem.Entry.make({ ...match.entry, path: RelativePath.make(match.entry.path) }),
-                }),
-              ),
+            output.slice(0, input.limit ?? 250).map((match) =>
+              FileSystem.Match.make({
+                ...match,
+                entry: FileSystem.Entry.make({ ...match.entry, path: RelativePath.make(match.entry.path) }),
+              }),
+            ),
           toModelOutput: ({ input, output }) => [
             {
               type: "text",
@@ -91,6 +91,14 @@ const layer = Layer.effectDiscard(
           ],
           execute: (input, context) =>
             Effect.gen(function* () {
+              const resolved = yield* mutation.resolve({ path: input.path ?? ".", kind: "directory" })
+              if (resolved.externalDirectory)
+                yield* permission.assert({
+                  ...LocationMutation.externalDirectoryPermission(resolved.externalDirectory),
+                  sessionID: context.sessionID,
+                  agent: context.agent,
+                  source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+                })
               yield* permission.assert({
                 action: name,
                 resources: [input.pattern],
@@ -105,8 +113,12 @@ const layer = Layer.effectDiscard(
                 agent: context.agent,
                 source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
               })
-              const target = path.resolve(location.directory, input.path ?? ".")
-              const info = yield* fs.stat(target).pipe(Effect.catch(() => Effect.succeed(undefined)))
+              const target = resolved.canonical
+              const info = yield* fs.stat(target)
+              if (info.type !== "File" && info.type !== "Directory")
+                return yield* new Tool.Failure({
+                  message: `Search target is not a file or directory: ${input.path ?? "."}`,
+                })
               return yield* ripgrep
                 .grep({
                   cwd: info?.type === "Directory" ? target : path.dirname(target),
@@ -146,5 +158,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/grep",
   layer,
-  deps: [ToolRegistry.node, FSUtil.node, Ripgrep.node, Location.node, PermissionV2.node],
+  deps: [ToolRegistry.node, FSUtil.node, Ripgrep.node, Location.node, LocationMutation.node, PermissionV2.node],
 })

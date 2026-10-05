@@ -11,7 +11,10 @@ export const Typewriter = <T extends ValidComponent = "p">(props: { text?: strin
 
   createEffect(() => {
     const text = props.text
-    if (!text) return
+    if (!text) {
+      setStore({ typing: false, displayed: "", cursor: false })
+      return
+    }
 
     let i = 0
     const timeouts: ReturnType<typeof setTimeout>[] = []

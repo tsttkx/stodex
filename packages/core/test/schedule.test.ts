@@ -19,6 +19,30 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(Layer.empty).live
 
 describe("ScheduleStore cron semantics", () => {
+  test.each([
+    ["0 9 1-31 * 5", new Date(2026, 9, 1, 9)],
+    ["0 9 15 * 0-6", new Date(2026, 9, 1, 9)],
+    ["0 9 */2 * 1", new Date(2026, 9, 5, 9)],
+    ["0 9 2 * */2", new Date(2027, 0, 2, 9)],
+  ] as const)("matches Vixie day-field semantics for %s", (cron, expected) => {
+    expect(nextCronRunMs(cron, new Date(2026, 9, 1).getTime())).toBe(expected.getTime())
+  })
+
+  test("uses the documented half-interval and thirty-minute recurring jitter limits", () => {
+    const from = new Date(2026, 9, 1, 8).getTime()
+    const everyMinute = { cron: "* * * * *", id: "80000000", recurring: true }
+    expect(ScheduleStore.nextJitteredCronRunMs(everyMinute, from)).toBe(new Date(2026, 9, 1, 8, 1, 15).getTime())
+    expect(ScheduleStore.nextJitteredCronRunMs({ ...everyMinute, cron: "0 9 * * *" }, from)).toBe(
+      new Date(2026, 9, 1, 9, 30).getTime(),
+    )
+    expect(ScheduleStore.nextJitteredCronRunMs({ ...everyMinute, cron: "0 9 * * *", recurring: false }, from)).toBe(
+      new Date(2026, 9, 1, 8, 59, 15).getTime(),
+    )
+    expect(ScheduleStore.nextJitteredCronRunMs({ ...everyMinute, cron: "3 9 * * *", recurring: false }, from)).toBe(
+      new Date(2026, 9, 1, 9, 3).getTime(),
+    )
+  })
+
   test.each(['{"unfinished":', '[{"id":"incomplete-task"}]'])(
     "invalid durable state cannot be overwritten: %s",
     async (contents) => {

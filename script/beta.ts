@@ -217,6 +217,9 @@ async function smoke(prs: PR[], applied: number[]) {
 }
 
 async function main() {
+  if ((await $`git status --porcelain`.text()).trim()) {
+    throw new Error("Beta integration requires a clean working tree")
+  }
   console.log("Fetching open PRs with beta label...")
 
   const stdout =
@@ -285,6 +288,7 @@ async function main() {
       await $`git add -A`
     } catch {
       console.log("  Failed to stage changes")
+      await cleanup()
       failed.push({ number: pr.number, title: pr.title, reason: "Staging failed" })
       await commentOnPR(pr.number, "Failed to stage changes")
       continue
@@ -295,6 +299,7 @@ async function main() {
       await $`git commit -m ${commitMsg}`
     } catch (err) {
       console.log(`  Failed to commit: ${err}`)
+      await cleanup()
       failed.push({ number: pr.number, title: pr.title, reason: "Commit failed" })
       await commentOnPR(pr.number, "Failed to commit changes")
       continue
@@ -335,7 +340,8 @@ async function main() {
   await $`git fetch origin beta`
 
   const validatedTree = (await $`git rev-parse beta^{tree}`.text()).trim()
-  const remoteTreesAfterSmoke = (await $`git log origin/dev..origin/beta --format=%T`.text()).split("\n")
+  const remoteHead = (await $`git rev-parse refs/remotes/origin/beta`.text()).trim()
+  const remoteTreesAfterSmoke = (await $`git log origin/dev..${remoteHead} --format=%T`.text()).split("\n")
   const matchIdxAfterSmoke = remoteTreesAfterSmoke.indexOf(validatedTree)
   if (matchIdxAfterSmoke !== -1) {
     if (matchIdxAfterSmoke !== 0) {
@@ -349,7 +355,7 @@ async function main() {
   }
 
   console.log("Force pushing validated beta branch...")
-  await $`git push origin beta --force --no-verify`
+  await $`git push origin beta --force-with-lease=refs/heads/beta:${remoteHead} --no-verify`
 
   console.log("Successfully synced beta branch")
 }

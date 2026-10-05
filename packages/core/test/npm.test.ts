@@ -1,13 +1,11 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { Global } from "@opencode-ai/core/global"
 import { Npm } from "@opencode-ai/core/npm"
 import { tmpdir } from "./fixture/tmpdir"
-
-const win = process.platform === "win32"
 
 const writePackage = (dir: string, pkg: Record<string, unknown>) =>
   Bun.write(
@@ -30,8 +28,21 @@ describe("Npm.sanitize", () => {
 
   test("handles git https specs", () => {
     const spec = "acme@git+https://github.com/opencode/acme.git"
-    const expected = win ? "acme@git+https_//github.com/opencode/acme.git" : spec
-    expect(Npm.sanitize(spec)).toBe(expected)
+    expect(Npm.sanitize(spec)).not.toMatch(/[<>:"|?*\\/]/)
+    expect(Npm.sanitize(spec)).not.toBe(Npm.sanitize(spec.replace("https:", "https_")))
+  })
+
+  test.each(["../outside", "../../outside", "..\\outside", "con", "nul.txt", "fixture."])(
+    "keeps %s in an ordinary cache child directory",
+    (spec) => {
+      const root = path.resolve("cache")
+      expect(path.dirname(path.join(root, Npm.sanitize(spec)))).toBe(root)
+      expect(Npm.sanitize(spec)).not.toBe(spec)
+    },
+  )
+
+  test("keeps different version ranges distinct", () => {
+    expect(Npm.sanitize("fixture@>1")).not.toBe(Npm.sanitize("fixture@<1"))
   })
 })
 
@@ -55,6 +66,42 @@ describe("Npm.add", () => {
 
     expect(entry.entrypoint).toBeDefined()
   })
+})
+
+describe("Npm.which", () => {
+  test("does not select executables outside its package cache", async () => {
+    await using tmp = await tmpdir()
+    const outside = path.join(tmp.path, "cache", "outside")
+    const lock = path.join(outside, "package-lock.json")
+    await Bun.write(path.join(outside, "node_modules", ".bin", "fixture-bin"), "unrelated executable")
+    await Bun.write(lock, "unrelated lockfile")
+    const result = await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      return yield* npm.which("../outside", "fixture-bin")
+    }).pipe(Effect.scoped, Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
+    expect(result).toBeUndefined()
+    expect(await Bun.file(lock).text()).toBe("unrelated lockfile")
+  })
+
+  test.each(["fixture-bin@1.0.0", "@fixture/fixture-bin@1.0.0"])(
+    "selects the declared default executable for %s",
+    async (spec) => {
+      await using tmp = await tmpdir()
+      const dir = path.join(tmp.path, "cache", "packages", Npm.sanitize(spec), "node_modules")
+      const name = spec.slice(0, spec.lastIndexOf("@"))
+      await writePackage(path.join(dir, name), {
+        name,
+        bin: { "aaa-helper": "helper.js", "fixture-bin": "main.js" },
+      })
+      await Bun.write(path.join(dir, ".bin", "aaa-helper"), "helper")
+      await Bun.write(path.join(dir, ".bin", "fixture-bin"), "main")
+      const result = await Effect.gen(function* () {
+        const npm = yield* Npm.Service
+        return yield* npm.which(spec)
+      }).pipe(Effect.scoped, Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
+      expect(result).toBe(path.join(dir, ".bin", "fixture-bin"))
+    },
+  )
 })
 
 describe("Npm.install", () => {

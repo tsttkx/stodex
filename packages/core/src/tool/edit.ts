@@ -240,7 +240,7 @@ const layer = Layer.effectDiscard(
                       ? new ToolFailure({
                           message: "File changed after permission approval. Read it again before editing.",
                         })
-                      : new ToolFailure({ message: `Unable to edit ${input.path}` }),
+                      : Tool.executionFailure(error, `Unable to edit ${input.path}`),
                   ),
                 )
 

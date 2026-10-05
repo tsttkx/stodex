@@ -254,7 +254,15 @@ export const withReplicas = <
   const select: Q["select"] = (...args: []) => getReplica(replicas).select(...args)
   const selectDistinct: Q["selectDistinct"] = (...args: []) => getReplica(replicas).selectDistinct(...args)
   const $count: Q["$count"] = (...args: [any]) => getReplica(replicas).$count(...args)
-  const _with: Q["with"] = (...args: []) => getReplica(replicas).with(...args)
+  const _with: Q["with"] = (...queries: WithSubquery[]) => {
+    const write = primary.with(...queries)
+    return {
+      ...getReplica(replicas).with(...queries),
+      insert: write.insert,
+      update: write.update,
+      delete: write.delete,
+    }
+  }
   const $with = ((...args: [string] | [string, ColumnsSelection]) =>
     args.length === 1
       ? getReplica(replicas).$with(args[0])

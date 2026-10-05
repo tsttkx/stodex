@@ -91,7 +91,7 @@ describe("opencode read-only commands (smoke)", () => {
       Effect.gen(function* () {
         const r = yield* opencode.spawn(["db", "path"])
         opencode.expectExit(r, 0, "db path")
-        expect(r.stdout.trim()).toMatch(/^(:memory:|[/\\].+\.(db|sqlite|sqlite3))$/i)
+        expect(r.stdout.trim()).toMatch(/^(:memory:|(?:[a-z]:)?[/\\].+\.(db|sqlite|sqlite3))$/i)
       }),
     60_000,
   )

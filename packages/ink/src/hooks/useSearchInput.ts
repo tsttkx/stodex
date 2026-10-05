@@ -12,6 +12,7 @@ import type { Key, InputEvent } from '../core/events/input-event.js'
 import type { ParsedKey } from '../core/parse-keypress.js'
 import useInput from './use-input.js'
 import { useTerminalSize } from '../hooks/useTerminalSize.js'
+import { getGraphemeSegmenter } from '../core/utils/grapheme.js'
 
 type UseSearchInputOptions = {
   isActive: boolean
@@ -58,6 +59,7 @@ export function useSearchInput({
   onCancel,
   onExitUp,
   columns,
+  passthroughCtrlKeys = [],
   initialQuery = '',
   backspaceExitsOnEmpty = true,
 }: UseSearchInputOptions): UseSearchInputReturn {
@@ -73,6 +75,7 @@ export function useSearchInput({
 
   const handleKeyDown = (e: KeyboardEvent): void => {
     if (!isActive) return
+    if (e.ctrl && passthroughCtrlKeys.includes(e.key.toLowerCase())) return
 
     if (e.key === 'return' || e.key === 'down') {
       e.preventDefault()
@@ -96,34 +99,38 @@ export function useSearchInput({
       }
       return
     }
+    const segments = getGraphemeSegmenter().segment(query)
+    const previous = segments.containing(cursorOffset - 1)?.index ?? 0
+    const current = segments.containing(cursorOffset)
+    const next = current ? current.index + current.segment.length : query.length
+
     if (e.key === 'backspace') {
       e.preventDefault()
       if (query.length === 0) {
         if (backspaceExitsOnEmpty) (onCancel ?? onExit)()
         return
       }
-      const newOffset = Math.max(0, cursorOffset - 1)
-      setQueryState(query.slice(0, newOffset) + query.slice(cursorOffset))
-      setCursorOffset(newOffset)
+      setQueryState(query.slice(0, previous) + query.slice(cursorOffset))
+      setCursorOffset(previous)
       return
     }
     if (e.key === 'delete') {
       e.preventDefault()
       if (cursorOffset < query.length) {
         setQueryState(
-          query.slice(0, cursorOffset) + query.slice(cursorOffset + 1),
+          query.slice(0, cursorOffset) + query.slice(next),
         )
       }
       return
     }
     if (e.key === 'left') {
       e.preventDefault()
-      setCursorOffset(Math.max(0, cursorOffset - 1))
+      setCursorOffset(previous)
       return
     }
     if (e.key === 'right') {
       e.preventDefault()
-      setCursorOffset(Math.min(query.length, cursorOffset + 1))
+      setCursorOffset(next)
       return
     }
     if (e.key === 'home') {
@@ -148,11 +155,11 @@ export function useSearchInput({
           return
         case 'b':
           e.preventDefault()
-          setCursorOffset(Math.max(0, cursorOffset - 1))
+          setCursorOffset(previous)
           return
         case 'f':
           e.preventDefault()
-          setCursorOffset(Math.min(query.length, cursorOffset + 1))
+          setCursorOffset(next)
           return
         case 'd': {
           e.preventDefault()
@@ -162,7 +169,7 @@ export function useSearchInput({
           }
           if (cursorOffset < query.length) {
             setQueryState(
-              query.slice(0, cursorOffset) + query.slice(cursorOffset + 1),
+              query.slice(0, cursorOffset) + query.slice(next),
             )
           }
           return
@@ -173,9 +180,8 @@ export function useSearchInput({
             if (backspaceExitsOnEmpty) (onCancel ?? onExit)()
             return
           }
-          const newOffset = Math.max(0, cursorOffset - 1)
-          setQueryState(query.slice(0, newOffset) + query.slice(cursorOffset))
-          setCursorOffset(newOffset)
+          setQueryState(query.slice(0, previous) + query.slice(cursorOffset))
+          setCursorOffset(previous)
           return
         }
         case 'c':
@@ -207,14 +213,16 @@ export function useSearchInput({
     if (e.key === 'tab') {
       return
     }
+    // Shortcut modifiers and unknown terminal escape sequences are not text.
+    if (e.meta || e.superKey || e.key.startsWith('\x1b')) return
 
     // Regular character input
     if (e.key.length >= 1 && !UNHANDLED_SPECIAL_KEYS.has(e.key)) {
       e.preventDefault()
-      setQueryState(
-        query.slice(0, cursorOffset) + e.key + query.slice(cursorOffset),
-      )
-      setCursorOffset(cursorOffset + 1)
+      const text = query.slice(0, cursorOffset) + e.key + query.slice(cursorOffset)
+      const inserted = getGraphemeSegmenter().segment(text).containing(cursorOffset + e.key.length - 1)
+      setQueryState(text)
+      setCursorOffset(inserted ? inserted.index + inserted.segment.length : text.length)
     }
   }
 

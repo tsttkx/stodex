@@ -131,15 +131,20 @@ export function createWslServersController(
   }
 
   const checkOpencode = async (distro: string, opts?: { signal?: AbortSignal }) => {
+    opts?.signal?.throwIfAborted()
     const resolved = await (options?.resolveOpencode ?? resolveWslOpencode)(distro, opts)
+    opts?.signal?.throwIfAborted()
     const version = resolved
       ? await (options?.readCommandVersion ?? readWslCommandVersion)(resolved, distro, opts)
       : null
+    opts?.signal?.throwIfAborted()
     return opencodeCheck(distro, resolved, version, appVersion)
   }
 
   const refreshOpencodeCheck = async (distro: string, opts?: { signal?: AbortSignal }) => {
-    setOpencodeCheck(distro, await checkOpencode(distro, opts))
+    const check = await checkOpencode(distro, opts)
+    opts?.signal?.throwIfAborted()
+    setOpencodeCheck(distro, check)
   }
 
   const probeAddableDistros = async (distros: string[], opts?: { signal?: AbortSignal }) => {
@@ -149,6 +154,7 @@ export function createWslServersController(
         .filter((distro) => !state.distroProbes[distro])
         .map(async (distro) => [distro, await probeDistro(distro, opts)] as const),
     )
+    opts?.signal?.throwIfAborted()
     if (distroProbes.length) {
       setState({ distroProbes: { ...state.distroProbes, ...Object.fromEntries(distroProbes) } })
     }
@@ -159,6 +165,7 @@ export function createWslServersController(
         .filter((distro) => !state.opencodeChecks[distro])
         .map(async (distro) => [distro, await checkOpencode(distro, opts)] as const),
     )
+    opts?.signal?.throwIfAborted()
     if (opencodeChecks.length) {
       setState({ opencodeChecks: { ...state.opencodeChecks, ...Object.fromEntries(opencodeChecks) } })
     }
@@ -202,6 +209,7 @@ export function createWslServersController(
 
   const refreshDistroLists = async (opts: { signal?: AbortSignal }) => {
     const [installed, online] = await Promise.all([listInstalledWslDistros(opts), listOnlineWslDistros(opts)])
+    opts.signal?.throwIfAborted()
     return { installed, online }
   }
 
@@ -310,6 +318,7 @@ export function createWslServersController(
     async probeRuntime() {
       await runJob({ kind: "runtime", startedAt: Date.now() }, async (abort) => {
         const runtime = await probeWslRuntime({ signal: abort.signal })
+        abort.signal.throwIfAborted()
         setState({
           runtime,
           pendingRestart: state.pendingRestart && !runtime.available ? state.pendingRestart : false,
@@ -319,18 +328,22 @@ export function createWslServersController(
 
     async refreshDistros() {
       await runJob({ kind: "distros", startedAt: Date.now() }, async (abort) => {
-        setState(await refreshDistroLists({ signal: abort.signal }))
+        const distros = await refreshDistroLists({ signal: abort.signal })
+        abort.signal.throwIfAborted()
+        setState(distros)
       })
     },
 
     async installWsl() {
       await runJob({ kind: "install-wsl", startedAt: Date.now() }, async (abort) => {
         const result = await installWslRuntimeElevated({ signal: abort.signal })
+        abort.signal.throwIfAborted()
         if (result.code !== 0) {
           const message = summarize(result.stderr || result.stdout) || "WSL installation failed"
           throw new Error(message)
         }
         const runtime = await probeWslRuntime({ signal: abort.signal })
+        abort.signal.throwIfAborted()
         setState({ runtime, pendingRestart: pendingRestartAfterWslInstall(runtime) })
       })
     },
@@ -338,12 +351,15 @@ export function createWslServersController(
     async installDistro(name: string) {
       await runJob({ kind: "install-distro", distro: name, startedAt: Date.now() }, async (abort) => {
         const result = await installWslDistro(name, { signal: abort.signal })
+        abort.signal.throwIfAborted()
         if (result.code !== 0) {
           const message = summarize(result.stderr || result.stdout) || `Failed to install distro: ${name}`
           throw new Error(message)
         }
         const distros = await refreshDistroLists({ signal: abort.signal })
+        abort.signal.throwIfAborted()
         const probe = await probeDistro(name, { signal: abort.signal })
+        abort.signal.throwIfAborted()
         setState({
           ...distros,
           distroProbes: { ...state.distroProbes, [name]: probe },
@@ -361,10 +377,12 @@ export function createWslServersController(
     async installOpencode(name: string) {
       await runJob({ kind: "install-opencode", distro: name, startedAt: Date.now() }, async (abort) => {
         const result = await installWslOpencode(appVersion, name, { signal: abort.signal })
+        abort.signal.throwIfAborted()
         if (result.code !== 0) {
           throw new Error(summarize(result.stderr || result.stdout) || "OpenCode installation failed")
         }
         await refreshOpencodeCheck(name, { signal: abort.signal })
+        abort.signal.throwIfAborted()
         expectOpencodeVersion(state.opencodeChecks[name]?.version ?? null, appVersion, name)
         const id = wslServerIdToRestart(state.servers, name)
         if (id) await startServer(id)
@@ -407,6 +425,9 @@ export function createWslServersController(
     startServer,
 
     stopAll() {
+      jobAbort?.abort()
+      jobAbort = undefined
+      setState({ job: null })
       for (const item of state.servers) invalidateStartAttempt(item.config.id)
       for (const existing of sidecars.values()) {
         try {

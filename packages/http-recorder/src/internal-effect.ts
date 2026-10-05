@@ -14,7 +14,7 @@ import * as CassetteService from "./cassette.js"
 import { defaultMatcher, selectSequential } from "./matching.js"
 import { makeReplayState, resolveAutoMode } from "./recorder.js"
 import { make, type Redactor } from "./redactor.js"
-import { redactUrl } from "./redaction.js"
+import { REDACTED, redactUrl, secretFindings } from "./redaction.js"
 import { httpInteractions } from "./schema.js"
 import type { CassetteMetadata, HttpInteraction, RequestMatcher, ResponseSnapshot } from "./types.js"
 
@@ -75,19 +75,21 @@ const responseFromSnapshot = (request: HttpClientRequest.HttpClientRequest, snap
     ),
   )
 
-export const redactedErrorRequest = (request: HttpClientRequest.HttpClientRequest) =>
-  HttpClientRequest.makeWith(
+export const redactedErrorRequest = (request: HttpClientRequest.HttpClientRequest, url = request.url) => {
+  const redacted = redactUrl(url)
+  return HttpClientRequest.makeWith(
     request.method,
-    redactUrl(request.url),
+    secretFindings(redacted).length > 0 ? REDACTED : redacted,
     UrlParams.empty,
     Option.none(),
     Headers.empty,
     HttpBody.empty,
   )
+}
 
-const transportError = (request: HttpClientRequest.HttpClientRequest, description: string) =>
+const transportError = (request: HttpClientRequest.HttpClientRequest, description: string, url: string) =>
   new HttpClientError.HttpClientError({
-    reason: new HttpClientError.TransportError({ request: redactedErrorRequest(request), description }),
+    reason: new HttpClientError.TransportError({ request: redactedErrorRequest(request, url), description }),
   })
 
 export const recordingLayer = (
@@ -107,12 +109,20 @@ export const recordingLayer = (
       const snapshotRequest = (request: HttpClientRequest.HttpClientRequest) =>
         Effect.gen(function* () {
           const web = yield* HttpClientRequest.toWeb(request).pipe(Effect.orDie)
-          return redactor.request({
-            method: web.method,
-            url: web.url,
-            headers: Object.fromEntries(web.headers.entries()),
-            body: yield* Effect.promise(() => web.text()),
-          })
+          const bytes = new Uint8Array(yield* Effect.promise(() => web.arrayBuffer()))
+          return {
+            incoming: redactor.request({
+              method: web.method,
+              url: web.url,
+              headers: Object.fromEntries(web.headers.entries()),
+              body: new TextDecoder().decode(bytes),
+            }),
+            // A stream may be backed by a one-shot iterator or ReadableStream.
+            request:
+              request.body._tag === "Stream"
+                ? HttpClientRequest.setBody(request, HttpBody.uint8Array(bytes, request.body.contentType))
+                : request,
+          }
         })
 
       if (mode === "passthrough") return upstream
@@ -126,8 +136,8 @@ export const recordingLayer = (
             const completed = yield* Deferred.make<void>()
             const previous = yield* Ref.modify(tail, (current) => [current, completed])
             return yield* Effect.gen(function* () {
-              const incoming = yield* snapshotRequest(request)
-              const response = yield* upstream.execute(request)
+              const snapshot = yield* snapshotRequest(request)
+              const response = yield* upstream.execute(snapshot.request)
               const captured = yield* captureResponseBody(response, response.headers["content-type"])
               const responseSnapshot: ResponseSnapshot = {
                 status: response.status,
@@ -136,7 +146,7 @@ export const recordingLayer = (
               }
               const interaction: HttpInteraction = {
                 transport: "http",
-                request: incoming,
+                request: snapshot.incoming,
                 response: redactor.response(responseSnapshot),
               }
               yield* Deferred.await(previous)
@@ -144,7 +154,7 @@ export const recordingLayer = (
                 .append(name, interaction, options.metadata)
                 .pipe(
                   Effect.catchTag("UnsafeCassetteError", (error) =>
-                    Effect.fail(transportError(request, error.message)),
+                    Effect.fail(transportError(request, error.message, snapshot.incoming.url)),
                   ),
                 )
               return responseFromSnapshot(request, responseSnapshot)
@@ -156,13 +166,17 @@ export const recordingLayer = (
       const replay = yield* makeReplayState(cassetteService, name, httpInteractions)
       return HttpClient.make((request) =>
         Effect.gen(function* () {
-          const incoming = yield* snapshotRequest(request)
+          const snapshot = yield* snapshotRequest(request)
           const claimed = yield* replay
             .claim((interaction, index, interactions) => {
-              const result = selectSequential(interactions, incoming, match, index)
+              const result = selectSequential(interactions, snapshot.incoming, match, index)
               if (result.interaction) return Effect.void
               return Effect.fail(
-                transportError(request, `Fixture "${name}" does not match the current request: ${result.detail}.`),
+                transportError(
+                  request,
+                  `Fixture "${name}" does not match the current request: ${result.detail}.`,
+                  snapshot.incoming.url,
+                ),
               )
             })
             .pipe(
@@ -171,6 +185,7 @@ export const recordingLayer = (
                   ? transportError(
                       request,
                       `Fixture "${name}" not found. Run locally to record it (CI=true forces replay).`,
+                      snapshot.incoming.url,
                     )
                   : error,
               ),

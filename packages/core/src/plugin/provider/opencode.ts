@@ -12,6 +12,7 @@ import { ProviderV2 } from "../../provider"
 import { ConfigProviderV1 } from "../../v1/config/provider"
 import { ConfigProviderOptionsV1 } from "../../v1/config/provider-options"
 import { ConfigV1 } from "../../v1/config/config"
+import { resolveVerificationUrl } from "../../oauth/device-url"
 
 const defaultServer = "https://console.opencode.ai"
 const clientID = "opencode-cli"
@@ -45,9 +46,13 @@ function oauth(http: HttpClient.HttpClient) {
     authorize: () =>
       Effect.gen(function* () {
         const device = yield* post(http, `${defaultServer}/auth/device/code`, { client_id: clientID }, Device)
+        const url = yield* Effect.try({
+          try: () => resolveVerificationUrl(defaultServer, device.verification_uri_complete),
+          catch: (cause) => cause,
+        })
         return {
           mode: "auto" as const,
-          url: `${defaultServer}${device.verification_uri_complete}`,
+          url,
           instructions: `Enter code: ${device.user_code}`,
           callback: poll(http, defaultServer, device.device_code, Duration.seconds(device.interval)),
         }

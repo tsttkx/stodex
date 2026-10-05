@@ -65,4 +65,38 @@ describe("provider usage extraction", () => {
       output_tokens: 7,
     })
   })
+
+  test.each(Object.keys(providers) as (keyof typeof providers)[])(
+    "%s ignores SSE comments and malformed JSON without breaking the response",
+    (name) => {
+      const parser = providers[name].createUsageParser()
+      for (const part of ["", ": keepalive", "event: ping", "data: null", "event: ping\ndata: {", "data: [DONE]"])
+        expect(() => parser.parse(part)).not.toThrow()
+      expect(parser.retrieve()).toBeUndefined()
+    },
+  )
+
+  test.each(["data:", "data: "])("Chat usage accepts %s field spacing and CRLF metadata", (prefix) => {
+    const parser = providers["oa-compat"].createUsageParser()
+    parser.parse(
+      `: keepalive\r\nid: fixture\r\n${prefix}{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}`,
+    )
+    expect(parser.retrieve()).toEqual({ prompt_tokens: 10, completion_tokens: 3 })
+  })
+  test("Google usage accepts an event label before data", () => {
+    const parser = providers.google.createUsageParser()
+    parser.parse('event: message\r\ndata:{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3}}')
+    expect(parser.retrieve()).toEqual({ promptTokenCount: 10, candidatesTokenCount: 3 })
+  })
+  test("Anthropic merges multiline SSE usage without depending on event line position", () => {
+    const parser = providers.anthropic.createUsageParser()
+    parser.parse('data:{"type":"message_start",\ndata:"message":{"usage":{"input_tokens":10,"output_tokens":1}}}')
+    parser.parse('id: fixture\r\nevent: message_delta\r\ndata:{"type":"message_delta","usage":{"output_tokens":3}}')
+    expect(parser.retrieve()).toMatchObject({ input_tokens: 10, output_tokens: 3 })
+  })
+  test.each(["response.completed", "response.incomplete"])("Responses %s records usage from data-only SSE", (type) => {
+    const parser = providers.openai.createUsageParser()
+    parser.parse(`data:${JSON.stringify({ type, response: { usage: { input_tokens: 10, output_tokens: 3 } } })}`)
+    expect(parser.retrieve()).toEqual({ input_tokens: 10, output_tokens: 3 })
+  })
 })

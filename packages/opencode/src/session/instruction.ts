@@ -102,13 +102,12 @@ const layer: Layer.Layer<
     })
 
     const fetch = Effect.fnUntraced(function* (url: string) {
-      const res = yield* http.execute(HttpClientRequest.get(url)).pipe(
+      return yield* http.execute(HttpClientRequest.get(url)).pipe(
+        Effect.flatMap((res) => res.arrayBuffer),
+        Effect.map((body) => new TextDecoder().decode(body)),
         Effect.timeout(5000),
-        Effect.catch(() => Effect.succeed(null)),
+        Effect.catch(() => Effect.succeed("")),
       )
-      if (!res) return ""
-      const body = yield* res.arrayBuffer.pipe(Effect.catch(() => Effect.succeed(new ArrayBuffer(0))))
-      return new TextDecoder().decode(body)
     })
 
     const clear = Effect.fn("Instruction.clear")(function* (messageID: MessageID) {
@@ -176,9 +175,7 @@ const layer: Layer.Layer<
 
       const files = yield* Effect.forEach(Array.from(paths), read, { concurrency: 8 })
       const remote = yield* Effect.forEach(urls, fetch, { concurrency: 4 })
-      const entrypoint = memory
-        ? yield* Effect.promise(() => MemoryPrompt.readEntrypoint(memory))
-        : null
+      const entrypoint = memory ? yield* Effect.promise(() => MemoryPrompt.readEntrypoint(memory)) : null
 
       return [
         ...Array.from(paths).flatMap((item, i) => (files[i] ? [`Instructions from: ${item}\n${files[i]}`] : [])),
@@ -192,16 +189,14 @@ const layer: Layer.Layer<
     })
 
     const findExisting = Effect.fnUntraced(function* (dir: string, files: string[]) {
-      return (
-        yield* Effect.forEach(
-          files,
-          (file) => {
-            const filepath = path.resolve(path.join(dir, file))
-            return fs.existsSafe(filepath).pipe(Effect.map((exists) => (exists ? filepath : undefined)))
-          },
-          { concurrency: "unbounded" },
-        )
-      ).filter((filepath): filepath is string => filepath !== undefined)
+      return (yield* Effect.forEach(
+        files,
+        (file) => {
+          const filepath = path.resolve(path.join(dir, file))
+          return fs.existsSafe(filepath).pipe(Effect.map((exists) => (exists ? filepath : undefined)))
+        },
+        { concurrency: "unbounded" },
+      )).filter((filepath): filepath is string => filepath !== undefined)
     })
 
     const find = Effect.fn("Instruction.find")(function* (dir: string) {
@@ -229,7 +224,7 @@ const layer: Layer.Layer<
       let current = path.dirname(target)
 
       // Walk upward from the file being read and attach nearby instruction files once per message.
-      while (current.startsWith(root) && current !== root) {
+      while (FSUtil.contains(root, current) && current !== root) {
         const found = yield* findAll(current)
         for (const instruction of found) {
           if (instruction === target || sys.has(instruction) || already.has(instruction)) continue

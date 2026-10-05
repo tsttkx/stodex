@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify"
 import { marked } from "marked"
-import { codeToHtml } from "shiki"
+import { bundledLanguages, codeToHtml } from "shiki"
 import markedShiki from "marked-shiki"
 
 // Match the application's Markdown sanitizer policy while retaining Shiki styles.
@@ -34,7 +34,10 @@ const parser = marked.use(
   },
   markedShiki({
     highlight(code, lang) {
-      return codeToHtml(code, { lang: lang || "text", themes: { light: "github-light", dark: "github-dark" } })
+      return codeToHtml(code, {
+        lang: lang && Object.hasOwn(bundledLanguages, lang) ? lang : "text",
+        themes: { light: "github-light", dark: "github-dark" },
+      })
     },
   }),
 )

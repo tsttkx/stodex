@@ -113,6 +113,13 @@ test("diagnostic transcript summaries retain location, severity, code and source
 
 test("plain text export tolerates unrelated system message fields", async () => {
   const directory = await mkdtemp(join(tmpdir(), "stodex-export-boundary-"))
+  let phase = "loading"
+  let timedOut: string | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expire = () => {
+    timedOut = phase
+    child.kill()
+  }
   const child = Bun.spawn(
     [
       process.execPath,
@@ -132,16 +139,26 @@ test("plain text export tolerates unrelated system message fields", async () => 
       },
       stdout: "pipe",
       stderr: "pipe",
+      ipc(message) {
+        if (message === "rendered") phase = "shutdown"
+        if (message !== "ready") return
+        phase = "rendering"
+        clearTimeout(timer)
+        timer = setTimeout(expire, 20000)
+      },
     },
   )
-  const timer = setTimeout(() => child.kill(), 20000)
+  // Cold imports dominate this child process. Keep the render/exit deadline
+  // independent so a slow module load cannot consume its entire allowance.
+  timer = setTimeout(expire, 60000)
   try {
     const [output, error, status] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
       child.exited,
     ])
-    expect({ status, error }).toEqual({ status: 0, error: "" })
+    expect({ status, error, timedOut }).toEqual({ status: 0, error: "", timedOut: undefined })
+    expect(phase).toBe("shutdown")
     expect(output).toContain("Export question")
     expect(output).toContain("Export answer")
   } finally {
@@ -149,7 +166,7 @@ test("plain text export tolerates unrelated system message fields", async () => 
     child.kill()
     await rm(directory, { recursive: true, force: true })
   }
-}, 25000)
+}, 85000)
 
 test("static rendering rejects a first-render error instead of waiting forever", async () => {
   const existing = new Set(instances.keys())

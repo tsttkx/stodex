@@ -16,6 +16,7 @@ import { cellAt } from "../../ink/src/core/screen.js"
 import { ClaudeAppStateProvider, Messages, presentationTools } from "../src-claude/stodex/runtime"
 import { computeWheelStep, initWheelAccel, scrollUp } from "../src-claude/components/ScrollKeybindingHandler"
 import { adaptMessageBundles } from "../src-claude/stodex/message-adapter"
+import { taskNotificationSummary } from "../src-claude/stodex/message-text"
 import { presentationToolsFor } from "../src-claude/stodex/presentation-tools"
 import { createAssistantMessage, createUserMessage } from "../src-claude/utils/messages"
 import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
@@ -25,7 +26,7 @@ import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
 import { AssistantToolUseMessage } from "../src-claude/components/messages/AssistantToolUseMessage"
 import { CollapsedReadSearchContent } from "../src-claude/components/messages/CollapsedReadSearchContent"
-import { Message } from "../src-claude/components/Message"
+import { Message, areMessagePropsEqual } from "../src-claude/components/Message"
 import { MessageModel } from "../src-claude/components/MessageModel"
 import { MessageTimestamp } from "../src-claude/components/MessageTimestamp"
 import { buildMessageLookups } from "../src-claude/utils/uiMessages"
@@ -148,6 +149,29 @@ test.each([null, {}, { type: "assistant" }, { type: "assistant", message: {} }, 
     expect(output).not.toMatch(/TypeError|Errorrendering/)
   },
 )
+
+test("static message equality detects older history changes without invalidating equivalent snapshots", () => {
+  const message = createAssistantMessage({ content: "Original history" })
+  const props: React.ComponentProps<typeof Message> = {
+    message, tools: presentationTools, commands: [], addMargin: false, verbose: false,
+    lookups: buildMessageLookups([message], [message]),
+    inProgressToolUseIDs: new Set(), progressMessagesForMessage: [], shouldAnimate: false,
+    shouldShowDot: true, isTranscriptMode: true, isStatic: true, containerWidth: 100,
+  }
+  expect(areMessagePropsEqual(props, props)).toBe(true)
+  expect(areMessagePropsEqual(props, { ...props, message: structuredClone(message) })).toBe(true)
+  expect(areMessagePropsEqual(props, { ...props, message: {
+    ...message, message: { ...message.message, content: [{ type: "text", text: "Updated history" }] },
+  } })).toBe(false)
+  expect(areMessagePropsEqual(props, { ...props, containerWidth: 80 })).toBe(false)
+  expect(areMessagePropsEqual(props, { ...props, lastThinkingBlockId: "another-message:0" })).toBe(true)
+
+  const result = createUserMessage({ content: [{ type: "tool_result", tool_use_id: "read", content: "Same summary" }], toolUseResult: { content: "Old output" } })
+  const normalized = { ...result, message: { ...result.message, content: [{ type: "tool_result" as const, tool_use_id: "read", content: "Same summary" }] } }
+  expect(areMessagePropsEqual({ ...props, message: normalized }, {
+    ...props, message: { ...normalized, toolUseResult: { content: "Updated output" } },
+  })).toBe(false)
+})
 
 test("the same completed tool result updates immediately when diff folding changes", async () => {
   const assistant = createAssistantMessage({ content: [{ type: "tool_use", id: "edit-toggle", name: "Edit", input: { file_path: "src/demo.ts", old_string: "DIFF_OLD", new_string: "DIFF_NEW" } }] })
@@ -424,6 +448,14 @@ test("Monitor, Stop Task and Agent completion render persisted V2 output through
   expect(output).not.toContain("NaN")
 })
 
+test.each([
+  { status: "completed", type: "local_workflow", result: "INTERNAL_SUCCESS_DETAILS" },
+  { status: "failed", type: "local_workflow", result: "" },
+  { status: "failed", type: "local_agent", result: "EXISTING_AGENT_DETAILS" },
+])("Workflow failure display preserves other notification summaries: %j", ({ status, type, result }) => {
+  expect(taskNotificationSummary(`<task-notification><status>${status}</status><task-type>${type}</task-type><summary>Unchanged summary</summary><result>${result}</result></task-notification>`)).toBe("Unchanged summary")
+})
+
 test.each([false, true])("restored local command output and Static notifications remain visible with verbose=%s", async (verbose) => {
   const saved: SessionMessage[] = [
     { type: "synthetic", sessionID: "session", id: "local-command", text: "/summary", time: { created: 1 },
@@ -431,7 +463,7 @@ test.each([false, true])("restored local command output and Static notifications
     { type: "synthetic", sessionID: "session", id: "local-output", text: "Session summary updated: RESTORED_SUMMARY", time: { created: 1 },
       metadata: { displayRole: "assistant", memoryCommandOutput: true, modelVisible: false, parentID: "local-command" } },
     { type: "synthetic", sessionID: "session", id: "static-notice", time: { created: 2 },
-      text: '<task-notification><task-id>static</task-id><task-type>local_workflow</task-type><status>failed</status><summary>Workflow RESTORED_STATIC failed</summary></task-notification>',
+      text: '<task-notification><task-id>static</task-id><task-type>local_workflow</task-type><status>failed</status><summary>Workflow RESTORED_STATIC failed</summary><result><coordinator-event execution="static" status="failed"><!--planning-session:INTERNAL_PLANNING_ID-->PATH_CONFLICT: requested directory differs from the bound workspace.</coordinator-event></result></task-notification>',
       metadata: { displayRole: "user", taskNotification: true, modelVisible: true } },
     { type: "synthetic", sessionID: "session", id: "static-hook-context", time: { created: 3 },
       text: "<system-reminder>INTERNAL_STATIC_HOOK_CONTEXT</system-reminder>",
@@ -447,6 +479,9 @@ test.each([false, true])("restored local command output and Static notifications
   expect(output).toContain("RESTORED_SUMMARY")
   expect(output).toContain("/summary")
   expect(output).toContain("WorkflowRESTORED_STATICfailed")
+  expect(output).toContain("PATH_CONFLICT:requesteddirectorydiffersfromtheboundworkspace.")
+  expect(output).not.toContain("coordinator-event")
+  expect(output).not.toContain("INTERNAL_PLANNING_ID")
   expect(output).not.toContain("<task-notification>")
   expect(output).not.toContain("INTERNAL_STATIC_HOOK_CONTEXT")
 })
@@ -626,7 +661,8 @@ test.each([
   expect(output).toContain("Continueworking")
   expect(output).toContain("Visiblereply")
   expect(output).toContain("Visibleerrornotification")
-  expect(output).toContain("Modelswitchedtotest/new-model")
+  expect(output).not.toContain("Modelswitchedtotest/new-model")
+  expect(adapted.primaryUUIDByMessageID.has("model-switch")).toBe(false)
   expect(output).not.toMatch(/INTERNAL_MEMORY_SENTINEL|MemoryIndex|Instructionsfrom:|previouslyloadedambient/)
   expect(adapted.primaryUUIDByMessageID.has("memory-context")).toBe(false)
   expect(adapted.primaryUUIDByMessageID.get("question")).toBe(before.primaryUUIDByMessageID.get("question"))
@@ -745,7 +781,8 @@ test.each(["host", "child"].flatMap(scope => [false, true].flatMap(restored =>
       isMessageSelectorVisible={false} conversationId={session.id} screen={verbose ? "transcript" : "prompt"}
       streamingToolUses={[]} isLoading={false} hideLogo />
   </ClaudeAppStateProvider>)
-  expect(output).toContain("✻Conversationcompacted(ctrl+oforhistory)")
+  expect(output).toContain("✻Conversationcompacted")
+  expect(output).not.toContain("forhistory")
   expect(output).not.toContain("~110,000")
   expect(output).toContain("Referencedfilesummary.md")
   expect(output).toContain("Readreview.ts(2lines)")
@@ -1111,6 +1148,18 @@ test("adapted apply_patch failure renders Claude's concise Edit error", async ()
   expect(output).not.toContain("Failedtofindexpectedlines")
 })
 
+test.each([
+  { type: "task_completed", taskId: { invalid: true }, taskSubject: "Invalid task ID" },
+  { type: "task_completed", taskId: "7", taskSubject: { invalid: true } },
+])("malformed teammate task completion remains readable: %j", async (message) => {
+  const output = await renderText(<UserTeammateMessage
+    text={`<teammate-message teammate_id="worker">${JSON.stringify(message)}</teammate-message>`}
+  />)
+  expect(output).toContain("task_completed")
+  expect(output).toContain("invalid")
+  expect(output).not.toContain("Completedtask#")
+})
+
 test("CCB teammate structured messages render plan, shutdown, and task assignment surfaces", async () => {
   const output = await renderText(
     <UserTeammateMessage
@@ -1200,6 +1249,64 @@ test("child-session activity stays collapsed while the next provider turn is adm
   } finally {
     instance.unmount()
     instance.cleanup()
+  }
+})
+
+test.each(["todowrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "coordinator_status", "coordinator_graph", "coordinator_control"])("Claude merges provider-turn activity across hidden %s updates and completion", async (name) => {
+  const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
+  process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 35, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  const before = { info: { id: "before", role: "assistant", time: { created: 1, completed: 2 } }, parts: [{ id: "before-text", type: "text", text: "BEFORE_ACTIVITY" }] }
+  const turns = [name, "grep", "shell", "read", "read"].map((tool, index) => ({
+    info: { id: `turn-${index}`, role: "assistant", time: { created: 3 + index, completed: 4 + index }, finish: "tool-calls" },
+    parts: [
+      { id: `thinking-${index}`, type: "reasoning", text: `THINKING_DETAIL_${index}`, time: { start: 0, end: 1000 } },
+      { id: `tool-${index}`, type: "tool", tool, callID: `call-${index}`, state: {
+        status: "completed", input: { todos: [], subject: "hidden", pattern: "needle", command: "echo checked", file_path: "src/repeated.ts" },
+        output: "TOOL_DETAIL", time: { start: 1, end: 2 },
+      } },
+    ],
+  }))
+  const after = { info: { id: "after", role: "assistant", time: { created: 10, completed: 11 } }, parts: [{ id: "after-text", type: "text", text: "AFTER_ACTIVITY" }] }
+  const view = (count: number, completed = false, transcript = false) => {
+    const adapted = adaptMessageBundles([before, ...turns.slice(0, count), ...(completed ? [after] : [])] as never)
+    return <ThemeProvider initialState="dark"><ClaudeAppStateProvider><AlternateScreen>
+      <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose={transcript}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+        isMessageSelectorVisible={false} conversationId="merged-provider-turns" screen={transcript ? "transcript" : "prompt"}
+        streamingToolUses={[]} isLoading={!completed} hideLogo />
+    </AlternateScreen></ClaudeAppStateProvider></ThemeProvider>
+  }
+  const instance = renderSync(view(1), { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false })
+  try {
+    instances.get(stdout as unknown as NodeJS.WriteStream)?.setAltScreenActive(true)
+    const initial = await waitForScreen(stdout, screen => screen.includes("Thought for 1s"))
+    const summaryRow = initial.split("\n").findIndex(line => line.includes("Thought for"))
+    for (const count of [2, 3, 4, 5]) {
+      instance.rerender(view(count))
+      const screen = await waitForScreen(stdout, screen => screen.includes(`Thought for ${count}s`))
+      expect(screen.match(/Thought for/g)).toHaveLength(1)
+      expect(screen.split("\n").findIndex(line => line.includes("Thought for"))).toBe(summaryRow)
+      expect(screen).not.toContain("THINKING_DETAIL")
+    }
+    instance.rerender(view(5, true))
+    const screen = await waitForScreen(stdout, screen => screen.includes("AFTER_ACTIVITY"))
+    expect(screen.match(/Thought for/g)).toHaveLength(1)
+    expect(screen).toContain("Thought for 5s, searched for 1 pattern, read 1 file, ran 1 shell command")
+    expect(screen.indexOf("BEFORE_ACTIVITY")).toBeLessThan(screen.indexOf("Thought for"))
+    expect(screen.indexOf("Thought for")).toBeLessThan(screen.indexOf("AFTER_ACTIVITY"))
+    instance.rerender(view(5, true, true))
+    const expanded = await waitForScreen(stdout, screen => screen.includes("THINKING_DETAIL_4"))
+    for (const index of [0, 1, 2, 3, 4]) expect(expanded).toContain(`THINKING_DETAIL_${index}`)
+    expect(expanded).toContain("TOOL_DETAIL")
+    instance.rerender(view(5, true))
+    expect(await waitForScreen(stdout, screen => screen.includes("Thought for 5s"))).toContain("read 1 file, ran 1 shell command")
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    if (previousFullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
+    else process.env.CLAUDE_CODE_NO_FLICKER = previousFullscreen
   }
 })
 

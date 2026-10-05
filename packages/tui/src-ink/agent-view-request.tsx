@@ -46,12 +46,14 @@ export function AgentViewRequest({
     )
   const question = request.questions[answers.length]
   if (!question) return null
-  const submit = (values: string[]) => {
+  const submit = (values: number[]) => {
     const next = [
       ...answers,
-      values
-        .filter((value) => value !== "__custom__")
-        .concat(values.includes("__custom__") && custom.trim() ? [custom.trim()] : []),
+      values.flatMap((value) => {
+        if (value === -1) return custom.trim() ? [custom.trim()] : []
+        const option = question.options[value]
+        return option ? [option.label] : []
+      }),
     ]
     if (!next.at(-1)?.length) return
     if (next.length === request.questions.length) {
@@ -61,18 +63,18 @@ export function AgentViewRequest({
     setAnswers(next)
     setCustom("")
   }
-  const options: OptionWithDescription<string>[] = question.options.map((option) => ({
-    value: option.label,
+  // Labels are arbitrary user-visible text and must not collide with the custom input identity.
+  const options: OptionWithDescription<number>[] = question.options.map((option, index) => ({
+    value: index,
     label: option.label,
     description: [option.description, option.preview].filter(Boolean).join("\n"),
   }))
   if (question.custom !== false)
     options.push({
-      value: "__custom__",
+      value: -1,
       type: "input",
       label: "Other",
       onChange: setCustom,
-      initialValue: custom,
       placeholder: "Type your answer",
     })
   return (

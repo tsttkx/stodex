@@ -1,0 +1,444 @@
+{
+  "date": "2026-09-22T07:43:10.483Z",
+  "stateSourceSha256": "1d1667381d094211320e2f68301d6ac528a6e04e5cc102c0b62a176d4c145c24",
+  "stateSourceUnchangedDuringRun": true,
+  "actualExecutable": "session-host-entry.exe",
+  "actualNativeBuild": "build-53a9a6f9-0513-4271-87ce-24f006e1afbb",
+  "sampleCountPerTransition": 1,
+  "boundary": "Actual ShiftTab in real TuiRoot to visible saving footer and then confirmed footer. Persisted session metadata/agent verified after the timed confirmed frame. No prompt sent.",
+  "limitations": [
+    "One empty-session sample for each transition, not a latency guarantee.",
+    "Startup/session creation excluded; native target already warm.",
+    "Private empty database/config/work directory, blocked dummy provider, no original database or host access.",
+    "A forwarding proxy and 5ms screen polling add overhead; null pending means no pending frame was observed."
+  ],
+  "samples": [
+    {
+      "mode": "acceptEdits",
+      "keyToPendingFrameMs": 41.29569999999876,
+      "keyToConfirmedFrameMs": 199.65799999999945,
+      "actualSavedMode": "acceptEdits",
+      "actualSavedAgent": "general",
+      "requests": [
+        {
+          "path": "/config",
+          "method": "GET",
+          "status": 200,
+          "bytes": 569,
+          "durationMs": 49.05490000000282,
+          "step": "acceptEdits",
+          "startedAfterKeyMs": 40.43249999999898,
+          "finishedAfterKeyMs": 89.54320000000007
+        },
+        {
+          "path": "/session/:session",
+          "method": "GET",
+          "status": 200,
+          "bytes": 746,
+          "durationMs": 62.97389999999723,
+          "step": "acceptEdits",
+          "startedAfterKeyMs": 40.65690000000177,
+          "finishedAfterKeyMs": 103.64789999999994
+        },
+        {
+          "path": "/config/statusline",
+          "method": "POST",
+          "status": 200,
+          "bytes": 20,
+          "durationMs": 50.13420000000042,
+          "step": "acceptEdits",
+          "startedAfterKeyMs": 103.91449999999895,
+          "finishedAfterKeyMs": 154.08239999999932
+        },
+        {
+          "path": "/session/:session",
+          "method": "PATCH",
+          "status": 200,
+          "bytes": 752,
+          "durationMs": 57.78470000000016,
+          "step": "acceptEdits",
+          "startedAfterKeyMs": 119.45750000000044,
+          "finishedAfterKeyMs": 177.27140000000145
+        }
+      ]
+    },
+    {
+      "mode": "plan",
+      "keyToPendingFrameMs": 22.84230000000025,
+      "keyToConfirmedFrameMs": 266.76290000000154,
+      "actualSavedMode": "plan",
+      "actualSavedAgent": "plan",
+      "requests": [
+        {
+          "path": "/session/:session",
+          "method": "GET",
+          "status": 200,
+          "bytes": 752,
+          "durationMs": 38.59230000000025,
+          "step": "plan",
+          "startedAfterKeyMs": 21.757900000000518,
+          "finishedAfterKeyMs": 60.400799999999435
+        },
+        {
+          "path": "/session/:session",
+          "method": "PATCH",
+          "status": 200,
+          "bytes": 1162,
+          "durationMs": 42.37410000000091,
+          "step": "plan",
+          "startedAfterKeyMs": 71.55740000000151,
+          "finishedAfterKeyMs": 114.07310000000143
+        },
+        {
+          "path": "/api/session/:session/agent",
+          "method": "POST",
+          "status": 204,
+          "bytes": 0,
+          "durationMs": 48.381099999998696,
+          "step": "plan",
+          "startedAfterKeyMs": 128.32380000000194,
+          "finishedAfterKeyMs": 176.7260000000024
+        }
+      ]
+    },
+    {
+      "mode": "auto",
+      "keyToPendingFrameMs": 9.970500000003085,
+      "keyToConfirmedFrameMs": 193.05429999999978,
+      "actualSavedMode": "auto",
+      "actualSavedAgent": "general",
+      "requests": [
+        {
+          "path": "/api/session/:session/agent",
+          "method": "POST",
+          "status": 204,
+          "bytes": 0,
+          "durationMs": 62.65869999999995,
+          "step": "auto",
+          "startedAfterKeyMs": 6.766600000002654,
+          "finishedAfterKeyMs": 69.45679999999993
+        },
+        {
+          "path": "/api/session/:session/shell",
+          "method": "GET",
+          "status": 200,
+          "bytes": 11,
+          "durationMs": 40.21069999999963,
+          "step": "auto",
+          "startedAfterKeyMs": 69.03960000000006,
+          "finishedAfterKeyMs": 109.26740000000063
+        },
+        {
+          "path": "/session/:session",
+          "method": "PATCH",
+          "status": 200,
+          "bytes": 745,
+          "durationMs": 57.99750000000131,
+          "step": "auto",
+          "startedAfterKeyMs": 81.00340000000142,
+          "finishedAfterKeyMs": 139.0441000000028
+        }
+      ]
+    },
+    {
+      "mode": "default",
+      "keyToPendingFrameMs": 63.66690000000017,
+      "keyToConfirmedFrameMs": 202.4981000000007,
+      "actualSavedMode": "default",
+      "actualSavedAgent": "general",
+      "requests": [
+        {
+          "path": "/session/:session",
+          "method": "GET",
+          "status": 200,
+          "bytes": 745,
+          "durationMs": 39.40569999999934,
+          "step": "default",
+          "startedAfterKeyMs": 62.69759999999951,
+          "finishedAfterKeyMs": 102.1176000000014
+        },
+        {
+          "path": "/session/:session",
+          "method": "PATCH",
+          "status": 200,
+          "bytes": 746,
+          "durationMs": 52.77609999999913,
+          "step": "default",
+          "startedAfterKeyMs": 114.88409999999931,
+          "finishedAfterKeyMs": 167.67309999999998
+        }
+      ]
+    }
+  ],
+  "startupRequests": [
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 569,
+      "durationMs": 24.84560000000056,
+      "step": "startup"
+    },
+    {
+      "path": "/session",
+      "method": "GET",
+      "status": 200,
+      "bytes": 748,
+      "durationMs": 46.58110000000124,
+      "step": "startup"
+    },
+    {
+      "path": "/config/permission-source/userSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 27,
+      "durationMs": 109.6320999999989,
+      "step": "startup"
+    },
+    {
+      "path": "/permission",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 159.5072999999993,
+      "step": "startup"
+    },
+    {
+      "path": "/question",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 159.67329999999856,
+      "step": "startup"
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 159.78780000000006,
+      "step": "startup"
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 125.34879999999976,
+      "step": "startup"
+    },
+    {
+      "path": "/config/permission-source/projectSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "durationMs": 181.8130000000001,
+      "step": "startup"
+    },
+    {
+      "path": "/config/permission-source/localSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "durationMs": 181.91480000000047,
+      "step": "startup"
+    },
+    {
+      "path": "/agent",
+      "method": "GET",
+      "status": 200,
+      "bytes": 77976,
+      "durationMs": 317.71299999999974,
+      "step": "startup"
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "durationMs": 2235.9435999999987,
+      "step": "startup"
+    },
+    {
+      "path": "/config/providers",
+      "method": "GET",
+      "status": 200,
+      "bytes": 735,
+      "durationMs": 2279.5501999999997,
+      "step": "startup"
+    },
+    {
+      "path": "/session/recent-activity",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 34.79160000000047,
+      "step": "startup"
+    },
+    {
+      "path": "/api/permission/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 254,
+      "durationMs": 55.500700000000506,
+      "step": "startup"
+    },
+    {
+      "path": "/api/question/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 254,
+      "durationMs": 57.18790000000081,
+      "step": "startup"
+    },
+    {
+      "path": "/global/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 480,
+      "durationMs": 70.89329999999973,
+      "step": "startup"
+    },
+    {
+      "path": "/session/:session/todo",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 90.11409999999887,
+      "step": "startup"
+    },
+    {
+      "path": "/experimental/dynamic-workflow/state",
+      "method": "GET",
+      "status": 200,
+      "bytes": 22,
+      "durationMs": 155.41289999999935,
+      "step": "startup"
+    },
+    {
+      "path": "/api/session/:session/task",
+      "method": "GET",
+      "status": 200,
+      "bytes": 54,
+      "durationMs": 133.45230000000083,
+      "step": "startup"
+    },
+    {
+      "path": "/api/skill",
+      "method": "GET",
+      "status": 200,
+      "bytes": 21082,
+      "durationMs": 156.1748000000007,
+      "step": "startup"
+    },
+    {
+      "path": "/api/session/:session/runtime/open",
+      "method": "POST",
+      "status": 200,
+      "bytes": 14,
+      "durationMs": 158.2391000000025,
+      "step": "startup"
+    },
+    {
+      "path": "/experimental/coordinator/state",
+      "method": "GET",
+      "status": 200,
+      "bytes": 38,
+      "durationMs": 147.48159999999916,
+      "step": "startup"
+    },
+    {
+      "path": "/session/:session",
+      "method": "GET",
+      "status": 200,
+      "bytes": 765,
+      "durationMs": 164.7481000000007,
+      "step": "startup"
+    },
+    {
+      "path": "/session/:session/message",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 183.1996999999974,
+      "step": "startup"
+    },
+    {
+      "path": "/api/session/:session/message",
+      "method": "GET",
+      "status": 200,
+      "bytes": 50,
+      "durationMs": 163.85260000000198,
+      "step": "startup"
+    },
+    {
+      "path": "/api/session/:session/shell",
+      "method": "GET",
+      "status": 200,
+      "bytes": 11,
+      "durationMs": 164.63160000000062,
+      "step": "startup"
+    },
+    {
+      "path": "/mcp/project",
+      "method": "GET",
+      "status": 200,
+      "bytes": 26,
+      "durationMs": 164.67069999999876,
+      "step": "startup"
+    },
+    {
+      "path": "/session/:session/goal",
+      "method": "GET",
+      "status": 200,
+      "bytes": 4,
+      "durationMs": 204.74009999999907,
+      "step": "startup"
+    },
+    {
+      "path": "/teams",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "durationMs": 204.71630000000005,
+      "step": "startup"
+    },
+    {
+      "path": "/command",
+      "method": "GET",
+      "status": 200,
+      "bytes": 51298,
+      "durationMs": 248.1877999999997,
+      "step": "startup"
+    },
+    {
+      "path": "/session/:session",
+      "method": "PATCH",
+      "status": 200,
+      "bytes": 746,
+      "durationMs": 72.04590000000098,
+      "step": "startup"
+    }
+  ],
+  "modelRequestsObserved": 0,
+  "databaseRowsAfterRun": {
+    "session_message": 2,
+    "message": 0,
+    "session_input": 0,
+    "session_agent_task_input": 0
+  },
+  "projectedMessageTypesAfterRun": {
+    "agent-switched": 2
+  },
+  "cleanup": {
+    "successfulFixtureHosts": "Stopped by awaited manager.stop in harness finally.",
+    "failedSetupFixtureHost": "Exact PID and command-line private-fixture ownership verified; only its remaining native process was stopped.",
+    "remainingOwnedProcesses": 0,
+    "temporaryDirectories": [
+      ".tmp/isolated-mode-bfdb8e06622e41e8a2ee2cfb67e7b2d0",
+      ".tmp/isolated-mode-14d1270cfc6741218e408302d2226010"
+    ],
+    "filesDeleted": false
+  },
+  "excludedSetupAttempt": "Initial setup proxy accidentally rejected POST /config/statusline (a status read endpoint). No ShiftTab samples were collected in that attempt; allowing this read enabled the single measured cycle."
+}

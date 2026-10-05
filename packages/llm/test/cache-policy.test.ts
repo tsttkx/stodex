@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { CacheHint, LLM, Message } from "../src"
+import { CacheHint, LLM, Message, Model } from "../src"
 import { Auth, LLMClient } from "../src/route"
 import { AmazonBedrock } from "../src/providers"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages"
@@ -29,6 +29,30 @@ const geminiModel = Gemini.route
   .model({ id: "gemini-2.5-flash" })
 
 describe("applyCachePolicy", () => {
+  for (const model of [anthropicModel, bedrockModel]) {
+    it.effect(`custom route ID preserves ${model.route.protocol} cache policy`, () =>
+      Effect.gen(function* () {
+        const input = LLM.request({ model, system: "Sys", prompt: "hi", cache: "auto" })
+        const original = yield* LLMClient.prepare(input)
+        const renamed = yield* LLMClient.prepare(LLM.updateRequest(input, {
+          model: Model.update(model, { route: model.route.with({ id: "custom-route" }) }),
+        }))
+        expect(renamed.route).toBe("custom-route")
+        expect(renamed.body).toEqual(original.body)
+      }),
+    )
+  }
+
+  test("cache policy uses protocol even when an unrelated route borrows a caching route ID", () => {
+    const input = LLM.request({
+      model: Model.update(openaiModel, { route: openaiModel.route.with({ id: "anthropic-messages" }) }),
+      system: "Sys",
+      prompt: "hi",
+      cache: "auto",
+    })
+    expect(applyCachePolicy(input)).toBe(input)
+  })
+
   it.effect("undefined cache resolves to 'auto' (the recommended default)", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare(

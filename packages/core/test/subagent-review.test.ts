@@ -41,7 +41,7 @@ const final = (id: string, text: string): LLMEvent[] => [
 const delegate = (name: string, background = false): LLMEvent[] => [
   LLMEvent.stepStart({ index: 0 }),
   LLMEvent.toolCall({ id: `spawn-${name}`, name: "Task", input: {
-    name, subagent_type: name, prompt: "Inspect the evidence and return findings", description: "Inspect evidence",
+    subagent_type: name, prompt: "Inspect the evidence and return findings", description: "Inspect evidence",
     ...(background ? { run_in_background: true } : {}),
   } }),
   LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
@@ -125,6 +125,7 @@ describe("ordinary subagent review", () => {
         const launched = yield* jobs.list()
         const launcher = launched.find((job) => job.metadata?.agent === "general")!
         const child = launched.find((job) => job.metadata?.agent === "verifier")!
+        expect(child, JSON.stringify(launched.map((job) => ({ id: job.id, status: job.status, metadata: job.metadata })))).toBeDefined()
         const launcherID = Schema.decodeUnknownSync(SessionSchema.ID)(launcher.metadata?.sessionId)
         routing.childTaskID = child.id
         if (stage.startsWith("headless")) {

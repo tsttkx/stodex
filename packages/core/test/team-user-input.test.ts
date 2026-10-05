@@ -70,6 +70,8 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
   const settlementGate = Deferred.makeUnsafe<void>()
   const launchEntered = Deferred.makeUnsafe<void>()
   const launchGate = Deferred.makeUnsafe<void>()
+  const deliveryEntered = Deferred.makeUnsafe<void>()
+  const deliveryGate = Deferred.makeUnsafe<void>()
   const children = new Set<SessionSchema.ID>()
   const fault = {
     enabled: scenario === "prepare" || scenario === "cleanup",
@@ -79,6 +81,7 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
     blockSettlement: false,
     blockLaunch: false,
     blockRegistration: false,
+    blockDelivery: false,
   }
   const model = Model.make({ id: "team-recovery", provider: "controlled", route })
   // Preserve the real Hook service and change only the selected lifecycle boundary.
@@ -151,9 +154,19 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
       start: (input) => {
         if (!input.metadata?.teamTask) return actual.start(input)
         const gate = Deferred.succeed(launchEntered, undefined).pipe(Effect.andThen(Deferred.await(launchGate)))
+        const settlement = input.settlement
+        const guarded = settlement && fault.blockDelivery ? {
+          ...input,
+          settlement: {
+            ...settlement,
+            persist: (chosen: Readonly<BackgroundJob.Info>) => Deferred.succeed(deliveryEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(deliveryGate)), Effect.andThen(settlement.persist(chosen)),
+            ),
+          },
+        } : input
         return fault.blockRegistration
-          ? gate.pipe(Effect.andThen(actual.start(input)))
-          : actual.start({ ...input, run: fault.blockLaunch ? gate.pipe(Effect.andThen(input.run)) : input.run })
+          ? gate.pipe(Effect.andThen(actual.start(guarded)))
+          : actual.start({ ...guarded, run: fault.blockLaunch ? gate.pipe(Effect.andThen(input.run)) : input.run })
       },
     })
   })).pipe(Layer.provide([BackgroundJob.node.implementation!]))
@@ -353,6 +366,7 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
             Deferred.succeed(settlementGate, undefined),
             Deferred.succeed(resumedGate, undefined),
             Deferred.succeed(launchGate, undefined),
+            Deferred.succeed(deliveryGate, undefined),
           ]),
         ),
         Effect.provide(layer),
@@ -377,8 +391,43 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
     settlementGate,
     launchEntered,
     launchGate,
+    deliveryEntered,
+    deliveryGate,
   }
 }
+
+test("Team retries preparation while the failed task notification is still being saved", () => {
+  const env = fixture("resume-prepare")
+  return env.run((ctx) => Effect.gen(function* () {
+    yield* Deferred.await(env.childStarted)
+    yield* Deferred.succeed(env.childGate, undefined)
+    yield* ctx.jobs.wait({ id: ctx.child.id })
+    yield* ctx.jobs.retrySettlement(ctx.child.id)
+    env.fault.enabled = true
+    env.fault.blockDelivery = true
+    yield* ctx.session.prompt({ sessionID: ctx.childID, prompt: { text: "USER_PREPARATION_FAILURE" } })
+    yield* Deferred.await(env.deliveryEntered).pipe(Effect.timeout("8 seconds"))
+    const failed = (yield* ctx.jobs.list()).find((job) => job.id !== ctx.child.id && job.metadata?.sessionId === ctx.childID)!
+    expect(failed.status).toBe("error")
+    expect(failed.settlement?.state).toBe("pending")
+    yield* ctx.assertReleased()
+    env.fault.enabled = false
+    env.fault.blockDelivery = false
+    yield* ctx.session.prompt({ sessionID: ctx.childID, prompt: { text: "USER_EXPLICIT_RETRY" } })
+    yield* ctx.execution.wait(ctx.childID).pipe(Effect.timeout("8 seconds"))
+    const retry = (yield* ctx.jobs.list()).find((job) => job.id !== failed.id && job.id !== ctx.child.id && job.metadata?.sessionId === ctx.childID)
+    expect(retry).toBeDefined()
+    if (!retry) return yield* Effect.die("The explicit retry did not start")
+    expect((yield* ctx.jobs.wait({ id: retry.id })).info?.status).toBe("completed")
+    expect(env.requests.filter((request) => request.querySource === "agent:builtin:general")).toHaveLength(2)
+    const history = (yield* ctx.session.context(ctx.childID)).filter((message) => message.type === "user").map((message) => message.text)
+    expect(history).toContain("USER_PREPARATION_FAILURE")
+    expect(history).toContain("USER_EXPLICIT_RETRY")
+    yield* Deferred.succeed(env.deliveryGate, undefined)
+    expect((yield* ctx.jobs.retrySettlement(failed.id))?.status).toBe("error")
+    yield* ctx.assertReleased()
+  }))
+}, 30_000)
 
 test.each(["steer", "queue"] as const)(
   "Team idle message preparation shares one owner with user %s",

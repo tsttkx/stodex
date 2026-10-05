@@ -1,0 +1,790 @@
+{
+  "date": "2026-09-22T03:29:50.005Z",
+  "runtime": "Bun 1.3.14",
+  "revisionStatus": "Historical synthetic UI measurement taken before the children/list fork-transcript payload optimization. The recorded source hashes identify the measured snapshot; these timings do not measure the current full implementation or the user's actual restore latency.",
+  "platform": "win32 x64",
+  "baseline": {
+    "commit": "1d6a811fe89fc3de117ec36f8f31aeb6796f8390",
+    "modules": [
+      "index.tsx",
+      "state.tsx",
+      "bootstrap.ts",
+      "session-runtime.ts"
+    ],
+    "scope": "Complete committed versions of these four modules; all other code and fixtures shared with after."
+  },
+  "afterSourceSha256": {
+    "index.tsx": "7f5a12858fa40a897bd0063866a7b236271d0877bd4ccc2f84b85ac5b3444bc7",
+    "state.tsx": "f2c951a41aa934de2530dc2c7c6f9a518ee7f00ab9f079ab310da427e8ee0db3",
+    "bootstrap.ts": "fa57fcebfead6e49328bafa08dfb49b14f25d1d29f4767bac2892f1253b89b11",
+    "session-runtime.ts": "5f6f873365f58ff9c246b48e6961ab93eeed7db82c6fc4a33e04e5ea1b43b389"
+  },
+  "measurement": "Enter in /resume to first actual Ink screen containing last history message; 5 ms polling.",
+  "fixture": "Real TuiRoot and Ink, complete synthetic plain-text history, loopback HTTP fixture server with persistent SSE.",
+  "order": [
+    "before",
+    "after",
+    "after",
+    "before"
+  ],
+  "warmups": "One excluded run per scenario per process.",
+  "statistics": "Median; reductionPercent = (before - after) / before * 100. Negative means regression.",
+  "scenarios": [
+    {
+      "name": "short-warm",
+      "count": 201,
+      "connectMs": 0,
+      "listMs": 0
+    },
+    {
+      "name": "long-warm",
+      "count": 1001,
+      "connectMs": 0,
+      "listMs": 0
+    },
+    {
+      "name": "long-cold-simulated",
+      "count": 1001,
+      "connectMs": 500,
+      "listMs": 0
+    },
+    {
+      "name": "long-slow-list-simulated",
+      "count": 1001,
+      "connectMs": 0,
+      "listMs": 500
+    }
+  ],
+  "results": [
+    {
+      "scenario": "short-warm",
+      "beforeMedianMs": 182.25,
+      "afterMedianMs": 138.8,
+      "reductionPercent": 23.84087791495198,
+      "samples": {
+        "before": [
+          {
+            "elapsedMs": 211.6,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 405.5,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 371.1,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 200.3,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 189.9,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 175.8,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 188.7,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 259.7,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 133,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 114.8,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 131.1,
+            "pages": 3,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 153.4,
+            "pages": 3,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 98.8,
+            "pages": 3,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 94.5,
+            "pages": 3,
+            "runtimeOpens": 1,
+            "listReads": 1
+          }
+        ],
+        "after": [
+          {
+            "elapsedMs": 262.7,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 191.9,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 140,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 172.4,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 149.3,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 128.2,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 125.7,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 190,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 136.9,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 137.4,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 137.6,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 135.3,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 147.6,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 90,
+            "pages": 2,
+            "runtimeOpens": 1,
+            "listReads": 0
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "long-warm",
+      "beforeMedianMs": 159.39999999999998,
+      "afterMedianMs": 148.1,
+      "reductionPercent": 7.089084065244658,
+      "samples": {
+        "before": [
+          {
+            "elapsedMs": 159.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 168.5,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 183.8,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 124.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 150.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 159.7,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 202.3,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 134.8,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 181.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 148.5,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 166.6,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 176.3,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 155.4,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 114,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          }
+        ],
+        "after": [
+          {
+            "elapsedMs": 158.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 140.9,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 193.1,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 261.4,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 168.4,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 130.5,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 136.9,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 144.5,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 167.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 146.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 149.5,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 153.1,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 130.8,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 119.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "long-cold-simulated",
+      "beforeMedianMs": 662.75,
+      "afterMedianMs": 625,
+      "reductionPercent": 5.695963787250094,
+      "samples": {
+        "before": [
+          {
+            "elapsedMs": 720.5,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 693,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 810.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 712.9,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 669.6,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 677.6,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 634.7,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 638,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 655.9,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 650.6,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 625,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 633.2,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 710.5,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 643.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          }
+        ],
+        "after": [
+          {
+            "elapsedMs": 658.4,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 628,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 636.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 653.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 699.3,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 624,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 732.6,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 601.1,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 605.6,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 626,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 588.9,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 609.9,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 615.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 606.3,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "long-slow-list-simulated",
+      "beforeMedianMs": 636.3499999999999,
+      "afterMedianMs": 150.25,
+      "reductionPercent": 76.38877975956628,
+      "samples": {
+        "before": [
+          {
+            "elapsedMs": 689.4,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 649.9,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 646.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 632.2,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 621,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 763.2,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 622.4,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 627.2,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 685.4,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 639.3,
+            "pages": 11,
+            "runtimeOpens": 2,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 633.4,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 621.1,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 640.8,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 620,
+            "pages": 11,
+            "runtimeOpens": 1,
+            "listReads": 1
+          }
+        ],
+        "after": [
+          {
+            "elapsedMs": 155.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 241.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 150.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 149.8,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 119.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 210.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 191.7,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 144.9,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 380.2,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 125,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 123.4,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 1
+          },
+          {
+            "elapsedMs": 140,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 132.5,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          },
+          {
+            "elapsedMs": 157.3,
+            "pages": 6,
+            "runtimeOpens": 1,
+            "listReads": 0
+          }
+        ]
+      }
+    }
+  ],
+  "command": "From packages/tui: bun run test/resume-benchmark.ts",
+  "limitations": [
+    "An earlier ABBA run on the pre-final merge-correctness snapshot measured a 19.1% short-history regression (147.05 ms before, 175.2 ms after). This final rerun reverses that direction; neither a stable universal short-history speedup nor a causal effect of the intervening correctness changes is established.",
+    "This measures UI navigation through synthetic HTTP fixtures, not the user's actual slow session or a real Session host/database startup.",
+    "Both versions use the same current renderer and session-screen implementation; this is a four-module committed navigation baseline, not a full old executable comparison.",
+    "Cold connection and slow session-list delays are simulated; no production speedup percentage follows from those scenarios.",
+    "All synthetic history is fetched; plain-text user messages do not model rich tool outputs or long Markdown replies.",
+    "Background reconciliation may still be running when the final message is visible; request counts are those observed at that frame.",
+    "Only 14 measured runs per version/scenario; scheduler, JIT, filesystem, and concurrent machine activity can affect timings."
+  ]
+}

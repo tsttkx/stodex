@@ -75,8 +75,20 @@ async function startOAuthServer(): Promise<void> {
 
     if (req.method === "POST" && url.pathname === OAUTH_TOKEN_PATH) {
       const chunks: Buffer[] = []
-      req.on("data", (chunk: Buffer) => chunks.push(chunk))
+      let bytes = 0
+      req.on("data", (chunk: Buffer) => {
+        if (res.writableEnded) return
+        bytes += chunk.length
+        if (bytes > 1_048_576) {
+          chunks.length = 0
+          res.writeHead(413, { "Content-Type": "application/json", Connection: "close" })
+          res.end(JSON.stringify({ error: "payload_too_large" }))
+          return
+        }
+        chunks.push(chunk)
+      })
       req.on("end", () => {
+        if (res.writableEnded) return
         const raw = Buffer.concat(chunks).toString("utf8")
         let body: unknown
         try {

@@ -2725,6 +2725,7 @@ export type CoordinatorExecutionSnapshot = {
   label?: string
   description?: string
   createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  finishedAt?: number
   graphRevision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
@@ -2833,7 +2834,7 @@ export type DynamicWorkflowRunProgress = {
     status: "running" | "done"
   }>
   declaredPhases: Array<string>
-  currentPhase: string
+  currentPhase: string | null
   agents: Array<DynamicWorkflowAgentProgress>
   agentCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   returnValue?: unknown
@@ -3612,6 +3613,33 @@ export type OutputFormat1 =
       schema: JsonSchema
       retryCount?: number
     }
+
+export type UserMessage1 = {
+  id: string
+  sessionID: string
+  role: "user"
+  time: {
+    created: number
+  }
+  format?: OutputFormat1
+  summary?: {
+    title?: string
+    body?: string
+    diffs: Array<SnapshotFileDiff>
+  }
+  agent: string
+  model: {
+    providerID: string
+    modelID: string
+    variant?: string
+  }
+  system?: string
+  tools?: {
+    [key: string]: boolean
+  }
+}
+
+export type Message1 = UserMessage1 | AssistantMessage
 
 export type SessionStatus2 = {
   id: string
@@ -7202,7 +7230,7 @@ export type MessageUpdated = {
   location?: LocationRef
   data: {
     sessionID: string
-    info: Message
+    info: Message1
   }
 }
 
@@ -9756,6 +9784,9 @@ export type AuthRemoveResponse = AuthRemoveResponses[keyof AuthRemoveResponses]
 
 export type AuthSetData = {
   body?: Auth
+  headers?: {
+    "if-match"?: string
+  }
   path: {
     providerID: string
   }
@@ -9774,7 +9805,7 @@ export type AuthSetError = AuthSetErrors[keyof AuthSetErrors]
 
 export type AuthSetResponses = {
   /**
-   * Successfully set authentication credentials
+   * Whether authentication credentials were set; false when the conditional fingerprint no longer matches
    */
   200: boolean
 }
@@ -10299,7 +10330,7 @@ export type ConfigDoctorResponses = {
     ripgrepStatus: {
       working: boolean
       mode: "system" | "builtin"
-      systemPath: string
+      systemPath: string | null
     }
     multipleInstallations: Array<{
       type: string
@@ -10864,6 +10895,37 @@ export type WorktreeCreateResponses = {
 }
 
 export type WorktreeCreateResponse = WorktreeCreateResponses[keyof WorktreeCreateResponses]
+
+export type WorktreeStatusData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/worktree/status"
+}
+
+export type WorktreeStatusErrors = {
+  /**
+   * WorktreeError | InvalidRequestError
+   */
+  400: WorktreeError | InvalidRequestError
+}
+
+export type WorktreeStatusError = WorktreeStatusErrors[keyof WorktreeStatusErrors]
+
+export type WorktreeStatusResponses = {
+  /**
+   * Uncommitted files and commits not merged into the default branch
+   */
+  200: {
+    changedFiles: number
+    commits: number
+  }
+}
+
+export type WorktreeStatusResponse = WorktreeStatusResponses[keyof WorktreeStatusResponses]
 
 export type WorktreeResetData = {
   body?: WorktreeResetInput
@@ -12814,7 +12876,7 @@ export type SessionGoalResponses = {
   200: {
     objective: string
     status: "active" | "paused" | "blocked" | "budget_limited" | "usage_limited" | "max_turns" | "complete"
-    tokenBudget: number
+    tokenBudget: number | null
     tokensUsed: number
     startTime: number
     accumulatedActiveMs: number
@@ -12822,10 +12884,10 @@ export type SessionGoalResponses = {
     updatedAt: number
     turnsExecuted: number
     blockedAttempts: number
-    lastBlockReason: string
+    lastBlockReason: string | null
     lastBlockedTurn: number
     budgetReported: boolean
-  }
+  } | null
 }
 
 export type SessionGoalResponse = SessionGoalResponses[keyof SessionGoalResponses]
@@ -12866,7 +12928,7 @@ export type SessionGoalCommandResponses = {
     goal: {
       objective: string
       status: "active" | "paused" | "blocked" | "budget_limited" | "usage_limited" | "max_turns" | "complete"
-      tokenBudget: number
+      tokenBudget: number | null
       tokensUsed: number
       startTime: number
       accumulatedActiveMs: number
@@ -12874,10 +12936,10 @@ export type SessionGoalCommandResponses = {
       updatedAt: number
       turnsExecuted: number
       blockedAttempts: number
-      lastBlockReason: string
+      lastBlockReason: string | null
       lastBlockedTurn: number
       budgetReported: boolean
-    }
+    } | null
     message: string
     shouldQuery: boolean
     needsConfirmation: boolean
@@ -13180,6 +13242,7 @@ export type SessionChildrenData = {
   query?: {
     directory?: string
     workspace?: string
+    includeForkTranscript?: "true" | "false"
   }
   url: "/session/{sessionID}/children"
 }
@@ -13792,7 +13855,7 @@ export type SessionSideQuestionResponses = {
   /**
    * Side question response
    */
-  200: string
+  200: string | null
 }
 
 export type SessionSideQuestionResponse = SessionSideQuestionResponses[keyof SessionSideQuestionResponses]
@@ -16140,6 +16203,44 @@ export type V2SessionContextResponses = {
 
 export type V2SessionContextResponse = V2SessionContextResponses[keyof V2SessionContextResponses]
 
+export type V2SessionBackgroundTasksData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/background-tasks"
+}
+
+export type V2SessionBackgroundTasksErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionBackgroundTasksError = V2SessionBackgroundTasksErrors[keyof V2SessionBackgroundTasksErrors]
+
+export type V2SessionBackgroundTasksResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: Array<string>
+  }
+}
+
+export type V2SessionBackgroundTasksResponse =
+  V2SessionBackgroundTasksResponses[keyof V2SessionBackgroundTasksResponses]
+
 export type V2SessionShellsData = {
   body?: never
   path: {
@@ -16363,7 +16464,7 @@ export type V2SessionContextRequestResponses = {
    * Success
    */
   200: {
-    data: SessionContextRequest
+    data: SessionContextRequest | null
   }
 }
 
@@ -16440,7 +16541,7 @@ export type V2SessionEventsResponses = {
    * Success
    */
   200: {
-    id: string
+    id: string | null
     event: string
     data: SessionDurableEventStream
   }
@@ -16770,7 +16871,7 @@ export type V2IntegrationGetResponses = {
    */
   200: {
     location: LocationInfo
-    data: IntegrationInfo
+    data: IntegrationInfo | null
   }
 }
 

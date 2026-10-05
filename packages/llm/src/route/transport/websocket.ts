@@ -144,9 +144,20 @@ export const fromWebSocket = (
     const messages = yield* Queue.bounded<string | Uint8Array, LLMError | Cause.Done<void>>(128)
 
     const onMessage = (event: MessageEvent) => {
-      if (typeof event.data === "string") return Queue.offerUnsafe(messages, event.data)
-      const binary = binaryMessage(event.data)
-      if (binary) return Queue.offerUnsafe(messages, binary)
+      const message = typeof event.data === "string" ? event.data : binaryMessage(event.data)
+      if (message !== undefined) {
+        if (Queue.offerUnsafe(messages, message)) return
+        Queue.failCauseUnsafe(
+          messages,
+          Cause.fail(
+            transportError("message", "WebSocket receive buffer exceeded 128 messages", {
+              url: input.url,
+              kind: "BufferOverflow",
+            }),
+          ),
+        )
+        return
+      }
       Queue.failCauseUnsafe(
         messages,
         Cause.fail(

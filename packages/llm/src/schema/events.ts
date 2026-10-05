@@ -409,7 +409,7 @@ const replaceContent = (state: ResponseState, index: number, part: ContentPart) 
   )
 
 const ensureText = (state: ResponseState, id: string, providerMetadata?: ProviderMetadata): ResponseState => {
-  if (state.textParts[id]) return state
+  if (Object.hasOwn(state.textParts, id)) return state
   return {
     ...appendContent(state, textContent("", providerMetadata)),
     textParts: {
@@ -432,7 +432,7 @@ const reduceTextDelta = (state: ResponseState, event: TextDelta): ResponseState 
 }
 
 const reduceTextEnd = (state: ResponseState, event: TextEnd): ResponseState => {
-  const current = state.textParts[event.id]
+  const current = Object.hasOwn(state.textParts, event.id) ? state.textParts[event.id] : undefined
   if (!current) return state
   const providerMetadata = event.providerMetadata ?? current.providerMetadata
   return {
@@ -442,7 +442,7 @@ const reduceTextEnd = (state: ResponseState, event: TextEnd): ResponseState => {
 }
 
 const ensureReasoning = (state: ResponseState, id: string, providerMetadata?: ProviderMetadata): ResponseState => {
-  if (state.reasoningParts[id]) return state
+  if (Object.hasOwn(state.reasoningParts, id)) return state
   return {
     ...appendContent(state, reasoningContent("", providerMetadata)),
     reasoningParts: {
@@ -465,7 +465,7 @@ const reduceReasoningDelta = (state: ResponseState, event: ReasoningDelta): Resp
 }
 
 const reduceReasoningEnd = (state: ResponseState, event: ReasoningEnd): ResponseState => {
-  const current = state.reasoningParts[event.id]
+  const current = Object.hasOwn(state.reasoningParts, event.id) ? state.reasoningParts[event.id] : undefined
   if (!current) return state
   const providerMetadata = event.providerMetadata ?? current.providerMetadata
   return {
@@ -483,7 +483,7 @@ const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): Resp
 })
 
 const reduceToolInputDelta = (state: ResponseState, event: ToolInputDelta): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, text: "" }
+  const current = Object.hasOwn(state.toolInputs, event.id) ? state.toolInputs[event.id] : { name: event.name, text: "" }
   return {
     ...state,
     toolInputs: { ...state.toolInputs, [event.id]: { ...current, text: current.text + event.text } },
@@ -491,7 +491,7 @@ const reduceToolInputDelta = (state: ResponseState, event: ToolInputDelta): Resp
 }
 
 const reduceToolInputEnd = (state: ResponseState, event: ToolInputEnd): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, text: "" }
+  const current = Object.hasOwn(state.toolInputs, event.id) ? state.toolInputs[event.id] : { name: event.name, text: "" }
   return {
     ...state,
     toolInputs: {

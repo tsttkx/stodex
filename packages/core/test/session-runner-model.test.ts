@@ -155,6 +155,44 @@ afterEach(() => {
 })
 
 describe("SessionRunnerModel", () => {
+  resolverIt("prices each catalog alias independently of its shared provider model ID", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        addResolverModel(draft, "primary", "large", 20)
+        addResolverModel(draft, "primary", "discounted", 2)
+        addResolverModel(draft, "primary", "provider-model", 100)
+        for (const id of ["large", "discounted"])
+          draft.model.update(ProviderV2.ID.make("primary"), ModelV2.ID.make(id), (value) => {
+            value.api.id = ModelV2.ID.make("provider-model")
+          })
+      })
+      const models = yield* SessionRunnerModel.Service
+      const large = yield* models.resolve(resolverSession)
+      const discounted = yield* models.resolveHook(resolverSession, "discounted")
+      const usage = { input: 1_000, output: 500, reasoning: 0, cache: { read: 0, write: 0 } }
+      expect(String(large.id)).toBe("provider-model")
+      expect(String(discounted.id)).toBe("provider-model")
+      expect(yield* models.cost(large, usage)).toBe(0.03)
+      expect(yield* models.cost(discounted, usage)).toBe(0.003)
+    }),
+  )
+
+  resolverIt("retains known pricing when the provider model ID is not a catalog key", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        addResolverModel(draft, "primary", "large", 20)
+        draft.model.update(ProviderV2.ID.make("primary"), ModelV2.ID.make("large"), (value) => {
+          value.api.id = ModelV2.ID.make("uncatalogued-provider-model")
+        })
+      })
+      const models = yield* SessionRunnerModel.Service
+      const resolved = yield* models.resolve(resolverSession)
+      expect(yield* models.cost(resolved, { input: 1_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })).toBe(0.02)
+    }),
+  )
+
   resolverIt("uses the selected agent model, request settings, and variant when the Session model is omitted", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service

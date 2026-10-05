@@ -67,12 +67,14 @@ export async function createOpencodeServer(options?: ServerOptions) {
           }
           clearTimeout(id)
           resolved = true
+          output = ""
           resolve(match[1]!)
           return
         }
       }
     })
     proc.stderr?.on("data", (chunk) => {
+      if (resolved) return
       output += chunk.toString()
     })
     proc.on("exit", (code) => {

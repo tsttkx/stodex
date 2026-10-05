@@ -91,6 +91,7 @@ function parsePatchHeader(
     // Check for move directive
     if (nextIdx < lines.length && lines[nextIdx].startsWith("*** Move to:")) {
       movePath = lines[nextIdx].slice("*** Move to:".length).trim()
+      if (!movePath) throw new Error("Invalid move file path")
       nextIdx++
     }
 
@@ -118,12 +119,6 @@ function parseUpdateFileChunks(lines: string[], startIdx: number): { chunks: Upd
       while (i < lines.length && !lines[i].startsWith("@@") && !lines[i].startsWith("***")) {
         const changeLine = lines[i]
 
-        if (changeLine === "*** End of File") {
-          isEndOfFile = true
-          i++
-          break
-        }
-
         if (changeLine.startsWith(" ")) {
           // Keep line - appears in both old and new
           const content = changeLine.substring(1)
@@ -135,8 +130,15 @@ function parseUpdateFileChunks(lines: string[], startIdx: number): { chunks: Upd
         } else if (changeLine.startsWith("+")) {
           // Add line - only in new
           newLines.push(changeLine.substring(1))
+        } else {
+          throw new Error(`Invalid update chunk line: ${changeLine}`)
         }
 
+        i++
+      }
+
+      if (lines[i]?.trim() === "*** End of File") {
+        isEndOfFile = true
         i++
       }
 
@@ -147,7 +149,7 @@ function parseUpdateFileChunks(lines: string[], startIdx: number): { chunks: Upd
         is_end_of_file: isEndOfFile || undefined,
       })
     } else {
-      i++
+      throw new Error(`Invalid update file line: ${lines[i]}`)
     }
   }
 
@@ -159,9 +161,8 @@ function parseAddFileContent(lines: string[], startIdx: number): { content: stri
   let i = startIdx
 
   while (i < lines.length && !lines[i].startsWith("***")) {
-    if (lines[i].startsWith("+")) {
-      content += lines[i].substring(1) + "\n"
-    }
+    if (!lines[i].startsWith("+")) throw new Error(`Invalid add file line: ${lines[i]}`)
+    content += lines[i].substring(1) + "\n"
     i++
   }
 
@@ -205,8 +206,7 @@ export function parsePatch(patchText: string): { hunks: Hunk[] } {
   while (i < endIdx) {
     const header = parsePatchHeader(lines, i)
     if (!header) {
-      i++
-      continue
+      throw new Error(`Invalid patch line: ${lines[i]}`)
     }
 
     if (lines[i].startsWith("*** Add File:")) {
@@ -542,7 +542,7 @@ export const applyHunksToFiles = Effect.fn("Patch.applyHunksToFiles")(function* 
         const originalText = yield* fs.readFileString(hunk.path)
         const fileUpdate = deriveNewContentsFromChunks(hunk.path, hunk.chunks, originalText)
 
-        if (hunk.move_path) {
+        if (hunk.move_path && path.relative(hunk.path, hunk.move_path) !== "") {
           yield* fs.writeWithDirs(hunk.move_path, Bom.join(fileUpdate.content, fileUpdate.bom))
           yield* fs.remove(hunk.path)
           modified.push(hunk.move_path)

@@ -79,7 +79,7 @@ const layer = Layer.effect(
       const cfg = yield* config.get()
       const globalConfig = yield* config.getGlobal()
       const bridge = yield* EffectBridge.make()
-      const commands: Record<string, Info> = {}
+      const commands: Record<string, Info> = Object.create(null)
       commands.batch = {
         name: "batch",
         description: BatchPrompt.description,

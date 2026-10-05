@@ -1,4 +1,11 @@
 .root {
+  [data-slot="form-error"] {
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+    line-height: 1.4;
+    white-space: normal;
+  }
+
   [data-slot="providers-table"] {
     overflow-x: auto;
   }
@@ -75,12 +82,6 @@
               &::placeholder {
                 color: var(--color-text-disabled);
               }
-            }
-
-            [data-slot="form-error"] {
-              color: var(--color-danger);
-              font-size: var(--font-size-sm);
-              line-height: 1.4;
             }
           }
         }

@@ -19,7 +19,9 @@ export const use = serviceUse(Service)
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const state = yield* InstanceState.make<State>(Effect.fn("Env.state")(() => Effect.succeed({ ...process.env })))
+    const state = yield* InstanceState.make<State>(
+      Effect.fn("Env.state")(() => Effect.succeed(Object.assign(Object.create(null) as State, process.env))),
+    )
 
     const get = Effect.fn("Env.get")((key: string) => InstanceState.use(state, (env) => env[key]))
     const all = Effect.fn("Env.all")(() => InstanceState.get(state))

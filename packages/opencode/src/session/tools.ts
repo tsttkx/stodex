@@ -62,7 +62,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   hooks: Pick<Hook.Interface, "permissionDenied">
   canUseTool?: CanUseToolFn
 }) {
-  const tools: Record<string, AITool> = {}
+  const tools: Record<string, AITool> = Object.create(null)
   const run = yield* EffectBridge.make()
   const plugin = yield* Plugin.Service
   const provider = yield* Provider.Service
@@ -109,7 +109,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             metadata: val.metadata,
             status: "running",
             input: args,
-            time: { start: Date.now() },
+            // Progress chunks update the output, not the execution boundary.
+            time: { start: match.state.status === "running" ? match.state.time.start : Date.now() },
           },
         }
       }),

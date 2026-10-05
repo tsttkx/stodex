@@ -60,6 +60,65 @@ const singleOperation = (operation: Record<string, unknown>, method = "get"): Do
 })
 
 describe("OpenAPI.fromSpec", () => {
+  test.each(["@outside.invalid/private", ".outside.invalid/private"])(
+    "rejects a malformed path that could change the credential destination: %s",
+    async (path) => {
+      const resolutions: Array<string> = []
+      const client = recordingClient(() => json({ ok: true }))
+      const api = OpenAPI.fromSpec({
+        baseUrl: "https://api.example",
+        spec: {
+          openapi: "3.1.0",
+          components: { securitySchemes: { key: { type: "http", scheme: "bearer" } } },
+          security: [{ key: [] }],
+          paths: { [path]: { get: { operationId: "invalid", responses: { 200: { description: "OK" } } } } },
+        },
+        auth: {
+          resolve: ({ name }) => {
+            resolutions.push(name)
+            return Effect.succeed({ type: "bearer", token: "test-token" })
+          },
+        },
+      })
+      const result = await Effect.runPromise(
+        CodeMode.execute({
+          code: "return await tools.api.invalid({})",
+          tools: { api: api.tools },
+        }).pipe(Effect.provide(client.layer)),
+      )
+      expect({ result, requests: client.requests, resolutions }).toMatchObject({
+        result: { ok: false, error: { kind: "UnknownTool" } },
+        requests: [],
+        resolutions: [],
+      })
+      expect(api.skipped).toEqual([{ method: "GET", path, reason: "operation path must start with '/'" }])
+    },
+  )
+
+  test("ignores path extensions and appends valid paths to the server base path", async () => {
+    const client = recordingClient(() => json({ ok: true }))
+    const api = OpenAPI.fromSpec({
+      baseUrl: "https://api.example/v1/",
+      spec: {
+        openapi: "3.1.0",
+        paths: {
+          "x-metadata": { get: { operationId: "extension" } },
+          "/items": { get: { operationId: "items", responses: { 200: { description: "OK" } } } },
+        },
+      },
+    })
+    expect(Object.keys(api.tools)).toEqual(["items"])
+    expect(api.skipped).toEqual([])
+    const result = await Effect.runPromise(
+      CodeMode.execute({
+        code: "return await tools.api.items({})",
+        tools: { api: api.tools },
+      }).pipe(Effect.provide(client.layer)),
+    )
+    expect(result).toMatchObject({ ok: true, value: { ok: true } })
+    expect(client.requests.map((request) => request.url)).toEqual(["https://api.example/v1/items"])
+  })
+
   test("covers a representative API from generation through execution", async () => {
     const resolutions: Array<string> = []
     const client = recordingClient((request) => {

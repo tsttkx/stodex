@@ -1,5 +1,8 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppProcess } from "@opencode-ai/core/process"
+import { Git } from "@opencode-ai/core/git"
+import { FSUtil } from "@opencode-ai/core/fs-util"
+import { AbsolutePath } from "@opencode-ai/core/schema"
 import { Effect, Layer, Context, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 
@@ -74,6 +77,7 @@ export interface Options {
 
 export interface Interface {
   readonly run: (args: string[], opts: Options) => Effect.Effect<Result>
+  readonly repository: (cwd: string) => Effect.Effect<Git.Repository | undefined>
   readonly branch: (cwd: string) => Effect.Effect<string | undefined>
   readonly prefix: (cwd: string) => Effect.Effect<string>
   readonly defaultBranch: (cwd: string) => Effect.Effect<Base | undefined>
@@ -104,6 +108,8 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const appProcess = yield* AppProcess.Service
+    const git = yield* Git.Service
+    const fs = yield* FSUtil.Service
     const encoder = new TextEncoder()
     const stdin = (text: string) => Stream.make(encoder.encode(text))
 
@@ -227,7 +233,9 @@ const layer = Layer.effect(
 
     const diff = Effect.fn("Git.diff")(function* (cwd: string, ref: string) {
       const list = nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, "--", "."], { cwd }),
+        yield* text(["diff", "--no-relative", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, "--", "."], {
+          cwd,
+        }),
       )
       return list.flatMap((code, idx) => {
         if (idx % 2 !== 0) return []
@@ -239,7 +247,9 @@ const layer = Layer.effect(
 
     const stats = Effect.fn("Git.stats")(function* (cwd: string, ref: string) {
       return nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, "--", "."], { cwd }),
+        yield* text(["diff", "--no-relative", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, "--", "."], {
+          cwd,
+        }),
       ).flatMap((item) => {
         const a = item.indexOf("\t")
         const b = item.indexOf("\t", a + 1)
@@ -262,7 +272,22 @@ const layer = Layer.effect(
 
     const patch = Effect.fn("Git.patch")(function* (cwd: string, ref: string, file: string, options?: PatchOptions) {
       const result = yield* run(
-        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", file],
+        [
+          "--literal-pathspecs",
+          "diff",
+          "--patch",
+          "--no-relative",
+          "--no-ext-diff",
+          "--no-color",
+          "--submodule=short",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+          "--no-renames",
+          `--unified=${options?.context ?? 3}`,
+          ref,
+          "--",
+          file,
+        ],
         { cwd, maxOutputBytes: options?.maxOutputBytes },
       )
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch
@@ -270,7 +295,21 @@ const layer = Layer.effect(
 
     const patchAll = Effect.fn("Git.patchAll")(function* (cwd: string, ref: string, options?: PatchOptions) {
       const result = yield* run(
-        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", "."],
+        [
+          "diff",
+          "--patch",
+          "--no-relative",
+          "--no-ext-diff",
+          "--no-color",
+          "--submodule=short",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+          "--no-renames",
+          `--unified=${options?.context ?? 3}`,
+          ref,
+          "--",
+          ".",
+        ],
         { cwd, maxOutputBytes: options?.maxOutputBytes },
       )
       return { text: result.text(), truncated: result.truncated } satisfies Patch
@@ -287,6 +326,10 @@ const layer = Layer.effect(
           "--no-index",
           "--patch",
           "--no-ext-diff",
+          "--no-color",
+          "--submodule=short",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
           "--no-renames",
           `--unified=${options?.context ?? 3}`,
           "--",
@@ -323,8 +366,27 @@ const layer = Layer.effect(
       return yield* run(["apply", "-"], { cwd, stdin: stdin(patch) })
     })
 
+    const repository = Effect.fn("Git.repository")(function* (cwd: string) {
+      const value = yield* git.repo.discover(AbsolutePath.make(cwd))
+      if (!value) return undefined
+      // Native watcher paths resolve symlinked Git directories before delivery.
+      const directories = yield* Effect.all(
+        [
+          fs.realPath(value.gitDirectory).pipe(Effect.catch(() => Effect.succeed(value.gitDirectory))),
+          fs.realPath(value.commonDirectory).pipe(Effect.catch(() => Effect.succeed(value.commonDirectory))),
+        ],
+        { concurrency: 2 },
+      )
+      return new Git.Repository({
+        worktree: value.worktree,
+        gitDirectory: AbsolutePath.make(directories[0]),
+        commonDirectory: AbsolutePath.make(directories[1]),
+      })
+    })
+
     return Service.of({
       run,
+      repository,
       branch,
       prefix,
       defaultBranch,
@@ -343,6 +405,6 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = LayerNode.make({ service: Service, layer: layer, deps: [AppProcess.node] })
+export const node = LayerNode.make({ service: Service, layer: layer, deps: [AppProcess.node, Git.node, FSUtil.node] })
 
 export * as Git from "."

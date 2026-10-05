@@ -13,7 +13,7 @@ import {
   startTransition,
   For,
 } from "solid-js"
-import { Dialog as Kobalte } from "@kobalte/core/dialog"
+import { Dialog as Kobalte, useDialogContext } from "@kobalte/core/dialog"
 import { makeEventListener } from "@solid-primitives/event-listener"
 
 type DialogElement = () => JSX.Element
@@ -23,11 +23,19 @@ type Active = {
   node: JSX.Element
   dispose: () => void
   owner: Owner
+  trigger?: HTMLElement
   onClose?: () => void
   setClosing: (closing: boolean) => void
 }
 
 const Context = createContext<ReturnType<typeof init>>()
+
+function DialogOrigin(props: ParentProps<{ trigger?: HTMLElement }>) {
+  // Programmatically opened dialogs have no Kobalte.Trigger to restore focus to.
+  const context = useDialogContext()
+  context.setTriggerRef(props.trigger)
+  return props.children
+}
 
 function init() {
   const [stack, setStack] = createSignal<Active[]>([])
@@ -52,9 +60,14 @@ function init() {
   }
 
   const close = (id?: string) => {
+    if (id && !stack().some((item) => item.id === id)) return
+    if (closing.current) {
+      if (id === closing.current.id) return
+      finishClose()
+    }
     const items = stack()
     const current = id ? items.find((item) => item.id === id) : items.at(-1)
-    if (!current || closing.current) return
+    if (!current) return
     closing.current = current
     current.onClose?.()
     current.setClosing(true)
@@ -67,6 +80,13 @@ function init() {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
+      if (event.isComposing) {
+        // Keep Escape with the IME without allowing the dialog's dismissal listeners to consume it.
+        event.stopPropagation()
+        return
+      }
+      // Portalled controls must dismiss their own layer before the containing dialog.
+      if (event.target instanceof Element && event.target.closest("[data-kb-top-layer]")) return
       close()
       event.preventDefault()
       event.stopPropagation()
@@ -75,7 +95,13 @@ function init() {
     makeEventListener(window, "keydown", onKeyDown, { capture: true })
   })
 
-  const mount = (element: DialogElement, owner: Owner, onClose: (() => void) | undefined, layer: number) => {
+  const mount = (
+    element: DialogElement,
+    owner: Owner,
+    onClose: (() => void) | undefined,
+    layer: number,
+    trigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined,
+  ) => {
     const id = Math.random().toString(36).slice(2)
     const zIndex = 50 + layer * 10
     let dispose: (() => void) | undefined
@@ -113,7 +139,7 @@ function init() {
                   "pointer-events": "none",
                 }}
               >
-                {element()}
+                <DialogOrigin trigger={trigger}>{element()}</DialogOrigin>
               </div>
             </Kobalte.Portal>
           </Kobalte>
@@ -123,7 +149,7 @@ function init() {
 
     if (!dispose || !setClosing) return
 
-    const active: Active = { id, node, dispose, owner, onClose, setClosing }
+    const active: Active = { id, node, dispose, owner, trigger, onClose, setClosing }
     setStack((items) => [...items, active])
   }
 
@@ -133,10 +159,11 @@ function init() {
   }
 
   const show = (element: DialogElement, owner: Owner, onClose?: () => void) => {
+    const trigger = stack()[0]?.trigger
     finishClose()
     for (const item of stack()) item.dispose()
     setStack([])
-    mount(element, owner, onClose, 0)
+    mount(element, owner, onClose, 0, trigger)
   }
 
   return {

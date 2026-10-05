@@ -1,6 +1,7 @@
 export * as ToolOutputStore from "./tool-output-store"
 
 import path from "path"
+import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { mkdir, open, unlink } from "node:fs/promises"
 import { Context, Duration, Effect, Layer, Option, Schedule, Schema, Semaphore } from "effect"
@@ -120,15 +121,13 @@ const layer = Layer.effect(
       return { maxLines: configured.max_lines ?? MAX_LINES, maxBytes: configured.max_bytes ?? MAX_BYTES }
     })
 
-    const persist = Effect.fn("ToolOutputStore.persist")(function* (input: PersistInput) {
-      const file = path.join(
-        directory,
-        `tool_${encodeURIComponent(input.sessionID)}_${encodeURIComponent(input.toolCallID)}.${input.isJson ? "json" : "txt"}`,
-      )
+    const persist = Effect.fn("ToolOutputStore.persist")(function* (
+      input: PersistInput,
+      file = path.join(directory, `tool_${randomUUID()}.${input.isJson ? "json" : "txt"}`),
+    ) {
       yield* fs.ensureDir(directory).pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause })))
       yield* fs
         .writeFileString(file, input.content, { flag: "wx" })
-        .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void))
         .pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause })))
       const originalSize = Buffer.byteLength(input.content, "utf8")
       const truncated =
@@ -149,10 +148,7 @@ const layer = Layer.effect(
     })
 
     const capture = (input: { readonly sessionID: SessionSchema.ID; readonly toolCallID: string }) => {
-      const filepath = path.join(
-        directory,
-        `tool_${encodeURIComponent(input.sessionID)}_${encodeURIComponent(input.toolCallID)}.txt`,
-      )
+      const filepath = path.join(directory, `tool_${randomUUID()}.txt`)
       const maxMemory = MAX_BYTES
       let memory: Uint8Array[] = []
       let memoryBytes = 0
@@ -172,8 +168,8 @@ const layer = Layer.effect(
           fileHandle = await open(
             filepath,
             process.platform === "win32"
-              ? "w"
-              : constants.O_WRONLY | constants.O_TRUNC | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
+              ? "wx"
+              : constants.O_WRONLY | constants.O_EXCL | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
           )
         }
         while (queue.length > 0) {
@@ -257,11 +253,14 @@ const layer = Layer.effect(
               )
             : decodeProcessOutput(Buffer.concat(memory.map((chunk) => Buffer.from(chunk))))
           if (!fileHandle) {
-            return yield* persist({
-              sessionID: input.sessionID,
-              toolCallID: input.toolCallID,
-              content,
-            }).pipe(Effect.map((value) => value))
+            return yield* persist(
+              {
+                sessionID: input.sessionID,
+                toolCallID: input.toolCallID,
+                content,
+              },
+              filepath,
+            )
           }
           yield* Effect.promise(() => fileHandle!.close())
           fileHandle = undefined

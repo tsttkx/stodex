@@ -23,7 +23,7 @@ export function updateMetadata(
   sessionID: SessionSchema.ID,
   update: (metadata: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>,
   display?: { readonly title?: string },
-  updatePermissions?: (permissions: PermissionV1.Ruleset) => PermissionV1.Ruleset,
+  updatePermissions?: (permissions: PermissionV1.Ruleset, metadata: Readonly<Record<string, unknown>>) => PermissionV1.Ruleset,
 ) {
   return events
     .publishComputed(
@@ -32,7 +32,7 @@ export function updateMetadata(
         const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
         if (!session) return
         const metadata = update(session.metadata ?? {})
-        const permission = updatePermissions?.(session.permission ?? []) ?? session.permission
+        const permission = updatePermissions?.(session.permission ?? [], session.metadata ?? {}) ?? session.permission
         if (
           JSON.stringify(metadata) === JSON.stringify(session.metadata ?? {}) &&
           (display?.title === undefined || display.title === session.title) &&

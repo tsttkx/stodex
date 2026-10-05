@@ -43,7 +43,8 @@ const layer = Layer.effect(
         async function getCommand(item: Formatter.Info) {
           let cmd = commands[item.name]
           if (cmd === false || cmd === undefined) {
-            cmd = await item.enabled({ ...ctx, experimentalOxfmt: flags.experimentalOxfmt })
+            // One unreadable or malformed tool manifest must not block unrelated formatters or a completed edit.
+            cmd = await item.enabled({ ...ctx, experimentalOxfmt: flags.experimentalOxfmt }).catch(() => false as const)
             commands[item.name] = cmd
           }
           return cmd

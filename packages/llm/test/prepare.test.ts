@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/unstable/http"
-import { LLM, mergeProviderOptions } from "../src"
+import { LLM, mergeJsonRecords, mergeProviderOptions } from "../src"
 import { AnthropicMessages, OpenAIChat } from "../src/protocols"
 import { Auth, LLMClient } from "../src/route"
 import { it } from "./lib/effect"
@@ -13,6 +13,21 @@ const TargetJson = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(TargetJson)
 
 describe("request option precedence", () => {
+  test.each(["__proto__", "constructor", "toString"])("JSON option merges preserve own key %s", (key) => {
+    const merged = mergeJsonRecords({ safe: true }, { [key]: { first: 1 } }, { [key]: { second: 2 } })!
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype)
+    expect(Object.hasOwn(merged, key)).toBe(true)
+    expect(merged[key]).toEqual({ first: 1, second: 2 })
+    expect(merged.safe).toBe(true)
+  })
+
+  test.each(["__proto__", "constructor", "toString"])("provider option merges preserve own key %s", (key) => {
+    const merged = mergeProviderOptions({ [key]: { first: 1 } }, { [key]: { second: 2 } })!
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype)
+    expect(Object.hasOwn(merged, key)).toBe(true)
+    expect(merged[key]).toEqual({ first: 1, second: 2 })
+  })
+
   test("deep-merges provider option records and replaces arrays, primitives, and null", () => {
     const merged = mergeProviderOptions(
       {

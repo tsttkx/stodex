@@ -41,7 +41,7 @@ const run = Effect.fn("Cli.debug.agent.body")(function* (
   const resolvedTools = resolveTools(agent, availableTools)
   const toolID = args.tool
   if (toolID) {
-    const tool = availableTools.find((item) => item.id === toolID)
+    const tool = availableTools.findLast((item) => item.id === toolID)
     if (!tool) {
       process.stderr.write(`Tool ${toolID} not found for agent ${agentName}` + EOL)
       return yield* fail("", 1)
@@ -90,7 +90,7 @@ function resolveTools(agent: Agent.Info, availableTools: { id: string }[]) {
     availableTools.map((tool) => tool.id),
     agent.permission,
   )
-  const resolved: Record<string, boolean> = {}
+  const resolved: Record<string, boolean> = Object.create(null)
   for (const tool of availableTools) {
     resolved[tool.id] = !disabled.has(tool.id)
   }

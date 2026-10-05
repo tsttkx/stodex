@@ -86,7 +86,13 @@ export const mergeJsonRecords = (
   for (const item of defined) {
     for (const [key, value] of Object.entries(item)) {
       if (value === undefined) continue
-      result[key] = isRecord(result[key]) && isRecord(value) ? mergeJsonRecords(result[key], value) : value
+      const previous = Object.hasOwn(result, key) ? result[key] : undefined
+      Object.defineProperty(result, key, {
+        value: isRecord(previous) && isRecord(value) ? mergeJsonRecords(previous, value) : value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     }
   }
   return Object.keys(result).length === 0 ? undefined : result
@@ -116,8 +122,14 @@ export const mergeProviderOptions = (
   for (const item of items) {
     if (!item) continue
     for (const [provider, options] of Object.entries(item)) {
-      const merged = mergeJsonRecords(result[provider], options)
-      if (merged) result[provider] = merged
+      const merged = mergeJsonRecords(Object.hasOwn(result, provider) ? result[provider] : undefined, options)
+      if (merged)
+        Object.defineProperty(result, provider, {
+          value: merged,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
     }
   }
   return Object.keys(result).length === 0 ? undefined : result

@@ -311,9 +311,11 @@ class StringSerializeHandler extends BaseSerializeHandler {
           if (!!cell.isInverse() !== !!oldCell.isInverse()) {
             sgrSeq.push(cell.isInverse() ? 7 : 27)
           }
-          if (!!cell.isBold() !== !!oldCell.isBold()) {
-            sgrSeq.push(cell.isBold() ? 1 : 22)
-          }
+          // SGR 22 resets both intensity flags, so restore either flag that remains active.
+          const resetIntensity = (!!oldCell.isBold() && !cell.isBold()) || (!!oldCell.isDim() && !cell.isDim())
+          if (resetIntensity) sgrSeq.push(22)
+          if (cell.isBold() && (resetIntensity || !oldCell.isBold())) sgrSeq.push(1)
+          if (cell.isDim() && (resetIntensity || !oldCell.isDim())) sgrSeq.push(2)
           if (!!cell.isUnderline() !== !!oldCell.isUnderline()) {
             sgrSeq.push(cell.isUnderline() ? 4 : 24)
           }
@@ -325,9 +327,6 @@ class StringSerializeHandler extends BaseSerializeHandler {
           }
           if (!!cell.isItalic() !== !!oldCell.isItalic()) {
             sgrSeq.push(cell.isItalic() ? 3 : 23)
-          }
-          if (!!cell.isDim() !== !!oldCell.isDim()) {
-            sgrSeq.push(cell.isDim() ? 2 : 22)
           }
           if (!!cell.isStrikethrough() !== !!oldCell.isStrikethrough()) {
             sgrSeq.push(cell.isStrikethrough() ? 9 : 29)
@@ -417,8 +416,7 @@ class StringSerializeHandler extends BaseSerializeHandler {
 
     const codepoint = cell.getCode()
     const isInvalidCodepoint = codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)
-    const isGarbage = isInvalidCodepoint || (codepoint >= 0xf000 && cell.getWidth() === 1)
-    const isEmptyCell = codepoint === 0 || cell.getChars() === "" || isGarbage
+    const isEmptyCell = codepoint === 0 || cell.getChars() === "" || isInvalidCodepoint
 
     const sgrSeq = this._diffStyle(cell, this._cursorStyle)
 

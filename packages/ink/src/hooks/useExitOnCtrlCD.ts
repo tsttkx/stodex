@@ -1,95 +1,113 @@
-/**
- * Minimal stub of useExitOnCtrlCD + useExitOnCtrlCDWithKeybindings.
- *
- * The original hooks depend on the keybinding system and useApp() exit.
- * This stub provides the same interface with simplified Ctrl+C/D handling
- * via useInput, suitable for the standalone @anthropic/ink package.
- */
-
-import { useCallback, useState } from 'react'
-import useInput from './use-input.js'
+import { useCallback, useMemo, useState } from 'react'
+import useApp from './use-app.js'
+import { useKeybindings } from '../keybindings/useKeybinding.js'
+import type { KeybindingContextName } from '../keybindings/types.js'
+import { useDoublePress } from './useDoublePress.js'
 
 export type ExitState = {
   pending: boolean
   keyName: 'Ctrl-C' | 'Ctrl-D' | null
 }
 
-/**
- * Minimal double-press exit handler.
- * First Ctrl+C/D shows pending state, second press within timeout fires onExit.
- */
-const DOUBLE_PRESS_TIMEOUT_MS = 800
-
-function useDoublePress(
-  setPending: (pending: boolean) => void,
-  onDoublePress: () => void,
-): () => void {
-  let lastPress = 0
-  let timeout: ReturnType<typeof setTimeout> | undefined
-
-  return () => {
-    const now = Date.now()
-    const timeSince = now - lastPress
-    const isDouble =
-      timeSince <= DOUBLE_PRESS_TIMEOUT_MS && timeout !== undefined
-
-    if (isDouble) {
-      clearTimeout(timeout)
-      timeout = undefined
-      setPending(false)
-      onDoublePress()
-    } else {
-      setPending(true)
-      clearTimeout(timeout)
-      timeout = setTimeout(() => {
-        setPending(false)
-        timeout = undefined
-      }, DOUBLE_PRESS_TIMEOUT_MS)
-    }
-    lastPress = now
-  }
+type KeybindingOptions = {
+  context?: KeybindingContextName
+  isActive?: boolean
 }
 
+type UseKeybindingsHook = (
+  handlers: Record<string, () => void>,
+  options?: KeybindingOptions,
+) => void
+
 /**
- * Stub that provides ExitState for Ctrl+C/D double-press UI.
- * In the standalone package, this uses useInput directly rather than the
- * keybinding system.
+ * Handle ctrl+c and ctrl+d for exiting the application.
+ *
+ * Uses a time-based double-press mechanism:
+ * - First press: Shows "Press X again to exit" message
+ * - Second press within timeout: Exits the application
+ *
+ * Note: We use time-based double-press rather than the chord system because
+ * we want the first ctrl+c to also trigger interrupt (handled elsewhere).
+ * The chord system would prevent the first press from firing any action.
+ *
+ * These keys are hardcoded and cannot be rebound via keybindings.json.
+ *
+ * @param useKeybindingsHook - The useKeybindings hook to use for registering handlers
+ *                            (dependency injection to avoid import cycles)
+ * @param onInterrupt - Optional callback for features to handle interrupt (ctrl+c).
+ *                      Return true if handled, false to fall through to double-press exit.
+ * @param onExit - Optional custom exit handler
+ * @param isActive - Whether the keybinding is active (default true). Set false
+ *                   while an embedded TextInput is focused — TextInput's own
+ *                   ctrl+c/d handlers will manage cancel/exit, and Dialog's
+ *                   handler would otherwise double-fire (child useInput runs
+ *                   before parent useKeybindings, so both see every keypress).
  */
-export function useExitOnCtrlCDWithKeybindings(
-  _onExit?: () => void,
-  _onInterrupt?: () => boolean,
-  isActive: boolean = true,
+export function useExitOnCtrlCD(
+  useKeybindingsHook: UseKeybindingsHook,
+  onInterrupt?: () => boolean,
+  onExit?: () => void,
+  isActive = true,
 ): ExitState {
+  const { exit } = useApp()
   const [exitState, setExitState] = useState<ExitState>({
     pending: false,
     keyName: null,
   })
 
-  const handleCtrlC = useDoublePress(
-    (pending: boolean) =>
-      setExitState({ pending, keyName: pending ? 'Ctrl-C' : null }),
-    () => process.exit(0),
+  const exitFn = useMemo(() => onExit ?? exit, [onExit, exit])
+
+  // Double-press handler for ctrl+c
+  const handleCtrlCDoublePress = useDoublePress(
+    pending => setExitState({ pending, keyName: 'Ctrl-C' }),
+    exitFn,
   )
 
-  const handleCtrlD = useDoublePress(
-    (pending: boolean) =>
-      setExitState({ pending, keyName: pending ? 'Ctrl-D' : null }),
-    () => process.exit(0),
+  // Double-press handler for ctrl+d
+  const handleCtrlDDoublePress = useDoublePress(
+    pending => setExitState({ pending, keyName: 'Ctrl-D' }),
+    exitFn,
   )
 
-  const handleInput = useCallback(
-    (_input: string, key: { ctrl?: boolean; name?: string }) => {
-      if (!isActive) return
-      if (key.ctrl && key.name === 'c') {
-        handleCtrlC()
-      } else if (key.ctrl && key.name === 'd') {
-        handleCtrlD()
-      }
-    },
-    [isActive, handleCtrlC, handleCtrlD],
+  // Handler for app:interrupt (ctrl+c by default)
+  // Let features handle interrupt first via callback
+  const handleInterrupt = useCallback(() => {
+    if (onInterrupt?.()) return // Feature handled it
+    handleCtrlCDoublePress()
+  }, [handleCtrlCDoublePress, onInterrupt])
+
+  // Handler for app:exit (ctrl+d by default)
+  // This also uses double-press to confirm exit
+  const handleExit = useCallback(() => {
+    handleCtrlDDoublePress()
+  }, [handleCtrlDDoublePress])
+
+  const handlers = useMemo(
+    () => ({
+      'app:interrupt': handleInterrupt,
+      'app:exit': handleExit,
+    }),
+    [handleInterrupt, handleExit],
   )
 
-  useInput(handleInput, { isActive })
+  useKeybindingsHook(handlers, { context: 'Global', isActive })
 
   return exitState
+}
+
+/**
+ * Convenience hook that wires up useExitOnCtrlCD with useKeybindings.
+ *
+ * This is the standard way to use useExitOnCtrlCD in components.
+ * @param onExit - Optional custom exit handler
+ * @param onInterrupt - Optional callback for features to handle interrupt (ctrl+c).
+ *                      Return true if handled, false to fall through to double-press exit.
+ * @param isActive - Whether the keybinding is active (default true).
+ */
+export function useExitOnCtrlCDWithKeybindings(
+  onExit?: () => void,
+  onInterrupt?: () => boolean,
+  isActive?: boolean,
+): ExitState {
+  return useExitOnCtrlCD(useKeybindings, onInterrupt, onExit, isActive)
 }

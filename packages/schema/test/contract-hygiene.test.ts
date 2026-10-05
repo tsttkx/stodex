@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
-import { Schema } from "effect"
+import { Cause, DateTime, Schema } from "effect"
 import { Agent } from "../src/agent"
 import { FileSystem } from "../src/filesystem"
 import { Model } from "../src/model"
@@ -10,9 +10,30 @@ import { Question } from "../src/question"
 import { Session } from "../src/session"
 import { SessionEvent } from "../src/session-event"
 import { SessionTodo } from "../src/session-todo"
-import { optional } from "../src/schema"
+import { DateTimeUtcFromMillis, optional } from "../src/schema"
 
 describe("contract hygiene", () => {
+  test.each([8640000000000001, -8640000000000001, Number.MAX_VALUE])(
+    "invalid date %s fails through the schema channel",
+    (value) => {
+      const result = Schema.decodeUnknownExit(DateTimeUtcFromMillis)(value)
+      expect(result._tag).toBe("Failure")
+      if (result._tag === "Failure") {
+        expect(Cause.hasFails(result.cause)).toBe(true)
+        expect(Cause.hasDies(result.cause)).toBe(false)
+      }
+    },
+  )
+
+  test.each([0, -1, 1.5, -1.5, 8640000000000000, -8640000000000000])(
+    "valid date %s round-trips normalized milliseconds",
+    (value) => {
+      const decoded = Schema.decodeUnknownSync(DateTimeUtcFromMillis)(value)
+      expect(DateTime.toEpochMillis(decoded)).toBe(Math.trunc(value))
+      expect(Schema.encodeSync(DateTimeUtcFromMillis)(decoded)).toBe(Math.trunc(value))
+    },
+  )
+
   test("optional properties preserve transformations and omit undefined while encoding", () => {
     const Value = Schema.Struct({ value: optional(Schema.FiniteFromString) })
     expect(Schema.decodeUnknownSync(Value)({ value: "1" })).toEqual({ value: 1 })

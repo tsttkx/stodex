@@ -33,6 +33,9 @@ function isInitError(error: unknown): error is InitError {
     error !== null &&
     "name" in error &&
     "data" in error &&
+    typeof error.name === "string" &&
+    error.data !== null &&
+    !Array.isArray(error.data) &&
     typeof (error as InitError).data === "object"
   )
 }
@@ -145,9 +148,19 @@ function formatInitError(error: InitError, t: Translator): string {
   }
 }
 
-function formatErrorChain(error: unknown, t: Translator, depth = 0, parentMessage?: string): string {
+function formatErrorChain(
+  error: unknown,
+  t: Translator,
+  depth = 0,
+  parentMessage?: string,
+  seen = new WeakSet<object>(),
+): string {
   const json = (value: unknown) => safeJson(value, t("error.page.circular"))
   if (!error) return t("error.chain.unknown")
+  if (typeof error === "object") {
+    if (seen.has(error)) return t("error.page.circular")
+    seen.add(error)
+  }
 
   if (isInitError(error)) {
     const message = formatInitError(error, t)
@@ -192,7 +205,7 @@ function formatErrorChain(error: unknown, t: Translator, depth = 0, parentMessag
     }
 
     if (error.cause) {
-      const causeResult = formatErrorChain(error.cause, t, depth + 1, error.message)
+      const causeResult = formatErrorChain(error.cause, t, depth + 1, error.message, seen)
       if (causeResult) {
         parts.push(causeResult)
       }

@@ -1,24 +1,30 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
 import type * as SDK from "@opencode-ai/sdk/v2"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
-import { Effect, Exit, Layer, Option, Schema, Scope, Context, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
+import { Cause, Effect, Exit, Layer, Option, Schema, Scope, Context } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { Account } from "@/account/account"
+import { normalizeServerUrl } from "@/account/url"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { InstanceState } from "@/effect/instance-state"
+import { InstanceRef } from "@/effect/instance-ref"
+import type { Location } from "@opencode-ai/core/location"
 import { Provider } from "@/provider/provider"
 
 import { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
 import type { SessionID } from "@/session/schema"
 import { Database } from "@opencode-ai/core/database/database"
-import { eq } from "drizzle-orm"
+import { and, eq, isNull, sql } from "drizzle-orm"
 import { Config } from "@/config/config"
-import { SessionShareTable } from "@opencode-ai/core/share/sql"
+import { SessionShareDeleteTable, SessionShareTable } from "@opencode-ai/core/share/sql"
+import { MessageTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { EventV2 } from "@opencode-ai/core/event"
+import { EventTable } from "@opencode-ai/core/event/sql"
 
 const disabled = process.env["OPENCODE_DISABLE_SHARE"] === "true" || process.env["OPENCODE_DISABLE_SHARE"] === "1"
 
@@ -42,10 +48,28 @@ const ShareSchema = Schema.Struct({
 })
 export type Share = typeof ShareSchema.Type
 
+const Destination = Schema.Struct({
+  base_url: Schema.String,
+  api: Schema.Literals(["legacy", "console"]),
+  account_id: Schema.optional(Schema.String),
+  org_id: Schema.optional(Schema.String),
+})
+type StoredShare = Share & { destination: typeof Destination.Type | null }
+type Pending = {
+  share: StoredShare
+  data: Map<string, Data>
+  version: number
+  running: boolean
+}
+type Full = { share: StoredShare; updated: Set<string> }
+type Models = { share: StoredShare; initialized: boolean; items: Map<string, SDK.Model> }
+
 type State = {
-  queue: Map<SessionID, Map<string, Data>>
+  queue: Map<SessionID, Pending>
   scope: Scope.Closeable
-  shared: Map<SessionID, Share | null>
+  shared: Map<SessionID, StoredShare | null>
+  full: Map<SessionID, Full>
+  models: Map<SessionID, Models>
 }
 
 type Data =
@@ -120,27 +144,71 @@ const layer = Layer.effect(
     const httpOk = HttpClient.filterStatusOk(http)
     const provider = yield* Provider.Service
     const session = yield* Session.Service
+    const locks = yield* KeyedMutex.make<SessionID>()
 
-    function sync(sessionID: SessionID, data: Data[]) {
+    function sync(sessionID: SessionID, data: Data[], expected?: Full, owner = expected?.share) {
       return Effect.gen(function* () {
         if (disabled) return
         const share = yield* getCached(sessionID)
         if (!share) return
+        if (owner && share !== owner) return
 
         const s = yield* InstanceState.get(state)
+        if (s.shared.get(sessionID) !== share) return
+        if (expected && s.full.get(sessionID) !== expected) return
+        const collecting = s.full.get(sessionID)
         const existing = s.queue.get(sessionID)
-        if (existing) {
-          for (const item of data) {
-            existing.set(key(item), item)
+        const next =
+          existing?.share === share ? existing : { share, data: new Map<string, Data>(), version: 0, running: false }
+        for (const item of data) {
+          const id = key(item)
+          if (item.type === "model") {
+            const models: Models = s.models.get(sessionID) ?? {
+              share,
+              initialized: false,
+              items: new Map<string, SDK.Model>(),
+            }
+            if (models.share !== share) return
+            s.models.set(sessionID, models)
+            for (const model of item.data) {
+              const key = JSON.stringify([model.providerID, model.id])
+              if (!expected || !models.items.has(key)) models.items.set(key, model)
+            }
+            if (expected) models.initialized = true
+            next.data.set(id, { type: "model", data: Array.from(models.items.values()) })
+            continue
           }
-          return
+          // A live update remains newer even after its batch has already been acknowledged.
+          if (expected?.updated.has(id)) continue
+          if (!expected && collecting?.share === share) collecting.updated.add(id)
+          next.data.set(id, item)
         }
-
-        const next = new Map(data.map((item) => [key(item), item]))
+        next.version++
         s.queue.set(sessionID, next)
-        yield* flush(sessionID).pipe(
-          Effect.delay(1000),
-          Effect.catchCause((cause) => Effect.logError("share flush failed", { sessionID: sessionID, cause: cause })),
+        yield* schedule(s, sessionID, next)
+      })
+    }
+
+    function schedule(s: State, sessionID: SessionID, pending: Pending): Effect.Effect<void> {
+      return Effect.gen(function* () {
+        if (pending.running || !pending.data.size || s.queue.get(sessionID) !== pending) return
+        pending.running = true
+        let version = pending.version
+        yield* Effect.gen(function* () {
+          yield* Effect.sleep(1000)
+          version = pending.version
+          yield* flush(sessionID, pending).pipe(locks.withLock(sessionID))
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.gen(function* () {
+              pending.running = false
+              if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)) return
+              if (Exit.isFailure(exit))
+                yield* Effect.logWarning("share flush failed; pending data retained", { sessionID })
+              if (Exit.isSuccess(exit) || pending.version !== version) yield* schedule(s, sessionID, pending)
+            }),
+          ),
+          Effect.ignoreCause,
           Effect.forkIn(s.scope),
         )
       })
@@ -148,7 +216,13 @@ const layer = Layer.effect(
 
     const state: InstanceState.InstanceState<State> = yield* InstanceState.make<State>(
       Effect.fn("ShareNext.state")(function* (_ctx) {
-        const cache: State = { queue: new Map(), scope: yield* Scope.make(), shared: new Map() }
+        const cache: State = {
+          queue: new Map(),
+          scope: yield* Scope.make(),
+          shared: new Map(),
+          full: new Map(),
+          models: new Map(),
+        }
 
         yield* Effect.addFinalizer(() =>
           Scope.close(cache.scope, Exit.void).pipe(
@@ -156,6 +230,8 @@ const layer = Layer.effect(
               Effect.sync(() => {
                 cache.queue.clear()
                 cache.shared.clear()
+                cache.full.clear()
+                cache.models.clear()
               }),
             ),
           ),
@@ -165,16 +241,19 @@ const layer = Layer.effect(
 
         const watch = <D extends EventV2.Definition>(
           def: D,
-          fn: (data: EventV2.Data<D>) => Effect.Effect<void, unknown>,
+          fn: (data: EventV2.Data<D>, eventID: EventV2.ID, location: Location.Ref) => Effect.Effect<void, unknown>,
         ) =>
-          events.listen((event) => {
-            if (event.type !== def.type || event.location?.directory !== _ctx.directory) return Effect.void
-            return fn(event.data as EventV2.Data<D>).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logError("share subscriber failed", { type: def.type, cause: cause }),
-              ),
-            )
-          })
+          Effect.acquireRelease(
+            events.listen((event) => {
+              if (event.type !== def.type || event.location?.directory !== _ctx.directory) return Effect.void
+              return fn(event.data as EventV2.Data<D>, event.id, event.location).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logError("share subscriber failed", { type: def.type, cause: cause }),
+                ),
+              )
+            }),
+            (off) => off,
+          )
 
         yield* watch(Session.Event.Updated, (data) =>
           Effect.gen(function* () {
@@ -187,8 +266,10 @@ const layer = Layer.effect(
             const info = data.info
             yield* sync(info.sessionID, [{ type: "message", data: structuredClone(info) as SDK.Message }])
             if (info.role !== "user") return
+            const share = yield* getCached(info.sessionID)
+            if (!share) return
             const model = yield* provider.getModel(info.model.providerID, info.model.modelID)
-            yield* sync(info.sessionID, [{ type: "model", data: [model] }])
+            yield* sync(info.sessionID, [{ type: "model", data: [model] }], undefined, share)
           }),
         )
         yield* watch(MessageV2.Event.PartUpdated, (data) =>
@@ -197,28 +278,77 @@ const layer = Layer.effect(
         yield* watch(Session.Event.Diff, (data) =>
           sync(data.sessionID, [{ type: "session_diff", data: structuredClone(data.diff) as SDK.SnapshotFileDiff[] }]),
         )
-        yield* watch(Session.Event.Deleted, (data) => remove(data.sessionID))
+        yield* watch(Session.Event.Deleted, (data, eventID, location) =>
+          cleanup(eventID, location).pipe(
+            locks.withLock(data.sessionID),
+            Effect.provideService(InstanceRef, _ctx),
+            Effect.catchCause(() => Effect.logWarning("share deletion pending", { sessionID: data.sessionID })),
+          ),
+        )
 
         return cache
       }),
     )
 
-    const request = Effect.fn("ShareNext.request")(function* () {
+    const resolve = Effect.fn("ShareNext.resolveRequest")(function* () {
       const headers: Record<string, string> = {}
       const active = yield* account.active()
       if (Option.isNone(active) || !active.value.active_org_id) {
-        const baseUrl = (yield* cfg.get()).enterprise?.url ?? "https://opncd.ai"
-        return { headers, api: legacyApi, baseUrl } satisfies Req
+        const baseUrl = normalizeServerUrl((yield* cfg.get()).enterprise?.url ?? "https://opncd.ai")
+        return { headers, api: legacyApi, baseUrl, destination: { base_url: baseUrl, api: "legacy" as const } }
       }
 
       const token = yield* account.token(active.value.id)
       if (Option.isNone(token)) {
         throw new Error("No active account token available for sharing")
       }
+      const current = yield* account.active()
+      if (
+        Option.isNone(current) ||
+        current.value.id !== active.value.id ||
+        current.value.url !== active.value.url ||
+        current.value.active_org_id !== active.value.active_org_id
+      )
+        throw new Error("Sharing account changed while preparing the request")
 
       headers.authorization = `Bearer ${token.value}`
       headers["x-org-id"] = active.value.active_org_id
-      return { headers, api: consoleApi, baseUrl: active.value.url } satisfies Req
+      const baseUrl = normalizeServerUrl(active.value.url)
+      return {
+        headers,
+        api: consoleApi,
+        baseUrl,
+        destination: {
+          base_url: baseUrl,
+          api: "console" as const,
+          account_id: active.value.id,
+          org_id: active.value.active_org_id,
+        },
+      }
+    })
+
+    const request = Effect.fn("ShareNext.request")(function* () {
+      const resolved = yield* resolve()
+      return { headers: resolved.headers, api: resolved.api, baseUrl: resolved.baseUrl } satisfies Req
+    })
+
+    const requestFor = Effect.fn("ShareNext.requestFor")(function* (share: StoredShare) {
+      const saved = Schema.decodeUnknownOption(Destination)(share.destination)
+      if (Option.isNone(saved))
+        throw new Error(
+          "This share has no saved server ownership. Its URL is preserved, but syncing or removing it requires verified migration.",
+        )
+      const resolved = yield* resolve()
+      if (
+        saved.value.base_url !== resolved.destination.base_url ||
+        saved.value.api !== resolved.destination.api ||
+        saved.value.account_id !== resolved.destination.account_id ||
+        saved.value.org_id !== resolved.destination.org_id
+      )
+        throw new Error(
+          "This share belongs to a different server or account. Switch back to its original sharing account to update or remove it.",
+        )
+      return resolved
     })
 
     const get = Effect.fnUntraced(function* (sessionID: SessionID) {
@@ -229,7 +359,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!row) return
-      return { id: row.id, secret: row.secret, url: row.url } satisfies Share
+      return { id: row.id, secret: row.secret, url: row.url, destination: row.destination } satisfies StoredShare
     })
 
     const getCached = Effect.fnUntraced(function* (sessionID: SessionID) {
@@ -240,38 +370,70 @@ const layer = Layer.effect(
       }
 
       const share = yield* get(sessionID)
+      if (s.shared.has(sessionID)) return s.shared.get(sessionID) ?? undefined
       s.shared.set(sessionID, share ?? null)
       return share
     })
 
-    const flush = Effect.fn("ShareNext.flush")(function* (sessionID: SessionID) {
+    const flush = Effect.fn("ShareNext.flush")(function* (sessionID: SessionID, pending: Pending) {
       if (disabled) return
       const s = yield* InstanceState.get(state)
-      const queued = s.queue.get(sessionID)
-      if (!queued) return
-
-      s.queue.delete(sessionID)
-
-      const share = yield* getCached(sessionID)
-      if (!share) return
-
-      const req = yield* request()
-      const res = yield* HttpClientRequest.post(`${req.baseUrl}${req.api.sync(share.id)}`).pipe(
-        HttpClientRequest.setHeaders(req.headers),
-        HttpClientRequest.bodyJson({ secret: share.secret, data: Array.from(queued.values()) }),
-        Effect.flatMap((r) => http.execute(r)),
-      )
-
-      if (res.status >= 400) {
-        yield* Effect.logWarning("failed to sync share", {
-          sessionID: sessionID,
-          shareID: share.id,
-          status: res.status,
-        })
+      if (s.queue.get(sessionID) !== pending) return
+      const share = pending.share
+      if (s.shared.get(sessionID) !== share) {
+        s.queue.delete(sessionID)
+        return
       }
+      const queued = new Map(pending.data)
+
+      const models = s.models.get(sessionID)
+      if (queued.has("model") && models && !models.initialized) {
+        // A restored share has no full snapshot. Read only its distinct legacy model references once.
+        const rows = yield* db
+          .selectDistinct({
+            providerID: sql<unknown>`json_extract(${MessageTable.data}, '$.model.providerID')`,
+            modelID: sql<unknown>`json_extract(${MessageTable.data}, '$.model.modelID')`,
+          })
+          .from(MessageTable)
+          .where(
+            and(eq(MessageTable.session_id, sessionID), sql`json_extract(${MessageTable.data}, '$.role') = 'user'`),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        const refs = Schema.decodeUnknownSync(
+          Schema.Array(Schema.Struct({ providerID: ProviderV2.ID, modelID: ModelV2.ID })),
+        )(rows)
+        const restored = yield* Effect.forEach(
+          refs.filter((ref) => !models.items.has(JSON.stringify([ref.providerID, ref.modelID]))),
+          (ref) => provider.getModel(ref.providerID, ref.modelID),
+          { concurrency: 8 },
+        )
+        if (s.shared.get(sessionID) !== share || s.models.get(sessionID) !== models) return
+        for (const model of restored) {
+          const key = JSON.stringify([model.providerID, model.id])
+          if (!models.items.has(key)) models.items.set(key, model)
+        }
+        models.initialized = true
+      }
+
+      const req = yield* requestFor(share)
+      yield* HttpClientRequest.post(`${req.baseUrl}${req.api.sync(share.id)}`).pipe(
+        HttpClientRequest.setHeaders(req.headers),
+        HttpClientRequest.bodyJson({
+          secret: share.secret,
+          data: Array.from(queued.values(), (item) =>
+            item.type === "model" && models ? { type: "model", data: Array.from(models.items.values()) } : item,
+          ),
+        }),
+        Effect.flatMap((r) => httpOk.execute(r)),
+      )
+      for (const [key, item] of queued) {
+        if (pending.data.get(key) === item) pending.data.delete(key)
+      }
+      if (!pending.data.size && s.queue.get(sessionID) === pending) s.queue.delete(sessionID)
     })
 
-    const full = Effect.fn("ShareNext.full")(function* (sessionID: SessionID) {
+    const full = Effect.fn("ShareNext.full")(function* (sessionID: SessionID, expected: Full) {
       yield* Effect.logInfo("full sync", { sessionID: sessionID })
       const info = yield* session.get(sessionID)
       const diffs = yield* session.diff(sessionID)
@@ -282,81 +444,261 @@ const layer = Layer.effect(
             messages
               .filter((msg) => msg.info.role === "user")
               .map((msg) => (msg.info as SDK.UserMessage).model)
-              .map((item) => [`${item.providerID}/${item.modelID}`, item] as const),
+              .map((item) => [JSON.stringify([item.providerID, item.modelID]), item] as const),
           ).values(),
         ),
         (item) => provider.getModel(ProviderV2.ID.make(item.providerID), ModelV2.ID.make(item.modelID)),
         { concurrency: 8 },
       )
 
-      yield* sync(sessionID, [
-        { type: "session", data: info },
-        ...messages.map((item) => ({ type: "message" as const, data: item.info })),
-        ...messages.flatMap((item) => item.parts.map((part) => ({ type: "part" as const, data: part }))),
-        { type: "session_diff", data: diffs },
-        { type: "model", data: models },
-      ])
+      yield* sync(
+        sessionID,
+        [
+          { type: "session", data: info },
+          ...messages.map((item) => ({ type: "message" as const, data: item.info })),
+          ...messages.flatMap((item) => item.parts.map((part) => ({ type: "part" as const, data: part }))),
+          { type: "session_diff", data: diffs },
+          { type: "model", data: models },
+        ],
+        expected,
+      )
     })
 
     const init = Effect.fn("ShareNext.init")(function* () {
       if (disabled) return
-      yield* InstanceState.get(state)
+      const s = yield* InstanceState.get(state)
+      yield* deletions().pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(
+            rows,
+            (row) =>
+              cleanup(row.id).pipe(
+                locks.withLock(row.session_id),
+                Effect.catchCause(() => Effect.logWarning("share deletion pending", { sessionID: row.session_id })),
+              ),
+            { concurrency: 8, discard: true },
+          ),
+        ),
+        Effect.ignoreCause,
+        Effect.forkIn(s.scope),
+      )
+    })
+
+    function deletions(sessionID?: SessionID, id?: string, location?: Location.Ref) {
+      return Effect.gen(function* () {
+        const ctx = yield* InstanceState.context
+        const workspaceID = location ? location.workspaceID : yield* InstanceState.workspaceID
+        if (location && location.directory !== ctx.directory) return []
+        return yield* db
+          .select()
+          .from(SessionShareDeleteTable)
+          .where(
+            and(
+              eq(SessionShareDeleteTable.project_id, ctx.project.id),
+              eq(SessionShareDeleteTable.directory, ctx.directory),
+              workspaceID
+                ? eq(SessionShareDeleteTable.workspace_id, workspaceID)
+                : isNull(SessionShareDeleteTable.workspace_id),
+              sessionID ? eq(SessionShareDeleteTable.session_id, sessionID) : undefined,
+              id ? eq(SessionShareDeleteTable.id, id) : undefined,
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+      })
+    }
+
+    // Callers own the Session lock. Retried old generations never remove the active row.
+    const cleanup = Effect.fn("ShareNext.cleanup")(function* (id: string, location?: Location.Ref) {
+      const row = (yield* deletions(undefined, id, location))[0]
+      if (!row) return
+      const s = yield* InstanceState.get(state)
+      const cached = yield* getCached(row.session_id)
+      if (
+        cached?.id === row.share_id &&
+        cached.secret === row.secret &&
+        cached.destination?.base_url === row.destination?.base_url &&
+        cached.destination?.api === row.destination?.api &&
+        cached.destination?.account_id === row.destination?.account_id &&
+        cached.destination?.org_id === row.destination?.org_id
+      ) {
+        s.shared.set(row.session_id, null)
+        s.queue.delete(row.session_id)
+        s.full.delete(row.session_id)
+        s.models.delete(row.session_id)
+      }
+      const req = yield* requestFor({
+        id: row.share_id,
+        secret: row.secret,
+        url: row.url,
+        destination: row.destination,
+      })
+      yield* HttpClientRequest.delete(`${req.baseUrl}${req.api.remove(row.share_id)}`).pipe(
+        HttpClientRequest.setHeaders(req.headers),
+        HttpClientRequest.bodyJson({ secret: row.secret }),
+        Effect.flatMap((r) => httpOk.execute(r)),
+      )
+      yield* db.delete(SessionShareDeleteTable).where(eq(SessionShareDeleteTable.id, row.id)).run().pipe(Effect.orDie)
     })
 
     const url = Effect.fn("ShareNext.url")(function* () {
       return (yield* request()).baseUrl
     })
 
-    const create = Effect.fn("ShareNext.create")(function* (sessionID: SessionID) {
-      if (disabled) return { id: "", url: "", secret: "" }
-      yield* Effect.logInfo("creating share", { sessionID: sessionID })
-      const req = yield* request()
-      const result = yield* HttpClientRequest.post(`${req.baseUrl}${req.api.create}`).pipe(
-        HttpClientRequest.setHeaders(req.headers),
-        HttpClientRequest.bodyJson({ sessionID }),
-        Effect.flatMap((r) => httpOk.execute(r)),
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(ShareSchema)),
-      )
-      yield* db
-        .insert(SessionShareTable)
-        .values({ session_id: sessionID, id: result.id, secret: result.secret, url: result.url })
-        .onConflictDoUpdate({
-          target: SessionShareTable.session_id,
-          set: { id: result.id, secret: result.secret, url: result.url },
+    function shareSession(sessionID: SessionID) {
+      return db
+        .select({
+          project_id: SessionTable.project_id,
+          directory: SessionTable.directory,
+          workspace_id: SessionTable.workspace_id,
+          time_created: SessionTable.time_created,
+          slug: SessionTable.slug,
+          // Timestamps and the human-readable slug can collide on same-ID recreation.
+          created_event: sql<string | null>`(select ${EventTable}."id" from ${EventTable}
+          where ${EventTable}."aggregate_id" = ${SessionTable}."id"
+            and ${EventTable}."type" = ${EventV2.versionedType(Session.Event.Created.type, Session.Event.Created.durable!.version)}
+          order by ${EventTable}."seq" desc limit 1)`,
         })
-        .run()
-        .pipe(Effect.orDie)
-      const s = yield* InstanceState.get(state)
-      s.shared.set(sessionID, result)
-      yield* full(sessionID).pipe(
-        Effect.catchCause((cause) => Effect.logError("share full sync failed", { sessionID: sessionID, cause: cause })),
-        Effect.forkIn(s.scope),
-      )
-      return result
-    })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+    }
 
-    const remove = Effect.fn("ShareNext.remove")(function* (sessionID: SessionID) {
-      if (disabled) return
-      yield* Effect.logInfo("removing share", { sessionID: sessionID })
-      const s = yield* InstanceState.get(state)
-      const share = yield* getCached(sessionID)
-      if (!share) {
-        s.shared.delete(sessionID)
+    const create = Effect.fn("ShareNext.create")(
+      function* (sessionID: SessionID) {
+        if (disabled) return { id: "", url: "", secret: "" }
+        yield* Effect.logInfo("creating share", { sessionID: sessionID })
+        const original = yield* db.transaction(() => shareSession(sessionID)).pipe(Effect.orDie)
+        if (!original) throw new Error("Cannot share a session that no longer exists")
+        const req = yield* resolve()
+        const result = yield* HttpClientRequest.post(`${req.baseUrl}${req.api.create}`).pipe(
+          HttpClientRequest.setHeaders(req.headers),
+          HttpClientRequest.bodyJson({ sessionID }),
+          Effect.flatMap((r) => httpOk.execute(r)),
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(ShareSchema)),
+        )
+        const abandoned = yield* db
+          .transaction(
+            () =>
+              Effect.gen(function* () {
+                const current = yield* shareSession(sessionID)
+                if (
+                  !current ||
+                  current.time_created !== original.time_created ||
+                  current.slug !== original.slug ||
+                  current.created_event !== original.created_event ||
+                  current.project_id !== original.project_id ||
+                  current.directory !== original.directory ||
+                  current.workspace_id !== original.workspace_id
+                ) {
+                  const id = EventV2.ID.create()
+                  yield* db
+                    .insert(SessionShareDeleteTable)
+                    .values({
+                      id,
+                      session_id: sessionID,
+                      share_id: result.id,
+                      secret: result.secret,
+                      url: result.url,
+                      destination: req.destination,
+                      project_id: original.project_id,
+                      directory: original.directory,
+                      workspace_id: original.workspace_id,
+                    })
+                    .run()
+                  return id
+                }
+                yield* db
+                  .insert(SessionShareTable)
+                  .values({
+                    session_id: sessionID,
+                    ...result,
+                    destination: req.destination,
+                  })
+                  .onConflictDoUpdate({
+                    target: SessionShareTable.session_id,
+                    set: { ...result, destination: req.destination },
+                  })
+                  .run()
+              }),
+            { behavior: "immediate" },
+          )
+          .pipe(Effect.orDie, Effect.uninterruptible)
+        if (abandoned) {
+          yield* cleanup(abandoned).pipe(
+            Effect.catchCause(() => Effect.logWarning("share deletion pending", { sessionID })),
+          )
+          throw new Error("Session was removed while creating its share")
+        }
+        const s = yield* InstanceState.get(state)
         s.queue.delete(sessionID)
-        return
-      }
+        const share = { ...result, destination: req.destination }
+        s.shared.set(sessionID, share)
+        s.models.set(sessionID, { share, initialized: false, items: new Map() })
+        const collecting: Full = { share, updated: new Set() }
+        s.full.set(sessionID, collecting)
+        yield* full(sessionID, collecting).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (s.full.get(sessionID) === collecting) s.full.delete(sessionID)
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logError("share full sync failed", { sessionID: sessionID, cause: cause }),
+          ),
+          Effect.forkIn(s.scope),
+        )
+        return result
+      },
+      (effect, sessionID) => locks.withLock(sessionID)(effect),
+    )
 
-      const req = yield* request()
-      yield* HttpClientRequest.delete(`${req.baseUrl}${req.api.remove(share.id)}`).pipe(
-        HttpClientRequest.setHeaders(req.headers),
-        HttpClientRequest.bodyJson({ secret: share.secret }),
-        Effect.flatMap((r) => httpOk.execute(r)),
-      )
+    const remove = Effect.fn("ShareNext.remove")(
+      function* (sessionID: SessionID) {
+        if (disabled) return
+        yield* Effect.logInfo("removing share", { sessionID: sessionID })
+        const s = yield* InstanceState.get(state)
+        const share = yield* getCached(sessionID)
+        if (!share) {
+          s.shared.set(sessionID, null)
+          s.queue.delete(sessionID)
+          s.full.delete(sessionID)
+          s.models.delete(sessionID)
+          for (const row of yield* deletions(sessionID)) yield* cleanup(row.id)
+          return
+        }
 
-      yield* db.delete(SessionShareTable).where(eq(SessionShareTable.session_id, sessionID)).run().pipe(Effect.orDie)
-      s.shared.delete(sessionID)
-      s.queue.delete(sessionID)
-    })
+        const req = yield* requestFor(share)
+        yield* HttpClientRequest.delete(`${req.baseUrl}${req.api.remove(share.id)}`).pipe(
+          HttpClientRequest.setHeaders(req.headers),
+          HttpClientRequest.bodyJson({ secret: share.secret }),
+          Effect.flatMap((r) => httpOk.execute(r)),
+        )
+
+        yield* db
+          .delete(SessionShareTable)
+          .where(
+            and(
+              eq(SessionShareTable.session_id, sessionID),
+              eq(SessionShareTable.id, share.id),
+              eq(SessionShareTable.secret, share.secret),
+              eq(SessionShareTable.url, share.url),
+              share.destination
+                ? eq(SessionShareTable.destination, share.destination)
+                : isNull(SessionShareTable.destination),
+            ),
+          )
+          .run()
+          .pipe(Effect.orDie)
+        // Another service may have created a successor while this DELETE response was in flight.
+        s.shared.set(sessionID, (yield* get(sessionID)) ?? null)
+        s.queue.delete(sessionID)
+        s.full.delete(sessionID)
+        s.models.delete(sessionID)
+        for (const row of yield* deletions(sessionID)) yield* cleanup(row.id)
+      },
+      (effect, sessionID) => locks.withLock(sessionID)(effect),
+    )
 
     return Service.of({ init, url, request, create, remove })
   }),

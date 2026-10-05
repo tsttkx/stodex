@@ -261,7 +261,7 @@ The limits are exactly three knobs:
 
 | Limit            |              Default | Bounds                                                               |
 | ---------------- | -------------------: | -------------------------------------------------------------------- |
-| `timeoutMs`      |    none - no timeout | Wall-clock execution time.                                           |
+| `timeoutMs`      |    none - no timeout | Wall-clock execution time after interpreter startup.                 |
 | `maxToolCalls`   |     none - unlimited | Tool calls admitted during the execution.                            |
 | `maxOutputBytes` | none - no truncation | Model-facing output: the serialized result value plus captured logs. |
 
@@ -283,7 +283,9 @@ Limits are safe integers. `timeoutMs` must be at least `1`; the others may be `0
 
 Exceeding a configured `maxOutputBytes` never fails the execution. An oversized result value is replaced by its truncated serialized text plus an explanatory marker, logs are kept from the start until the remaining budget is exhausted (with a final marker line noting the cut), and the result carries `truncated: true`.
 
-When configured, the timeout interrupts in-flight tool Effects, including eagerly started calls the program has not awaited (their fibers are supervised by the execution). The interpreter yields cooperatively between steps, so the timeout also interrupts pure busy loops (`while (true) {}`) - no separate work budget exists. Tool implementations remain responsible for making their external operations interruptible or independently bounded.
+The existing AST interpreter runs in an isolated worker, while tools, schema validation, authorization, and Effect services remain in the host. The execution timer starts when interpreter startup completes; startup itself remains cancellable. One idle worker is reused to avoid repeating interpreter startup for sequential programs.
+
+When configured, the timeout interrupts in-flight tool Effects, including eagerly started calls the program has not awaited. Pure busy loops and synchronous native operations such as regular expressions cannot block the host's cancellation path. Bun may finish native work asynchronously after worker termination is requested; the host stops accepting tool calls from that worker immediately. Cleanup waits for host tool finalizers, so tool implementations remain responsible for making their external operations interruptible or independently bounded.
 
 Two interpreter internals are fixed constants rather than knobs: at most 8 tool calls run concurrently, and values crossing a data boundary may nest at most 32 levels deep (deeper values fail as `InvalidDataValue`, which reads better than a native stack-overflow error). Neither is part of the public contract.
 

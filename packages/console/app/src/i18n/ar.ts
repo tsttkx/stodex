@@ -116,7 +116,7 @@ export const dict = {
   "home.what.title": "ما هو OpenCode؟",
   "home.what.body": "OpenCode وكيل مفتوح المصدر يساعدك على كتابة الكود في الطرفية، IDE، أو سطح المكتب.",
   "home.what.lsp.title": "دعم LSP",
-  "home.what.lsp.body": "يحمّل تلقائيًا موافقات LSP المناسبة للـ LLM",
+  "home.what.lsp.body": "يحمّل تلقائيًا خوادم LSP المناسبة للـ LLM",
   "home.what.multiSession.title": "جلسات متعددة",
   "home.what.multiSession.body": "ابدأ عدة وكلاء بالتوازي على نفس المشروع",
   "home.what.shareLinks.title": "روابط المشاركة",

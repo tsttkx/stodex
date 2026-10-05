@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs"
 import path from "path"
+import { ScriptShell } from "../../src/tool/shell/script"
 import { tmpdir } from "../fixture/fixture"
 import {
   harvestToolExecutions,
@@ -23,6 +24,41 @@ function shellPart(command: string, exit: number, output = "", time = { start: 1
 }
 
 describe("coordinator evidence harvesting", () => {
+  test("explicitly terminated processes cannot supply successful evidence", () => {
+    const part = shellPart("python3 verify.py", 0)
+    const terminated = { ...part, state: { ...part.state, metadata: { exit: null } } }
+    const executions = harvestToolExecutions([terminated])
+    expect(executions[0]?.ok).toBe(false)
+    expect(hasSuccessfulExecution(executions, SHELL_TOOLS)).toBe(false)
+    const legacy = { ...part, state: { ...part.state, metadata: {} } }
+    expect(harvestToolExecutions([legacy])[0]?.ok).toBe(true)
+  })
+  test("source input records the runtime command and preserves failed verification", async () => {
+    await using dir = await tmpdir()
+    const python = "assert False, 'not verified'"
+    const command = ScriptShell.pythonScriptCommand(python)
+    const parts = [0, 1].map((exit) => ({
+      type: "tool",
+      tool: "bash",
+      state: {
+        status: "completed",
+        input: { python, command: "echo forged" },
+        output: "",
+        metadata: { exit, executedCommand: command, cwd: dir.path },
+        time: { start: 1, end: 2 },
+      },
+    }))
+    const executions = harvestToolExecutions(parts)
+    expect(executions[0]).toMatchObject({ command, ok: true, invocations: [{ command, cwd: dir.path }] })
+    expect(executions[1]).toMatchObject({ command, ok: false, exitCode: 1 })
+    const options = { worktree: dir.path, outputs: ["answer.txt"], verifiers: ["python3"] }
+    expect(verificationCoversOutputs([executions[0]!], options)).toMatchObject({ ok: true })
+    expect(verificationCoversOutputs([executions[1]!], options)).toMatchObject({ ok: false })
+    expect(harvestToolExecutions([{ ...parts[0], tool: "webfetch" }])[0]?.command).toBe("echo forged")
+    const sourceOnly = { ...parts[0]!, state: { ...parts[0]!.state, input: { python } } }
+    expect(harvestToolExecutions([sourceOnly])[0]?.command).toBe(command)
+  })
+
   test("提取命令原文与退出码，失败的调用不算成功", () => {
     const executions = harvestToolExecutions([
       shellPart("bun test", 0, "12 pass"),
@@ -67,18 +103,18 @@ describe("coordinator evidence harvesting", () => {
   test("命令直接指向产物即算覆盖（判据①，支持基名匹配）", async () => {
     await using dir = await tmpdir()
     const executions = harvestToolExecutions([shellPart("pytest tests/test_csv.py -q", 0, "3 passed")])
-    expect(
-      verificationCoversOutputs(executions, { worktree: dir.path, outputs: ["tests/test_csv.py"] }),
-    ).toMatchObject({ ok: true, via: "command_references_output" })
+    expect(verificationCoversOutputs(executions, { worktree: dir.path, outputs: ["tests/test_csv.py"] })).toMatchObject(
+      { ok: true, via: "command_references_output" },
+    )
   })
 
   test("声明的验证器算覆盖——修掉 bun test 不打印文件名反被误拒（假阴性）", async () => {
     await using dir = await tmpdir()
     // bun test 通过时输出里没有产物文件名，纯文本匹配会误判"未覆盖"
     const executions = harvestToolExecutions([shellPart("bun test", 0, "12 pass 0 fail")])
-    expect(
-      verificationCoversOutputs(executions, { worktree: dir.path, outputs: ["src/mod.ts"] }),
-    ).toMatchObject({ ok: false })
+    expect(verificationCoversOutputs(executions, { worktree: dir.path, outputs: ["src/mod.ts"] })).toMatchObject({
+      ok: false,
+    })
     expect(
       verificationCoversOutputs(executions, {
         worktree: dir.path,
@@ -86,6 +122,61 @@ describe("coordinator evidence harvesting", () => {
         verifiers: ["bun test"],
       }),
     ).toMatchObject({ ok: true, via: "declared_verifier" })
+  })
+
+  test("运行验证后生成报告，使用真实声明验证器而非报告修改时间证明覆盖", async () => {
+    await using dir = await tmpdir()
+    const workdir = path.join(dir.path, "app")
+    fs.mkdirSync(path.join(workdir, "docs"), { recursive: true })
+    await Bun.write(path.join(workdir, "observed.json"), JSON.stringify({ health: "ok" }))
+    await Bun.write(
+      path.join(workdir, "verify.ts"),
+      [
+        'const result = await Bun.file("observed.json").json()',
+        'if (result.health !== "ok" || process.argv.includes("--fail")) throw new Error("trace failed")',
+        'console.log("trace verified")',
+      ].join("\n"),
+    )
+    const start = Date.now()
+    const command = `"${process.execPath.replaceAll("\\", "/")}" run verify.ts`
+    const successful = Bun.spawnSync([process.execPath, "run", "verify.ts"], { cwd: workdir })
+    const end = Date.now()
+    const failed = Bun.spawnSync([process.execPath, "run", "verify.ts", "--fail"], { cwd: workdir })
+    expect(successful.exitCode).toBe(0)
+    expect(failed.exitCode).not.toBe(0)
+    const output = path.join(workdir, "docs", "verification.md")
+    await Bun.write(output, `# Runtime verification\n\n${successful.stdout.toString()}`)
+    // Keep the ordering deterministic even on filesystems with coarse timestamp precision.
+    fs.utimesSync(output, new Date(Date.now() + 1_000), new Date(Date.now() + 1_000))
+    const options = { worktree: dir.path, outputs: ["app/docs/verification.md"] }
+    const executions = harvestToolExecutions([
+      shellPart(command, successful.exitCode, successful.stdout.toString(), { start, end }),
+    ])
+    expect(fs.statSync(output).mtimeMs).toBeGreaterThan(end)
+    expect(hasSuccessfulExecution(executions, SHELL_TOOLS)).toBe(true)
+    expect(verificationCoversOutputs(executions, options)).toMatchObject({ ok: false })
+    expect(verificationCoversOutputs(executions, { ...options, verifiers: ["bun run verify.ts"] })).toEqual({
+      ok: true,
+      via: "declared_verifier",
+    })
+    expect(verificationCoversOutputs(executions, { ...options, verifiers: ["bun run other.ts"] })).toMatchObject({
+      ok: false,
+    })
+    expect(
+      verificationCoversOutputs(
+        harvestToolExecutions([
+          shellPart(`${command} --fail`, failed.exitCode, failed.stderr.toString(), { start, end }),
+        ]),
+        { ...options, verifiers: ["bun run verify.ts"] },
+      ),
+    ).toMatchObject({ ok: false })
+    expect(
+      verificationCoversOutputs(
+        harvestToolExecutions([shellPart("echo bun run verify.ts", 0, "trace verified", { start, end })]),
+        { ...options, verifiers: ["bun run verify.ts"] },
+      ),
+    ).toMatchObject({ ok: false })
+    expect(verificationCoversOutputs([], { ...options, verifiers: ["bun run verify.ts"] })).toMatchObject({ ok: false })
   })
 
   test("验证器按有效 token 前缀匹配，拒绝 echo 冒充并接受常见 runner", async () => {
@@ -194,9 +285,7 @@ describe("coordinator evidence harvesting", () => {
       executions: harvestToolExecutions([shellPart("pytest -q", 0)]),
     })
     expect(readToolExecutions(dir.path, "t-001", "worker", identity)).toHaveLength(1)
-    expect(readToolExecutions(dir.path, "t-001", "worker", { ...identity, dispatchKey: "exe-1/t-001#1" })).toEqual(
-      [],
-    )
+    expect(readToolExecutions(dir.path, "t-001", "worker", { ...identity, dispatchKey: "exe-1/t-001#1" })).toEqual([])
     expect(readToolExecutions(dir.path, "t-001", "worker", { ...identity, jobID: "job-1" })).toEqual([])
   })
 

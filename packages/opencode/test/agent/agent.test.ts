@@ -45,6 +45,24 @@ afterEach(async () => {
   await disposeAllInstances()
 })
 
+it.instance("does not resolve inherited object properties as agents", () =>
+  Effect.gen(function* () {
+    for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty"])
+      expect(yield* load((svc) => svc.get(name))).toBeUndefined()
+  }),
+)
+
+it.instance(
+  "loads a custom agent whose name shadows an inherited object property",
+  () =>
+    Effect.gen(function* () {
+      const custom = yield* load((svc) => svc.get("toString"))
+      expect(custom).toMatchObject({ name: "toString", description: "Project helper", native: false })
+      expect((yield* load((svc) => svc.list())).map((agent) => agent.name)).toContain("toString")
+    }),
+  { config: { agent: { toString: { description: "Project helper" } } } },
+)
+
 it.instance("returns default native agents when no config", () =>
   Effect.gen(function* () {
     const agents = yield* load((svc) => svc.list())
@@ -147,8 +165,15 @@ it.instance("planning agents preserve absolute deliverables and fail closed on a
     expect(intake?.prompt).toContain("不得机械放到 execution 根")
     expect(intake?.prompt).toContain("只有用户明确要求“项目/仓库目录内再建同名包”")
     expect(intake?.prompt).toContain("必须写入 `open_questions` 并以 `status: blocked` 返回")
+    expect(intake?.prompt).toContain("只列用户交付物，不列执行实例内部材料")
+    expect(intake?.prompt).toContain("由你增量修正，不能当作必须保留的用户要求")
+    expect(intake?.prompt).toContain("你仅声明这些路径，不越过自身 plan 写权限生产交付物")
     expect(architect?.prompt).toContain("`constraints.workdir` 只控制执行 cwd")
     expect(architect?.prompt).toContain("蓝图必须显式展示路径合同")
+    expect(architect?.prompt).toContain("不是 Manifest `deliverables` 或任务 `outputs`")
+    expect(architect?.prompt).toContain("由 intake 增量修复")
+    expect(architect?.prompt).toContain("不得自行改 Manifest、放宽 `.stodex` 禁令")
+    expect(architect?.prompt).toContain("修复后仍按 discussing / proposing / confirmed 门控继续")
   }),
 )
 

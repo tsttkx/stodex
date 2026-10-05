@@ -4,6 +4,8 @@ import * as prompts from "@clack/prompts"
 import { Installation } from "../../installation"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 
+const methods = ["curl", "npm", "yarn", "pnpm", "bun", "brew", "choco", "scoop"] as const
+
 export const UpgradeCommand = {
   command: "upgrade [target]",
   describe: "upgrade opencode to the latest or a specific version",
@@ -17,7 +19,7 @@ export const UpgradeCommand = {
         alias: "m",
         describe: "installation method to use",
         type: "string",
-        choices: ["curl", "npm", "pnpm", "bun", "brew", "choco", "scoop"],
+        choices: methods,
       })
   },
   handler: async (args: { target?: string; method?: string }) => {
@@ -26,8 +28,8 @@ export const UpgradeCommand = {
     UI.empty()
     prompts.intro("Upgrade")
     const detectedMethod = await Installation.method()
-    const method = (args.method as Installation.Method) ?? detectedMethod
-    if (method === "unknown") {
+    const requestedMethod = (args.method as Installation.Method) ?? detectedMethod
+    if (requestedMethod === "unknown") {
       prompts.log.error(`opencode is installed to ${process.execPath} and may be managed by a package manager`)
       const install = await prompts.select({
         message: "Install anyways?",
@@ -37,13 +39,24 @@ export const UpgradeCommand = {
         ],
         initialValue: false,
       })
-      if (!install) {
+      if (prompts.isCancel(install) || !install) {
         prompts.outro("Done")
         return
       }
     }
+    const method =
+      requestedMethod === "unknown"
+        ? await prompts.select({
+            message: "Select installation method",
+            options: methods.map((value) => ({ label: value, value })),
+          })
+        : requestedMethod
+    if (prompts.isCancel(method)) {
+      prompts.outro("Done")
+      return
+    }
     prompts.log.info("Using method: " + method)
-    const target = args.target ? args.target.replace(/^v/, "") : await Installation.latest()
+    const target = args.target ? args.target.replace(/^v/, "") : await Installation.latest(method)
 
     if (InstallationVersion === target) {
       prompts.log.warn(`opencode upgrade skipped: ${target} is already installed`)
@@ -65,6 +78,7 @@ export const UpgradeCommand = {
           prompts.log.error(err.stderr)
         }
       } else if (err instanceof Error) prompts.log.error(err.message)
+      process.exitCode = 1
       prompts.outro("Done")
       return
     }

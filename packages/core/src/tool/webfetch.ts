@@ -216,7 +216,7 @@ const layer = Layer.effectDiscard(
                   return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
                 const body = yield* collectBody(response)
                 const output = yield* Effect.try({
-                  try: () => convert(new TextDecoder().decode(body), contentType, input.format),
+                  try: () => convert(new TextDecoder().decode(body), mime, input.format),
                   catch: (error) => error,
                 })
                 return { output: boundOutput(output), bytes: body.byteLength, contentType, code: response.status }

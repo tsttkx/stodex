@@ -17,6 +17,18 @@ function write(root: string, rel: string, content: string) {
 }
 
 describe("coordinator output baseline (真的产出了吗)", () => {
+  test("bounded context expansion leaves output validation and full artifact expansion intact", async () => {
+    await using directory = await tmpdir()
+    for (let i = 0; i < 40; i++) write(directory.path, `app/file-${i}.ts`, "x")
+    const declarations = ["missing.ts", "app/", "app/*.ts"]
+    expect(expandOutputs(directory.path, declarations, { limit: 5, existingOnly: true })).toHaveLength(5)
+    expect(expandOutputs(directory.path, declarations, { limit: 0 })).toEqual([])
+    expect(expandOutputs(directory.path, declarations)).toHaveLength(41)
+    expect(verifyDeclaredOutputs(directory.path, declarations)).toEqual({ ok: false, missing: ["missing.ts"] })
+    expect(Object.keys(captureOutputBaseline(directory.path, declarations))).toHaveLength(40)
+    expect(() => expandOutputs(directory.path, ["../outside"], { limit: 5, existingOnly: true })).toThrow("escaped")
+    expect(() => expandOutputs(directory.path, [".stodex/"], { limit: 5, existingOnly: true })).toThrow(".stodex")
+  })
   test("产物原封不动 → 判定未变更；只查存在性分不清这种情况", async () => {
     await using directory = await tmpdir()
     const worktree = directory.path

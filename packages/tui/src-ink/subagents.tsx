@@ -71,7 +71,7 @@ export function SubagentStrip({ engaged, setEngaged }: { engaged: boolean; setEn
         const item = children[selected]
         if (!item) return
         setEngaged(false)
-        void actions.openSession(item.id)
+        void actions.openSession(item.id).catch(() => undefined)
       }
     },
     { isActive: engaged && children.length > 0 },

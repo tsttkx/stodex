@@ -1,35 +1,30 @@
 export * as ConfigParse from "./parse"
 
-import { type ParseError as JsoncParseError, parse as parseJsoncImpl, printParseErrorCode } from "jsonc-parser"
+import { type ParseError, getNodeValue, parseTree, printParseErrorCode } from "jsonc-parser"
 import { Cause, Exit, Schema as EffectSchema, SchemaIssue } from "effect"
 import type { DeepMutable } from "@opencode-ai/core/schema"
 import { InvalidError, JsonError } from "@opencode-ai/core/v1/config/error"
 
 export function jsonc(text: string, filepath: string): unknown {
-  const errors: JsoncParseError[] = []
-  const data = parseJsoncImpl(text, errors, { allowTrailingComma: true })
+  const errors: ParseError[] = []
+  const tree = parseTree(text, errors, { allowTrailingComma: true })
   if (errors.length) {
-    const lines = text.split("\n")
     const issues = errors
       .map((e) => {
         const beforeOffset = text.substring(0, e.offset).split("\n")
         const line = beforeOffset.length
         const column = beforeOffset[beforeOffset.length - 1].length + 1
-        const problemLine = lines[line - 1]
-
-        const error = `${printParseErrorCode(e.error)} at line ${line}, column ${column}`
-        if (!problemLine) return error
-
-        return `${error}\n   Line ${line}: ${problemLine}\n${"".padStart(column + 9)}^`
+        return `${printParseErrorCode(e.error)} at line ${line}, column ${column}`
       })
       .join("\n")
     throw new JsonError({
       path: filepath,
-      message: `\n--- JSONC Input ---\n${text}\n--- Errors ---\n${issues}\n--- End ---`,
+      message: issues,
     })
   }
 
-  return data
+  // Tree values preserve literal keys without invoking Object.prototype setters.
+  return tree ? getNodeValue(tree) : undefined
 }
 
 export function schema<S extends EffectSchema.Decoder<unknown, never>>(

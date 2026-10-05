@@ -4,6 +4,7 @@ import { define } from "@opencode-ai/plugin/v2/effect/plugin"
 import { Deferred, Effect } from "effect"
 import type { Scope } from "effect"
 import { Credential } from "../../credential"
+import { Catalog } from "../../catalog"
 import { InstallationVersion } from "../../installation/version"
 import { Integration } from "../../integration"
 import { ModelV2 } from "../../model"
@@ -55,6 +56,12 @@ const browser = {
           response.writeHead(404).end("Not found")
           return
         }
+        if (url.searchParams.get("state") !== state) {
+          response
+            .writeHead(400, { "Content-Type": "text/html" })
+            .end(OauthCallbackPage.error("Invalid OAuth state", { provider: "ChatGPT" }))
+          return
+        }
         const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
         const value = url.searchParams.get("code")
         if (error) {
@@ -64,8 +71,8 @@ const browser = {
             .end(OauthCallbackPage.error(error, { provider: "ChatGPT" }))
           return
         }
-        if (!value || url.searchParams.get("state") !== state) {
-          const message = value ? "Invalid OAuth state" : "Missing authorization code"
+        if (!value) {
+          const message = "Missing authorization code"
           Effect.runFork(Deferred.fail(code, new Error(message)))
           response
             .writeHead(400, { "Content-Type": "text/html" })
@@ -154,17 +161,19 @@ const headless = {
 export const OpenAIPlugin = define({
   id: "openai",
   effect: Effect.fn(function* (ctx) {
+    const catalog = yield* Catalog.Service
     yield* ctx.integration.transform((draft) => {
       draft.method.update(browser)
       draft.method.update(headless)
     })
-    yield* ctx.catalog.transform(
+    yield* catalog.transform(
       Effect.fn(function* (evt) {
         for (const item of evt.provider.list()) {
           if (item.provider.api.type !== "aisdk") continue
           if (item.provider.api.package !== "@ai-sdk/openai") continue
-          if (!item.models.has(ModelV2.ID.make("gpt-5-chat-latest"))) continue
-          evt.model.update(item.provider.id, ModelV2.ID.make("gpt-5-chat-latest"), (model) => {
+          evt.model.defer(item.provider.id, (models) => {
+            const model = models.get(ModelV2.ID.make("gpt-5-chat-latest"))
+            if (!model) return
             // OpenAIPlugin sends OpenAI models through Responses; this alias is a
             // chat-completions-only model, so hide it only from OpenAI's catalog.
             model.enabled = false

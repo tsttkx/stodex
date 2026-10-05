@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Effect, Fiber, Queue } from "effect"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
+import { Cause, Effect, Exit, Fiber, Queue } from "effect"
 import { QuestionTool } from "../../src/tool/question"
 import { Question } from "../../src/question"
 import { SessionID, MessageID } from "../../src/session/schema"
@@ -8,6 +9,7 @@ import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
 import { testEffect } from "../lib/effect"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
+import { Session } from "../../src/session/session"
 
 const ctx = {
   sessionID: SessionID.make("ses_test-session"),
@@ -21,7 +23,7 @@ const ctx = {
 }
 
 const it = testEffect(
-  LayerNode.compile(LayerNode.group([Question.node, EventV2Bridge.node, Truncate.node, Agent.node])),
+  AppNodeBuilder.build(LayerNode.group([Question.node, EventV2Bridge.node, Truncate.node, Agent.node, Session.node])),
 )
 
 const pending = Effect.fn("QuestionToolTest.pending")(function* (question: Question.Interface) {
@@ -42,6 +44,37 @@ const pending = Effect.fn("QuestionToolTest.pending")(function* (question: Quest
 })
 
 describe("tool.question", () => {
+  it.instance("does not publish a question when its provider turn is already interrupted", () =>
+    Effect.gen(function* () {
+      const question = yield* Question.Service
+      const events = yield* EventV2Bridge.Service
+      const asked: string[] = []
+      const off = yield* events.listen((event) => {
+        if (event.type === Question.Event.Asked.type) asked.push(event.type)
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => off)
+      const toolInfo = yield* QuestionTool
+      const tool = yield* toolInfo.init()
+      const controller = new AbortController()
+      controller.abort()
+      const result = yield* tool
+        .execute(
+          {
+            questions: [
+              { question: "Confirm?", header: "Confirm", options: [{ label: "Yes", description: "Confirm the plan" }] },
+            ],
+          },
+          { ...ctx, abort: controller.signal },
+        )
+        .pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      if (Exit.isFailure(result)) expect(Cause.hasInterrupts(result.cause)).toBe(true)
+      expect(asked).toEqual([])
+      expect(yield* question.list()).toEqual([])
+    }),
+  )
+
   it.instance("should successfully execute with valid question parameters", () =>
     Effect.gen(function* () {
       const question = yield* Question.Service

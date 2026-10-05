@@ -6,27 +6,10 @@ const WS_OPEN = 1
 
 export class WebSocketTransport implements Transport {
   private started = false
-  private opened: Promise<void>
+  private closed = false
+  private cancelStart?: () => void
 
   constructor(private socket: WebSocket) {
-    this.opened = new Promise((resolve, reject) => {
-      if (this.socket.readyState === WS_OPEN) {
-        resolve()
-        return
-      }
-      const onOpen = () => {
-        this.socket.removeEventListener("open", onOpen)
-        this.socket.removeEventListener("error", onError)
-        resolve()
-      }
-      const onError = (event: Event) => {
-        this.socket.removeEventListener("open", onOpen)
-        this.socket.removeEventListener("error", onError)
-        reject(event)
-      }
-      this.socket.addEventListener("open", onOpen)
-      this.socket.addEventListener("error", onError)
-    })
     this.socket.addEventListener("message", this.onMessage)
     this.socket.addEventListener("error", this.onError)
     this.socket.addEventListener("close", this.onClose)
@@ -53,8 +36,11 @@ export class WebSocketTransport implements Transport {
   }
 
   private onClose = () => {
-    this.onclose?.()
+    if (this.closed) return
+    this.closed = true
+    this.cancelStart?.()
     this.cleanup()
+    this.onclose?.()
   }
 
   private cleanup() {
@@ -65,18 +51,42 @@ export class WebSocketTransport implements Transport {
 
   async start(): Promise<void> {
     if (this.started) throw new Error("Start can only be called once per transport.")
-    await this.opened
-    if (this.socket.readyState !== WS_OPEN) throw new Error("WebSocket is not open. Cannot start transport.")
     this.started = true
+    if (!this.closed && this.socket.readyState === WS_CONNECTING) {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          this.socket.removeEventListener("open", onOpen)
+          this.socket.removeEventListener("error", onError)
+          this.cancelStart = undefined
+        }
+        const onOpen = () => {
+          cleanup()
+          resolve()
+        }
+        const onError = () => {
+          cleanup()
+          reject(new Error("WebSocket error"))
+        }
+        this.cancelStart = () => {
+          cleanup()
+          reject(new Error("WebSocket is not open. Cannot start transport."))
+        }
+        this.socket.addEventListener("open", onOpen)
+        this.socket.addEventListener("error", onError)
+      })
+    }
+    if (this.closed || this.socket.readyState !== WS_OPEN)
+      throw new Error("WebSocket is not open. Cannot start transport.")
   }
 
   async close(): Promise<void> {
     if (this.socket.readyState === WS_OPEN || this.socket.readyState === WS_CONNECTING) this.socket.close()
-    this.cleanup()
+    this.onClose()
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
-    if (this.socket.readyState !== WS_OPEN) throw new Error("WebSocket is not open. Cannot send message.")
+    if (this.closed || this.socket.readyState !== WS_OPEN)
+      throw new Error("WebSocket is not open. Cannot send message.")
     this.socket.send(JSON.stringify(message))
   }
 }

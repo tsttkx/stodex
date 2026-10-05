@@ -98,7 +98,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
 
   const summary = createMemo(() => {
     const n = Math.min(store.tab + 1, total())
-    return language.t("session.question.progress", { current: n, total: total() })
+    return language.plural("session.question.progress", total(), { current: n, total: total() })
   })
   const customLabel = () => language.t("ui.messagePart.option.typeOwnAnswer")
   const customPlaceholder = () => language.t("ui.question.custom.placeholder")
@@ -248,14 +248,14 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
 
   const sending = createMemo(() => replyMutation.isPending || rejectMutation.isPending)
 
-  const reply = async (answers: QuestionAnswer[]) => {
+  const reply = (answers: QuestionAnswer[]) => {
     if (sending()) return
-    await replyMutation.mutateAsync(answers)
+    replyMutation.mutate(answers)
   }
 
-  const reject = async () => {
+  const reject = () => {
     if (sending()) return
-    await rejectMutation.mutateAsync()
+    rejectMutation.mutate()
   }
 
   const submit = () => void reply(questions().map((_, i) => store.answers[i] ?? []))
@@ -320,7 +320,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   }
 
   const nav = (event: KeyboardEvent) => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || event.isComposing) return
 
     if (event.key === "Escape") {
       event.preventDefault()
@@ -613,6 +613,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
                   rows={1}
                   disabled={sending()}
                   onKeyDown={(e) => {
+                    if (e.isComposing) return
                     if (e.key === "Escape") {
                       e.preventDefault()
                       setStore("editing", false)

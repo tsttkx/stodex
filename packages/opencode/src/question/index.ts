@@ -59,6 +59,7 @@ export interface Interface {
     sessionID: SessionID
     questions: ReadonlyArray<Info>
     tool?: Tool
+    onAsked?: (request: Request) => Effect.Effect<void>
   }) => Effect.Effect<Reply, RejectedError>
   readonly reply: (input: {
     requestID: QuestionID
@@ -100,6 +101,7 @@ const layer = Layer.effect(
       sessionID: SessionID
       questions: ReadonlyArray<Info>
       tool?: Tool
+      onAsked?: (request: Request) => Effect.Effect<void>
     }) {
       const pending = (yield* InstanceState.get(state)).pending
       const id = QuestionID.ascending()
@@ -113,12 +115,17 @@ const layer = Layer.effect(
         tool: input.tool,
       }
       pending.set(id, { info, deferred })
-      yield* events.publish(Event.Asked, info)
-
       return yield* Effect.ensuring(
-        Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
+        Effect.gen(function* () {
+          yield* events.publish(Event.Asked, info)
+          if (input.onAsked) yield* input.onAsked(info)
+          return yield* Deferred.await(deferred)
+        }),
+        Effect.gen(function* () {
+          // Reply/reject remove the entry themselves. An interrupted waiting task must
+          // also tell the UI to dismiss its now-unanswerable request, exactly once.
+          if (!pending.delete(id)) return
+          yield* events.publish(Event.Rejected, { sessionID: info.sessionID, requestID: id })
         }),
       )
     })

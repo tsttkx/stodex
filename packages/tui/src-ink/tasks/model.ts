@@ -2,7 +2,7 @@ import type { Session } from "@opencode-ai/sdk/v2"
 import type { AppState, MessageBundle, TeamInfo } from "../state"
 import { toolPresentation } from "../tool-message"
 import { teamMemberName, visibleTeamMember } from "../team-member"
-import { staticWorkflowAgentStatus, staticWorkflowStatus } from "../workflow/status"
+import { staticWorkflowAgentStatus, staticWorkflowPlanningStatus, staticWorkflowStatus } from "../workflow/status"
 import { agentProgressTokens, workflowContextTokens } from "../workflow/usage"
 import { sessionWorkflowRuns } from "../workflow/session"
 import type { LocalAgentTask, LocalDreamTask, LocalWorkflowTask, TaskStatus, TaskViewModel } from "./types"
@@ -524,18 +524,17 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
     const status = staticWorkflowStatus(
       run.execution.status,
       run.execution.graphRevision,
-      run.jobs.some(
-        (job) => staticWorkflowAgentStatus(job.status, isSessionRunning(state.status[job.id])) === "running",
-      ) ||
-        sessions.some(
-          (session) => {
-            const metadata = session.metadata?.staticWorkflow
-            return staticWorkflowAgentStatus(
-              isRecord(metadata) && typeof metadata.status === "string" ? metadata.status : undefined,
-              isSessionRunning(state.status[session.id]),
-            ) === "running"
-          },
-        ),
+      run.jobs.some((job) => !job.taskID && ["coordinator", "intake", "architect"].includes(job.role) &&
+        staticWorkflowAgentStatus(job.status, isSessionRunning(state.status[job.id])) === "running") || sessions.some((session) => {
+        const metadata = session.metadata?.staticWorkflow
+        return isRecord(metadata) && typeof metadata.role === "string" &&
+          ["coordinator", "intake", "architect"].includes(metadata.role) && staticWorkflowAgentStatus(
+            typeof metadata.status === "string" ? metadata.status : undefined,
+            isSessionRunning(state.status[session.id]),
+          ) === "running"
+      }),
+      false,
+      staticWorkflowPlanningStatus(run.execution.id, sessions),
     )
     const completed =
       run.jobs.filter((job) => ["completed", "done"].includes(job.status)).length +
@@ -558,7 +557,7 @@ function workflowTasks(state: AppState): LocalWorkflowTask[] {
         status: status === "stopped" ? "killed" : status,
         startTime: numberValue(run.execution.createdAt),
         ...(["completed", "failed", "stopped"].includes(status) ? {
-          endTime: Math.max(numberValue(run.execution.createdAt), ...run.jobs.map((job) => numberValue(job.finishedAt ?? 0)), ...sessions.map((session) => session.time.updated)),
+          endTime: run.execution.finishedAt ?? Math.max(numberValue(run.execution.createdAt), ...run.jobs.map((job) => numberValue(job.finishedAt ?? 0)), ...sessions.map((session) => session.time.updated)),
         } : {}),
         sessionIDs: [...run.jobs.map((job) => job.id), ...sessions.map((session) => session.id)],
         tokenCount: [...run.jobs.map((job) => job.id), ...sessions.map((session) => session.id)]

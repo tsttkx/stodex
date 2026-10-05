@@ -2,9 +2,14 @@ import { Location } from "@opencode-ai/core/location"
 import { LocationServiceMap } from "@opencode-ai/core/location-services"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { WorkspaceV2 } from "@opencode-ai/core/workspace"
+import { PtyID } from "@opencode-ai/core/pty/schema"
+import { PtyTicket } from "@opencode-ai/core/pty/ticket"
+import { hasPtyConnectTicketURL, PTY_CONNECT_TICKET_QUERY } from "@opencode-ai/protocol/groups/pty"
+import path from "node:path"
 import { Effect, Layer } from "effect"
-import { HttpServerRequest } from "effect/unstable/http"
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
+import { CorsConfig, isAllowedRequestOrigin } from "./cors"
 
 export type LocationServices = Layer.Success<ReturnType<(typeof LocationServiceMap.Service)["get"]>>
 
@@ -50,10 +55,27 @@ export const layer = Layer.effect(
   LocationMiddleware,
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
+    const tickets = yield* PtyTicket.Service
+    const cors = yield* CorsConfig
     return LocationMiddleware.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
-        return yield* effect.pipe(Effect.provide(locations.get(ref(request)).pipe(Layer.orDie)))
+        const location = ref(request)
+        const url = new URL(request.url, "http://localhost")
+        // Ticket authentication must precede directory services, which can load project plugins.
+        // The connect handler still consumes the ticket atomically immediately before upgrading.
+        if (hasPtyConnectTicketURL(url)) {
+          const valid =
+            isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors) &&
+            (yield* tickets.validate({
+              ticket: url.searchParams.get(PTY_CONNECT_TICKET_QUERY)!,
+              ptyID: PtyID.make(decode(url.pathname.split("/").at(-2)!)),
+              directory: path.resolve(location.directory),
+              workspaceID: location.workspaceID,
+            }))
+          if (!valid) return HttpServerResponse.empty({ status: 403 })
+        }
+        return yield* effect.pipe(Effect.provide(locations.get(location).pipe(Layer.orDie)))
       }),
     )
   }),

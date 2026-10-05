@@ -1,6 +1,7 @@
 import { onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import type { FileNode } from "@opencode-ai/sdk/v2"
+import { storeEntry } from "@/utils/store-entry"
 
 type DirectoryState = {
   expanded: boolean
@@ -163,16 +164,16 @@ export function createFileTreeStore(options: TreeStoreOptions) {
 
   const dirState = (input: string) => {
     const dir = options.normalizeDir(input)
-    return tree.dir[dir]
+    return storeEntry(tree.dir, dir)
   }
 
   const children = (input: string) => {
     const dir = options.normalizeDir(input)
-    const ids = tree.dir[dir]?.children
+    const ids = storeEntry(tree.dir, dir)?.children
     if (!ids) return []
     const out: FileNode[] = []
     for (const id of ids) {
-      const node = tree.node[id]
+      const node = storeEntry(tree.node, id)
       if (node) out.push(node)
     }
     return out
@@ -184,8 +185,8 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     collapseDir,
     dirState,
     children,
-    node: (path: string) => tree.node[path],
-    isLoaded: (path: string) => Boolean(tree.dir[path]?.loaded),
+    node: (path: string) => storeEntry(tree.node, path),
+    isLoaded: (path: string) => Boolean(storeEntry(tree.dir, path)?.loaded),
     reset,
   }
 }

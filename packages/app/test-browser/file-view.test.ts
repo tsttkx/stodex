@@ -1,5 +1,5 @@
 import { beforeAll, expect, mock, test } from "bun:test"
-import { createRoot } from "solid-js"
+import { createMemo, createRoot } from "solid-js"
 import { ServerScope } from "../src/utils/server-scope"
 
 let views: typeof import("../src/context/file/view-cache")
@@ -16,13 +16,27 @@ test.each(["constructor", "__proto__", "toString"])("file view persists prototyp
   const descriptor = Object.getOwnPropertyDescriptor(inherited, "scrollTop")
   const directory = `/file-view-${crypto.randomUUID()}`
   const target = persist.Persist.workspace(directory, "file-view")
-  const state = createRoot((dispose) => ({ dispose, cache: views.createFileViewCache(ServerScope.local) }))
+  const state = createRoot((dispose) => {
+    const cache = views.createFileViewCache(ServerScope.local)
+    const view = cache.load(directory, undefined)
+    return {
+      dispose,
+      cache,
+      scroll: createMemo(() => view.scrollTop(name)),
+      selection: createMemo(() => view.selectedLines(name)),
+    }
+  })
   try {
     const view = state.cache.load(directory, undefined)
     view.setScrollTop(name, 42)
     view.setScrollLeft(name, 7)
     view.setSelectedLines(name, { start: 8, end: 3, side: "additions" })
     expect(view.scrollTop(name)).toBe(42)
+    expect(state.scroll()).toBe(42)
+    expect(state.selection()).toMatchObject({ start: 3, end: 8 })
+    view.setScrollTop(name, 43)
+    expect(state.scroll()).toBe(43)
+    view.setScrollTop(name, 42)
     const saved = JSON.parse(localStorage.getItem(`${target.storage}:${target.key}`)!)
     expect(Object.hasOwn(saved.file, name)).toBe(true)
     expect(saved.file[name].scrollTop).toBe(42)

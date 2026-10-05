@@ -9,7 +9,6 @@ import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { ConfigMigrateV1 } from "@opencode-ai/core/v1/config/migrate"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
-import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
 import { Location } from "@opencode-ai/core/location"
 import { Policy } from "@opencode-ai/core/policy"
@@ -52,6 +51,123 @@ const provider = {
 }
 
 describe("Config", () => {
+  for (const source of ["userSettings", "projectSettings", "localSettings"] as const) {
+    it.live(`permission source ${source} reads and updates the effective JSONC file`, () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ).pipe(Effect.flatMap((tmp) => Effect.gen(function* () {
+        const global = path.join(tmp.path, "global")
+        const directory = source === "userSettings" ? global : source === "localSettings" ? path.join(tmp.path, ".stodex") : tmp.path
+        const lower = JSON.stringify({ permission: { bash: "allow" } })
+        yield* Effect.promise(() => Bun.write(path.join(directory, "stodex.json"), lower))
+        yield* Effect.promise(() => Bun.write(path.join(directory, "stodex.jsonc"), '{\n // retain this comment\n "permission": {"bash": "deny"}\n}'))
+        yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          expect(yield* config.getPermissionSource!(source)).toEqual({ permission: { bash: "deny" } })
+          yield* config.updatePermissionSource!({ source, settings: { permission: { bash: "ask" } } })
+          expect(yield* config.getPermissionSource!(source)).toEqual({ permission: { bash: "ask" } })
+          expect(yield* Effect.promise(() => Bun.file(path.join(directory, "stodex.json")).text())).toBe(lower)
+          expect(yield* Effect.promise(() => Bun.file(path.join(directory, "stodex.jsonc")).text())).toContain("// retain this comment")
+        }).pipe(Effect.provide(testLayer(tmp.path, global)))
+      }))),
+    )
+  }
+
+  it.live("explicit reload observes updated, created and removed configuration sources", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((tmp) => Effect.gen(function* () {
+      const file = path.join(tmp.path, "stodex.json")
+      const local = path.join(tmp.path, ".stodex", "stodex.jsonc")
+      yield* Effect.promise(() => Bun.write(file, JSON.stringify({ model: "test/initial" })))
+      yield* Effect.gen(function* () {
+        const config = yield* Config.Service
+        expect(Config.latest(yield* config.entries(), "model")).toBe("test/initial")
+        yield* Effect.promise(() => Bun.write(file, JSON.stringify({ model: "test/updated" })))
+        expect(Config.latest(yield* config.entries(), "model")).toBe("test/initial")
+        yield* config.reload!()
+        expect(Config.latest(yield* config.entries(), "model")).toBe("test/updated")
+        yield* Effect.promise(() => Bun.write(local, JSON.stringify({ model: "test/local" })))
+        yield* config.reload!()
+        expect(Config.latest(yield* config.entries(), "model")).toBe("test/local")
+        yield* Effect.promise(() => fs.rm(local))
+        yield* config.reload!()
+        expect(Config.latest(yield* config.entries(), "model")).toBe("test/updated")
+      }).pipe(Effect.provide(testLayer(tmp.path)))
+    }))),
+  )
+
+  for (const entry of [
+    { input: { permission: {}, mcp: { servers: { docs: { type: "remote", url: "https://mcp.example.test", disabled: true } } } }, key: "mcp" as const, expected: { servers: { docs: { type: "remote", url: "https://mcp.example.test", disabled: true } } } },
+    { input: { permission: {}, skills: ["./current-skills"] }, key: "skills" as const, expected: ["./current-skills"] },
+    { input: { skills: { paths: ["./skills"] }, agents: { review: { description: "Keep current fields" } } }, key: "agents" as const, expected: { review: { description: "Keep current fields" } } },
+    { input: { mcp: { docs: { type: "remote", url: "https://mcp.example.test", enabled: false } } }, key: "mcp" as const, expected: { servers: { docs: { type: "remote", url: "https://mcp.example.test", disabled: true } } } },
+    { input: { permission: {}, mcp: { docs: { type: "remote", url: "https://mcp.example.test", enabled: false } } }, key: "mcp" as const, expected: { servers: { docs: { type: "remote", url: "https://mcp.example.test", disabled: true } } } },
+    { input: { skills: { paths: ["./skills"] } }, key: "skills" as const, expected: ["./skills"] },
+    { input: { compaction: { preserve_recent_tokens: 1234, reserved: 321 } }, key: "compaction" as const, expected: { keep: { tokens: 1234 }, buffer: 321 } },
+    { input: { permission: {}, compaction: { preserve_recent_tokens: 1234, reserved: 321 } }, key: "compaction" as const, expected: { keep: { tokens: 1234 }, buffer: 321 } },
+  ]) {
+    it.live(`retains legacy nested settings ${JSON.stringify(entry.input)}`, () =>
+      Effect.acquireRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())).pipe(
+        Effect.flatMap((tmp) => Effect.gen(function* () {
+          yield* Effect.promise(() => Bun.write(path.join(tmp.path, "stodex.json"), JSON.stringify(entry.input)))
+          yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            expect(Config.latest(yield* config.entries(), entry.key)).toMatchObject(entry.expected)
+          }).pipe(Effect.provide(testLayer(tmp.path)))
+        })),
+      ),
+    )
+  }
+
+  it.live("loads inline configuration with native-name precedence and before explicit Claude settings", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((tmp) => Effect.acquireUseRelease(
+      Effect.sync(() => Object.fromEntries(
+        ["STODEX_CONFIG_CONTENT", "OPENCODE_CONFIG_CONTENT", "STODEX_CLAUDE_FLAG_SETTINGS"]
+          .map((key) => [key, process.env[key]]),
+      )),
+      () => Effect.gen(function* () {
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "stodex.json"), JSON.stringify({ model: "file/model" })))
+        for (const entry of [
+          { legacy: '{"model":"legacy/model","provider":{"inline":{"models":{"extra":{"name":"Extra"}}}}}', expected: "legacy/model", provider: true },
+          { legacy: '{"model":"legacy/model"}', native: '{"model":"native/model"}', expected: "native/model" },
+          { native: '{"model":"inline/model"}', settings: true, expected: "explicit/model" },
+          { native: '{"model":', expected: "file/model" },
+        ]) {
+          delete process.env.STODEX_CONFIG_CONTENT
+          delete process.env.OPENCODE_CONFIG_CONTENT
+          delete process.env.STODEX_CLAUDE_FLAG_SETTINGS
+          if (entry.legacy !== undefined) process.env.OPENCODE_CONFIG_CONTENT = entry.legacy
+          if (entry.native !== undefined) process.env.STODEX_CONFIG_CONTENT = entry.native
+          if (entry.settings) {
+            const file = path.join(tmp.path, "settings.json")
+            yield* Effect.promise(() => Bun.write(file, JSON.stringify({ model: "explicit/model" })))
+            process.env.STODEX_CLAUDE_FLAG_SETTINGS = file
+          }
+          yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const entries = yield* config.entries()
+            expect(Config.latest(entries, "model")).toBe(entry.expected)
+            if (entry.provider) {
+              expect(entries.some((item) => item.type === "document" && item.info.providers?.inline?.models?.extra)).toBe(true)
+            }
+          }).pipe(Effect.provide(testLayer(tmp.path)))
+        }
+      }),
+      (original) => Effect.sync(() => {
+        for (const [key, value] of Object.entries(original)) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+      }),
+    ))),
+  )
+
   it.live("permission updates preserve malformed or non-object configuration files", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

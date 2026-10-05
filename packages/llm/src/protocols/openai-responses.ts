@@ -373,7 +373,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
 
     if (message.role === "assistant") {
       const content: TextPart[] = []
-      const reasoningItems: Record<string, OpenAIResponsesReasoningReplay> = {}
+      const reasoningItems = new Map<string, OpenAIResponsesReasoningReplay>()
       const reasoningReferences = new Set<string>()
       const hostedToolReferences = new Set<string>()
       const flushText = () => {
@@ -395,7 +395,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
             reasoningReferences.add(reasoning.id)
             continue
           }
-          const existing = reasoningItems[reasoning.id]
+          const existing = reasoningItems.get(reasoning.id)
           if (existing) {
             existing.summary.push(...reasoning.summary)
             if (typeof reasoning.encrypted_content === "string")
@@ -407,7 +407,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
             summary: reasoning.summary,
             encrypted_content: reasoning.encrypted_content,
           }
-          reasoningItems[reasoning.id] = replay
+          reasoningItems.set(reasoning.id, replay)
           input.push(replay)
           continue
         }
@@ -611,7 +611,7 @@ type HostedToolType = keyof typeof HOSTED_TOOLS
 const isHostedToolItem = (
   item: OpenAIResponsesStreamItem,
 ): item is OpenAIResponsesStreamItem & { type: HostedToolType; id: string } =>
-  item.type in HOSTED_TOOLS && typeof item.id === "string" && item.id.length > 0
+  Object.hasOwn(HOSTED_TOOLS, item.type) && typeof item.id === "string" && item.id.length > 0
 
 const isReasoningItem = (
   item: OpenAIResponsesStreamItem,
@@ -672,7 +672,9 @@ const onReasoningDelta = (state: ParserState, event: OpenAIResponsesEvent): Step
   const events: LLMEvent[] = []
   const itemID = event.item_id ?? "reasoning-0"
   const id =
-    event.summary_index !== undefined || state.reasoningItems[itemID] ? `${itemID}:${event.summary_index ?? 0}` : itemID
+    event.summary_index !== undefined || Object.hasOwn(state.reasoningItems, itemID)
+      ? `${itemID}:${event.summary_index ?? 0}`
+      : itemID
   return [
     {
       ...state,
@@ -737,9 +739,11 @@ const onOutputItemAdded = (state: ParserState, event: OpenAIResponsesEvent): Ste
 
 const onReasoningSummaryPartAdded = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   if (!event.item_id || event.summary_index === undefined) return [state, NO_EVENTS]
-  const item = state.reasoningItems[event.item_id] ?? { encryptedContent: undefined, summaryParts: {} }
+  const item = Object.hasOwn(state.reasoningItems, event.item_id)
+    ? state.reasoningItems[event.item_id]
+    : { encryptedContent: undefined, summaryParts: {} }
   if (event.summary_index === 0) {
-    if (state.reasoningItems[event.item_id]) return [state, NO_EVENTS]
+    if (Object.hasOwn(state.reasoningItems, event.item_id)) return [state, NO_EVENTS]
     const events: LLMEvent[] = []
     return [
       {
@@ -802,7 +806,7 @@ const onReasoningSummaryPartAdded = (state: ParserState, event: OpenAIResponsesE
 
 const onReasoningSummaryPartDone = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   if (!event.item_id || event.summary_index === undefined) return [state, NO_EVENTS]
-  const item = state.reasoningItems[event.item_id]
+  const item = Object.hasOwn(state.reasoningItems, event.item_id) ? state.reasoningItems[event.item_id] : undefined
   if (!item) return [state, NO_EVENTS]
   const events: LLMEvent[] = []
   return [
@@ -860,7 +864,7 @@ const onOutputItemDone = Effect.fn("OpenAIResponses.onOutputItemDone")(function*
 
   if (item.type === "function_call") {
     if (!item.id || !item.call_id || !item.name) return [state, NO_EVENTS] satisfies StepResult
-    const tools = state.tools[item.id]
+    const tools = Object.hasOwn(state.tools, item.id)
       ? state.tools
       : ToolStream.start(state.tools, item.id, { id: item.call_id, name: item.name })
     const result =
@@ -892,7 +896,7 @@ const onOutputItemDone = Effect.fn("OpenAIResponses.onOutputItemDone")(function*
   if (isReasoningItem(item)) {
     const events: LLMEvent[] = []
     const providerMetadata = reasoningMetadata(item)
-    const reasoningItem = state.reasoningItems[item.id]
+    const reasoningItem = Object.hasOwn(state.reasoningItems, item.id) ? state.reasoningItems[item.id] : undefined
     if (reasoningItem) {
       const lifecycle = Object.entries(reasoningItem.summaryParts)
         .filter((entry) => entry[1] === "active" || entry[1] === "can-conclude")
@@ -1021,6 +1025,7 @@ export const protocol = Protocol.make({
         : [
             LLMEvent.providerError({
               message: "OpenAI Responses stream ended before a completion event was received.",
+              retryable: true,
             }),
           ],
   },

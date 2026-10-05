@@ -1,3 +1,9 @@
+.root [data-slot="form-error"],
+.paymentMethodModal [data-slot="form-error"] {
+  color: var(--color-danger);
+  margin-top: var(--space-3);
+}
+
 .root {
   [data-slot="title-row"] {
     display: flex;

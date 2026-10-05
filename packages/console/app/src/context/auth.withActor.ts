@@ -5,3 +5,10 @@ export async function withActor<T>(fn: () => T, workspace?: string) {
   const actor = await getActor(workspace)
   return Actor.provide(actor.type, actor.properties, fn)
 }
+
+export function withAdmin<T>(fn: () => T, workspace: string) {
+  return withActor(() => {
+    Actor.assertAdmin()
+    return fn()
+  }, workspace)
+}

@@ -18,7 +18,7 @@ Core retains its location-scoped catalog, config layering, credentials and durab
 
 runtime.ts adapts the Stodex serializable model contract and its existing none spelling. protocol.ts passes already-resolved metadata into the copied functions. The connected HTTP transports are Stodex's existing OpenAI Responses, OpenAI Chat Completions and Anthropic Messages implementations. This does not add OMP's other provider transports or authentication systems.
 
-Summary generation uses the original OMP fold/replan loop, with Stodex message serialization and provider streaming callbacks. Durable history is changed only after a complete summary. Existing transcript paths, hooks, restoration attachments, progress events and the Session Memory shortcut remain Stodex-owned.
+Summary generation uses OMP's fold/replan loop, with Stodex message serialization and provider streaming callbacks. Local corrections split underestimated windows at message boundaries and verify the token budget after truncating a single oversized message. Durable history is changed only after a complete summary. Existing transcript paths, hooks, restoration attachments, progress events and the Session Memory shortcut remain Stodex-owned.
 
 summary-tokenizer.ts lazily loads gpt-tokenizer's o200k fallback, as exercised by OMP's native-tokenizer benchmark. The cheap UTF-8 bounds are copied from OMP. Family-specific native tokenizers are outside this port; provider context-overflow feedback still replans summary windows. Token tables do not load at TUI startup.
 
@@ -27,6 +27,8 @@ The compaction settings adapter uses Stodex's existing auto/buffer/keep configur
 ## Verification
 
 Run tests from package directories. Relevant suites include omp/test/runtime.test.ts, core/test/omp-model-runtime.test.ts, core/test/config/provider.test.ts, core/test/plugin/models-dev.test.ts, core/test/session-compaction.test.ts, the compaction/overflow cases in core/test/session-runner.test.ts, opencode/test/server/omp-model-catalog.test.ts, and the effort/model/context tests in tui/test.
+
+The explicit sync command overwrites vendored sources. Retain the local summary-budget corrections and own-property validation in catalog/compat/apply.ts when updating the snapshot; runtime.test.ts and compat.test.ts cover those regressions. Upstream fingerprints identify the imported source, not a claim that locally corrected files remain byte-identical.
 
 Provider request tests prepare the actual HTTP body without making paid provider calls. TUI interaction tests validate selection and displayed settings; they do not measure real terminal scroll frame rates.
 

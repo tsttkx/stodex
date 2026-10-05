@@ -32,7 +32,7 @@ test("shared Markdown security and formatting in Chromium", async () => {
       stderr: "",
       stdout: "",
     })
-    expect(stdout).toContain("pass 7")
+    expect(stdout).toContain("pass 10")
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

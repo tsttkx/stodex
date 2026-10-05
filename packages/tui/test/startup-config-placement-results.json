@@ -1,0 +1,71 @@
+{
+  "recordedAt": "2026-09-22T09:33:38.581Z",
+  "boundary": "Read-only real SQLite SELECT plus actual Drizzle SessionTable.metadata JSON decoder; not startup or HTTP latency",
+  "oldQuery": "select \"metadata\" from \"session\" where \"session\".\"directory\" = ?",
+  "newQuery": "select json_object('taskIsolation', json_extract(\"metadata\", '$.taskIsolation')) from \"session\" where ((\"session\".\"directory\" = ?) and (json_type(\"session\".\"metadata\", '$.taskIsolation') = 'object') and (json_type(\"session\".\"metadata\", '$.staticWorkflow') IS NULL))",
+  "sourceSql": "New SELECT captured from actual Config.node execution; old SELECT constructed with the original Drizzle column selection",
+  "readonly": true,
+  "originalDatabaseWrites": 0,
+  "samples": [
+    {
+      "round": 1,
+      "mode": "before",
+      "rows": 610,
+      "returnedJsonBytes": 112662944,
+      "sqliteAndStringMs": 515.7923000000001,
+      "columnDecoderMs": 620.0257000000001,
+      "totalMs": 1135.8180000000002
+    },
+    {
+      "round": 1,
+      "mode": "after",
+      "rows": 0,
+      "returnedJsonBytes": 0,
+      "sqliteAndStringMs": 545.0909999999999,
+      "columnDecoderMs": 0.01389999999992142,
+      "totalMs": 545.1048999999998
+    },
+    {
+      "round": 2,
+      "mode": "before",
+      "rows": 610,
+      "returnedJsonBytes": 112662944,
+      "sqliteAndStringMs": 409.27640000000065,
+      "columnDecoderMs": 730.3436000000002,
+      "totalMs": 1139.6200000000008
+    },
+    {
+      "round": 2,
+      "mode": "after",
+      "rows": 0,
+      "returnedJsonBytes": 0,
+      "sqliteAndStringMs": 556.4210000000003,
+      "columnDecoderMs": 0.003899999999703141,
+      "totalMs": 556.4249
+    },
+    {
+      "round": 3,
+      "mode": "before",
+      "rows": 610,
+      "returnedJsonBytes": 112662944,
+      "sqliteAndStringMs": 449.1151,
+      "columnDecoderMs": 759.8193999999994,
+      "totalMs": 1208.9344999999994
+    },
+    {
+      "round": 3,
+      "mode": "after",
+      "rows": 0,
+      "returnedJsonBytes": 0,
+      "sqliteAndStringMs": 577.8963000000003,
+      "columnDecoderMs": 0.0036000000000058208,
+      "totalMs": 577.8999000000003
+    }
+  ],
+  "limitations": [
+    "Three interleaved before/after pairs on one connection with warm filesystem/SQLite cache; Config capture ran before sampling",
+    "SQLite still reads and parses metadata JSON internally; reduction is data transferred to JavaScript and its full JSON decode",
+    "GC forced outside timed intervals; byte counting also outside timed intervals",
+    "No user metadata content, credentials, or configuration values included"
+  ]
+}

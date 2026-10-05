@@ -5,6 +5,7 @@ import { makeGlobalNode } from "@opencode-ai/core/effect/app-node"
 import { CoordinatorEvent } from "@opencode-ai/schema/coordinator-event"
 import { InstanceStore } from "@/project/instance-store"
 import { BackgroundJob } from "@/background/job"
+import { Session } from "@/session/session"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { CoordinatorSubagentDispatcher } from "./coordinator-dispatcher"
 import { ulid } from "ulid"
@@ -30,6 +31,8 @@ import { drainCoordinatorMainOutbox, drainCoordinatorOutbox } from "./coordinato
 import { knownCoordinatorProjects, signalCoordinatorProject, subscribeCoordinatorProjects } from "./coordinator-signal"
 import { CoordinatorTickEngine } from "./coordinator-tick-engine"
 import { CoordinatorMainNotifier } from "./coordinator-main-notifier"
+import { WorkflowPermissionNotifier } from "./workflow-permission-notifier"
+import { cancelCoordinatorBackgroundJobs } from "./coordinator-cancel"
 
 export interface Interface {
   readonly wake: (projectDirectory: string) => Effect.Effect<void>
@@ -90,6 +93,7 @@ const layer = Layer.effect(
       runTick = true,
     ) {
       const background = yield* BackgroundJob.Service
+      yield* cancelCoordinatorBackgroundJobs(execution, background)
       orphanStaleCoordinatorJobs(
         execution,
         new Set((yield* background.list()).filter((job) => job.status === "running").map((job) => job.id)),
@@ -342,7 +346,9 @@ export const node = makeGlobalNode({
     CoordinatorTickEngine.node,
     CoordinatorSubagentDispatcher.node,
     CoordinatorMainNotifier.node,
+    WorkflowPermissionNotifier.node,
     BackgroundJob.node,
+    Session.node,
     EventV2Bridge.node,
   ],
 })

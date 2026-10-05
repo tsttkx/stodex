@@ -710,12 +710,21 @@ section.footer {
   const buttons = document.querySelectorAll("button.command") as NodeListOf<HTMLButtonElement>
 
   buttons.forEach(button => {
-    button.addEventListener("click", () => {
-      navigator.clipboard.writeText(button.dataset.command!)
-      button.classList.toggle("success")
-      setTimeout(() => {
-        button.classList.toggle("success");
-      }, 1500)
+    let attempt = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    button.addEventListener("click", async () => {
+      const current = ++attempt
+      clearTimeout(timer)
+      button.classList.remove("success")
+      if (!navigator.clipboard?.writeText || !button.dataset.command) return
+      try {
+        await navigator.clipboard.writeText(button.dataset.command)
+      } catch {
+        return
+      }
+      if (current !== attempt || !button.isConnected) return
+      button.classList.add("success")
+      timer = setTimeout(() => button.classList.remove("success"), 1500)
     })
   })
 </script>

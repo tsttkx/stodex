@@ -37,8 +37,11 @@ function proxyResponseHeaders(headers: Record<string, string>) {
   return result
 }
 
-export function upstreamURL(path: string) {
-  return new URL(path, UI_UPSTREAM).toString()
+export function upstreamURL(path: string, search = "") {
+  const url = new URL(UI_UPSTREAM)
+  url.pathname = path
+  url.search = search
+  return url.toString()
 }
 
 export function embeddedUI(disableEmbeddedWebUi: boolean) {
@@ -81,13 +84,16 @@ export function serveUIEffect(
 ) {
   return Effect.gen(function* () {
     const embeddedWebUI = yield* Effect.promise(() => embeddedUI(services.disableEmbeddedWebUi))
-    const path = new URL(request.url, "http://localhost").pathname
+    const url = new URL(request.url.startsWith("/") ? `http://localhost${request.url}` : request.url)
 
-    if (embeddedWebUI) return yield* serveEmbeddedUIEffect(path, services.fs, embeddedWebUI)
+    if (embeddedWebUI) return yield* serveEmbeddedUIEffect(url.pathname, services.fs, embeddedWebUI)
 
+    url.searchParams.delete("auth_token")
+    const requestHeaders = ProxyUtil.headers(request.headers, { host: UI_UPSTREAM.host })
+    for (const name of ["authorization", "cookie", "referer"]) requestHeaders.delete(name)
     const response = yield* services.client.execute(
-      HttpClientRequest.make(request.method)(upstreamURL(path), {
-        headers: ProxyUtil.headers(request.headers, { host: UI_UPSTREAM.host }),
+      HttpClientRequest.make(request.method)(upstreamURL(url.pathname, url.search), {
+        headers: requestHeaders,
         body: requestBody(request),
       }),
     )

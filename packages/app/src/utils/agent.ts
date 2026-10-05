@@ -28,7 +28,8 @@ function tone(name: string) {
 
 export function agentColor(name: string, custom?: string) {
   if (custom) return custom
-  return defaults[name] ?? defaults[name.toLowerCase()] ?? tone(name.toLowerCase())
+  const key = name.toLowerCase()
+  return Object.hasOwn(defaults, key) ? defaults[key] : tone(key)
 }
 
 export function messageAgentColor(

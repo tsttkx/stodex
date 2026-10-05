@@ -98,6 +98,30 @@ export interface TaskGraph {
 }
 
 export function estimateTaskGraphCost(graph: TaskGraph) {
+  const byID = new Map(graph.tasks.map((task) => [task.id, task]))
+  // Only diagnose additional phase ordering; a missing dependency may be a
+  // planning defect, so this must never remove the scheduler's safety barrier.
+  const phaseWaits = graph.tasks.flatMap((task) => {
+    if (task.phase === undefined) return []
+    const ancestors = new Set<string>()
+    const pending = new Set([task.id])
+    for (const id of pending) {
+      for (const dependency of byID.get(id)?.dependencies ?? []) {
+        const parent = typeof dependency === "string" ? dependency : dependency.task_id
+        ancestors.add(parent)
+        pending.add(parent)
+      }
+    }
+    const waiting = graph.tasks
+      .filter((other) => other.phase !== undefined && other.phase < task.phase! && !ancestors.has(other.id))
+      .map((other) => other.id)
+    return waiting.length ? [{ task_id: task.id, waits_for: waiting }] : []
+  })
+  const reviewTiers = {
+    gates_only: graph.tasks.filter((task) => task.review_mode === "gates_only").length,
+    light: graph.tasks.filter((task) => !task.review_mode || task.review_mode === "light").length,
+    full: graph.tasks.filter((task) => task.review_mode === "full").length,
+  }
   const expectedReviewers = graph.tasks.filter((task) => task.review_mode !== "gates_only").length
   const phaseCounts = graph.tasks.reduce<Record<string, number>>((counts, task) => {
     const phase = String(task.phase ?? 0)
@@ -112,6 +136,11 @@ export function estimateTaskGraphCost(graph: TaskGraph) {
     ...(tasks > 12 ? [`任务数 ${tasks} 超过建议值 12`] : []),
     ...(projectedDispatches > 24 ? [`预计初始派发 ${projectedDispatches} 次超过建议值 24`] : []),
     ...(maxPhaseTasks > 8 ? [`单阶段最多 ${maxPhaseTasks} 个任务超过建议值 8`] : []),
+    ...(phaseWaits.length > 0
+      ? [
+          `${phaseWaits.length} 个任务存在未由依赖边表达的跨阶段等待；确认是否必要，独立任务可在同阶段按依赖调度，禁止删除真实依赖来提速`,
+        ]
+      : []),
   ]
   return {
     tasks,
@@ -119,6 +148,8 @@ export function estimateTaskGraphCost(graph: TaskGraph) {
     expected_reviewers: expectedReviewers,
     projected_dispatches: projectedDispatches,
     max_phase_tasks: maxPhaseTasks,
+    review_tiers: reviewTiers,
+    phase_only_waits: phaseWaits,
     warnings,
     justified: typeof graph.cost_justification === "string" && graph.cost_justification.trim().length > 0,
   }
@@ -183,7 +214,12 @@ export interface TaskRuntime {
    * 让新 worker 带上文转向（换方法/报 blocked），而不是失忆重撞同一堵墙
    * （真实事故：下载超时 → 每轮返工都原样重跑下载 → 烧光预算毫无进展）。
    */
-  failure_history?: Array<{ at: number; kind: string; detail: string }>
+  failure_history?: Array<{
+    at: number
+    kind: string
+    detail: string
+    report?: { path: string; sha256: string; spec_hash: string; dispatch_key: string; job_id: string }
+  }>
   /**
    * 派发 worker 前抓的产物基线（路径 → 内容哈希）。完成闸门据此判断本轮是否真的
    * 产出了东西——只查"文件存在"分不清"真产出"和"文件本来就在、一个字没动"。
@@ -226,6 +262,8 @@ export interface PhaseRuntime {
   state: PhaseState
   revision: number
   review_count: number
+  /** Advisory completion alone is not evidence of a passing milestone review. */
+  review_verdict?: "PASS" | "FAIL" | "UNKNOWN"
 }
 
 export interface TaskRuntimeFile {
@@ -410,6 +448,8 @@ export type CoordinatorOutboxInput =
       status: "running" | "completed" | "blocked" | "failed" | "paused" | "cancelled" | "warning"
       summary?: string
       text: string
+      interaction?: import("./coordinator-main-notifier").WorkflowInteraction
+      recordOnly?: boolean
     }
 
 export interface CoordinatorOutboxRecord {
@@ -691,6 +731,20 @@ export function importLegacyCoordinatorExecution(input: {
                 "(source_path, execution_id, imported_at, source_fingerprint) VALUES (?, ?, ?, ?)",
             )
             .run(sourcePath, created.id, Date.now(), fingerprint)
+          // Import is an explicit compatibility boundary. Commit its validated
+          // graph here rather than silently publishing a file during a later read.
+          const data = canonicalJson(graph)
+          const graphHash = createHash("sha256").update(data).digest("hex")
+          database
+            .statement(
+              "INSERT INTO coordinator_task_graph (execution_id, revision, graph_hash, data, published_at) VALUES (?, 1, ?, ?, ?)",
+            )
+            .run(created.id, graphHash, data, created.created_at)
+          database
+            .statement("UPDATE coordinator_execution SET graph_revision = 1, graph_hash = ? WHERE id = ?")
+            .run(graphHash, created.id)
+          created.graph_revision = 1
+          created.graph_hash = graphHash
           activateSessionExecution(database, input.session_id, created.id, Date.now())
         }),
       )
@@ -2235,8 +2289,11 @@ export function enqueueCoordinatorMainNotification(
   execution: CoordinatorExecution,
   input: {
     notification_id: string
+    message_id?: string
     status: "running" | "completed" | "blocked" | "failed" | "paused" | "cancelled" | "warning"
     text: string
+    interaction?: import("./coordinator-main-notifier").WorkflowInteraction
+    recordOnly?: boolean
   },
 ) {
   withDatabase(execution.project_directory, (database) =>
@@ -2246,10 +2303,12 @@ export function enqueueCoordinatorMainNotification(
           {
             kind: "notify_main",
             notification_id: input.notification_id,
-            message_id: MessageID.ascending(),
+            message_id: input.message_id ?? MessageID.ascending(),
             session_id: execution.root_session_id,
             status: input.status,
             text: input.text,
+            ...(input.interaction ? { interaction: input.interaction } : {}),
+            ...(input.recordOnly ? { recordOnly: true } : {}),
           },
         ],
       }),
@@ -2275,6 +2334,24 @@ export function readCoordinatorEvents(execution: CoordinatorExecution) {
       )
       .all<{ id: string; type: string; payload: string; created_at: number }>(execution.id)
       .map((row) => ({ ...row, payload: JSON.parse(row.payload) as CoordinatorEventInput })),
+  )
+}
+
+/** Historical stop times must not be inferred from subsequently updated child sessions. */
+export function coordinatorExecutionFinishedAt(execution: CoordinatorExecution): number | undefined {
+  if (execution.status !== "cancelled" && execution.status !== "completed") return
+  return withDatabase(
+    execution.project_directory,
+    (database) =>
+      database
+        .statement(
+          "SELECT MAX(created_at) AS finished_at FROM (" +
+            "SELECT created_at FROM coordinator_event WHERE execution_id = ? AND type = 'control' " +
+            "AND (json_extract(payload, '$.action') = 'cancel_execution' OR json_extract(payload, '$.status') = 'cancelled') " +
+            "UNION ALL SELECT created_at FROM coordinator_outbox WHERE execution_id = ? AND kind = 'notify_main' " +
+            "AND json_extract(payload, '$.status') = 'completed')",
+        )
+        .get<{ finished_at: number | null }>(execution.id, execution.id)?.finished_at ?? undefined,
   )
 }
 
@@ -2381,16 +2458,34 @@ export function readTaskGraphSnapshot(execution: CoordinatorExecution): Coordina
   )
   if (stored) {
     const graph = JSON.parse(stored.data) as TaskGraph
-    const projection = taskGraphPath(execution)
-    const projectedHash = readJsonHash(projection)
-    if (projectedHash !== stored.graph_hash) writeTaskGraphProjection(projection, graph)
     execution.graph_revision = stored.revision
     execution.graph_hash = stored.graph_hash
     return { revision: stored.revision, graph_hash: stored.graph_hash, graph, published_at: stored.published_at }
   }
+  // The canonical path also holds Architect's unpublished edits. Inspection must
+  // neither overwrite them nor promote a draft through the weaker system rules.
+  // Older explicit imports and executions created before schema v4 predate
+  // durable graph rows. Retain read-only recovery of those histories, without
+  // treating a newly authored draft as a graph that was already in use.
+  if (execution.graph_revision !== 0 || execution.graph_hash) return null
+  const legacy =
+    execution.legacy ||
+    withDatabase(execution.project_directory, (database) => {
+      const migration = database
+        .statement("SELECT applied_at FROM coordinator_schema WHERE version = 4")
+        .get<{ applied_at: number }>()
+      return migration !== null && migration !== undefined && execution.created_at < migration.applied_at
+    })
+  if (!legacy) return null
   try {
     const graph = JSON.parse(fs.readFileSync(taskGraphPath(execution), "utf-8")) as TaskGraph
-    return publishTaskGraph(execution, graph, 0)
+    if (validateTaskGraph(graph, execution.project_directory).length) return null
+    return {
+      revision: 0,
+      graph_hash: createHash("sha256").update(canonicalJson(graph)).digest("hex"),
+      graph,
+      published_at: execution.created_at,
+    }
   } catch {
     return null
   }
@@ -2435,7 +2530,12 @@ export function publishTaskGraph(
         )
       }
       if (current?.graph_hash === graphHash) {
-        return { revision: current.revision, published_at: current.published_at, changed: false }
+        return {
+          revision: current.revision,
+          published_at: current.published_at,
+          changed: false,
+          previous_hash: current.graph_hash,
+        }
       }
       const runtime = readRuntimeFile(database, execution)
       if (runtime) {
@@ -2549,11 +2649,51 @@ export function publishTaskGraph(
       database
         .statement("UPDATE coordinator_execution SET graph_revision = ?, graph_hash = ? WHERE id = ?")
         .run(next, graphHash, execution.id)
+      // System publications only normalize the running graph; they are not new blueprints.
+      if (source === "user") {
+        const summary = `蓝图已发布：${execution.label ?? execution.id}，修订 ${next}，${graph.tasks.length} 个任务。`
+        const text = [
+          summary,
+          `阶段：${graph.phases?.map((phase) => `${phase.id}. ${phase.name}`).join("；") || "未声明"}`,
+          `任务：${graph.tasks.map((task) => `${task.id}: ${task.title}${task.phase === undefined ? "" : `（阶段 ${task.phase}）`}`).join("；")}`,
+          `执行状态：${readControlRow(database, execution.id)?.status}。蓝图发布本身不变更执行状态。`,
+        ].join("\n")
+        persistMutation(database, execution, {
+          outbox: [
+            {
+              kind: "notify_main",
+              notification_id: `${execution.id}:blueprint:published:${next}`,
+              message_id: MessageID.ascending(),
+              session_id: execution.root_session_id,
+              status: "running",
+              summary,
+              text,
+              interaction: {
+                kind: "blueprint",
+                event: "published",
+                requestID: `${execution.id}:graph:${next}`,
+                sourceSessionID: execution.root_session_id,
+                executionID: execution.id,
+                text,
+              },
+            },
+          ],
+        })
+      }
       persistWake(database, execution.project_directory, execution.id, "graph_published", requestedAt)
-      return { revision: next, published_at: requestedAt, changed: true }
+      return { revision: next, published_at: requestedAt, changed: true, previous_hash: current?.graph_hash }
     }),
   )
-  writeTaskGraphProjection(taskGraphPath(execution), JSON.parse(data))
+  const projection = taskGraphPath(execution)
+  // Reactor normalization may advance durable state while Architect edits the
+  // same path. Only an explicit publication may replace that unpublished draft.
+  if (
+    source === "user" ||
+    !fs.existsSync(projection) ||
+    (published.previous_hash !== undefined && readJsonHash(projection) === published.previous_hash)
+  ) {
+    writeTaskGraphProjection(projection, JSON.parse(data))
+  }
   execution.graph_revision = published.revision
   execution.graph_hash = graphHash
   const cost = estimateTaskGraphCost(graph)
@@ -2815,6 +2955,10 @@ export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?:
   const graphIssues = validateTaskGraph(graph, projectDirectory)
   if (graphIssues.length > 0) return graphIssues
   const taskMap = new Map(graph.tasks.map((task) => [task.id, task]))
+  const dependencyCycles = taskDependencyCycles(graph)
+  const dispatchCollisions = (graph.phases ?? []).flatMap((phase) =>
+    taskMap.has(`phase-${phase.id}`) ? [`任务 phase-${phase.id}: ID 与阶段 ${phase.id} 的派发标识冲突`] : [],
+  )
   const acceptanceDependencyIssues = graph.tasks.flatMap((task) => {
     const references = new Set(
       (task.acceptance_criteria ?? [])
@@ -2855,7 +2999,39 @@ export function validateTaskGraphForPublish(graph: TaskGraph, projectDirectory?:
   const promptPathIssues = projectDirectory
     ? graph.tasks.flatMap((task) => validatePromptPaths(task, projectDirectory, effectiveTaskWorkdir(task)))
     : []
-  return [...acceptanceDependencyIssues, ...workdirIssues, ...verifierIssues, ...promptPathIssues]
+  return [
+    ...dependencyCycles,
+    ...dispatchCollisions,
+    ...acceptanceDependencyIssues,
+    ...workdirIssues,
+    ...verifierIssues,
+    ...promptPathIssues,
+  ]
+}
+
+function taskDependencyCycles(graph: TaskGraph): string[] {
+  const remaining = new Map(graph.tasks.map((task) => [task.id, task.dependencies?.length ?? 0]))
+  const dependents = new Map<string, string[]>()
+  graph.tasks.forEach((task) =>
+    task.dependencies?.forEach((dependency) => {
+      const id = typeof dependency === "string" ? dependency : dependency.task_id
+      const tasks = dependents.get(id)
+      if (tasks) tasks.push(task.id)
+      if (!tasks) dependents.set(id, [task.id])
+    }),
+  )
+  const ready = [...remaining].filter(([, count]) => count === 0).map(([id]) => id)
+  // The queue grows during iteration; each dependency edge is visited once.
+  for (const id of ready) {
+    dependents.get(id)?.forEach((dependent) => {
+      const count = remaining.get(dependent)! - 1
+      remaining.set(dependent, count)
+      if (count === 0) ready.push(dependent)
+    })
+  }
+  return [...remaining]
+    .filter(([, count]) => count > 0)
+    .map(([id]) => `任务 ${id}: dependencies 依赖链存在循环`)
 }
 
 function taskGraphDependsOn(
@@ -3326,10 +3502,11 @@ export function issuePhaseDispatch(executionID: string, phaseID: number, phase: 
   return key
 }
 
-export function setPhaseSatisfied(phase: PhaseRuntime) {
+export function setPhaseSatisfied(phase: PhaseRuntime, verdict: PhaseRuntime["review_verdict"] = "UNKNOWN") {
   if (phase.state.kind !== "architect_running") {
     throw new Error(`Invalid phase transition: ${phase.state.kind} -> satisfied`)
   }
+  phase.review_verdict = verdict
   setPhaseState(phase, { kind: "satisfied", completed_at: Date.now() })
 }
 
@@ -3451,7 +3628,11 @@ export function releaseCoordinatorDispatch(projectDir: string, key: string, jobI
   })
 }
 
-function readRuntimeFile(database: CoordinatorDatabase, execution: CoordinatorExecution): TaskRuntimeFile | null {
+/** Decode an existing snapshot without initializing, migrating, or writing runtime state. */
+export function readRuntimeFile(
+  database: CoordinatorDatabase,
+  execution: Pick<CoordinatorExecution, "id">,
+): TaskRuntimeFile | null {
   const metadata = database
     .statement(
       "SELECT revision, architect_dispatch_total, graph_revision, graph_hash " +
@@ -3464,11 +3645,13 @@ function readRuntimeFile(database: CoordinatorDatabase, execution: CoordinatorEx
       graph_hash: string | null
     }>(execution.id)
   if (metadata) {
-    const tasks = Object.fromEntries(
-      database
-        .statement("SELECT task_id, data FROM coordinator_task_runtime WHERE execution_id = ?")
-        .all<{ task_id: string; data: string }>(execution.id)
-        .map((row) => [row.task_id, JSON.parse(row.data) as TaskRuntime]),
+    const tasks = runtimeTasks(
+      Object.fromEntries(
+        database
+          .statement("SELECT task_id, data FROM coordinator_task_runtime WHERE execution_id = ?")
+          .all<{ task_id: string; data: string }>(execution.id)
+          .map((row) => [row.task_id, JSON.parse(row.data) as TaskRuntime]),
+      ),
     )
     const phases = Object.fromEntries(
       database
@@ -3492,6 +3675,7 @@ function readRuntimeFile(database: CoordinatorDatabase, execution: CoordinatorEx
   if (stored) {
     const runtime = JSON.parse(stored.data) as TaskRuntimeFile
     if (runtime.version !== 1 || !runtime.tasks || !runtime.phases) return null
+    runtime.tasks = runtimeTasks(runtime.tasks)
     runtime.revision = stored.revision
     runtime.graph_revision ??= 0
     return runtime
@@ -3509,6 +3693,7 @@ function readLegacyRuntime(execution: CoordinatorExecution): TaskRuntimeFile | n
       ),
     ) as TaskRuntimeFile
     if (runtime.version !== 1 || !runtime.tasks || !runtime.phases) return null
+    runtime.tasks = runtimeTasks(runtime.tasks)
     runtime.graph_revision ??= 0
     return runtime
   } catch {
@@ -3522,10 +3707,16 @@ function migrateRuntime(graph: TaskGraph, execution?: CoordinatorExecution): Tas
     revision: 0,
     graph_revision: execution?.graph_revision ?? 0,
     ...(execution?.graph_hash ? { graph_hash: execution.graph_hash } : {}),
-    tasks: Object.fromEntries(graph.tasks.map((task) => [task.id, migrateTask(task)])),
+    tasks: runtimeTasks(Object.fromEntries(graph.tasks.map((task) => [task.id, migrateTask(task)]))),
     phases: Object.fromEntries((graph.phases ?? []).map((phase) => [String(phase.id), migratePhase(phase)])),
     architect_dispatch_total: graph.architect_dispatch_total ?? 0,
   }
+}
+
+function runtimeTasks(tasks: Record<string, TaskRuntime>) {
+  // Task IDs are literal keys; inherited Object properties are never tasks.
+  Object.setPrototypeOf(tasks, null)
+  return tasks
 }
 
 function upgradeRemovedApprovalState(runtime: TaskRuntimeFile) {
@@ -3563,6 +3754,8 @@ function migrateTask(task: TaskGraphTask): TaskRuntime {
 
 function migrateTaskState(task: TaskGraphTask): TaskState {
   if (task.status === "completed") return { kind: "completed", completed_at: Date.now() }
+  if (task.status === "cancelled")
+    return { kind: "cancelled", reason: task.blocked_reason ?? "已取消的历史任务", cancelled_at: Date.now() }
   if (task.status === "blocked") return { kind: "blocked", reason: task.blocked_reason ?? "未记录阻塞原因" }
   if (task.active_dispatch) {
     const role = task.active_dispatch.role ?? (task.status === "pending_review" ? "reviewer" : "worker")
@@ -4157,11 +4350,18 @@ function activateSessionExecution(
 }
 
 function migrateSessionHistory(database: CoordinatorDatabase) {
+  const missing =
+    "SELECT b.session_id, b.execution_id, b.bound_at, NULL FROM coordinator_session_binding b " +
+    "WHERE NOT EXISTS (SELECT 1 FROM coordinator_session_execution_history h " +
+    "WHERE h.session_id = b.session_id AND h.deactivated_at IS NULL)"
+  // Even an ignored AUTOINCREMENT insert writes sqlite_sequence. Avoid opening a
+  // write transaction on every read: closing it can checkpoint WAL synchronously.
+  if (!database.statement(missing + " LIMIT 1").get()) return
   database
     .statement(
       "INSERT OR IGNORE INTO coordinator_session_execution_history " +
         "(session_id, execution_id, activated_at, deactivated_at) " +
-        "SELECT session_id, execution_id, bound_at, NULL FROM coordinator_session_binding",
+        missing,
     )
     .run()
 }
@@ -4172,12 +4372,19 @@ function migrateLegacyImport(database: CoordinatorDatabase, projectDir: string) 
     .get<{ id: string; created_at: number }>()
   if (!legacy) return
   const source = path.join(projectDir, ".stodex", "shared")
+  const normalized = process.platform === "win32" ? source.toLowerCase() : source
+  if (
+    database
+      .statement("SELECT 1 FROM coordinator_legacy_import WHERE source_path = ? OR execution_id = ? LIMIT 1")
+      .get(normalized, legacy.id)
+  )
+    return
   database
     .statement(
       "INSERT OR IGNORE INTO coordinator_legacy_import " +
         "(source_path, execution_id, imported_at, source_fingerprint) VALUES (?, ?, ?, ?)",
     )
-    .run(process.platform === "win32" ? source.toLowerCase() : source, legacy.id, legacy.created_at, "unknown-pre-v3")
+    .run(normalized, legacy.id, legacy.created_at, "unknown-pre-v3")
 }
 
 function acquireCoordinatorLease(execution: CoordinatorExecution, ownerID: string, ttl: number): CoordinatorLease {

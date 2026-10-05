@@ -18,7 +18,7 @@ import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
-function provide(directory: string, filesystemLayer = LayerNode.compile(FSUtil.node)) {
+function provide(directory: string, filesystemLayer = LayerNode.compile(FSUtil.node), isolated = false) {
   const activeLocation = Layer.succeed(
     Location.Service,
     Location.Service.of(location({ directory: AbsolutePath.make(directory) })),
@@ -27,6 +27,16 @@ function provide(directory: string, filesystemLayer = LayerNode.compile(FSUtil.n
     AppNodeBuilder.build(LayerNode.group([LocationMutation.node, FileMutation.node]), [
       [Location.node, activeLocation],
       [FSUtil.node, filesystemLayer],
+      ...(isolated
+        ? [
+            [
+              FileMutation.node,
+              Layer.fresh(FileMutation.locationLayer).pipe(
+                Layer.provide(Layer.merge(filesystemLayer, FileMutationHooks.noopLayer)),
+              ),
+            ] as const,
+          ]
+        : []),
     ]),
   )
 }
@@ -66,6 +76,75 @@ function withTmp<A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) {
 }
 
 describe("FileMutation", () => {
+  for (const mode of ["bytes", "text"] as const) {
+    it.live(`conditional ${mode} writes share their target lock across locations`, () =>
+      withTmp((directory) =>
+        Effect.gen(function* () {
+          const targetPath = path.join(directory, "shared.txt")
+          const nested = path.join(directory, "nested")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(nested)
+            await Bun.write(targetPath, "initial")
+          })
+          const firstStarted = yield* Deferred.make<void>()
+          const secondStarted = yield* Deferred.make<void>()
+          const releaseFirst = yield* Deferred.make<void>()
+          const state = { writes: 0, services: [] as FileMutation.Interface[] }
+          const filesystem = instrumentWrites((write, target) =>
+            Effect.gen(function* () {
+              if (target === targetPath) {
+                state.writes++
+                yield* Deferred.succeed(state.writes === 1 ? firstStarted : secondStarted, undefined)
+                yield* Deferred.await(releaseFirst)
+              }
+              yield* write
+            }),
+          )
+          const write = (content: string) =>
+            Effect.gen(function* () {
+              const mutation = yield* LocationMutation.Service
+              const files = yield* FileMutation.Service
+              state.services.push(files)
+              const target = yield* mutation.resolve({ path: targetPath })
+              const input = { target, content, expected: new TextEncoder().encode("initial") }
+              return yield* mode === "bytes" ? files.writeIfUnchanged(input) : files.writeTextIfUnchanged(input)
+            })
+          yield* Effect.gen(function* () {
+            const first = yield* write("first").pipe(provide(directory, filesystem, true), Effect.forkChild)
+            yield* Deferred.await(firstStarted).pipe(Effect.timeout("5 seconds"))
+            const second = yield* write("second").pipe(
+              provide(nested, filesystem, true),
+              Effect.result,
+              Effect.forkChild,
+            )
+            const overlap = yield* Effect.raceFirst(
+              Deferred.await(secondStarted).pipe(Effect.as(true)),
+              Effect.sleep("100 millis").pipe(Effect.as(false)),
+            )
+            yield* Effect.gen(function* () {
+              const mutation = yield* LocationMutation.Service
+              const files = yield* FileMutation.Service
+              yield* files.write({
+                target: yield* mutation.resolve({ path: "independent.txt" }),
+                content: "independent",
+              })
+            }).pipe(provide(nested, filesystem), Effect.timeout("2 seconds"))
+            expect(state.services).toHaveLength(2)
+            expect(state.services[0]).not.toBe(state.services[1])
+            expect(overlap).toBe(false)
+            yield* Deferred.succeed(releaseFirst, undefined)
+            yield* Fiber.join(first)
+            const result = yield* Fiber.join(second)
+            expect(result._tag).toBe("Failure")
+            if (result._tag === "Failure") expect(result.failure).toBeInstanceOf(FileMutation.StaleContentError)
+            expect(state.writes).toBe(1)
+            expect(yield* Effect.promise(() => Bun.file(targetPath).text())).toBe("first")
+          }).pipe(Effect.ensuring(Deferred.succeed(releaseFirst, undefined)))
+        }),
+      ),
+    )
+  }
+
   it.live("publishes an unlink event only when a file is actually removed", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -112,8 +191,12 @@ describe("FileMutation", () => {
     withTmp((directory) =>
       Effect.gen(function* () {
         const events = yield* EventV2.Service
-        const edited = yield* events.subscribe(FileSystem.Event.Edited).pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
-        const updated = yield* events.subscribe(FileSystemWatcher.Event.Updated).pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+        const edited = yield* events
+          .subscribe(FileSystem.Event.Edited)
+          .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+        const updated = yield* events
+          .subscribe(FileSystemWatcher.Event.Updated)
+          .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
         const target = yield* (yield* LocationMutation.Service).resolve({ path: "event.txt" })
 
         yield* (yield* FileMutation.Service).write({ target, content: "content" })

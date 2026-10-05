@@ -6,7 +6,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { McpAuth } from "../../src/mcp/auth"
 
 function authFile() {
-  let raw = ""
+  let raw = "{}"
   let activeWrites = 0
   let sawOverlap = false
 

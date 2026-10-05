@@ -97,6 +97,7 @@ export const ExperimentalPaths = {
   tool: "/experimental/tool",
   toolIDs: "/experimental/tool/ids",
   worktree: "/experimental/worktree",
+  worktreeStatus: "/experimental/worktree/status",
   worktreeReset: "/experimental/worktree/reset",
   session: "/experimental/session",
   sessionBackground: "/experimental/session/:sessionID/background",
@@ -184,6 +185,20 @@ export const ExperimentalApi = HttpApi.make("experimental")
             identifier: "worktree.list",
             summary: "List worktrees",
             description: "List all sandbox worktrees for the current project.",
+          }),
+        ),
+        HttpApiEndpoint.get("worktreeStatus", ExperimentalPaths.worktreeStatus, {
+          query: WorkspaceRoutingQuery,
+          success: described(
+            Schema.Struct({ changedFiles: NonNegativeInt, commits: NonNegativeInt }),
+            "Uncommitted files and commits not merged into the default branch",
+          ),
+          error: WorktreeApiError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "worktree.status",
+            summary: "Check worktree changes",
+            description: "Check uncommitted files and commits not merged into the default branch before removing or resetting a worktree.",
           }),
         ),
         HttpApiEndpoint.post("worktreeCreate", ExperimentalPaths.worktree, {

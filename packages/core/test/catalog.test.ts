@@ -30,6 +30,44 @@ const catalogLayer = AppNodeBuilder.build(
 const it = testEffect(catalogLayer)
 
 describe("CatalogV2", () => {
+  it.effect("chains deferred model transforms without loading and applies them once in registration order", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const providerID = ProviderV2.ID.make("deferred-chain")
+      const modelID = ModelV2.ID.make("model")
+      const calls: string[] = []
+      yield* catalog.transform((draft) => {
+        draft.model.defer(providerID, (models) => {
+          calls.push("baseline")
+          models.set(modelID, ModelV2.Info.empty(providerID, modelID) as ModelV2.MutableInfo)
+        })
+        draft.model.defer(providerID, (models) => {
+          calls.push("first")
+          required(models.get(modelID)).name = "First"
+        })
+        draft.model.defer(providerID, (models) => {
+          expect(required(models.get(modelID)).name).toBe("First")
+          calls.push("second")
+          required(models.get(modelID)).name = "Second"
+        })
+      })
+      yield* catalog.provider.all()
+      expect(calls).toEqual([])
+      expect((yield* catalog.model.get(providerID, modelID))?.name).toBe("Second")
+      yield* catalog.model.get(providerID, modelID)
+      expect(calls).toEqual(["baseline", "first", "second"])
+      const override = yield* catalog.transform((draft) => {
+        draft.model.update(providerID, modelID, (model) => {
+          expect(model.name).toBe("Second")
+          model.name = "Configured"
+        })
+      })
+      expect((yield* catalog.model.get(providerID, modelID))?.name).toBe("Configured")
+      yield* override.dispose
+      expect((yield* catalog.model.get(providerID, modelID))?.name).toBe("Second")
+    }),
+  )
+
   it.effect("loads deferred providers only when their models are needed and reloads on configuration changes", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
@@ -65,9 +103,15 @@ describe("CatalogV2", () => {
       const model = yield* catalog.model.default()
       expect(model?.providerID).toBe(ProviderV2.ID.make("second"))
       expect(model?.limit.context).toBe(64_000)
-      expect([...calls]).toEqual([["first", 1], ["second", 1]])
+      expect([...calls]).toEqual([
+        ["first", 1],
+        ["second", 1],
+      ])
       expect((yield* catalog.model.all()).length).toBe(2)
-      expect([...calls]).toEqual([["first", 2], ["second", 1]])
+      expect([...calls]).toEqual([
+        ["first", 2],
+        ["second", 1],
+      ])
     }),
   )
 
@@ -100,9 +144,15 @@ describe("CatalogV2", () => {
         expect(models).toBeInstanceOf(Map)
         expect([...models.keys()]).toEqual([modelID])
       })
-      expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({ name: "Configured", limit: { context: 64_000 } })
+      expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({
+        name: "Configured",
+        limit: { context: 64_000 },
+      })
       yield* override.dispose
-      expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({ name: "Baseline", limit: { context: 32_000 } })
+      expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({
+        name: "Baseline",
+        limit: { context: 32_000 },
+      })
       expect((yield* catalog.model.all()).length).toBe(2)
       yield* baseline.dispose
       expect(yield* catalog.model.all()).toEqual([])
@@ -115,7 +165,9 @@ describe("CatalogV2", () => {
       const calls: string[] = []
       const providerID = ProviderV2.ID.make("removed")
       yield* catalog.transform((editor) => {
-        editor.model.defer(providerID, () => { calls.push("loaded") })
+        editor.model.defer(providerID, () => {
+          calls.push("loaded")
+        })
         editor.provider.remove(providerID)
       })
       expect(yield* catalog.provider.all()).toEqual([])
@@ -362,24 +414,42 @@ describe("CatalogV2", () => {
           provider.api = { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://primary.example" }
           provider.request.headers.inherited = "provider"
         })
-        editor.provider.update(secondary, (provider) => { provider.disabled = !enabled })
-        editor.model.update(primary, ModelV2.ID.make("older"), (model) => { model.time.released = 1000 })
-        editor.model.update(primary, ModelV2.ID.make("newer"), (model) => { model.time.released = 2000 })
+        editor.provider.update(secondary, (provider) => {
+          provider.disabled = !enabled
+        })
+        editor.model.update(primary, ModelV2.ID.make("older"), (model) => {
+          model.time.released = 1000
+        })
+        editor.model.update(primary, ModelV2.ID.make("newer"), (model) => {
+          model.time.released = 2000
+        })
         editor.model.update(primary, ModelV2.ID.make("disabled"), (model) => {
           model.enabled = enabled
           model.time.released = 3000
         })
-        editor.model.update(secondary, ModelV2.ID.make("secondary-newest"), (model) => { model.time.released = 4000 })
+        editor.model.update(secondary, ModelV2.ID.make("secondary-newest"), (model) => {
+          model.time.released = 4000
+        })
       })
       const before = yield* catalog.model.available()
       expect(before.map((model) => String(model.id))).toEqual(["newer", "older"])
       expect(before[0].api.url).toBe("https://primary.example")
       expect(before[0].request.headers).toEqual({ inherited: "provider" })
-      expect((yield* catalog.model.all()).map((model) => String(model.id))).toEqual(["secondary-newest", "disabled", "newer", "older"])
+      expect((yield* catalog.model.all()).map((model) => String(model.id))).toEqual([
+        "secondary-newest",
+        "disabled",
+        "newer",
+        "older",
+      ])
 
       enabled = true
       yield* catalog.reload()
-      expect((yield* catalog.model.available()).map((model) => String(model.id))).toEqual(["secondary-newest", "disabled", "newer", "older"])
+      expect((yield* catalog.model.available()).map((model) => String(model.id))).toEqual([
+        "secondary-newest",
+        "disabled",
+        "newer",
+        "older",
+      ])
       enabled = false
       yield* catalog.reload()
       expect((yield* catalog.model.available()).map((model) => String(model.id))).toEqual(["newer", "older"])

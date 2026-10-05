@@ -84,7 +84,7 @@ const DOCS = {
   ja: "ja",
   pl: "pl",
   ru: "ru",
-  uk: "uk",
+  uk: "root",
   ar: "ar",
   no: "nb",
   br: "pt-br",
@@ -190,7 +190,7 @@ export function fromDocsPathname(pathname: string) {
   const value = next.split("/")[2]?.toLowerCase()
   if (!value) return null
   if (!next.startsWith("/docs/")) return null
-  if (!(value in DOCS_LOCALE)) return null
+  if (!Object.hasOwn(DOCS_LOCALE, value)) return null
   return DOCS_LOCALE[value as keyof typeof DOCS_LOCALE]
 }
 
@@ -206,7 +206,10 @@ export function strip(pathname: string) {
 
 export function route(locale: Locale, pathname: string) {
   const next = strip(pathname)
-  if (next.startsWith("/docs")) return docs(locale, next)
+  if (next === "/docs" || next.startsWith("/docs/")) {
+    const current = next.match(/^\/docs\/([^/?#]+)(.*)$/)
+    return docs(locale, current && (current[1] === "en" || DOCS_SEGMENT.has(current[1])) ? `/docs${current[2]}` : next)
+  }
   if (next.startsWith("/auth")) return next
   if (next.startsWith("/workspace")) return next
   if (locale === "en") return next
@@ -230,28 +233,29 @@ export function dir(locale: Locale) {
 function match(input: string): Locale | null {
   const value = input.trim().toLowerCase()
   if (!value) return null
+  const language = value.split("-")[0]
 
-  if (value.startsWith("zh")) {
+  if (language === "zh") {
     if (value.includes("hant") || value.includes("-tw") || value.includes("-hk") || value.includes("-mo")) return "zht"
     return "zh"
   }
 
-  if (value.startsWith("ko")) return "ko"
-  if (value.startsWith("de")) return "de"
-  if (value.startsWith("es")) return "es"
-  if (value.startsWith("fr")) return "fr"
-  if (value.startsWith("it")) return "it"
-  if (value.startsWith("da")) return "da"
-  if (value.startsWith("ja")) return "ja"
-  if (value.startsWith("pl")) return "pl"
-  if (value.startsWith("ru")) return "ru"
-  if (value.startsWith("uk")) return "uk"
-  if (value.startsWith("ar")) return "ar"
-  if (value.startsWith("tr")) return "tr"
-  if (value.startsWith("th")) return "th"
-  if (value.startsWith("pt")) return "br"
-  if (value.startsWith("no") || value.startsWith("nb") || value.startsWith("nn")) return "no"
-  if (value.startsWith("en")) return "en"
+  if (language === "ko") return "ko"
+  if (language === "de") return "de"
+  if (language === "es") return "es"
+  if (language === "fr") return "fr"
+  if (language === "it") return "it"
+  if (language === "da") return "da"
+  if (language === "ja") return "ja"
+  if (language === "pl") return "pl"
+  if (language === "ru") return "ru"
+  if (language === "uk") return "uk"
+  if (language === "ar") return "ar"
+  if (language === "tr") return "tr"
+  if (language === "th") return "th"
+  if (language === "pt") return "br"
+  if (language === "no" || language === "nb" || language === "nn") return "no"
+  if (language === "en") return "en"
   return null
 }
 
@@ -279,9 +283,10 @@ export function detectFromAcceptLanguage(header: string | null) {
         ?.slice(2)
       return {
         lang,
-        q: q ? Number.parseFloat(q) : 1,
+        q: q === undefined ? 1 : Number(q),
       }
     })
+    .filter((item) => Number.isFinite(item.q) && item.q > 0 && item.q <= 1)
     .sort((a, b) => b.q - a.q)
 
   for (const item of items) {
@@ -303,7 +308,11 @@ export function localeFromCookieHeader(header: string | null) {
     ?.slice(`${LOCALE_COOKIE}=`.length)
 
   if (!raw) return null
-  return parseLocale(decodeURIComponent(raw))
+  try {
+    return parseLocale(decodeURIComponent(raw))
+  } catch {
+    return null
+  }
 }
 
 export function localeFromRequest(request: Request) {

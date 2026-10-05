@@ -25,7 +25,7 @@ export const AcpCommand = effectCmd({
     const server = yield* Effect.promise(() => ACPProfile.measure("cli.acp.server.listen", () => Server.listen(opts)))
 
     const sdk = createOpencodeClient({
-      baseUrl: `http://${server.hostname}:${server.port}`,
+      baseUrl: server.url.href,
       headers: ServerAuth.headers(),
     })
 

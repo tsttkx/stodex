@@ -868,6 +868,8 @@ export default class Ink {
    * an external process (e.g. tmux, shell, full-screen TUI).
    */
   repaint(): void {
+    // Empty frames cannot supply cached node pixels on the next render.
+    this.prevFrameContaminated = true
     this.frontFrame = emptyFrame(
       this.frontFrame.viewport.height,
       this.frontFrame.viewport.width,
@@ -904,10 +906,6 @@ export default class Ink {
       this.resetFramesForAltScreen()
     } else {
       this.repaint()
-      // repaint() resets frontFrame to 0×0. Without this flag the next
-      // frame's blit optimization copies from that empty screen and the
-      // diff sees no content. onRender resets the flag at frame end.
-      this.prevFrameContaminated = true
     }
     this.onRender()
   }
@@ -1645,37 +1643,46 @@ export default class Ink {
     // Clean up terminal modes synchronously before process exit.
     // React's componentWillUnmount won't run in time when process.exit() is called,
     // so we must reset terminal modes here to prevent escape sequence leakage.
-    // Use writeSync to stdout (fd 1) to ensure writes complete before exit.
+    // Use the configured descriptor synchronously when available. Custom
+    // streams must receive their own cleanup rather than writing to fd 1.
     // We unconditionally send all disable sequences because terminal detection
     // may not work correctly (e.g., in tmux, screen) and these are no-ops on
     // terminals that don't support them.
     /* eslint-disable custom-rules/no-sync-fs -- process exiting; async writes would be dropped */
     if (this.options.stdout.isTTY) {
+      const writeCleanup = (sequence: string): void => {
+        const fd = 'fd' in this.options.stdout ? this.options.stdout.fd : undefined
+        if (typeof fd === 'number' && Number.isInteger(fd) && fd >= 0) {
+          writeSync(fd, sequence)
+          return
+        }
+        this.options.stdout.write(sequence)
+      }
       if (this.altScreenActive) {
         // <AlternateScreen>'s unmount effect won't run during signal-exit.
         // Exit alt screen FIRST so other cleanup sequences go to the main screen.
-        cleanup(() => { writeSync(1, EXIT_ALT_SCREEN) })
+        cleanup(() => writeCleanup(EXIT_ALT_SCREEN))
       }
       // Disable mouse tracking — unconditional because altScreenActive can be
       // stale if AlternateScreen's unmount (which flips the flag) raced a
       // blocked event loop + SIGINT. No-op if tracking was never enabled.
-      cleanup(() => { writeSync(1, DISABLE_MOUSE_TRACKING) })
+      cleanup(() => writeCleanup(DISABLE_MOUSE_TRACKING))
       // Drain stdin so in-flight mouse events don't leak to the shell
       cleanup(this.drainStdin)
       // Disable extended key reporting (both kitty and modifyOtherKeys)
-      cleanup(() => { writeSync(1, DISABLE_MODIFY_OTHER_KEYS) })
-      cleanup(() => { writeSync(1, DISABLE_KITTY_KEYBOARD) })
+      cleanup(() => writeCleanup(DISABLE_MODIFY_OTHER_KEYS))
+      cleanup(() => writeCleanup(DISABLE_KITTY_KEYBOARD))
       // Disable focus events (DECSET 1004)
-      cleanup(() => { writeSync(1, DFE) })
+      cleanup(() => writeCleanup(DFE))
       // Disable bracketed paste mode
-      cleanup(() => { writeSync(1, DBP) })
+      cleanup(() => writeCleanup(DBP))
       // Show cursor
-      cleanup(() => { writeSync(1, SHOW_CURSOR) })
+      cleanup(() => writeCleanup(SHOW_CURSOR))
       // Clear iTerm2 progress bar
-      cleanup(() => { writeSync(1, CLEAR_ITERM2_PROGRESS) })
+      cleanup(() => writeCleanup(CLEAR_ITERM2_PROGRESS))
       // Clear tab status (OSC 21337) so a stale dot doesn't linger
       if (supportsTabStatus())
-        cleanup(() => { writeSync(1, wrapForMultiplexer(CLEAR_TAB_STATUS)) })
+        cleanup(() => writeCleanup(wrapForMultiplexer(CLEAR_TAB_STATUS)))
     }
     /* eslint-enable custom-rules/no-sync-fs */
 
@@ -1727,6 +1734,7 @@ export default class Ink {
 
   resetLineCount(): void {
     if (this.options.stdout.isTTY) {
+      this.prevFrameContaminated = true
       // Swap so old front becomes back (for screen reuse), then reset front
       this.backFrame = this.frontFrame
       this.frontFrame = emptyFrame(

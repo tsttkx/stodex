@@ -29,6 +29,12 @@ type GlobalEventEnvelope = {
 type GlobalEventStream = {
   stream: AsyncIterable<GlobalEventEnvelope>
 }
+type ToolDelivery = {
+  started: boolean
+  finished?: boolean
+  output?: string
+  pending?: Promise<void>
+}
 
 export function start(input: { sdk: OpencodeClient; connection: Connection; session: ACPSession.Interface }) {
   const subscription = new Subscription(input)
@@ -38,8 +44,8 @@ export function start(input: { sdk: OpencodeClient; connection: Connection; sess
 
 export class Subscription {
   private readonly abort = new AbortController()
-  private readonly shellSnapshots = new Map<string, string>()
-  private readonly toolStarts = new Set<string>()
+  // One marker per observed tool in an open Session; closing the Session or subscription releases it.
+  private readonly toolDeliveries = new Map<string, Map<string, ToolDelivery>>()
   private readonly permission: ACPPermission.Handler
   private started = false
 
@@ -63,6 +69,11 @@ export class Subscription {
 
   stop() {
     this.abort.abort()
+    this.toolDeliveries.clear()
+  }
+
+  forgetSession(sessionId: string) {
+    this.toolDeliveries.delete(sessionId)
   }
 
   async handle(event: Event) {
@@ -237,19 +248,39 @@ export class Subscription {
   }
 
   private async handleToolPart(sessionId: string, part: ToolPart, cwd: string) {
-    await this.toolStart(sessionId, part, cwd)
+    if (this.abort.signal.aborted) return
+    const tools = this.toolDeliveries.get(sessionId) ?? new Map<string, ToolDelivery>()
+    this.toolDeliveries.set(sessionId, tools)
+    const delivery: ToolDelivery = tools.get(part.id) ?? { started: false }
+    tools.set(part.id, delivery)
+    // History replay and the live event stream can reach the same tool concurrently.
+    const pending = (delivery.pending ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => this.sendToolPart(sessionId, part, cwd, delivery))
+    delivery.pending = pending
+    try {
+      await pending
+    } finally {
+      if (delivery.pending === pending) delete delivery.pending
+    }
+  }
+
+  private async sendToolPart(sessionId: string, part: ToolPart, cwd: string, delivery: ToolDelivery) {
+    if (this.abort.signal.aborted || this.toolDeliveries.get(sessionId)?.get(part.id) !== delivery) return
+    if (delivery.finished && (part.state.status === "pending" || part.state.status === "running")) return
+    await this.toolStart(sessionId, part, cwd, delivery)
+    if (this.abort.signal.aborted || this.toolDeliveries.get(sessionId)?.get(part.id) !== delivery) return
 
     switch (part.state.status) {
       case "pending":
-        this.shellSnapshots.delete(`${sessionId}:${part.id}`)
+        delete delivery.output
         return
 
       case "running":
-        await this.runningTool(sessionId, part, cwd)
+        await this.runningTool(sessionId, part, cwd, delivery)
         return
 
       case "completed":
-        this.clearTool(`${sessionId}:${part.id}`)
         await this.input.connection.sessionUpdate({
           sessionId,
           update: {
@@ -262,10 +293,11 @@ export class Subscription {
             }),
           },
         })
+        delivery.finished = true
+        delete delivery.output
         return
 
       case "error":
-        this.clearTool(`${sessionId}:${part.id}`)
         await this.input.connection.sessionUpdate({
           sessionId,
           update: {
@@ -278,16 +310,18 @@ export class Subscription {
             }),
           },
         })
+        delivery.finished = true
+        delete delivery.output
         return
     }
   }
 
-  private async runningTool(sessionId: string, part: ToolPart, cwd: string) {
+  private async runningTool(sessionId: string, part: ToolPart, cwd: string, delivery: ToolDelivery) {
     if (part.state.status !== "running") return
 
     const output = part.tool === "bash" ? shellOutputSnapshot(part.state) : undefined
     if (output !== undefined) {
-      if (this.shellSnapshots.get(`${sessionId}:${part.id}`) === output) {
+      if (delivery.output === output) {
         await this.input.connection.sessionUpdate({
           sessionId,
           update: {
@@ -302,7 +336,6 @@ export class Subscription {
         })
         return
       }
-      this.shellSnapshots.set(`${sessionId}:${part.id}`, output)
     }
 
     await this.input.connection.sessionUpdate({
@@ -318,11 +351,11 @@ export class Subscription {
         }),
       },
     })
+    if (output !== undefined) delivery.output = output
   }
 
-  private async toolStart(sessionId: string, part: ToolPart, cwd: string) {
-    if (this.toolStarts.has(`${sessionId}:${part.id}`)) return
-    this.toolStarts.add(`${sessionId}:${part.id}`)
+  private async toolStart(sessionId: string, part: ToolPart, cwd: string, delivery: ToolDelivery) {
+    if (delivery.started) return
     await this.input.connection.sessionUpdate({
       sessionId,
       update: {
@@ -335,11 +368,7 @@ export class Subscription {
         }),
       },
     })
-  }
-
-  private clearTool(key: string) {
-    this.toolStarts.delete(key)
-    this.shellSnapshots.delete(key)
+    delivery.started = true
   }
 }
 

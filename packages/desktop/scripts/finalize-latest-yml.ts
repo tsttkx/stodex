@@ -73,7 +73,11 @@ function serialize(data: LatestYml) {
 async function read(subdir: string, filename: string): Promise<LatestYml | undefined> {
   const file = Bun.file(path.join(dir, subdir, filename))
   if (!(await file.exists())) return undefined
-  return parse(await file.text())
+  const manifest = parse(await file.text())
+  if (manifest.version !== version) {
+    throw new Error(`latest.yml version mismatch: expected ${version}, got ${manifest.version}`)
+  }
+  return manifest
 }
 
 const output: Record<string, string> = {}

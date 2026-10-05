@@ -7,6 +7,7 @@ import { Persist, persisted } from "@/utils/persist"
 import { useServerSDK } from "./server-sdk"
 import type { ServerScope } from "@/utils/server-scope"
 import { createScopedCache } from "@/utils/scoped-cache"
+import { storeEntry } from "@/utils/store-entry"
 import { uuid } from "@/utils/uuid"
 import type { SelectedLineRange } from "@/context/file"
 import { useSDK } from "./sdk"
@@ -43,7 +44,7 @@ type CommentStore = {
 
 function aggregate(comments: Record<string, LineComment[]>) {
   return Object.keys(comments)
-    .flatMap((file) => comments[file] ?? [])
+    .flatMap((file) => storeEntry(comments, file) ?? [])
     .slice()
     .sort((a, b) => a.time - b.time)
 }
@@ -76,7 +77,7 @@ function group(comments: LineComment[]) {
     }
     acc[comment.file] = [next]
     return acc
-  }, {})
+  }, Object.create(null))
 }
 
 function createCommentSessionState(store: Store<CommentStore>, setStore: SetStoreFunction<CommentStore>) {
@@ -106,7 +107,7 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
   const setActive = (value: CommentFocus | null | ((value: CommentFocus | null) => CommentFocus | null)) =>
     setRef("active", value)
 
-  const list = (file: string) => store.comments[file] ?? []
+  const list = (file: string) => storeEntry(store.comments, file) ?? []
 
   const add = (input: Omit<LineComment, "id" | "time">) => {
     const next: LineComment = {
@@ -150,7 +151,7 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
 
   const clear = () => {
     batch(() => {
-      setStore("comments", reconcile({}))
+      setStore("comments", reconcile(Object.create(null)))
       setFocus(null)
       setActive(null)
     })
@@ -174,7 +175,7 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
 }
 
 export function createCommentSessionForTest(comments: Record<string, LineComment[]> = {}) {
-  const [store, setStore] = createStore<CommentStore>({ comments })
+  const [store, setStore] = createStore<CommentStore>({ comments: Object.assign(Object.create(null), comments) })
   return createCommentSessionState(store, setStore)
 }
 
@@ -184,7 +185,7 @@ function createCommentSession(scope: ServerScope, dir: string, id: string | unde
   const [store, setStore, _, ready] = persisted(
     Persist.serverScoped(scope, dir, id, "comments", [legacy]),
     createStore<CommentStore>({
-      comments: {},
+      comments: Object.create(null),
     }),
   )
   const session = createCommentSessionState(store, setStore)

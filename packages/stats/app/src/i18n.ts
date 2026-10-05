@@ -1,4 +1,4 @@
-import { type Locale } from "./lib/language"
+import { tag, type Locale } from "./lib/language"
 import { dict as ar } from "./i18n/ar"
 import { dict as br } from "./i18n/br"
 import { dict as da } from "./i18n/da"
@@ -153,9 +153,16 @@ const en = {
   "lab.loadingDescription": "Reading model availability and recent OpenCode usage.",
   "lab.notFound": "No models matched this lab.",
   "lab.heroPrefix": "Explore {{count}} {{lab}} models used in OpenCode",
+  "lab.heroPrefix.zero": "Explore {{count}} {{lab}} models used in OpenCode",
+  "lab.heroPrefix.one": "Explore {{count}} {{lab}} model used in OpenCode",
+  "lab.heroPrefix.two": "Explore {{count}} {{lab}} models used in OpenCode",
+  "lab.heroPrefix.few": "Explore {{count}} {{lab}} models used in OpenCode",
+  "lab.heroPrefix.many": "Explore {{count}} {{lab}} models used in OpenCode",
+  "lab.heroPrefix.other": "Explore {{count}} {{lab}} models used in OpenCode",
   "lab.heroIncluding": "including {{models}}",
   "lab.heroSuffix": "Compare recent token usage, context windows, release dates, and model data.",
   "lab.tokensProcessed": "Tokens Processed",
+  "lab.recentUsage": "Recent usage",
   "lab.pending": "Pending",
   "lab.usageAfterActivity": "Usage appears after model activity lands",
   "lab.latestRelease": "Latest release {{date}}",
@@ -278,4 +285,18 @@ const dictionaries = {
 
 export function dict(locale: Locale) {
   return dictionaries[locale]
+}
+
+export function translate(locale: Locale, key: Key, params?: Record<string, string | number>) {
+  const category =
+    key === "lab.heroPrefix" && typeof params?.count === "number"
+      ? new Intl.PluralRules(tag(locale)).select(params.count)
+      : undefined
+  const text = dict(locale)[category ? (`lab.heroPrefix.${category}` as const) : key]
+  if (!params) return text
+  return text.replace(/\{\{(\w+)\}\}/g, (raw, key) => {
+    const value = params[key]
+    if (value === undefined || value === null) return raw
+    return String(value)
+  })
 }

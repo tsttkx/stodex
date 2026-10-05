@@ -3,6 +3,7 @@ import path from "node:path"
 import { Effect, Fiber } from "effect"
 import { SessionSchema } from "@opencode-ai/core/session/schema"
 import { SessionHost } from "../../src/cli/session-host"
+import { SessionHostTransport } from "../../src/cli/session-host-transport"
 import { TuiSessionHost } from "../../src/cli/tui/session-host"
 import { cliIt, isolatedEnv } from "../lib/cli-process"
 import { testProviderConfig } from "../lib/test-provider"
@@ -146,9 +147,11 @@ describe("independent Session hosts (real CLI processes)", () => {
     "concurrent ensure reuses a healthy source host and distinct complete IDs own distinct processes",
     ({ home, llm }) =>
       Effect.gen(function* () {
+        const spawned: number[] = []
         const hosts = SessionHost.manager({
           stateDirectory: path.join(home, "hosts"),
           env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))),
+          onSpawn: () => { spawned.push(Date.now()) },
         })
         const first = SessionSchema.ID.create()
         const second = SessionSchema.ID.create()
@@ -165,7 +168,9 @@ describe("independent Session hosts (real CLI processes)", () => {
         expect(retry.pid).toBe(a.pid)
         expect(retry.hostID).toBe(a.hostID)
         expect(a.pid).not.toBe(process.pid)
+        expect(spawned).toHaveLength(1)
         const b = yield* hosts.ensure({ sessionID: second, directory: home })
+        expect(spawned).toHaveLength(2)
         expect(b.pid).not.toBe(a.pid)
         expect(b.url).not.toBe(a.url)
         const denied = yield* Effect.promise(() => fetch(`${a.url}/api/health`))
@@ -183,6 +188,7 @@ describe("independent Session hosts (real CLI processes)", () => {
         const retained = yield* hosts.ensure({ sessionID: first, directory: home })
         expect(retained.background).toBe(true)
         expect(retained.hostID).toBe(a.hostID)
+        expect(spawned).toHaveLength(2)
         const registration = path.join(home, "hosts", "agent-hosts", `${first}.json`)
         yield* Effect.promise(async () =>
           Bun.write(
@@ -391,7 +397,7 @@ describe("independent Session hosts (real CLI processes)", () => {
             }
           })
         }
-        expect([...(yield* SessionHost.transport(options).list())].sort()).toEqual([senderID, targetID].sort())
+        expect([...(yield* SessionHostTransport.transport(options).list())].sort()).toEqual([senderID, targetID].sort())
         const sourceKnowsTarget = yield* Effect.promise(() =>
           fetch(`${sender.url}/api/session/${targetID}`, { headers: sender.headers }),
         )

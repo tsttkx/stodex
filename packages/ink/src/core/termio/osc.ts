@@ -3,7 +3,7 @@
  */
 
 import { Buffer } from 'buffer'
-import { execFile as nodeExecFile } from 'child_process'
+import { execFile } from 'child_process'
 import { BEL, ESC, ESC_TYPE, SEP } from './ansi.js'
 
 /** Promise-based wrapper around child_process.execFile */
@@ -14,7 +14,7 @@ function execFileNoThrow(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise(resolve => {
     const { input, timeout } = options
-    const proc = nodeExecFile(
+    const proc = execFile(
       command,
       args,
       { timeout },
@@ -26,9 +26,11 @@ function execFileNoThrow(
         })
       },
     )
-    if (input && proc.stdin) {
-      proc.stdin.write(input)
-      proc.stdin.end()
+    if (input !== undefined && proc.stdin) {
+      // A helper can exit before consuming input; its exit callback reports
+      // failure without letting an EPIPE error escape this no-throw boundary.
+      proc.stdin.on('error', () => {})
+      proc.stdin.end(input)
     }
   })
 }
@@ -43,7 +45,12 @@ export const ST = ESC + '\\'
  * Uses ST terminator for Kitty (avoids beeps), BEL for others */
 export function osc(...parts: (string | number)[]): string {
   const terminator = process.env.TERM_PROGRAM === 'kitty' ? ST : BEL
-  return `${OSC_PREFIX}${parts.join(SEP)}${terminator}`
+  // Payloads must not close the OSC or start another terminal control string.
+  // Keep tabs/newlines used by existing notification text.
+  const payload = parts.map(part =>
+    typeof part === 'string' ? part.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') : part,
+  ).join(SEP)
+  return `${OSC_PREFIX}${payload}${terminator}`
 }
 
 /**
@@ -284,7 +291,7 @@ export function parseOSC(content: string): Action | null {
   const command = semicolonIdx >= 0 ? content.slice(0, semicolonIdx) : content
   const data = semicolonIdx >= 0 ? content.slice(semicolonIdx + 1) : ''
 
-  const commandNum = parseInt(command, 10)
+  const commandNum = /^\d+$/.test(command) ? Number(command) : NaN
 
   // Window/icon title
   if (commandNum === OSC.SET_TITLE_AND_ICON) {

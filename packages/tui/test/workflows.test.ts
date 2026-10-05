@@ -75,10 +75,15 @@ describe("CCB workflow panel logic", () => {
   test("shows active Static Workflow planning without weakening real pause state", () => {
     expect(staticWorkflowStatus("paused", 0, true)).toBe("running")
     expect(staticWorkflowStatus("paused", 0, false)).toBe("paused")
-    expect(staticWorkflowStatus("paused", 1, true)).toBe("paused")
+    expect(staticWorkflowStatus("paused", 1, true)).toBe("running")
+    expect(staticWorkflowStatus("paused", 1, false)).toBe("paused")
     expect(staticWorkflowStatus("active", 1, true)).toBe("running")
     expect(staticWorkflowStatus("active", 1, false, true)).toBe("permission")
     expect(staticWorkflowStatus("blocked", 1, false, true)).toBe("failed")
+    expect(staticWorkflowStatus("paused", 0, true, true, "failed")).toBe("failed")
+    expect(staticWorkflowStatus("paused", 0, true, false, "running")).toBe("running")
+    expect(staticWorkflowStatus("paused", 1, false, false, "failed")).toBe("paused")
+    expect(staticWorkflowStatus("completed", 0, false, false, "failed")).toBe("completed")
   })
 
 })

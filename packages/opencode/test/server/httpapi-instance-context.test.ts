@@ -8,6 +8,11 @@ import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { registerAdapter } from "../../src/control-plane/adapters"
 import { WorkspaceV2 } from "@opencode-ai/core/workspace"
+import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { PtyID } from "@opencode-ai/core/pty/schema"
+import { PtyTicket } from "@opencode-ai/core/pty/ticket"
+import { FSUtil } from "@opencode-ai/core/fs-util"
+import { InstanceStore } from "../../src/project/instance-store"
 import type { WorkspaceAdapter } from "../../src/control-plane/types"
 import { Workspace } from "../../src/control-plane/workspace"
 import { InstanceRef, WorkspaceRef } from "../../src/effect/instance-ref"
@@ -44,7 +49,15 @@ const testStateLayer = Layer.effectDiscard(
 
 const workspaceLayer = workspaceLayerWithRuntimeFlags({ experimentalWorkspaces: true })
 
-const it = testEffect(Layer.mergeAll(testStateLayer, NodeHttpServer.layerTest, NodeServices.layer, workspaceLayer))
+const it = testEffect(
+  Layer.mergeAll(
+    testStateLayer,
+    NodeHttpServer.layerTest,
+    NodeServices.layer,
+    workspaceLayer,
+    LayerNode.compile(PtyTicket.node),
+  ),
+)
 
 const instanceContextTestLayer = Layer.mergeAll(
   instanceContextLayer,
@@ -99,6 +112,7 @@ const ProbeApi = HttpApi.make("instance-context-probe").add(
   HttpApiGroup.make("probe")
     .add(
       HttpApiEndpoint.get("get", "/probe", { query: WorkspaceRoutingQuery, success: ProbeResult }),
+      HttpApiEndpoint.get("ticket", "/pty/:ptyID/connect", { params: { ptyID: PtyID }, success: ProbeResult }),
       HttpApiEndpoint.get("session", "/session", { query: WorkspaceRoutingQuery, success: ProbeResult }),
       HttpApiEndpoint.post("dispose", "/dispose-probe", {
         query: WorkspaceRoutingQuery,
@@ -112,6 +126,7 @@ const ProbeApi = HttpApi.make("instance-context-probe").add(
 const probeHandlers = HttpApiBuilder.group(ProbeApi, "probe", (handlers) =>
   handlers
     .handle("get", () => probeInstanceContext)
+    .handle("ticket", () => probeInstanceContext)
     .handle("session", () => probeInstanceContext)
     .handle(
       "dispose",
@@ -143,6 +158,104 @@ const serveDisposeProbe = () =>
   )
 
 describe("HttpApi instance context middleware", () => {
+  for (const source of ["query", "header", "workspace"] as const) {
+    it.live(`preserves percent-encoded-looking directory names from ${source}`, () =>
+      Effect.gen(function* () {
+        const root = yield* tmpdirScoped({ git: true })
+        const directory = path.join(root, "中文 %25")
+        yield* Effect.promise(() => mkdir(directory))
+        const project = yield* Project.use.fromDirectory(root)
+        const workspace =
+          source === "workspace"
+            ? yield* createLocalWorkspace({ projectID: project.project.id, type: "percent-directory", directory })
+            : undefined
+        const query = new URLSearchParams(
+          workspace ? { workspace: workspace.id } : source === "query" ? { directory } : {},
+        )
+        const headers = source === "header" ? { "x-opencode-directory": encodeURIComponent(directory) } : {}
+        yield* serveProbe()
+        const response = yield* HttpClientRequest.get(`/probe?${query}`).pipe(
+          HttpClientRequest.setHeaders(headers),
+          HttpClient.execute,
+        )
+        expect(response.status).toBe(200)
+        expect(yield* response.json).toMatchObject({ directory: FSUtil.resolve(directory) })
+        const tickets = yield* PtyTicket.Service
+        const ptyID = PtyID.ascending()
+        const scope = { ptyID, directory: FSUtil.resolve(directory), workspaceID: workspace?.id }
+        const issued = yield* tickets.issue(scope)
+        query.set("ticket", issued.ticket)
+        const connected = yield* HttpClientRequest.get(`/pty/${ptyID}/connect?${query}`).pipe(
+          HttpClientRequest.setHeaders(headers),
+          HttpClient.execute,
+        )
+        expect(connected.status).toBe(200)
+        expect(yield* connected.json).toMatchObject({ directory: FSUtil.resolve(directory) })
+        expect(yield* tickets.consume({ ...scope, ticket: issued.ticket })).toBe(true)
+      }),
+    )
+  }
+
+  it.live("validates PTY tickets against the routed workspace rather than directory hints", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const project = yield* Project.use.fromDirectory(dir)
+      const workspaceDir = path.join(dir, ".workspace-pty")
+      const workspace = yield* createLocalWorkspace({
+        projectID: project.project.id,
+        type: "pty-ticket-workspace",
+        directory: workspaceDir,
+      })
+      const tickets = yield* PtyTicket.Service
+      const ptyID = PtyID.ascending()
+      const issued = yield* tickets.issue({ ptyID, directory: FSUtil.resolve(workspaceDir), workspaceID: workspace.id })
+      yield* serveProbe()
+      const query = new URLSearchParams({ ticket: issued.ticket, directory: dir, workspace: workspace.id })
+      const valid = yield* HttpClient.get(`/pty/${ptyID}/connect?${query}`)
+      expect(valid.status).toBe(200)
+      expect(yield* valid.json).toMatchObject({ directory: workspaceDir, workspaceID: workspace.id })
+      query.delete("workspace")
+      expect((yield* HttpClient.get(`/pty/${ptyID}/connect?${query}`)).status).toBe(403)
+    }),
+  )
+
+  it.live("checks PTY tickets before loading an instance and preserves valid scoped tickets", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const tickets = yield* PtyTicket.Service
+      const store = yield* InstanceStore.Service
+      const initialized: string[] = []
+      yield* serveProbe().pipe(
+        Effect.provideService(InstanceStore.Service, {
+          ...store,
+          load: (input) => {
+            initialized.push(input.directory)
+            return store.load(input)
+          },
+        }),
+      )
+      const ptyID = PtyID.ascending()
+      const scope = { ptyID, directory: dir }
+      const issued = yield* tickets.issue(scope)
+      const connect = (ticket: string, directory = dir) =>
+        HttpClient.get(`/pty/${ptyID}/connect?ticket=${ticket}&directory=${encodeURIComponent(directory)}`)
+      expect((yield* connect("invalid")).status).toBe(403)
+      expect((yield* connect(issued.ticket, path.join(dir, "other"))).status).toBe(403)
+      const origin = yield* HttpClientRequest.get(
+        `/pty/${ptyID}/connect?ticket=${issued.ticket}&directory=${encodeURIComponent(dir)}`,
+      ).pipe(HttpClientRequest.setHeader("origin", "https://untrusted.invalid"), HttpClient.execute)
+      expect(origin.status).toBe(403)
+      expect(initialized).toEqual([])
+      const valid = yield* connect(issued.ticket)
+      expect(valid.status).toBe(200)
+      expect(yield* valid.json).toMatchObject({ directory: dir })
+      expect(initialized).toEqual([dir])
+      expect(yield* tickets.consume({ ...scope, ticket: issued.ticket })).toBe(true)
+      expect((yield* connect(issued.ticket)).status).toBe(403)
+      expect(initialized).toEqual([dir])
+    }),
+  )
+
   it.live("provides instance context from the routed directory", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped({ git: true })
@@ -171,6 +284,12 @@ describe("HttpApi instance context middleware", () => {
       expect(yield* response.json).toMatchObject({
         directory: path.join(process.cwd(), "%E0%A4%A"),
       })
+      const header = yield* HttpClientRequest.get("/probe").pipe(
+        HttpClientRequest.setHeader("x-opencode-directory", "%E0%A4%A"),
+        HttpClient.execute,
+      )
+      expect(header.status).toBe(200)
+      expect(yield* header.json).toMatchObject({ directory: path.join(process.cwd(), "%E0%A4%A") })
     }),
   )
 

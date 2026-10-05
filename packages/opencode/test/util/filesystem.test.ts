@@ -2,9 +2,34 @@ import { describe, test, expect } from "bun:test"
 import path from "path"
 import fs from "fs/promises"
 import { Filesystem } from "@/util/filesystem"
+import { FSUtil } from "@opencode-ai/core/fs-util"
 import { tmpdir } from "../fixture/fixture"
 
 describe("filesystem", () => {
+  test("shared containment keeps path boundaries, normalization and platform case rules", () => {
+    const cases: [string, string, boolean, boolean][] = [
+      ["/a/b", "/a/b", true, true],
+      ["/a/b/", "/a/b/c", true, true],
+      ["/a/b", "/a/bad", false, false],
+      ["/a/b", "/a/b/../outside", false, false],
+      ["/a/b", "/a/b/..child", true, true],
+      ["/a/b/c", "/a/b", false, true],
+      ["/a/B", "/a/b/child", process.platform === "win32", process.platform === "win32"],
+    ]
+    if (process.platform === "win32") cases.push(
+      ["C:\\Work\\Project", "c:/work/project/child", true, true],
+      ["C:\\Work\\Project", "C:\\Work\\Projects", false, false],
+      ["C:\\Work", "D:\\Work\\child", false, false],
+      ["\\\\server\\share\\root", "\\\\SERVER\\share\\root\\child", true, true],
+      ["\\\\server\\share\\root", "\\\\server\\other\\root", false, false],
+    )
+    for (const [parent, child, contains, overlaps] of cases) {
+      expect(Filesystem.contains(parent, child)).toBe(contains)
+      expect(FSUtil.contains(parent, child)).toBe(contains)
+      expect(Filesystem.overlaps(parent, child)).toBe(overlaps)
+      expect(FSUtil.overlaps(parent, child)).toBe(overlaps)
+    }
+  })
   describe("exists()", () => {
     test("returns true for existing file", async () => {
       await using tmp = await tmpdir()

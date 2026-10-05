@@ -54,6 +54,7 @@ export function TextField(props: TextFieldProps) {
     "multiline",
   ])
   const [copied, setCopied] = createSignal(false)
+  let root: HTMLDivElement | undefined
 
   const label = () => {
     if (copied()) return i18n.t("ui.textField.copied")
@@ -68,7 +69,7 @@ export function TextField(props: TextFieldProps) {
   }
 
   async function handleCopy() {
-    const value = local.value ?? local.defaultValue ?? ""
+    const value = root?.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-slot="input-input"]')?.value ?? ""
     await navigator.clipboard.writeText(value)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
@@ -80,6 +81,7 @@ export function TextField(props: TextFieldProps) {
 
   return (
     <Kobalte
+      ref={root}
       data-component="input"
       data-variant={local.variant || "normal"}
       name={local.name}
@@ -111,7 +113,6 @@ export function TextField(props: TextFieldProps) {
               type="button"
               icon={icon()}
               variant="ghost"
-              onClick={handleCopy}
               tabIndex={-1}
               data-slot="input-copy-button"
               aria-label={label()}

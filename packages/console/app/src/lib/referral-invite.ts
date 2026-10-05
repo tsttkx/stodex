@@ -37,8 +37,9 @@ export async function createReferralFromCookie() {
   await Referral.createFromAccount({
     accountID: Actor.account(),
     referralCode,
-  }).catch((error) => {
-    console.error("Referral create failed", error)
   })
-  event?.response.headers.append("set-cookie", clearReferralCookie())
+    .then(() => event?.response.headers.append("set-cookie", clearReferralCookie()))
+    .catch((error) => {
+      console.error("Referral create failed", error)
+    })
 }

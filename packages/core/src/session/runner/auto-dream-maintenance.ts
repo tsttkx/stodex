@@ -1,6 +1,6 @@
 export * as AutoDreamMaintenance from "./auto-dream-maintenance"
 
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { and, eq, gt, isNull, ne } from "drizzle-orm"
 import { Cause, DateTime, Effect, Option, Ref } from "effect"
 import { AgentV2 } from "../../agent"
@@ -155,13 +155,15 @@ export function make(input: {
         }),
         cacheSafeParams: current.cacheSafeParams,
         canUseTool: (tool, value) =>
-          Effect.succeed(
-            canUseTool(tool.name, value, memoryRoot, input.location.directory)
-              ? { behavior: "allow" as const, updatedInput: value }
-              : {
-                  behavior: "deny" as const,
-                  message: `only read, grep, glob, read-only bash, and edit/write within ${memoryRoot} are allowed`,
-                },
+          Effect.promise(() => canUseTool(tool.name, value, memoryRoot, input.location.directory)).pipe(
+            Effect.map((allowed) =>
+              allowed
+                ? { behavior: "allow" as const, updatedInput: value }
+                : {
+                    behavior: "deny" as const,
+                    message: `only read, grep, glob, read-only bash, and edit/write within ${memoryRoot} are allowed`,
+                  },
+            ),
           ),
         permissions: [
           { action: "read", resource: "*", effect: "allow" },
@@ -234,14 +236,11 @@ export function make(input: {
   }
 }
 
-function canUseTool(name: string, input: unknown, memoryRoot: string, cwd: string) {
+async function canUseTool(name: string, input: unknown, memoryRoot: string, cwd: string) {
   if (name === "read" || name === "grep" || name === "glob") return true
   if (name === "bash") return isReadOnlyBashCommand(command(input) ?? "", cwd)
   if (name !== "edit" && name !== "write") return false
-  const file = toolPath(input)
-  if (!file) return false
-  const value = relative(memoryRoot, resolve(cwd, file))
-  return value === "" || (!value.startsWith("..") && !isAbsolute(value))
+  return MemoryWrites.canWrite(memoryRoot, toolPath(input), cwd)
 }
 
 function command(input: unknown) {

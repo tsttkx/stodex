@@ -69,6 +69,15 @@ function testLayer(
 
 describe("installation", () => {
   describe("latest", () => {
+    const yarnCalls: string[] = []
+    testEffect(testLayer((request) => {
+      yarnCalls.push(request.url)
+      return jsonResponse({ version: "1.8.0" })
+    })).effect("reads yarn versions via its package registry", () => Effect.gen(function* () {
+      const result = yield* Installation.use.latest("yarn")
+      expect(result).toBe("1.8.0")
+      expect(yarnCalls).toContain(`${yield* NpmConfig.registry(process.cwd())}/opencode-ai/${InstallationChannel}`)
+    }))
     testEffect(testLayer(() => jsonResponse({ tag_name: "v1.2.3" }))).effect(
       "reads release version from GitHub releases",
       () =>
@@ -183,6 +192,14 @@ describe("installation", () => {
   })
 
   describe("upgrade", () => {
+    const yarnCommands: string[][] = []
+    testEffect(testLayer(() => jsonResponse({}), (command, args) => {
+      yarnCommands.push([command, ...args])
+      return "ok"
+    })).effect("upgrades an existing yarn global installation to the requested version", () => Effect.gen(function* () {
+      yield* Installation.use.upgrade("yarn", "1.8.0")
+      expect(yarnCommands).toContainEqual(["yarn", "global", "add", "opencode-ai@1.8.0"])
+    }))
     testEffect(
       testLayer(
         () => jsonResponse({}),

@@ -30,6 +30,7 @@ function build(jsonSchema: Record<string, unknown>): CreateResult {
     const ajv = new Ajv({ allErrors: true })
     if (!ajv.validateSchema(toolSchema)) return { error: ajv.errorsText(ajv.errors) }
     const validate = ajv.compile(toolSchema)
+    if ("$async" in validate && validate.$async === true) return { error: "Async JSON Schemas are not supported" }
     return {
       tool: Tool.make({
         description:
@@ -40,12 +41,8 @@ function build(jsonSchema: Record<string, unknown>): CreateResult {
         searchHint: "return the final response as structured JSON",
         execute: (input) => {
           if (validate(input)) return Effect.succeed(input)
-          const errors = validate.errors
-            ?.map((error) => `${error.instancePath || "root"}: ${error.message}`)
-            .join(", ")
-          return Effect.fail(
-            new Tool.Failure({ message: `Output does not match required schema: ${errors}` }),
-          )
+          const errors = validate.errors?.map((error) => `${error.instancePath || "root"}: ${error.message}`).join(", ")
+          return Effect.fail(new Tool.Failure({ message: `Output does not match required schema: ${errors}` }))
         },
         toModelOutput: () => [{ type: "text", text: "Structured output provided successfully" }],
       }),

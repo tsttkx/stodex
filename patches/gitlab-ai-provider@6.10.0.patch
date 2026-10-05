@@ -1,0 +1,240 @@
+diff --git a/dist/index.d.mts b/dist/index.d.mts
+index 935de38..58cea86 100644
+--- a/dist/index.d.mts
++++ b/dist/index.d.mts
+@@ -710,6 +710,17 @@ type WorkflowToolExecutor = (toolName: string, args: string, requestID: string)
+  * Implements LanguageModelV3 by bridging the DWS WebSocket protocol
+  * to the Vercel AI SDK stream part format.
+  */
++/** Host state scoped to one invocation; the model retains its workflow and token caches. */
++interface GitLabWorkflowContext {
++    sessionID: string;
++    toolExecutor: WorkflowToolExecutor | null;
++    approvalHandler?: GitLabWorkflowOptions['approvalHandler'] | null;
++    /** Complete preapproval list; an empty array explicitly approves no tools. */
++    sessionPreapprovedTools: readonly string[];
++    /** Reserved host intent. Version 6.10.0 does not translate this into flowConfig. */
++    systemPrompt?: string | null;
++    onUsageUpdate?: ((usage: { inputTokens: number; outputTokens: number }) => void) | null;
++}
+ declare class GitLabWorkflowLanguageModel implements LanguageModelV3 {
+     readonly specificationVersion: "v3";
+     readonly modelId: string;
+@@ -881,8 +892,8 @@ declare class GitLabWorkflowLanguageModel implements LanguageModelV3 {
+     get workflowId(): string | null;
+     private createUsage;
+     private createFinishReason;
+-    doGenerate(options: LanguageModelV3CallOptions): Promise<LanguageModelV3GenerateResult>;
+-    doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult>;
++    doGenerate(options: LanguageModelV3CallOptions, context?: GitLabWorkflowContext): Promise<LanguageModelV3GenerateResult>;
++    doStream(options: LanguageModelV3CallOptions, context?: GitLabWorkflowContext): Promise<LanguageModelV3StreamResult>;
+     private handleWorkflowEvent;
+     private processCheckpoint;
+     private executeToolAndRespond;
+@@ -1760,4 +1771,4 @@ interface WorkflowDiscoveryResult {
+ }
+ declare function discoverWorkflowModels(config: WorkflowDiscoveryConfig, options: WorkflowDiscoveryOptions): Promise<WorkflowDiscoveryResult>;
+ 
+-export { AGENT_PRIVILEGES, type ActionResponsePayload, type AdditionalContext, type AiChatAvailableModels, type AiModel, type ApprovalDecision, BUNDLED_CLIENT_ID, CLIENT_VERSION, type ClientEvent, DEFAULT_AGENT_PRIVILEGES, DEFAULT_AI_GATEWAY_URL, DEFAULT_CLIENT_CAPABILITIES, DEFAULT_WORKFLOW_DEFINITION, type DirectAccessToken, type DiscoveredModels, type DiscoveredWorkflowModel, GITLAB_COM_URL, type GenerateTokenResponse, type GitLabAgenticOptions, type GitLabAnthropicConfig, GitLabAnthropicLanguageModel, GitLabDirectAccessClient, type GitLabDirectAccessConfig, GitLabError, type GitLabErrorOptions, GitLabModelCache, GitLabModelConfigRegistry, GitLabModelDiscovery, GitLabOAuthManager, type GitLabOAuthTokenResponse, type GitLabOAuthTokens, type GitLabOpenAIConfig, GitLabOpenAILanguageModel, type GitLabProject, GitLabProjectCache, GitLabProjectDetector, type GitLabProjectDetectorConfig, type GitLabProvider, type GitLabProviderSettings, GitLabWorkflowClient, type GitLabWorkflowClientConfig, GitLabWorkflowLanguageModel, type GitLabWorkflowLanguageModelConfig, type GitLabWorkflowOptions, GitLabWorkflowTokenClient, MODEL_ID_TO_ANTHROPIC_MODEL, MODEL_MAPPINGS, type McpToolDefinition, type ModelCacheEntry, type ModelConfig, type ModelConfigRegistryOptions, type ModelDiscoveryConfig, type ModelMapping, type ModelProvider, type NewCheckpoint, OAUTH_SCOPES, OPENCODE_GITLAB_AUTH_CLIENT_ID, type OpenAIApiType, type OpenCodeAuth, type OpenCodeAuthApi, type OpenCodeAuthOAuth, type RunMcpTool, type StartRequest, TOKEN_EXPIRY_SKEW_MS, VERSION, WORKFLOW_ENVIRONMENT, WS_HEARTBEAT_INTERVAL_MS, WS_KEEPALIVE_PING_INTERVAL_MS, type WorkflowAction, type WorkflowClientEvent, type WorkflowDiscoveryConfig, type WorkflowDiscoveryOptions, type WorkflowDiscoveryResult, type WorkflowStatus, type WorkflowToolExecutor, WorkflowType, type WorkflowWebSocketOptions, createGitLab, discoverWorkflowModels, getAnthropicModelForModelId, getModelMapping, getOpenAIApiType, getOpenAIModelForModelId, getProviderForModelId, getValidModelsForProvider, getWorkflowModelRef, gitlab, gitlabOAuthTokenResponseSchema, isResponsesApiModel, isWorkflowModel, parseModelsYml };
++export { AGENT_PRIVILEGES, type ActionResponsePayload, type AdditionalContext, type AiChatAvailableModels, type AiModel, type ApprovalDecision, BUNDLED_CLIENT_ID, CLIENT_VERSION, type ClientEvent, DEFAULT_AGENT_PRIVILEGES, DEFAULT_AI_GATEWAY_URL, DEFAULT_CLIENT_CAPABILITIES, DEFAULT_WORKFLOW_DEFINITION, type DirectAccessToken, type DiscoveredModels, type DiscoveredWorkflowModel, GITLAB_COM_URL, type GenerateTokenResponse, type GitLabAgenticOptions, type GitLabAnthropicConfig, GitLabAnthropicLanguageModel, GitLabDirectAccessClient, type GitLabDirectAccessConfig, GitLabError, type GitLabErrorOptions, GitLabModelCache, GitLabModelConfigRegistry, GitLabModelDiscovery, GitLabOAuthManager, type GitLabOAuthTokenResponse, type GitLabOAuthTokens, type GitLabOpenAIConfig, GitLabOpenAILanguageModel, type GitLabProject, GitLabProjectCache, GitLabProjectDetector, type GitLabProjectDetectorConfig, type GitLabProvider, type GitLabProviderSettings, GitLabWorkflowClient, type GitLabWorkflowClientConfig, type GitLabWorkflowContext, GitLabWorkflowLanguageModel, type GitLabWorkflowLanguageModelConfig, type GitLabWorkflowOptions, GitLabWorkflowTokenClient, MODEL_ID_TO_ANTHROPIC_MODEL, MODEL_MAPPINGS, type McpToolDefinition, type ModelCacheEntry, type ModelConfig, type ModelConfigRegistryOptions, type ModelDiscoveryConfig, type ModelMapping, type ModelProvider, type NewCheckpoint, OAUTH_SCOPES, OPENCODE_GITLAB_AUTH_CLIENT_ID, type OpenAIApiType, type OpenCodeAuth, type OpenCodeAuthApi, type OpenCodeAuthOAuth, type RunMcpTool, type StartRequest, TOKEN_EXPIRY_SKEW_MS, VERSION, WORKFLOW_ENVIRONMENT, WS_HEARTBEAT_INTERVAL_MS, WS_KEEPALIVE_PING_INTERVAL_MS, type WorkflowAction, type WorkflowClientEvent, type WorkflowDiscoveryConfig, type WorkflowDiscoveryOptions, type WorkflowDiscoveryResult, type WorkflowStatus, type WorkflowToolExecutor, WorkflowType, type WorkflowWebSocketOptions, createGitLab, discoverWorkflowModels, getAnthropicModelForModelId, getModelMapping, getOpenAIApiType, getOpenAIModelForModelId, getProviderForModelId, getValidModelsForProvider, getWorkflowModelRef, gitlab, gitlabOAuthTokenResponseSchema, isResponsesApiModel, isWorkflowModel, parseModelsYml };
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 935de38..58cea86 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -710,6 +710,17 @@ type WorkflowToolExecutor = (toolName: string, args: string, requestID: string)
+  * Implements LanguageModelV3 by bridging the DWS WebSocket protocol
+  * to the Vercel AI SDK stream part format.
+  */
++/** Host state scoped to one invocation; the model retains its workflow and token caches. */
++interface GitLabWorkflowContext {
++    sessionID: string;
++    toolExecutor: WorkflowToolExecutor | null;
++    approvalHandler?: GitLabWorkflowOptions['approvalHandler'] | null;
++    /** Complete preapproval list; an empty array explicitly approves no tools. */
++    sessionPreapprovedTools: readonly string[];
++    /** Reserved host intent. Version 6.10.0 does not translate this into flowConfig. */
++    systemPrompt?: string | null;
++    onUsageUpdate?: ((usage: { inputTokens: number; outputTokens: number }) => void) | null;
++}
+ declare class GitLabWorkflowLanguageModel implements LanguageModelV3 {
+     readonly specificationVersion: "v3";
+     readonly modelId: string;
+@@ -881,8 +892,8 @@ declare class GitLabWorkflowLanguageModel implements LanguageModelV3 {
+     get workflowId(): string | null;
+     private createUsage;
+     private createFinishReason;
+-    doGenerate(options: LanguageModelV3CallOptions): Promise<LanguageModelV3GenerateResult>;
+-    doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult>;
++    doGenerate(options: LanguageModelV3CallOptions, context?: GitLabWorkflowContext): Promise<LanguageModelV3GenerateResult>;
++    doStream(options: LanguageModelV3CallOptions, context?: GitLabWorkflowContext): Promise<LanguageModelV3StreamResult>;
+     private handleWorkflowEvent;
+     private processCheckpoint;
+     private executeToolAndRespond;
+@@ -1760,4 +1771,4 @@ interface WorkflowDiscoveryResult {
+ }
+ declare function discoverWorkflowModels(config: WorkflowDiscoveryConfig, options: WorkflowDiscoveryOptions): Promise<WorkflowDiscoveryResult>;
+ 
+-export { AGENT_PRIVILEGES, type ActionResponsePayload, type AdditionalContext, type AiChatAvailableModels, type AiModel, type ApprovalDecision, BUNDLED_CLIENT_ID, CLIENT_VERSION, type ClientEvent, DEFAULT_AGENT_PRIVILEGES, DEFAULT_AI_GATEWAY_URL, DEFAULT_CLIENT_CAPABILITIES, DEFAULT_WORKFLOW_DEFINITION, type DirectAccessToken, type DiscoveredModels, type DiscoveredWorkflowModel, GITLAB_COM_URL, type GenerateTokenResponse, type GitLabAgenticOptions, type GitLabAnthropicConfig, GitLabAnthropicLanguageModel, GitLabDirectAccessClient, type GitLabDirectAccessConfig, GitLabError, type GitLabErrorOptions, GitLabModelCache, GitLabModelConfigRegistry, GitLabModelDiscovery, GitLabOAuthManager, type GitLabOAuthTokenResponse, type GitLabOAuthTokens, type GitLabOpenAIConfig, GitLabOpenAILanguageModel, type GitLabProject, GitLabProjectCache, GitLabProjectDetector, type GitLabProjectDetectorConfig, type GitLabProvider, type GitLabProviderSettings, GitLabWorkflowClient, type GitLabWorkflowClientConfig, GitLabWorkflowLanguageModel, type GitLabWorkflowLanguageModelConfig, type GitLabWorkflowOptions, GitLabWorkflowTokenClient, MODEL_ID_TO_ANTHROPIC_MODEL, MODEL_MAPPINGS, type McpToolDefinition, type ModelCacheEntry, type ModelConfig, type ModelConfigRegistryOptions, type ModelDiscoveryConfig, type ModelMapping, type ModelProvider, type NewCheckpoint, OAUTH_SCOPES, OPENCODE_GITLAB_AUTH_CLIENT_ID, type OpenAIApiType, type OpenCodeAuth, type OpenCodeAuthApi, type OpenCodeAuthOAuth, type RunMcpTool, type StartRequest, TOKEN_EXPIRY_SKEW_MS, VERSION, WORKFLOW_ENVIRONMENT, WS_HEARTBEAT_INTERVAL_MS, WS_KEEPALIVE_PING_INTERVAL_MS, type WorkflowAction, type WorkflowClientEvent, type WorkflowDiscoveryConfig, type WorkflowDiscoveryOptions, type WorkflowDiscoveryResult, type WorkflowStatus, type WorkflowToolExecutor, WorkflowType, type WorkflowWebSocketOptions, createGitLab, discoverWorkflowModels, getAnthropicModelForModelId, getModelMapping, getOpenAIApiType, getOpenAIModelForModelId, getProviderForModelId, getValidModelsForProvider, getWorkflowModelRef, gitlab, gitlabOAuthTokenResponseSchema, isResponsesApiModel, isWorkflowModel, parseModelsYml };
++export { AGENT_PRIVILEGES, type ActionResponsePayload, type AdditionalContext, type AiChatAvailableModels, type AiModel, type ApprovalDecision, BUNDLED_CLIENT_ID, CLIENT_VERSION, type ClientEvent, DEFAULT_AGENT_PRIVILEGES, DEFAULT_AI_GATEWAY_URL, DEFAULT_CLIENT_CAPABILITIES, DEFAULT_WORKFLOW_DEFINITION, type DirectAccessToken, type DiscoveredModels, type DiscoveredWorkflowModel, GITLAB_COM_URL, type GenerateTokenResponse, type GitLabAgenticOptions, type GitLabAnthropicConfig, GitLabAnthropicLanguageModel, GitLabDirectAccessClient, type GitLabDirectAccessConfig, GitLabError, type GitLabErrorOptions, GitLabModelCache, GitLabModelConfigRegistry, GitLabModelDiscovery, GitLabOAuthManager, type GitLabOAuthTokenResponse, type GitLabOAuthTokens, type GitLabOpenAIConfig, GitLabOpenAILanguageModel, type GitLabProject, GitLabProjectCache, GitLabProjectDetector, type GitLabProjectDetectorConfig, type GitLabProvider, type GitLabProviderSettings, GitLabWorkflowClient, type GitLabWorkflowClientConfig, type GitLabWorkflowContext, GitLabWorkflowLanguageModel, type GitLabWorkflowLanguageModelConfig, type GitLabWorkflowOptions, GitLabWorkflowTokenClient, MODEL_ID_TO_ANTHROPIC_MODEL, MODEL_MAPPINGS, type McpToolDefinition, type ModelCacheEntry, type ModelConfig, type ModelConfigRegistryOptions, type ModelDiscoveryConfig, type ModelMapping, type ModelProvider, type NewCheckpoint, OAUTH_SCOPES, OPENCODE_GITLAB_AUTH_CLIENT_ID, type OpenAIApiType, type OpenCodeAuth, type OpenCodeAuthApi, type OpenCodeAuthOAuth, type RunMcpTool, type StartRequest, TOKEN_EXPIRY_SKEW_MS, VERSION, WORKFLOW_ENVIRONMENT, WS_HEARTBEAT_INTERVAL_MS, WS_KEEPALIVE_PING_INTERVAL_MS, type WorkflowAction, type WorkflowClientEvent, type WorkflowDiscoveryConfig, type WorkflowDiscoveryOptions, type WorkflowDiscoveryResult, type WorkflowStatus, type WorkflowToolExecutor, WorkflowType, type WorkflowWebSocketOptions, createGitLab, discoverWorkflowModels, getAnthropicModelForModelId, getModelMapping, getOpenAIApiType, getOpenAIModelForModelId, getProviderForModelId, getValidModelsForProvider, getWorkflowModelRef, gitlab, gitlabOAuthTokenResponseSchema, isResponsesApiModel, isWorkflowModel, parseModelsYml };
+diff --git a/dist/index.js b/dist/index.js
+index a1c775b..45da045 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3880,8 +3880,8 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+   // ---------------------------------------------------------------------------
+   // LanguageModelV3 — doGenerate (non-streaming)
+   // ---------------------------------------------------------------------------
+-  async doGenerate(options) {
+-    const { stream } = await this.doStream(options);
++  async doGenerate(options, context) {
++    const { stream } = await this.doStream(options, context);
+     const reader = stream.getReader();
+     const textParts = [];
+     const toolCalls = [];
+@@ -3931,16 +3931,21 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+   // ---------------------------------------------------------------------------
+   // LanguageModelV3 — doStream (streaming)
+   // ---------------------------------------------------------------------------
+-  async doStream(options) {
++  async doStream(options, context) {
++    // Capture host-owned callbacks before model/token discovery yields.
++    const callContext = context ? {
++      ...context,
++      sessionPreapprovedTools: [...context.sessionPreapprovedTools]
++    } : void 0;
+     const goal = this.extractGoalFromPrompt(options.prompt);
+     const modelRef = await this.resolveModelRef();
+     const mcpTools = this.extractMcpTools(options);
+-    const preapprovedTools = [
++    const preapprovedTools = callContext ? callContext.sessionPreapprovedTools : [
+       ...this.workflowOptions.preapprovedTools ?? mcpTools.map((t) => t.name),
+       ...this.sessionPreapprovedTools
+     ];
+     const additionalContext = this.buildAdditionalContext(options.prompt);
+-    const toolExecutor = this.toolExecutor ?? null;
++    const toolExecutor = callContext ? callContext.toolExecutor : this.toolExecutor ?? null;
+     const availableToolNames = new Set(options.tools?.map((t) => t.name) ?? []);
+     const gitlabProviderOptions = options.providerOptions?.["gitlab"];
+     const callWorkflowDefinition = gitlabProviderOptions?.workflowDefinition ?? this.workflowOptions.workflowDefinition;
+@@ -3953,7 +3958,7 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+     );
+     const projectId = await this.resolveProjectId();
+     const effectiveDefinition = callFlowConfig ?? callWorkflowDefinition ?? DEFAULT_WORKFLOW_DEFINITION;
+-    const sessionKey = this.sessionID;
++    const sessionKey = callContext ? callContext.sessionID : this.sessionID;
+     let sess = this.sessionWorkflows.get(sessionKey);
+     if (sess && sess.workflowDefinition !== effectiveDefinition) {
+       this.sessionWorkflows.delete(sessionKey);
+@@ -4007,7 +4012,8 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+       processedRequestIDs: /* @__PURE__ */ new Set(),
+       emittedToolEntries: new Set(sess?.toolEntries),
+       emittedToolKeys: /* @__PURE__ */ new Set(),
+-      sessionKey
++      sessionKey,
++      context: callContext
+     };
+     for (const msg of options.prompt) {
+       if (msg.role === "system") {
+@@ -4560,9 +4566,10 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+       });
+     } finally {
+       ss.pendingToolCount--;
+-      if (this.onUsageUpdate) {
++      const onUsageUpdate = ss.context ? ss.context.onUsageUpdate : this.onUsageUpdate;
++      if (onUsageUpdate) {
+         try {
+-          this.onUsageUpdate({
++          onUsageUpdate.call(this, {
+             inputTokens: Math.ceil(ss.streamedInputChars / 4),
+             outputTokens: Math.ceil(ss.streamedOutputChars / 4)
+           });
+@@ -4592,7 +4599,7 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+     }
+   }
+   async approveAndResume(ss, tools, startReq, controller, toolExecutor, nextTextId, availableToolNames, wsExtras) {
+-    const handler = this.workflowOptions.approvalHandler;
++    const handler = ss.context ? ss.context.approvalHandler : this.workflowOptions.approvalHandler;
+     if (!handler || !startReq) {
+       ss.approvalPending = false;
+       if (ss.deferredClose) {
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 3c87055..cd27d24 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -3801,8 +3801,8 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+   // ---------------------------------------------------------------------------
+   // LanguageModelV3 — doGenerate (non-streaming)
+   // ---------------------------------------------------------------------------
+-  async doGenerate(options) {
+-    const { stream } = await this.doStream(options);
++  async doGenerate(options, context) {
++    const { stream } = await this.doStream(options, context);
+     const reader = stream.getReader();
+     const textParts = [];
+     const toolCalls = [];
+@@ -3852,16 +3852,21 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+   // ---------------------------------------------------------------------------
+   // LanguageModelV3 — doStream (streaming)
+   // ---------------------------------------------------------------------------
+-  async doStream(options) {
++  async doStream(options, context) {
++    // Capture host-owned callbacks before model/token discovery yields.
++    const callContext = context ? {
++      ...context,
++      sessionPreapprovedTools: [...context.sessionPreapprovedTools]
++    } : void 0;
+     const goal = this.extractGoalFromPrompt(options.prompt);
+     const modelRef = await this.resolveModelRef();
+     const mcpTools = this.extractMcpTools(options);
+-    const preapprovedTools = [
++    const preapprovedTools = callContext ? callContext.sessionPreapprovedTools : [
+       ...this.workflowOptions.preapprovedTools ?? mcpTools.map((t) => t.name),
+       ...this.sessionPreapprovedTools
+     ];
+     const additionalContext = this.buildAdditionalContext(options.prompt);
+-    const toolExecutor = this.toolExecutor ?? null;
++    const toolExecutor = callContext ? callContext.toolExecutor : this.toolExecutor ?? null;
+     const availableToolNames = new Set(options.tools?.map((t) => t.name) ?? []);
+     const gitlabProviderOptions = options.providerOptions?.["gitlab"];
+     const callWorkflowDefinition = gitlabProviderOptions?.workflowDefinition ?? this.workflowOptions.workflowDefinition;
+@@ -3874,7 +3879,7 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+     );
+     const projectId = await this.resolveProjectId();
+     const effectiveDefinition = callFlowConfig ?? callWorkflowDefinition ?? DEFAULT_WORKFLOW_DEFINITION;
+-    const sessionKey = this.sessionID;
++    const sessionKey = callContext ? callContext.sessionID : this.sessionID;
+     let sess = this.sessionWorkflows.get(sessionKey);
+     if (sess && sess.workflowDefinition !== effectiveDefinition) {
+       this.sessionWorkflows.delete(sessionKey);
+@@ -3928,7 +3933,8 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+       processedRequestIDs: /* @__PURE__ */ new Set(),
+       emittedToolEntries: new Set(sess?.toolEntries),
+       emittedToolKeys: /* @__PURE__ */ new Set(),
+-      sessionKey
++      sessionKey,
++      context: callContext
+     };
+     for (const msg of options.prompt) {
+       if (msg.role === "system") {
+@@ -4481,9 +4487,10 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+       });
+     } finally {
+       ss.pendingToolCount--;
+-      if (this.onUsageUpdate) {
++      const onUsageUpdate = ss.context ? ss.context.onUsageUpdate : this.onUsageUpdate;
++      if (onUsageUpdate) {
+         try {
+-          this.onUsageUpdate({
++          onUsageUpdate.call(this, {
+             inputTokens: Math.ceil(ss.streamedInputChars / 4),
+             outputTokens: Math.ceil(ss.streamedOutputChars / 4)
+           });
+@@ -4513,7 +4520,7 @@ var GitLabWorkflowLanguageModel = class _GitLabWorkflowLanguageModel {
+     }
+   }
+   async approveAndResume(ss, tools, startReq, controller, toolExecutor, nextTextId, availableToolNames, wsExtras) {
+-    const handler = this.workflowOptions.approvalHandler;
++    const handler = ss.context ? ss.context.approvalHandler : this.workflowOptions.approvalHandler;
+     if (!handler || !startReq) {
+       ss.approvalPending = false;
+       if (ss.deferredClose) {

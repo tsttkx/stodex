@@ -40,6 +40,9 @@ describeWatcher("Watcher CwdChanged", () => {
           const dynamicChanged = yield* Deferred.make<void>()
           const otherStaticChanged = yield* Deferred.make<void>()
           const otherDynamicChanged = yield* Deferred.make<void>()
+          const seeded = yield* Deferred.make<void>()
+          const cleared = yield* Deferred.make<void>()
+          const state = { clear: false }
           const config = Layer.succeed(
             Config.Service,
             Config.Service.of({
@@ -76,12 +79,20 @@ describeWatcher("Watcher CwdChanged", () => {
                   systemMessages: [],
                 }),
               ),
-            fileChanged: (input) =>
-              Effect.sync(() => {
+            fileChanged: (input) => {
+              if (state.clear && input.sessionID === sessionID && path.basename(input.filePath) === "watched.txt")
+                return Effect.sync(() => files.push({ sessionID: input.sessionID, filePath: input.filePath })).pipe(
+                  Effect.andThen(Deferred.succeed(cleared, undefined)), Effect.as({
+                  executions: [{ command: "clear", outcome: "success" as const, stdout: "", stderr: "", exitCode: 0, durationMs: 0, watchPaths: [] }],
+                  watchPaths: [], systemMessages: [],
+                }))
+              return Effect.sync(() => {
                 files.push({ sessionID: input.sessionID, filePath: input.filePath })
               }).pipe(
                 Effect.andThen(
-                  input.sessionID === otherSessionID
+                  path.basename(input.filePath) === "seed.txt"
+                    ? Deferred.succeed(seeded, undefined)
+                    : input.sessionID === otherSessionID
                     ? path.basename(input.filePath) === "watched.txt"
                       ? Deferred.succeed(otherStaticChanged, undefined)
                       : Deferred.succeed(otherDynamicChanged, undefined)
@@ -90,7 +101,8 @@ describeWatcher("Watcher CwdChanged", () => {
                       : Deferred.succeed(dynamicChanged, undefined),
                 ),
                 Effect.as({ executions: [], watchPaths: [], systemMessages: [] }),
-              ),
+              )
+            },
           })
           const environment = Layer.mock(SessionEnvironment.Service, {
             clearCwdFiles: () => Effect.sync(() => order.push("clear")),
@@ -111,6 +123,19 @@ describeWatcher("Watcher CwdChanged", () => {
 
           yield* Watcher.Service.use((watcher) =>
             Effect.gen(function* () {
+              const awaitChange = (file: string, deferred: Deferred.Deferred<void>) =>
+                Effect.raceFirst(
+                  Deferred.await(deferred),
+                  Effect.suspend(() => fs.writeFileString(file, `changed-${Math.random()}`)).pipe(
+                    Effect.andThen(Effect.sleep("100 millis")),
+                    Effect.repeat(Schedule.forever),
+                    Effect.andThen(Effect.never),
+                  ),
+                ).pipe(Effect.timeout("5 seconds"))
+              yield* watcher.initialize({ sessionID, cwd: oldCwd })
+              const startup = { sessionID, cwd: oldCwd, watchPaths: [path.join(oldCwd, "seed.txt")] }
+              yield* watcher.initialize(startup)
+              yield* awaitChange(path.join(oldCwd, "seed.txt"), seeded)
               yield* watcher.cwdChanged({ sessionID, oldCwd, newCwd })
               expect(order).toEqual(["clear", `hook:${oldCwd}->${newCwd}`, "invalidate"])
               yield* watcher.cwdChanged({ sessionID: otherSessionID, oldCwd, newCwd: otherCwd })
@@ -123,15 +148,6 @@ describeWatcher("Watcher CwdChanged", () => {
                 "invalidate",
               ])
 
-              const awaitChange = (file: string, deferred: Deferred.Deferred<void>) =>
-                Effect.raceFirst(
-                  Deferred.await(deferred),
-                  Effect.suspend(() => fs.writeFileString(file, `changed-${Math.random()}`)).pipe(
-                    Effect.andThen(Effect.sleep("100 millis")),
-                    Effect.repeat(Schedule.forever),
-                    Effect.andThen(Effect.never),
-                  ),
-                ).pipe(Effect.timeout("5 seconds"))
               yield* awaitChange(path.join(newCwd, "dynamic.txt"), dynamicChanged)
               yield* awaitChange(path.join(newCwd, "watched.txt"), staticChanged)
               yield* awaitChange(path.join(otherCwd, "dynamic.txt"), otherDynamicChanged)
@@ -149,6 +165,19 @@ describeWatcher("Watcher CwdChanged", () => {
               yield* fs.writeFileString(path.join(oldCwd, "watched.txt"), "old")
               yield* Effect.sleep("500 millis")
               expect(files.map((item) => item.filePath)).not.toContain(path.join(oldCwd, "watched.txt"))
+              state.clear = true
+              yield* awaitChange(path.join(newCwd, "watched.txt"), cleared)
+              yield* Effect.sleep("100 millis")
+              const previous = files.filter((item) => item.filePath === path.join(newCwd, "dynamic.txt")).length
+              const staticCount = files.filter((item) => item.filePath === path.join(newCwd, "watched.txt")).length
+              const otherCount = files.filter((item) => item.filePath === path.join(otherCwd, "dynamic.txt")).length
+              yield* fs.writeFileString(path.join(newCwd, "dynamic.txt"), "after clearing")
+              yield* fs.writeFileString(path.join(newCwd, "watched.txt"), "static after clearing")
+              yield* fs.writeFileString(path.join(otherCwd, "dynamic.txt"), "other after clearing")
+              yield* Effect.sleep("500 millis")
+              expect(files.filter((item) => item.filePath === path.join(newCwd, "dynamic.txt"))).toHaveLength(previous)
+              expect(files.filter((item) => item.filePath === path.join(newCwd, "watched.txt")).length).toBeGreaterThan(staticCount)
+              expect(files.filter((item) => item.filePath === path.join(otherCwd, "dynamic.txt")).length).toBeGreaterThan(otherCount)
             }),
           ).pipe(Effect.provide(layer))
         })
@@ -220,7 +249,7 @@ describe("Watcher CwdChanged without native subscriptions", () => {
           yield* Watcher.Service.use((watcher) => watcher.cwdChanged({ sessionID, oldCwd, newCwd })).pipe(
             Effect.provide(layer),
           )
-          expect(order).toEqual(["clear", `hook:${oldCwd}->${newCwd}`])
+          expect(order).toEqual(["clear", `hook:${oldCwd}->${newCwd}`, "invalidate"])
         })
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),

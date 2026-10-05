@@ -107,17 +107,30 @@ test("long review answers remain scrollable and submit the actual selected value
   }
 })
 
-test("multi-select reveals its submit row and preserves choices through review", async () => {
-  const h = renderQuestion([{ header: "Multi", question: title, custom: false, multiple: true, options }], 18)
+test.each([14, 18, 24])("multi-select reveals its submit row and preserves choices through review at %i rows", async (rows) => {
+  const h = renderQuestion([{ header: "Multi", question: title, custom: false, multiple: true, options }], rows)
   try {
     await h.ready()
     await h.key(" ")
     for (let index = 0; index < 4; index++) await h.key("\u001b[B")
     expect(h.frame().replace(/\s/g, "")).toContain("❯Submit")
+    await h.key("\u001b[A")
+    expect(h.frame()).toContain("Option 4")
+    expect(h.frame().replace(/\s/g, "")).toContain("❯4.")
+    await h.key(" ")
+    await h.key("\u001b[B")
+    h.stdout.rows = 12
+    h.stdout.emit("resize")
+    await Bun.sleep(150)
+    expect(h.frame().replace(/\s/g, "")).toContain("❯Submit")
     await h.key("\r")
+    expect(h.frame()).toContain("Submit answers")
+    for (let index = 0; index < 4; index++) await h.key("\u001b[5~")
     expect(h.frame()).toContain("Review your answers")
+    for (let index = 0; index < 4; index++) await h.key("\u001b[6~")
+    expect(h.frame()).toContain("Submit answers")
     await h.key("\r")
-    expect(h.replies[0]).toMatchObject({ answers: [["Option 1"]] })
+    expect(h.replies[0]).toMatchObject({ answers: [["Option 1", "Option 4"]] })
   } finally {
     h.cleanup()
   }
@@ -154,6 +167,7 @@ function renderQuestion(questions: QuestionInfo[], rows: number) {
       const pathname = new URL(value.url).pathname
       if (pathname === "/config/providers") return Response.json({ providers: [], default: {} })
       if (pathname === "/session") return Response.json([session])
+      if (pathname === `/session/${session.id}` && value.method === "GET") return Response.json(session)
       if (pathname === "/session/status") return Response.json({})
       if (pathname === "/question") return Response.json([{ id: "question-dialog", sessionID: session.id, questions }])
       if (pathname.endsWith("/reply")) {

@@ -74,6 +74,7 @@ export function DialogCommandPaletteV2(props: { onOpenFile?: (path: string) => v
   }
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing) return
     if (event.key === "ArrowDown") {
       event.preventDefault()
       move(1)

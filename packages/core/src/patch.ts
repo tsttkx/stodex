@@ -73,8 +73,10 @@ export function derive(path: string, chunks: ReadonlyArray<UpdateFileChunk>, ori
   const lines = source.text.split("\n")
   if (lines.at(-1) === "") lines.pop()
   const replacements = computeReplacements(lines, path, chunks)
-  const updated = [...lines]
-  for (const [start, remove, insert] of replacements.toReversed()) updated.splice(start, remove, ...insert)
+  const updated = replacements.toReversed().reduce(
+    (current, [start, remove, insert]) => current.slice(0, start).concat(insert, current.slice(start + remove)),
+    [...lines],
+  )
   if (updated.at(-1) !== "") updated.push("")
   const next = splitBom(updated.join("\n"))
   return { content: next.text, bom: source.bom || next.bom }
@@ -110,7 +112,7 @@ function parseUpdate(lines: ReadonlyArray<string>, start: number) {
     index++
     while (index < lines.length && !lines[index]!.startsWith("@@")) {
       const line = lines[index]!
-      if (line === "*** End of File") {
+      if (line.trimEnd() === "*** End of File") {
         endOfFile = true
         index++
         break

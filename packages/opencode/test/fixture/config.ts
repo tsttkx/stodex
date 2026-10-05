@@ -7,6 +7,7 @@ export function make(overrides: Partial<Config.Interface> = {}) {
     get: () => Effect.succeed({}),
     getGlobal: () => Effect.succeed({}),
     getPermissionSource: () => Effect.succeed({ permission: {} }),
+    permissionSourceFile: () => Effect.die("permissionSourceFile must be provided by the test"),
     getConsoleState: () => Effect.succeed(emptyConsoleState),
     diagnostics: () => Effect.succeed({ agentParseErrors: [] }),
     update: () => Effect.void,

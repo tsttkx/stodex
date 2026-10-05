@@ -274,20 +274,17 @@ download_with_progress() {
         exec 4>/dev/null
     fi
 
-    local tmp_dir=${TMPDIR:-/tmp}
-    local basename="${tmp_dir}/opencode_install_$$"
-    local tracefile="${basename}.trace"
+    local tracefile="$output.trace"
 
-    rm -f "$tracefile"
-    mkfifo "$tracefile"
+    mkfifo "$tracefile" || return 1
 
     # Hide cursor
     printf "\033[?25l" >&4
 
-    trap "trap - RETURN; rm -f \"$tracefile\"; printf '\033[?25h' >&4; exec 4>&-" RETURN
+    trap 'trap - RETURN; rm -f -- "$tracefile"; printf "\033[?25h" >&4; exec 4>&-' RETURN
 
     (
-        curl --trace-ascii "$tracefile" -s -L -o "$output" "$url"
+        curl --fail --trace-ascii "$tracefile" -s -L -o "$output" "$url"
     ) &
     local curl_pid=$!
 
@@ -324,14 +321,15 @@ download_with_progress() {
     return $ret
 }
 
-download_and_install() {
+download_and_install() (
     print_message info "\n${MUTED}Installing ${NC}opencode ${MUTED}version: ${NC}$specific_version"
-    local tmp_dir="${TMPDIR:-/tmp}/opencode_install_$$"
-    mkdir -p "$tmp_dir"
+    local tmp_dir
+    tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/opencode_install.XXXXXXXX")
+    trap 'rm -rf -- "$tmp_dir"' EXIT
 
     if [[ "$os" == "windows" ]] || ! [ -t 2 ] || ! download_with_progress "$url" "$tmp_dir/$filename"; then
         # Fallback to standard curl on Windows, non-TTY environments, or if custom progress fails
-        curl -# -L -o "$tmp_dir/$filename" "$url"
+        curl --fail -# -L -o "$tmp_dir/$filename" "$url"
     fi
 
     if [ "$os" = "linux" ]; then
@@ -342,8 +340,7 @@ download_and_install() {
 
     mv "$tmp_dir/opencode" "$INSTALL_DIR"
     chmod 755 "${INSTALL_DIR}/opencode"
-    rm -rf "$tmp_dir"
-}
+)
 
 install_from_binary() {
     print_message info "\n${MUTED}Installing ${NC}opencode ${MUTED}from: ${NC}$binary_path"
@@ -367,7 +364,7 @@ add_to_path() {
         print_message info "Command already exists in $config_file, skipping write."
     elif [[ -w $config_file ]]; then
         echo -e "\n# opencode" >> "$config_file"
-        echo "$command" >> "$config_file"
+        printf '%s\n' "$command" >> "$config_file"
         print_message info "${MUTED}Successfully added ${NC}opencode ${MUTED}to \$PATH in ${NC}$config_file"
     else
         print_message warning "Manually add the directory to $config_file (or similar):"
@@ -378,31 +375,37 @@ add_to_path() {
 XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 
 current_shell=$(basename "$SHELL")
+escaped_install_dir=${INSTALL_DIR//\\/\\\\}
+escaped_install_dir=${escaped_install_dir//\"/\\\"}
+escaped_install_dir=${escaped_install_dir//\$/\\\$}
+if [[ "$current_shell" != "fish" ]]; then
+    escaped_install_dir=${escaped_install_dir//\`/\\\`}
+fi
 case $current_shell in
     fish)
-        config_files="$HOME/.config/fish/config.fish"
+        config_files=("$XDG_CONFIG_HOME/fish/config.fish")
     ;;
     zsh)
-        config_files="${ZDOTDIR:-$HOME}/.zshrc ${ZDOTDIR:-$HOME}/.zshenv $XDG_CONFIG_HOME/zsh/.zshrc $XDG_CONFIG_HOME/zsh/.zshenv"
+        config_files=("${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zshenv" "$XDG_CONFIG_HOME/zsh/.zshrc" "$XDG_CONFIG_HOME/zsh/.zshenv")
     ;;
     bash)
-        config_files="$HOME/.bashrc $HOME/.bash_profile $HOME/.profile $XDG_CONFIG_HOME/bash/.bashrc $XDG_CONFIG_HOME/bash/.bash_profile"
+        config_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile" "$XDG_CONFIG_HOME/bash/.bashrc" "$XDG_CONFIG_HOME/bash/.bash_profile")
     ;;
     ash)
-        config_files="$HOME/.ashrc $HOME/.profile /etc/profile"
+        config_files=("$HOME/.ashrc" "$HOME/.profile" "/etc/profile")
     ;;
     sh)
-        config_files="$HOME/.ashrc $HOME/.profile /etc/profile"
+        config_files=("$HOME/.ashrc" "$HOME/.profile" "/etc/profile")
     ;;
     *)
         # Default case if none of the above matches
-        config_files="$HOME/.bashrc $HOME/.bash_profile $XDG_CONFIG_HOME/bash/.bashrc $XDG_CONFIG_HOME/bash/.bash_profile"
+        config_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$XDG_CONFIG_HOME/bash/.bashrc" "$XDG_CONFIG_HOME/bash/.bash_profile")
     ;;
 esac
 
 if [[ "$no_modify_path" != "true" ]]; then
     config_file=""
-    for file in $config_files; do
+    for file in "${config_files[@]}"; do
         if [[ -f $file ]]; then
             config_file=$file
             break
@@ -411,28 +414,28 @@ if [[ "$no_modify_path" != "true" ]]; then
 
     if [[ -z $config_file ]]; then
         print_message warning "No config file found for $current_shell. You may need to manually add to PATH:"
-        print_message info "  export PATH=$INSTALL_DIR:\$PATH"
+        print_message info "  export PATH=\"$escaped_install_dir:\$PATH\""
     elif [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
         case $current_shell in
             fish)
-                add_to_path "$config_file" "fish_add_path $INSTALL_DIR"
+                add_to_path "$config_file" "fish_add_path \"$escaped_install_dir\""
             ;;
             zsh)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
+                add_to_path "$config_file" "export PATH=\"$escaped_install_dir:\$PATH\""
             ;;
             bash)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
+                add_to_path "$config_file" "export PATH=\"$escaped_install_dir:\$PATH\""
             ;;
             ash)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
+                add_to_path "$config_file" "export PATH=\"$escaped_install_dir:\$PATH\""
             ;;
             sh)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
+                add_to_path "$config_file" "export PATH=\"$escaped_install_dir:\$PATH\""
             ;;
             *)
-                export PATH=$INSTALL_DIR:$PATH
+                export PATH="$INSTALL_DIR:$PATH"
                 print_message warning "Manually add the directory to $config_file (or similar):"
-                print_message info "  export PATH=$INSTALL_DIR:\$PATH"
+                print_message info "  export PATH=\"$escaped_install_dir:\$PATH\""
             ;;
         esac
     fi

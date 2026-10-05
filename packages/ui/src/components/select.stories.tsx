@@ -42,6 +42,7 @@ export default {
   title: "UI/Select",
   id: "components-select",
   component: story.meta.component,
+  args: story.Basic.args,
   tags: ["autodocs"],
   parameters: {
     docs: {

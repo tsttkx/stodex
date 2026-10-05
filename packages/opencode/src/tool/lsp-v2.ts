@@ -1,15 +1,5 @@
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import type {
-  CallHierarchyIncomingCall,
-  CallHierarchyItem,
-  CallHierarchyOutgoingCall,
-  DocumentSymbol,
-  Hover,
-  Location as LspLocation,
-  LocationLink,
-  SymbolInformation,
-} from "vscode-languageserver-types"
 import { Effect, Layer, Schema } from "effect"
 import { Location } from "@opencode-ai/core/location"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -175,42 +165,23 @@ function pathToUri(file: string) {
 function formatResult(operation: (typeof operations)[number], raw: unknown, cwd: string) {
   switch (operation) {
     case "goToDefinition":
-      return formatGoToDefinitionResult(
-        (Array.isArray(raw) ? raw : raw === null || raw === undefined ? null : raw) as
-          | LspLocation
-          | LspLocation[]
-          | LocationLink
-          | LocationLink[]
-          | null,
-        cwd,
-      )
+      return formatGoToDefinitionResult(raw, cwd)
     case "findReferences":
-      return formatFindReferencesResult((Array.isArray(raw) ? raw : null) as LspLocation[] | null, cwd)
+      return formatFindReferencesResult(raw, cwd)
     case "hover":
-      return formatHoverResult((raw ?? null) as Hover | null, cwd)
+      return formatHoverResult(raw, cwd)
     case "documentSymbol":
-      return formatDocumentSymbolResult(
-        (Array.isArray(raw) ? raw : null) as DocumentSymbol[] | SymbolInformation[] | null,
-        cwd,
-      )
+      return formatDocumentSymbolResult(raw, cwd)
     case "workspaceSymbol":
-      return formatWorkspaceSymbolResult((Array.isArray(raw) ? raw : null) as SymbolInformation[] | null, cwd)
+      return formatWorkspaceSymbolResult(raw, cwd)
     case "prepareCallHierarchy":
-      return formatPrepareCallHierarchyResult((Array.isArray(raw) ? raw : null) as CallHierarchyItem[] | null, cwd)
+      return formatPrepareCallHierarchyResult(raw, cwd)
     case "incomingCalls":
-      return formatIncomingCallsResult((Array.isArray(raw) ? raw : null) as CallHierarchyIncomingCall[] | null, cwd)
+      return formatIncomingCallsResult(raw, cwd)
     case "outgoingCalls":
-      return formatOutgoingCallsResult((Array.isArray(raw) ? raw : null) as CallHierarchyOutgoingCall[] | null, cwd)
+      return formatOutgoingCallsResult(raw, cwd)
     case "goToImplementation":
-      return formatGoToDefinitionResult(
-        (Array.isArray(raw) ? raw : raw === null || raw === undefined ? null : raw) as
-          | LspLocation
-          | LspLocation[]
-          | LocationLink
-          | LocationLink[]
-          | null,
-        cwd,
-      )
+      return formatGoToDefinitionResult(raw, cwd)
   }
 }
 

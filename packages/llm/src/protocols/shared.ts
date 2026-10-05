@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer"
 import { Effect, Schema, Stream } from "effect"
-import * as Sse from "effect/unstable/encoding/Sse"
+import { makeParser } from "effect/unstable/encoding/Sse"
 import { Headers, HttpClientRequest } from "effect/unstable/http"
 import {
   InvalidProviderOutputReason,
@@ -244,20 +244,26 @@ export const errorText = (error: unknown) => {
 }
 
 /**
- * `framing` step for Server-Sent Events. Decodes UTF-8, runs the SSE channel
- * decoder, and drops empty / `[DONE]` keep-alive events so the downstream
- * `decodeChunk` sees one JSON string per element. The SSE channel emits a
- * `Retry` control event on its error channel; we drop it here (we don't
- * implement client-driven retries) so the public error channel stays
- * `LLMError`.
+ * Decode UTF-8 with the SSE parser and drop empty / `[DONE]` keep-alives.
+ * Ignore reconnection hints without ending the current provider response;
+ * the generic SSE channel turns those hints into terminal Retry failures.
  */
 export const sseFraming = (bytes: Stream.Stream<Uint8Array, LLMError>): Stream.Stream<string, LLMError> =>
-  bytes.pipe(
-    Stream.decodeText(),
-    Stream.pipeThroughChannel(Sse.decode()),
-    Stream.catchTag("Retry", () => Stream.empty),
-    Stream.filter((event) => event.data.length > 0 && event.data !== "[DONE]"),
-    Stream.map((event) => event.data),
+  Stream.unwrap(
+    Effect.sync(() => {
+      const pending: string[] = []
+      const parser = makeParser((event) => {
+        if (event._tag === "Event" && event.data.length > 0 && event.data !== "[DONE]") pending.push(event.data)
+      })
+      return bytes.pipe(
+        Stream.decodeText(),
+        Stream.map((chunk) => {
+          parser.feed(chunk)
+          return pending.splice(0)
+        }),
+        Stream.flattenIterable,
+      )
+    }),
   )
 
 /**

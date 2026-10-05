@@ -2,6 +2,7 @@ import { createEffect, createRoot } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
 import { createScopedCache } from "@/utils/scoped-cache"
+import { storeEntry } from "@/utils/store-entry"
 import type { FileViewState, SelectedLineRange } from "./types"
 import type { ServerScope } from "@/utils/server-scope"
 
@@ -71,9 +72,9 @@ function createViewSession(scope: ServerScope, dir: string, id: string | undefin
     pruneView()
   })
 
-  const scrollTop = (path: string) => view.file[path]?.scrollTop
-  const scrollLeft = (path: string) => view.file[path]?.scrollLeft
-  const selectedLines = (path: string) => view.file[path]?.selectedLines
+  const scrollTop = (path: string) => storeEntry(view.file, path)?.scrollTop
+  const scrollLeft = (path: string) => storeEntry(view.file, path)?.scrollLeft
+  const selectedLines = (path: string) => storeEntry(view.file, path)?.selectedLines
 
   const setScrollTop = (path: string, top: number) => {
     setView(

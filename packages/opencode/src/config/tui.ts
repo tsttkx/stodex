@@ -2,7 +2,6 @@ export * as TuiConfig from "./tui"
 
 import path from "path"
 import { mergeDeep, unique } from "remeda"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Cause, Context, Effect, Layer } from "effect"
 import { ConfigParse } from "@/config/parse"
@@ -145,7 +144,7 @@ const layer = Layer.effect(
 
 export const node = LayerNode.make({ service: Service, layer, deps: [FSUtil.node] })
 
-const { runPromise } = makeRuntime(Service, AppNodeBuilder.build(node))
+const { runPromise } = makeRuntime(Service, LayerNode.compile(node))
 
 export async function get() {
   return runPromise((svc) => svc.get())

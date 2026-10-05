@@ -12,8 +12,19 @@ const UTILITY_MODELS = ["gpt-5.4-nano", "gpt-4.1", "gpt-4o", "gpt-4o-mini"]
 // Add a small safety buffer when polling to avoid hitting the server
 // slightly too early due to clock skew / timer drift.
 const OAUTH_POLLING_SAFETY_MARGIN_MS = 3000 // 3 seconds
-function normalizeDomain(url: string) {
-  return url.replace(/^https?:\/\//, "").replace(/\/$/, "")
+function normalizeDomain(value: string) {
+  const url = new URL(value.includes("://") ? value : `https://${value}`)
+  if (
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    !url.hostname ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  )
+    throw new Error("Please enter a domain without a path, query, fragment, or credentials")
+  return url.host
 }
 
 function getUrls(domain: string) {
@@ -209,8 +220,7 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
               validate: (value) => {
                 if (!value) return "URL or domain is required"
                 try {
-                  const url = value.includes("://") ? new URL(value) : new URL(`https://${value}`)
-                  if (!url.hostname) return "Please enter a valid URL or domain"
+                  normalizeDomain(value)
                   return undefined
                 } catch {
                   return "Please enter a valid URL (e.g., company.ghe.com or https://company.ghe.com)"
@@ -221,12 +231,7 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
           async authorize(inputs = {}) {
             const deploymentType = inputs.deploymentType || "github.com"
 
-            let domain = "github.com"
-
-            if (deploymentType === "enterprise") {
-              const enterpriseUrl = inputs.enterpriseUrl
-              domain = normalizeDomain(enterpriseUrl!)
-            }
+            const domain = deploymentType === "enterprise" ? normalizeDomain(inputs.enterpriseUrl ?? "") : "github.com"
 
             const urls = getUrls(domain)
 
@@ -252,16 +257,25 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
               user_code: string
               device_code: string
               interval: number
+              expires_in: number
             }
+            const lifetime = deviceData.expires_in * 1000
+            // The device code starts expiring before the caller opens the callback.
+            const deadline =
+              Date.now() + Math.min(Number.isFinite(lifetime) && lifetime >= 0 ? lifetime : 900_000, 2_147_483_647)
 
             return {
               url: deviceData.verification_uri,
               instructions: `Enter code: ${deviceData.user_code}`,
               method: "auto" as const,
               async callback() {
-                while (true) {
-                  const response = await fetch(urls.ACCESS_TOKEN_URL, {
+                if (Date.now() >= deadline) return { type: "failed" as const }
+                const signal = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - Date.now())))
+                let interval = Number.isFinite(deviceData.interval) && deviceData.interval > 0 ? deviceData.interval : 5
+                while (Date.now() < deadline) {
+                  const data = await fetch(urls.ACCESS_TOKEN_URL, {
                     method: "POST",
+                    signal,
                     headers: {
                       Accept: "application/json",
                       "Content-Type": "application/json",
@@ -273,14 +287,19 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
                       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
                     }),
                   })
-
-                  if (!response.ok) return { type: "failed" as const }
-
-                  const data = (await response.json()) as {
-                    access_token?: string
-                    error?: string
-                    interval?: number
-                  }
+                    .then(async (response) => {
+                      if (!response.ok) return undefined
+                      return (await response.json()) as {
+                        access_token?: string
+                        error?: string
+                        interval?: number
+                      }
+                    })
+                    .catch((error: unknown) => {
+                      if (signal.aborted) return undefined
+                      throw error
+                    })
+                  if (!data || Date.now() >= deadline) return { type: "failed" as const }
 
                   if (data.access_token) {
                     const result: {
@@ -304,32 +323,17 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
                     return result
                   }
 
-                  if (data.error === "authorization_pending") {
-                    await sleep(deviceData.interval * 1000 + OAUTH_POLLING_SAFETY_MARGIN_MS)
-                    continue
-                  }
-
                   if (data.error === "slow_down") {
-                    // Based on the RFC spec, we must add 5 seconds to our current polling interval.
-                    // (See https://www.rfc-editor.org/rfc/rfc8628#section-3.5)
-                    let newInterval = (deviceData.interval + 5) * 1000
-
-                    // GitHub OAuth API may return the new interval in seconds in the response.
-                    // We should try to use that if provided with safety margin.
-                    const serverInterval = data.interval
-                    if (serverInterval && typeof serverInterval === "number" && serverInterval > 0) {
-                      newInterval = serverInterval * 1000
-                    }
-
-                    await sleep(newInterval + OAUTH_POLLING_SAFETY_MARGIN_MS)
-                    continue
+                    // RFC 8628 §3.5: the increase applies to every subsequent poll.
+                    interval = Math.max(interval + 5, Number.isFinite(data.interval) ? data.interval! : 0)
                   }
-
-                  if (data.error) return { type: "failed" as const }
-
-                  await sleep(deviceData.interval * 1000 + OAUTH_POLLING_SAFETY_MARGIN_MS)
-                  continue
+                  if (data.error && data.error !== "authorization_pending" && data.error !== "slow_down")
+                    return { type: "failed" as const }
+                  await sleep(
+                    Math.max(0, Math.min(interval * 1000 + OAUTH_POLLING_SAFETY_MARGIN_MS, deadline - Date.now())),
+                  )
                 }
+                return { type: "failed" as const }
               },
             }
           },

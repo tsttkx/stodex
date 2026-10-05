@@ -23,6 +23,7 @@ import { Tool } from "@/tool/tool"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceStore } from "@/project/instance-store"
 import { createCoordinatorExecution, setCoordinatorSessionScope } from "../../src/tool/coordinator-state"
+import { prepareBenchmarkTemp } from "../../script/fixtures/workflow-benchmark/headless-environment"
 
 const shellLayer = Layer.mergeAll(
   LayerNode.compile(
@@ -183,6 +184,41 @@ const mustTruncate = (result: {
 }
 
 describe("tool.shell", () => {
+  for (const item of ps) {
+    it.live(`benchmark-local TEMP keeps PowerShell redirection within project permissions [${item.label}]`, () =>
+      withShell(item, Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const env = yield* Effect.promise(() => prepareBenchmarkTemp(tmp))
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const previous = process.env.TEMP
+            process.env.TEMP = env.TEMP
+            return previous
+          }),
+          () => runIn(tmp, Effect.gen(function* () {
+            const requests: Array<Omit<PermissionV1.Request, "id" | "sessionID" | "tool">> = []
+            const result = yield* run({command: '"probe" > "$env:TEMP\\notes-invalid-out.txt"; Get-Content -LiteralPath "$env:TEMP\\notes-invalid-out.txt"'}, {
+              ...ctx,
+              ask: request => Effect.sync(() => {
+                requests.push(request)
+                if (request.permission === "external_directory") throw new Error("Unexpected outside-project access")
+              }),
+            })
+            expect(result.metadata.exit).toBe(0)
+            expect(result.output.trim()).toBe("probe")
+            expect(requests.some(request => request.permission === "external_directory")).toBe(false)
+            expect((yield* Effect.promise(() => Bun.file(path.join(env.TEMP, "notes-invalid-out.txt")).text())).trim()).toBe("probe")
+          })),
+          previous => Effect.sync(() => {
+            if (previous === undefined) delete process.env.TEMP
+            else process.env.TEMP = previous
+          }),
+        )
+      })),
+      30_000,
+    )
+  }
+
   each("basic", () =>
     runIn(
       projectRoot,
@@ -251,6 +287,58 @@ describe("tool.shell", () => {
       )
     }),
   )
+
+  for (const role of ["worker", "reviewer"]) {
+    it.live(`checks the experimental verification budget before launch without changing permissions [${role}]`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const workdir = path.join(tmp, "app")
+        const evidence = path.join(tmp, "evidence")
+        fs.mkdirSync(path.join(workdir, "support"), {recursive:true})
+        fs.mkdirSync(evidence)
+        const text = 'await Bun.write(import.meta.dir + "/../launched.txt", "started"); console.log("launched")'
+        yield* Effect.promise(() => Bun.write(path.join(workdir, "support/verify.ts"), text))
+        const execution = createCoordinatorExecution({project_directory:tmp,session_id:ctx.sessionID,mode:"ensure"})
+        setCoordinatorSessionScope({execution,session_id:ctx.sessionID,role,task_id:"budget",workdir:"app",spec_hash:"revision"})
+        const file = path.join(tmp, "completion-plan.json")
+        const plan = {
+          executionID:execution.id, taskID:"budget", specHash:"revision",project:tmp,workdir,evidence,
+          command:"bun support/verify.ts",timeoutMs:300_000,
+          immutable:[{file:"support/verify.ts",sha256:new Bun.CryptoHasher("sha256").update(text).digest("hex")}],
+          steps:[{name:"test",args:["test"]}],
+        }
+        yield* Effect.promise(() => Bun.write(file,JSON.stringify(plan)))
+        const permissions: Array<Omit<PermissionV1.Request,"id" | "sessionID" | "tool">> = []
+        yield* runIn(tmp,Effect.gen(function* () {
+          for (const command of ["bun support/verify.ts", "bun test; bun support/verify.ts"]) {
+            const error = yield* fail({command,timeout:120_000},capture(permissions))
+            expect(error.message).toContain("Nothing was started")
+            expect(error.message).toContain("timeout: 300000")
+            expect(fs.existsSync(path.join(workdir,"launched.txt"))).toBe(false)
+          }
+          expect(permissions.length).toBe(0)
+          const missing = yield* fail({command:"bun support/verify.ts"},capture(permissions))
+          expect(missing.message).toContain("Nothing was started")
+          const result = yield* run({command:"bun support/verify.ts",timeout:300_000},capture(permissions))
+          expect(result.metadata.exit).toBe(0)
+          expect(result.output).toContain("launched")
+          expect(result.metadata.shell).toBe(Shell.name(Shell.acceptable()))
+          expect(fs.readFileSync(path.join(workdir,"launched.txt"),"utf8")).toBe("started")
+          expect(permissions.length).toBeGreaterThan(0)
+          expect(permissions.every(request=>request.permission==="bash")).toBe(true)
+          const unrelated = yield* run({command:"echo unrelated",timeout:10_000})
+          expect(unrelated.metadata.exit).toBe(0)
+          yield* Effect.promise(() => Bun.write(file,JSON.stringify({...plan,taskID:"another-task"})))
+          expect((yield* run({command:"bun support/verify.ts",timeout:10_000})).metadata.exit).toBe(0)
+          yield* Effect.promise(() => Bun.write(file,JSON.stringify({...plan,timeoutMs:undefined})))
+          expect((yield* run({command:"bun support/verify.ts",timeout:10_000})).metadata.exit).toBe(0)
+          yield* Effect.promise(() => Bun.write(file,JSON.stringify(plan)))
+          expect((yield* run({command:"bun support/verify.ts",workdir,timeout:10_000}, {
+            ...ctx,sessionID:SessionID.make("ses_unscoped_budget_control"),
+          })).metadata.exit).toBe(0)
+        }).pipe(Effect.provide(RuntimeFlags.layer({experimentalWorkerCompletionPlan:file}))))
+      }),15_000)
+  }
 })
 
 describe("tool.shell permissions", () => {

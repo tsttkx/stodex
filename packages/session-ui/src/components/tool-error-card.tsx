@@ -54,7 +54,7 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
       apply_patch: "ui.tool.patch",
       question: "ui.tool.questions",
     }
-    const key = map[split.tool]
+    const key = Object.hasOwn(map, split.tool) ? map[split.tool] : undefined
     if (!key) return split.tool
     if (!key.includes(".")) return key
     return i18n.t(key)

@@ -37,6 +37,10 @@ export interface Interface {
     readonly listID: string
     readonly taskID: string
     readonly updates: Partial<Omit<Info, "id">>
+    readonly metadata?: Record<string, unknown>
+    readonly expected?: Info
+    readonly addBlocks?: readonly string[]
+    readonly addBlockedBy?: readonly string[]
   }) => Effect.Effect<Info | undefined>
   readonly updateTeam: (input: {
     readonly listID: string
@@ -149,8 +153,24 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const current = yield* readRaw(input.listID, input.taskID)
           if (!current) return
-          const next = { ...current, ...input.updates, id: current.id }
+          if (input.expected && JSON.stringify(current) !== JSON.stringify(input.expected)) return
+          const dependencies = [...(input.addBlocks ?? []), ...(input.addBlockedBy ?? [])]
+          const all = dependencies.length ? yield* list(input.listID) : []
+          if (dependencies.some((id) => id === current.id || !all.some((task) => task.id === id))) return
+          const metadata = input.metadata ? { ...(current.metadata ?? {}), ...input.metadata } : undefined
+          if (metadata) Object.keys(metadata).filter((key) => metadata[key] === null).forEach((key) => delete metadata[key])
+          const next = {
+            ...current, ...input.updates, ...(metadata ? { metadata } : {}), id: current.id,
+            ...(input.addBlocks ? { blocks: [...new Set([...current.blocks, ...input.addBlocks])] } : {}),
+            ...(input.addBlockedBy ? { blockedBy: [...new Set([...current.blockedBy, ...input.addBlockedBy])] } : {}),
+          }
           yield* fs.writeWithDirs(taskPath(global.data, input.listID, input.taskID), JSON.stringify(next, null, 2)).pipe(Effect.orDie)
+          yield* Effect.forEach(all.filter((task) => task.id !== current.id), (task) => {
+            const blocks = input.addBlockedBy?.includes(task.id) ? [...new Set([...task.blocks, current.id])] : task.blocks
+            const blockedBy = input.addBlocks?.includes(task.id) ? [...new Set([...task.blockedBy, current.id])] : task.blockedBy
+            if (blocks === task.blocks && blockedBy === task.blockedBy) return Effect.void
+            return fs.writeWithDirs(taskPath(global.data, input.listID, task.id), JSON.stringify({ ...task, blocks, blockedBy }, null, 2)).pipe(Effect.orDie)
+          }, { discard: true })
           yield* events.publish(TaskList.Updated, { listID: input.listID })
           return next
         }),
@@ -256,12 +276,20 @@ const layer = Layer.effect(
     )
 
     const block: Interface["block"] = Effect.fn("TaskStore.block")(function* (input) {
-      const from = yield* readRaw(input.listID, input.from)
-      const to = yield* readRaw(input.listID, input.to)
-      if (!from || !to) return false
-      yield* update({ listID: input.listID, taskID: from.id, updates: { blocks: [...new Set([...from.blocks, to.id])] } })
-      yield* update({ listID: input.listID, taskID: to.id, updates: { blockedBy: [...new Set([...to.blockedBy, from.id])] } })
-      return true
+      if (input.from === input.to) return false
+      return yield* withListLock(input.listID, Effect.gen(function* () {
+        const from = yield* readRaw(input.listID, input.from)
+        const to = yield* readRaw(input.listID, input.to)
+        if (!from || !to) return false
+        yield* fs.writeWithDirs(taskPath(global.data, input.listID, from.id), JSON.stringify({
+          ...from, blocks: [...new Set([...from.blocks, to.id])],
+        }, null, 2)).pipe(Effect.orDie)
+        yield* fs.writeWithDirs(taskPath(global.data, input.listID, to.id), JSON.stringify({
+          ...to, blockedBy: [...new Set([...to.blockedBy, from.id])],
+        }, null, 2)).pipe(Effect.orDie)
+        yield* events.publish(TaskList.Updated, { listID: input.listID })
+        return true
+      }))
     })
 
     const get: Interface["get"] = (input) => readRaw(input.listID, input.taskID)

@@ -13,6 +13,44 @@ import { tmpdir } from "./fixture/tmpdir"
 const it = testEffect(Layer.empty)
 
 describe("Claude task store", () => {
+  it.live("keeps concurrent dependency links symmetric and publishes only complete pairs", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.gen(function* () {
+        const store = yield* TaskStore.Service
+        const events = yield* EventV2.Service
+        const tasks = yield* Effect.forEach(Array.from({ length: 9 }, (_, index) => index), (index) =>
+          store.create({ listID: "links", subject: String(index), description: "dependency", status: "pending", blocks: [], blockedBy: [] }),
+        )
+        const snapshots: ReadonlyArray<TaskStore.Info>[] = []
+        const unsubscribe = yield* events.listen((event) => event.type === TaskList.Updated.type
+          ? store.list("links").pipe(Effect.map((current) => { snapshots.push(current) }))
+          : Effect.void)
+        yield* Effect.addFinalizer(() => unsubscribe)
+        expect(yield* Effect.forEach(tasks.slice(1), (task) =>
+          store.block({ listID: "links", from: tasks[0]!.id, to: task.id }),
+        { concurrency: "unbounded" })).toEqual(Array(8).fill(true))
+        expect((yield* store.get({ listID: "links", taskID: tasks[0]!.id }))?.blocks.toSorted()).toEqual(tasks.slice(1).map((task) => task.id).toSorted())
+        expect(snapshots.length).toBe(8)
+        for (const snapshot of snapshots) {
+          for (const task of snapshot) {
+            for (const blocked of task.blocks)
+              expect(snapshot.find((item) => item.id === blocked)?.blockedBy).toContain(task.id)
+            for (const blocker of task.blockedBy)
+              expect(snapshot.find((item) => item.id === blocker)?.blocks).toContain(task.id)
+          }
+        }
+        expect(yield* store.block({ listID: "links", from: tasks[0]!.id, to: "missing" })).toBe(false)
+        expect(yield* store.block({ listID: "links", from: tasks[0]!.id, to: tasks[0]!.id })).toBe(false)
+        expect(snapshots.length).toBe(8)
+      }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([TaskStore.node, EventV2.node]), [
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+      ]))),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+    30_000,
+  )
+
   it.live("clears only fully completed lists, publishes the reset, and preserves IDs under concurrent creation", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),
@@ -78,7 +116,7 @@ describe("Claude task store", () => {
           const third = yield* store.create({ listID: "session", subject: "Third", description: "three", status: "pending", blocks: [], blockedBy: [] })
           expect(third.id).toBe("3")
           expect((yield* store.get({ listID: "session", taskID: second.id }))?.blockedBy).toEqual([])
-          expect(snapshots.map((tasks) => tasks.length)).toEqual([1, 2, 2, 2, 2, 1, 2])
+          expect(snapshots.map((tasks) => tasks.length)).toEqual([1, 2, 2, 2, 1, 2])
           expect(snapshots.at(-1)?.map((task) => task.id)).toEqual(["2", "3"])
           yield* store.removeList("session")
           expect(snapshots.at(-1)).toEqual([])

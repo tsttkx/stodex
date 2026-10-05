@@ -1515,6 +1515,44 @@ describe("session.message-v2.fromError", () => {
     })
   })
 
+  test.each([
+    {
+      label: "cycle",
+      input: () => {
+        const value: { self?: unknown } = {}
+        value.self = value
+        return value
+      },
+    },
+    { label: "bigint", input: () => 12n },
+    { label: "undefined", input: () => undefined },
+    { label: "symbol", input: () => Symbol("failure") },
+    { label: "function", input: () => function failure() {} },
+    {
+      label: "throwing toJSON",
+      input: () => ({
+        toJSON() {
+          throw new Error("cannot serialize")
+        },
+      }),
+    },
+    {
+      label: "undefined toJSON",
+      input: () => ({
+        toJSON() {
+          return undefined
+        },
+      }),
+    },
+  ])("serializes an unencodable thrown value: $label", (scenario) => {
+    const result = MessageV2.fromError(scenario.input(), { providerID })
+    expect(result.name).toBe("UnknownError")
+    if (!("message" in result.data)) throw new Error("Missing error message")
+    expect(typeof result.data.message).toBe("string")
+    expect(result.data.message?.length).toBeGreaterThan(0)
+    expect(() => JSON.stringify(result)).not.toThrow()
+  })
+
   test("serializes tagged errors with their message", () => {
     const result = MessageV2.fromError(new Question.RejectedError(), { providerID })
 

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { SessionCompaction } from "@opencode-ai/core/session/compaction"
+import { CompactionPrompt } from "@opencode-ai/core/session/compaction-prompt"
 import { SkillV2 } from "@opencode-ai/core/skill"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -38,6 +39,13 @@ test("compaction budget retains explicit reserves and respects small windows and
   const limited = Model.make({ ...small, route: OpenAIChat.route.with({ limits: { context: 500_000, input: 372_000, output: 128_000 } }) })
   expect(SessionCompaction.autoCompactThreshold(limited)).toBe(372_000)
 })
+
+for (const literal of ["$&", "$$", "$`", "$'", "$1"]) {
+  test(`compaction summary preserves the literal replacement token ${literal}`, () => {
+    expect(CompactionPrompt.formatCompactSummary(`<analysis>discard</analysis>\nlead\n<summary>code ${literal}</summary>\ntrail`))
+      .toBe(`lead\nSummary:\ncode ${literal}\ntrail`)
+  })
+}
 
 test("compaction prompt preserves detailed work state and relevant files", () => {
   const prompt = SessionCompaction.getCompactPrompt()

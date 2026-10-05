@@ -1,0 +1,16 @@
+{
+  "status": "registered-before-model-execution",
+  "candidate": "adaptive-worker",
+  "mechanism": "First registered Worker dispatch for a task uses medium; subsequent Worker dispatches for the same execution and task use high. Durable job identity determines the choice. Reviewer and Main remain high.",
+  "model": "tiaohe/gpt-5.6-luna",
+  "host": "D:/stodex-tests/contract-review-host-1790667134880/session-host.exe",
+  "hostSHA256": "920f21940b3de91f1a65ed14bd8b48cac0041de3234ad28bb1cd34e9d8477a19",
+  "task": "Complete NDJSON library, CLI, durable tests and README from an empty app scaffold; same frozen logCliGraph and external acceptance on both sides",
+  "order": ["adaptive-b1", "baseline-a1", "baseline-a2", "adaptive-b2"],
+  "budgetPerRun": { "wallMs": 900000, "requests": 60 },
+  "firstPairGate": "Complete independent full review and external acceptance in both runs; complete provider usage and cleanup; every Worker/Reviewer job under 600 seconds. If candidate is both slower and more token-expensive, stop this screen rather than run further replications.",
+  "screenSuccess": "Both repetitions pass all quality/usage/integrity gates, candidate mean time at least 10% lower and mean all-role provider tokens no higher. Report worst case and every failure. No single fastest role or run can establish success.",
+  "nextGatesIfScreenSucceeds": ["Same implementation in backend API and frontend interaction tasks", "Real Reviewer FAIL to Worker repair to independent re-review", "Full planning and delivery cost", "External benchmark validation"],
+  "invariants": ["No permission changes", "No skipped review or evidence gates", "Fresh independent role sessions", "No model-run overlap with tests/builds/source edits", "No manual artifact repair or extra prompts", "All retries and auxiliary calls included", "No production adoption"],
+  "limits": "CLI screening alone cannot establish a general optimization or universal optimality. Earlier fixed-medium SQL experiments were unsuccessful and are retained; this runtime escalation policy still requires measured evidence."
+}

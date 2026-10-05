@@ -155,9 +155,12 @@ export const makeWebSocketExecutor = <E>(
           return {
             sendText: (message) =>
               SynchronizedRef.updateEffect(position, (index) =>
-                assertClientEvent(message, client[index], index, options.compareClientMessagesAsJson === true).pipe(
-                  Effect.as(index + 1),
-                ),
+                assertClientEvent(
+                  redactEvent(textEvent("client", message)).body,
+                  client[index],
+                  index,
+                  options.compareClientMessagesAsJson === true,
+                ).pipe(Effect.as(index + 1)),
               ),
             messages: Stream.fromIterable(server).pipe(Stream.map(decodeEvent)),
             close: Effect.gen(function* () {

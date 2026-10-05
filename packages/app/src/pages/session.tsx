@@ -2090,7 +2090,7 @@ export default function Page() {
           onClick={() => setStore("mobileTab", "changes")}
         >
           {hasReview()
-            ? language.t("session.review.filesChanged", { count: reviewCount() })
+            ? language.plural("session.review.filesChanged", reviewCount())
             : language.t("session.review.change.other")}
         </Tabs.Trigger>
       </Tabs.List>

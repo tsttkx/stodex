@@ -1,0 +1,370 @@
+{
+  "date": "2026-09-22T08:15:35.826Z",
+  "unixStartMs": 1790064919628,
+  "sampleCount": 1,
+  "boundary": "Before native selection/ensure to actual empty-home TuiRoot frame with provider model and prompt, without Starting or No model. Independent Python health polling starts immediately after host registration.",
+  "actualNativeVerified": true,
+  "nativeBuild": "build-da68d166-f572-42d4-a01e-3911636fcc2b",
+  "ownedPID": 30272,
+  "selectedMs": 0.36900000000059663,
+  "hostReadyMs": 5946.577300000001,
+  "renderStartMs": 6074.7742,
+  "observed": {
+    "startingMs": 7116.5062,
+    "noModelMs": 7116.507799999999,
+    "readyFrameMs": 13589.193,
+    "last": {
+      "starting": false,
+      "noModel": false,
+      "prompt": true,
+      "manualMode": true
+    }
+  },
+  "counts": {
+    "providers": 5,
+    "models": 9,
+    "forbiddenWrites": 0
+  },
+  "requests": [
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 7158.2904,
+      "endMs": 9049.822900000001,
+      "durationMs": 1891.5325000000012
+    },
+    {
+      "path": "/session",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 7160.4547,
+      "endMs": 9098.301599999999,
+      "durationMs": 1937.8468999999986
+    },
+    {
+      "path": "/permission",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 7160.983200000001,
+      "endMs": 9248.1358,
+      "durationMs": 2087.1525999999994
+    },
+    {
+      "path": "/question",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 7161.031500000001,
+      "endMs": 9283.7036,
+      "durationMs": 2122.6721
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 7161.0851999999995,
+      "endMs": 9283.983800000002,
+      "durationMs": 2122.8986000000023
+    },
+    {
+      "path": "/config/permission-source/userSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 7160.6808,
+      "endMs": 10004.266599999999,
+      "durationMs": 2843.585799999999
+    },
+    {
+      "path": "/config/permission-source/projectSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 7160.765600000001,
+      "endMs": 10004.5124,
+      "durationMs": 2843.746799999999
+    },
+    {
+      "path": "/config/permission-source/localSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 7160.829100000001,
+      "endMs": 10004.586500000001,
+      "durationMs": 2843.7574000000004
+    },
+    {
+      "path": "/agent",
+      "method": "GET",
+      "status": 200,
+      "bytes": 77498,
+      "startMs": 7160.9372,
+      "endMs": 10317.6597,
+      "durationMs": 3156.7225
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 9121.607100000001,
+      "endMs": 10422.295300000002,
+      "durationMs": 1300.6882000000005
+    },
+    {
+      "path": "/config/providers",
+      "method": "GET",
+      "status": 200,
+      "bytes": 10079,
+      "startMs": 7160.880999999999,
+      "endMs": 13560.3106,
+      "durationMs": 6399.429600000001
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 9064.5589,
+      "endMs": 13560.567500000001,
+      "durationMs": 4496.008600000001
+    },
+    {
+      "path": "/session/recent-activity",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 13588.2218,
+      "endMs": 13626.368300000002,
+      "durationMs": 38.14650000000256
+    },
+    {
+      "path": "/api/permission/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 13588.5968,
+      "endMs": 13770.2951,
+      "durationMs": 181.69830000000002
+    },
+    {
+      "path": "/api/question/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 13588.669000000002,
+      "endMs": 13770.954099999999,
+      "durationMs": 182.28509999999733
+    },
+    {
+      "path": "/global/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2686,
+      "startMs": 13588.7373,
+      "endMs": 13771.0369,
+      "durationMs": 182.29959999999846
+    },
+    {
+      "path": "/experimental/dynamic-workflow/state",
+      "method": "GET",
+      "status": 200,
+      "bytes": 22,
+      "startMs": 13588.808,
+      "endMs": 13844.9303,
+      "durationMs": 256.1222999999991
+    },
+    {
+      "path": "/mcp/project",
+      "method": "GET",
+      "status": 200,
+      "bytes": 26,
+      "startMs": 13612.556100000002,
+      "endMs": 13873.6525,
+      "durationMs": 261.09639999999854
+    },
+    {
+      "path": "/api/skill",
+      "method": "GET",
+      "status": 200,
+      "bytes": 21100,
+      "startMs": 13588.5101,
+      "endMs": 13955.445899999999,
+      "durationMs": 366.9357999999993
+    },
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 13900.012299999999,
+      "endMs": 13955.9955,
+      "durationMs": 55.9832000000024
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 13958.5059,
+      "endMs": 14031.930400000001,
+      "durationMs": 73.42450000000099
+    },
+    {
+      "path": "/command",
+      "method": "GET",
+      "status": 200,
+      "bytes": 51298,
+      "startMs": 13588.392199999998,
+      "endMs": 14347.9513,
+      "durationMs": 759.5591000000022
+    }
+  ],
+  "dummyMcpProcessStarts": 4,
+  "limitations": [
+    "One diagnostic sample, not a general startup latency guarantee.",
+    "Nine configured model entries retain schema shape but endpoint/key replaced by rejecting loopback; no inference requested.",
+    "Four configured stdio MCP servers replaced by empty local JSON-RPC responders; real external commands/network are not reproduced.",
+    "Three settings sources enabled; configured effort and project skill-settings copied. Default plugins/external skills/models-fetch/LSP downloads/filewatcher disabled.",
+    "Health probe is an independent Python client and thread; TUI route proxy and screen polling add overhead.",
+    "Private coordinator copy retains historical rows but all executions/jobs/outbox/wakes are terminal; main session database is empty. Actual authentication and extensions omitted.",
+    "Old/new samples had changing external CPU/memory load; cold-start absolute latency is not a controlled comparison or SLA."
+  ],
+  "independentPythonHealthSamples": [
+    {
+      "unixStartMs": 1790064925720.4429,
+      "durationMs": 97.3525999870617,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064926325.459,
+      "durationMs": 49.041999998735264,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064926886.8835,
+      "durationMs": 42.32830001274124,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064927445.0823,
+      "durationMs": 73.14029999542981,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064928021.9124,
+      "durationMs": 238.5671999945771,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064928768.515,
+      "durationMs": 1442.6723000069614,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064930725.7874,
+      "durationMs": 45.12389999581501,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064931282.252,
+      "durationMs": 177.30290000326931,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064931960.8137,
+      "durationMs": 612.2938999906182,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064933075.042,
+      "durationMs": 150.1558999880217,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064933740.1953,
+      "durationMs": 52.31719999574125,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064934306.1777,
+      "durationMs": 34.48470000876114,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064934846.5818,
+      "durationMs": 50.785600004019216,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064935407.8281,
+      "durationMs": 93.35100001771934,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790064936006.29,
+      "durationMs": 84.53880000161007,
+      "status": "timeout-or-error",
+      "overlapsOwnedShutdown": true
+    }
+  ],
+  "modelRequestsObserved": 0,
+  "coordinatorBefore": {
+    "rows": {
+      "coordinator_execution": 20,
+      "coordinator_session_binding": 368,
+      "coordinator_session_execution_history": 414,
+      "coordinator_event": 17162,
+      "coordinator_outbox": 434,
+      "coordinator_job": 290
+    },
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "databaseBytes": 15155200
+  },
+  "coordinatorAfter": {
+    "rows": {
+      "coordinator_execution": 20,
+      "coordinator_session_binding": 368,
+      "coordinator_session_execution_history": 414,
+      "coordinator_event": 17162,
+      "coordinator_outbox": 434,
+      "coordinator_job": 290
+    },
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "databaseBytes": 15155200
+  },
+  "coordinatorCountsUnchanged": true,
+  "launchSelection": "Explicit native executable via test-only launcher; manifest validation excluded for both before and after.",
+  "loadCondition": "Concurrent repository typecheck/regression tasks, reported low memory."
+}

@@ -10,6 +10,10 @@ const dir = fileURLToPath(new URL("..", import.meta.url))
 process.chdir(dir)
 const tag = `v${Script.version}`
 
+if ((await $`git status --porcelain`.text()).trim()) {
+  throw new Error("Release preparation requires a clean working tree. Commit or stash your changes first.")
+}
+
 const pkgjsons = await Array.fromAsync(
   new Bun.Glob("**/package.json").scan({
     absolute: true,
@@ -18,10 +22,11 @@ const pkgjsons = await Array.fromAsync(
 
 async function prepareReleaseFiles() {
   for (const file of pkgjsons) {
-    let pkg = await Bun.file(file).text()
-    pkg = pkg.replaceAll(/"version": "[^"]+"/g, `"version": "${Script.version}"`)
+    const pkg = await Bun.file(file).json()
+    if (typeof pkg.version !== "string") continue
+    pkg.version = Script.version
     console.log("updated:", file)
-    await Bun.file(file).write(pkg)
+    await Bun.file(file).write(JSON.stringify(pkg, null, 2) + "\n")
   }
 
   await $`bun install`

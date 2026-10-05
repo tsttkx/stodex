@@ -33,7 +33,7 @@ describe("Dynamic Workflow notifications", () => {
     if (status === "failed") expect(calls[0]?.message).toContain("agent X failed")
   })
 
-  test("matches the CCB Workflow envelope without locally invented fields", () => {
+  test("includes the final result so Main can summarize without polling the workflow", () => {
     const { bus, calls } = setup()
     start(bus)
     bus.emit({ type: "run_done", runId: "wfr_live", status: "completed", returnValue: { findings: 3 } })
@@ -45,6 +45,7 @@ describe("Dynamic Workflow notifications", () => {
         "<task-type>local_workflow</task-type>",
         "<status>completed</status>",
         '<summary>Workflow "review-code" completed successfully</summary>',
+        '<result>{"findings":3}</result>',
         "</task-notification>",
       ].join("\n"),
     )
@@ -54,6 +55,24 @@ describe("Dynamic Workflow notifications", () => {
     const { store, calls } = setup()
     store.hydrate(run("completed"))
     expect(calls).toHaveLength(0)
+  })
+
+  test.each([
+    ["bigint", (): unknown => 42n],
+    ["cycle", (): unknown => {
+      const value: { findings: number; self?: unknown } = { findings: 3 }
+      value.self = value
+      return value
+    }],
+  ] as const)("keeps %s results serializable and sends completion once", (_name, result) => {
+    const { bus, store, calls } = setup()
+    start(bus)
+    bus.emit({ type: "run_done", runId: "wfr_live", status: "completed", returnValue: result() })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.message).toContain("<result>")
+    expect(() => JSON.stringify(store.list())).not.toThrow()
+    bus.emit({ type: "run_done", runId: "wfr_live", status: "completed" })
+    expect(calls).toHaveLength(1)
   })
 
   test("does not notify for running updates or repeated terminal events", () => {
@@ -76,6 +95,16 @@ describe("Dynamic Workflow notifications", () => {
     unsubscribe()
     bus.emit({ type: "run_done", runId: "wfr_live", status: "completed" })
     expect(calls).toHaveLength(0)
+  })
+
+  test.each(["completed", "failed", "killed"] as const)("notifies each resumed %s transition without repeating terminal updates", (status) => {
+    const fixture = setup()
+    for (const attempt of [1, 2, 3]) {
+      start(fixture.bus)
+      fixture.bus.emit({ type: "run_done", runId: "wfr_live", status })
+      fixture.bus.emit({ type: "run_done", runId: "wfr_live", status })
+      expect(fixture.calls).toHaveLength(attempt)
+    }
   })
 })
 

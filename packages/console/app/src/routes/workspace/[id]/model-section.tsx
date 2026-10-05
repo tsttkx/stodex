@@ -1,5 +1,5 @@
 import { Model } from "@opencode-ai/console-core/model.js"
-import { query, action, useParams, createAsync, json } from "@solidjs/router"
+import { query, action, useParams, createAsync, json, useSubmission } from "@solidjs/router"
 import { createMemo, For, Show } from "solid-js"
 import { withActor } from "~/context/auth.withActor"
 import { ZenData } from "@opencode-ai/console-core/model.js"
@@ -22,7 +22,7 @@ import {
 } from "~/component/icon"
 import { useI18n } from "~/context/i18n"
 import { useLanguage } from "~/context/language"
-import { formError } from "~/lib/form-error"
+import { formError, localizeError } from "~/lib/form-error"
 
 const getModelLab = (modelId: string) => {
   if (modelId.startsWith("claude")) return "Anthropic"
@@ -88,7 +88,7 @@ const updateModel = action(async (form: FormData) => {
   if (!workspaceID) return { error: formError.workspaceRequired }
   const enabled = (form.get("enabled") as string | null) === "true"
   return json(
-    withActor(async () => {
+    await withActor(async () => {
       if (enabled) {
         await Model.disable({ model })
       } else {
@@ -138,6 +138,11 @@ export function ModelSection() {
                 <For each={modelsWithLab()}>
                   {({ id, name, lab }) => {
                     const isEnabled = createMemo(() => !modelsInfo()!.disabled.includes(id))
+                    const submission = useSubmission(
+                      updateModel,
+                      (input) => input[0].get("model") === id && input[0].get("workspaceID") === params.id,
+                    )
+                    const error = createMemo(() => submission.result?.error || submission.error?.message)
                     return (
                       <tr data-slot="model-row" data-disabled={!isEnabled()}>
                         <td data-slot="model-name">
@@ -184,9 +189,11 @@ export function ModelSection() {
                             <label data-slot="model-toggle-label">
                               <input
                                 type="checkbox"
+                                aria-label={name}
                                 checked={isEnabled()}
-                                disabled={!userInfo()?.isAdmin}
+                                disabled={!userInfo()?.isAdmin || submission.pending}
                                 onChange={(e) => {
+                                  e.currentTarget.checked = isEnabled()
                                   const form = e.currentTarget.closest("form")
                                   if (form) form.requestSubmit()
                                 }}
@@ -194,6 +201,13 @@ export function ModelSection() {
                               <span></span>
                             </label>
                           </form>
+                          <Show when={error()}>
+                            {(error) => (
+                              <div role="alert" data-slot="form-error">
+                                {localizeError(i18n.t, error())}
+                              </div>
+                            )}
+                          </Show>
                         </td>
                       </tr>
                     )

@@ -1569,6 +1569,36 @@ describe("workspace sync state", () => {
 })
 
 describe("workspace waitForSync", () => {
+  it.instance("keeps one timeout budget while unrelated sync events keep arriving", () =>
+    Effect.gen(function* () {
+      const workspace = yield* Workspace.Service
+      const listeners = GlobalBus.listenerCount("event")
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          setInterval(
+            () =>
+              GlobalBus.emit("event", {
+                workspace: WorkspaceV2.ID.ascending("wrk_unrelated_traffic"),
+                payload: { type: "sync" },
+              }),
+            10,
+          ),
+        ),
+        (timer) => Effect.sync(() => clearInterval(timer)),
+      )
+      const result = yield* workspace
+        .waitForSync(
+          WorkspaceV2.ID.ascending("wrk_wait_budget"),
+          { [SessionID.descending("ses_wait_budget")]: 1 },
+          undefined,
+          100,
+        )
+        .pipe(Effect.timeout(500), Effect.exit)
+      expectExitContains(result, "WorkspaceSyncTimeoutError")
+      expect(GlobalBus.listenerCount("event")).toBe(listeners)
+    }),
+  )
+
   it.instance(
     "returns immediately for an empty fence",
     () =>

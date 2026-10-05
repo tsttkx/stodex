@@ -45,16 +45,20 @@ export function userInvocable(skill: Configurable) {
   return mode(skill) !== "off" && skill.userInvocable !== false
 }
 
-// Claude Code's parseBooleanFrontmatter accepts only true and the string "true".
 export function invocationSettings(frontmatter: { "disable-model-invocation"?: unknown; "user-invocable"?: unknown }) {
   return {
     ...(frontmatter["disable-model-invocation"] === undefined ? {} : {
-      disableModelInvocation: frontmatter["disable-model-invocation"] === true || frontmatter["disable-model-invocation"] === "true",
+      disableModelInvocation: booleanFrontmatter(frontmatter["disable-model-invocation"]),
     }),
     ...(frontmatter["user-invocable"] === undefined ? {} : {
-      userInvocable: frontmatter["user-invocable"] === true || frontmatter["user-invocable"] === "true",
+      userInvocable: booleanFrontmatter(frontmatter["user-invocable"]),
     }),
   }
+}
+
+function booleanFrontmatter(value: unknown) {
+  // YAML can retain these documented boolean spellings as strings or numbers.
+  return value === true || value === 1 || (typeof value === "string" && /^(true|yes|on|1)$/i.test(value))
 }
 
 export interface Interface {

@@ -181,7 +181,7 @@ const layer = Layer.effect(
 
         const user = Permission.merge(permissionModeRules(cfg.permission_mode), Permission.fromConfig(cfg.permission ?? {}))
 
-        const agents: Record<string, Info> = {
+        const agents: Record<string, Info> = Object.assign(Object.create(null), {
           plan: {
             name: "plan",
             description:
@@ -466,7 +466,7 @@ const layer = Layer.effect(
             mode: "subagent",
             native: true,
           },
-        }
+        })
 
         for (const [key, value] of Object.entries(cfg.agent ?? {})) {
           if (key === "main" || key === "build") continue

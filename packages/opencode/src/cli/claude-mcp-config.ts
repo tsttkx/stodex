@@ -33,7 +33,7 @@ export async function loadClaudeMcpConfig(values: readonly string[], directory: 
       result.errors.push(...loaded.errors)
       continue
     }
-    Object.assign(result.servers, loaded.servers)
+    result.servers = { ...result.servers, ...loaded.servers }
   }
   return result
 }
@@ -69,7 +69,7 @@ function parseServer(name: string, value: unknown): { config: ConfigMCPV1.Info }
     if (typeof value.url !== "string") return error
     if (value.headers !== undefined && !isStringRecord(value.headers)) return error
     if (value.headersHelper !== undefined && typeof value.headersHelper !== "string") return error
-    if (value.oauth !== undefined && !isOAuth(value.oauth)) return error
+    if (value.oauth !== undefined && value.oauth !== false && !isOAuth(value.oauth)) return error
     return {
       config: {
         type: "remote",
@@ -85,7 +85,7 @@ function parseServer(name: string, value: unknown): { config: ConfigMCPV1.Info }
               callbackPort: value.oauth.callbackPort,
               authServerMetadataUrl: value.oauth.authServerMetadataUrl,
             }
-          : undefined,
+          : value.oauth,
       },
     }
   }
@@ -118,7 +118,9 @@ function parseJson(value: string): { parsed: true; value: unknown } | { parsed: 
 function expandEnv(value: string) {
   const missing: string[] = []
   const expanded = value.replace(/\$\{([^}]+)\}/g, (match, content: string) => {
-    const [name, fallback] = content.split(":-", 2)
+    const separator = content.indexOf(":-")
+    const name = separator < 0 ? content : content.slice(0, separator)
+    const fallback = separator < 0 ? undefined : content.slice(separator + 2)
     if (process.env[name] !== undefined) return process.env[name]!
     if (fallback !== undefined) return fallback
     missing.push(name)

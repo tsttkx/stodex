@@ -3,11 +3,13 @@ import net from "node:net"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { Global } from "@opencode-ai/core/global"
 import { Server } from "../../src/server/server"
 import { PtyPaths } from "../../src/server/routes/instance/httpapi/groups/pty"
 import { withTimeout } from "../../src/util/timeout"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, tmpdir } from "../fixture/fixture"
+import { markPluginDependenciesReady } from "../fixture/plugin"
 
 const original = {
   OPENCODE_SERVER_PASSWORD: Flag.OPENCODE_SERVER_PASSWORD,
@@ -29,12 +31,12 @@ afterEach(async () => {
   await resetDatabase()
 })
 
-async function startListener() {
+async function startListener(preferDefaultPort = true) {
   Flag.OPENCODE_SERVER_PASSWORD = auth.password
   Flag.OPENCODE_SERVER_USERNAME = auth.username
   process.env.OPENCODE_SERVER_PASSWORD = auth.password
   process.env.OPENCODE_SERVER_USERNAME = auth.username
-  return Server.listen({ hostname: "127.0.0.1", port: 0 })
+  return Server.listen({ hostname: "127.0.0.1", port: 0, preferDefaultPort })
 }
 
 async function startNoAuthListener() {
@@ -167,6 +169,23 @@ async function openPtySocket(listener: Awaited<ReturnType<typeof startListener>>
 }
 
 describe("HttpApi Server.listen", () => {
+  test.each([
+    { hostname: "::1", expected: "[::1]" },
+    { hostname: "127.0.0.1", expected: "127.0.0.1" },
+    { hostname: "localhost", expected: "localhost" },
+  ])("advertises a reachable listener URL for %s", async ({ hostname, expected }) => {
+    const listener = await Server.listen({ hostname, port: 0, preferDefaultPort: false })
+    try {
+      expect(listener.url.hostname).toBe(expected)
+      expect(listener.hostname).toBe(hostname)
+      const response = await fetch(new URL("/global/health", listener.url))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ healthy: true })
+    } finally {
+      await stop(listener, "timed out cleaning up address probe")
+    }
+  })
+
   testPty("serves HTTP routes and upgrades PTY websocket through Server.listen", async () => {
     await using tmp = await tmpdir({ config: { formatter: false, lsp: false } })
     const listener = await startListener()
@@ -303,6 +322,7 @@ describe("HttpApi Server.listen", () => {
   })
 
   test("plugin client requests reuse the listening server instance", async () => {
+    await markPluginDependenciesReady(Global.Path.config)
     await using tmp = await tmpdir({
       init: async (directory) => {
         const plugin = path.join(directory, "plugin.ts")
@@ -376,6 +396,21 @@ describe("HttpApi Server.listen", () => {
       }
     } finally {
       await new Promise<void>((resolve) => blocker.close(() => resolve()))
+    }
+  })
+
+  test("session hosts can request an ephemeral port without claiming the default port", async () => {
+    const listener = await startListener(false)
+    try {
+      expect(listener.port).toBeGreaterThan(0)
+      expect(listener.port).not.toBe(4096)
+      const response = await fetch(new URL("/api/health", listener.url), {
+        headers: { Authorization: authorization() },
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ healthy: true })
+    } finally {
+      await stop(listener, "timed out cleaning up ephemeral listener")
     }
   })
 

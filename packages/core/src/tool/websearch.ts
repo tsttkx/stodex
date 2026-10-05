@@ -2,6 +2,7 @@ export * as WebSearchTool from "./websearch"
 
 import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
+import { makeParser } from "effect/unstable/encoding/Sse"
 import { makeLocationNode } from "../effect/app-node"
 import { LayerNodePlatform } from "../effect/app-node-platform"
 import { truthy } from "../flag/flag"
@@ -102,22 +103,29 @@ const McpResult = Schema.Struct({
     content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.String })),
   }),
 })
-const decodeMcpResult = Schema.decodeUnknownEffect(Schema.fromJsonString(McpResult))
+const decodeMcpResult = Schema.decodeUnknownEffect(McpResult)
+const decodeMcpMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const parsePayload = (payload: string) =>
   Effect.gen(function* () {
     const trimmed = payload.trim()
     if (!trimmed.startsWith("{")) return undefined
-    return (yield* decodeMcpResult(trimmed)).result.content.find((item) => item.text)?.text
+    const message = yield* decodeMcpMessage(trimmed)
+    if (message.jsonrpc === "2.0" && typeof message.method === "string") return
+    return (yield* decodeMcpResult(message)).result.content.find((item) => item.text)?.text
   })
 
 export const parseResponse = Effect.fn("WebSearchTool.parseResponse")(function* (body: string) {
   const trimmed = body.trim()
   const direct = trimmed ? yield* parsePayload(trimmed) : undefined
   if (direct) return direct
-  for (const line of body.split("\n")) {
-    if (!line.startsWith("data: ")) continue
-    const data = yield* parsePayload(line.substring(6))
+  const messages: string[] = []
+  const parser = makeParser((event) => {
+    if (event._tag === "Event") messages.push(event.data)
+  })
+  parser.feed(body.replace(/^\uFEFF/, ""))
+  for (const message of messages) {
+    const data = yield* parsePayload(message)
     if (data) return data
   }
   return undefined

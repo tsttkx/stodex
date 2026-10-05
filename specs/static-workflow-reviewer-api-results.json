@@ -1,0 +1,432 @@
+{
+  "status": "api-screen-incomplete-permission-wait-stop-replication-not-adopted",
+  "plan": "specs/static-workflow-reviewer-api-plan.json",
+  "root": "D:/stodex-tests/general-reviewer-api-b1-1790678806734",
+  "model": "tiaohe/gpt-5.6-luna",
+  "policy": "adaptive-reviewer",
+  "taskRevision": "utf16-explicit-v2",
+  "outcome": "No final verdict, Main delivery or external acceptance before the registered 15-minute deadline. Native experiment exit 1. No baseline or replacement trial was started.",
+  "hostSHA256": "36e80fa3a2c0d0eab5e9f8f98724a30f2f8356fd88bf2cbf8871fab127201812",
+  "sources": [
+    {
+      "file": "workflow-general-benchmark.ts",
+      "sha256": "4d25e6508cfae6f1e9a5727484e2da033d7ea91c702edc1ac4a27cacd514f6a7"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-cli.ts",
+      "sha256": "cbbe5e1eccb7081b4b2ba5c3035ca9bf7942e8f4e42a47267be880234affb8d7"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/notes-api.ts",
+      "sha256": "b1d7404f4f87f3dafac854c7825575f0e815c5dd001c92025676a670a66e1dbd"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/adaptive-effort-audit.ts",
+      "sha256": "4cd6ce428dc77774e84d80d59ed5a9140d10eabb5de4554d181baf454200641c"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/artifact-delivery-audit.ts",
+      "sha256": "455f0f5b630fc14be241bd5eb02894709a6e04ab409e4becbfdd3739e52435dc"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/planning-host.ts",
+      "sha256": "dbed611d9bd6b4da7787288f6f88ece1a08f500efbedad386b95b6a5702ec840"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/planning-records.ts",
+      "sha256": "ce3e46671cbcb1781ae2dfb30bffa9ff58ffb9183ff231a240ee7b269ad79180"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/provider-bridge.ts",
+      "sha256": "10c44974c64f6db0b9112689de6219e826b3ef93663b56622910054af3f6afd5"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/agentbench-provider-relay.py",
+      "sha256": "47a5832a8591f6501f98ff4d36dd890efb85554d62674ab28668aa375b14248d"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-fixture.ts",
+      "sha256": "443244a02f16299b8638dcd5ac7f9f6fffe4af4def7550b2d131d13b5b03d317"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/events.ts",
+      "sha256": "20b7d23a903ef8fb08c800d6ffa85c9fd6a1722686416e52c996fd0a0eff23c0"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/report.ts",
+      "sha256": "2d654207b0f314dd57ff28d2cfc061fe5f5d1a15bdc44545f8451c93de2ad080"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/src/cli.ts",
+      "sha256": "8b6832333d275cdddc618213fff0dcb629152f5a278f9cff0405a7f21e274b94"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/events.test.ts",
+      "sha256": "90c33fbcd506c70072a132149a8149aeec8742e15e067ec72c93a790b8ebbb96"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/report.test.ts",
+      "sha256": "c0e0a217b431fb96e589f2d5837ce5c5ae092286bd792944eeb0208c51a9f232"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/test/cli.test.ts",
+      "sha256": "ee861d96f5b4b41ee26e9f90af3a0f38c3736af6d34b03c5d7e6c61a8200e6b5"
+    },
+    {
+      "file": "fixtures/workflow-benchmark/log-review-source/README.md",
+      "sha256": "779c1ac7dbcb0e57077ac1aba3bac78f5ec67be82948098ca32d58f0ade697d1"
+    }
+  ],
+  "immutable": [
+    {
+      "file": "AGENTS.md",
+      "sha256": "687530c0d1fcc2495347b5d9e43c49b5bf4edb94ce8a4548e657c6404bd47bb0"
+    },
+    {
+      "file": "app/package.json",
+      "sha256": "0c27c2759d52f0061316f05060dee0bb9084b548be3224792932fb247c7595df"
+    }
+  ],
+  "graphSHA256": "d54263faeb67cce39531afd4f3e51f8244b9e091a57cf4d7ae662fec7f85d103",
+  "inputIntegrityVerifiedAfterFailure": true,
+  "tokens": {
+    "input": 457456,
+    "output": 16596,
+    "total": 474052
+  },
+  "providerRequests": 26,
+  "providerUsageComplete": true,
+  "cachedInputSubset": 384768,
+  "jobs": [
+    {
+      "id": "ses_f1339add7ffej5zyxHHyaryaTV",
+      "role": "worker",
+      "status": "completed",
+      "elapsedMs": 361189
+    },
+    {
+      "id": "ses_f133425beffeenmKXaynd20sfZ",
+      "role": "reviewer",
+      "status": "cancelled",
+      "elapsedMs": 531062
+    }
+  ],
+  "roles": [
+    {
+      "role": "worker",
+      "turns": 19,
+      "recordedTokens": 400135,
+      "unknownTurns": 0
+    },
+    {
+      "role": "main",
+      "turns": 2,
+      "recordedTokens": 7419,
+      "unknownTurns": 0
+    },
+    {
+      "role": "reviewer",
+      "turns": 4,
+      "recordedTokens": 44290,
+      "unknownTurns": 1
+    }
+  ],
+  "sessionUnknown": [
+    {
+      "messageID": "msg_0eccc3c640011WUGtiWdHDSXqk",
+      "sessionID": "ses_f133425beffeenmKXaynd20sfZ",
+      "error": true,
+      "ended": 1790679709814
+    }
+  ],
+  "auxiliaryOrUnattributedTokens": 22208,
+  "effortAudit": {
+    "passed": true,
+    "policy": "adaptive-reviewer",
+    "requests": [
+      {
+        "index": 1,
+        "role": "other",
+        "effort": "high"
+      },
+      {
+        "index": 2,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 3,
+        "role": "other",
+        "effort": "high"
+      },
+      {
+        "index": 4,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 5,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 6,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 7,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 8,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 9,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 10,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 11,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 12,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 13,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 14,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 15,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 16,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 17,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 18,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 19,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 20,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 21,
+        "role": "worker",
+        "effort": "high",
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "expected": "high"
+      },
+      {
+        "index": 22,
+        "role": "reviewer",
+        "effort": "medium",
+        "jobID": "ses_f133425beffeenmKXaynd20sfZ",
+        "expected": "medium"
+      },
+      {
+        "index": 23,
+        "role": "reviewer",
+        "effort": "medium",
+        "jobID": "ses_f133425beffeenmKXaynd20sfZ",
+        "expected": "medium"
+      },
+      {
+        "index": 24,
+        "role": "reviewer",
+        "effort": "medium",
+        "jobID": "ses_f133425beffeenmKXaynd20sfZ",
+        "expected": "medium"
+      },
+      {
+        "index": 25,
+        "role": "reviewer",
+        "effort": "medium",
+        "jobID": "ses_f133425beffeenmKXaynd20sfZ",
+        "expected": "medium"
+      },
+      {
+        "index": 26,
+        "role": "other",
+        "effort": "high"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "taskID": "notes-api",
+        "role": "worker",
+        "dispatchKey": "exe_01m3pcccb89348w89j4271ycfc/notes-api#1",
+        "requests": [
+          2,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ]
+      },
+      {
+        "id": "ses_f133425beffeenmKXaynd20sfZ",
+        "taskID": "notes-api",
+        "role": "reviewer",
+        "dispatchKey": "exe_01m3pcccb89348w89j4271ycfc/notes-api#2",
+        "requests": [
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    ]
+  },
+  "permissionWait": {
+    "evidence": "D:\\stodex-tests\\general-reviewer-api-b1-1790678806734\\permission-wait-evidence.json",
+    "toolStartedAt": 1790679217538,
+    "toolEndedAt": 1790679709809,
+    "interruptedToolIntervalMs": 492271,
+    "permission": "external_directory",
+    "patterns": [
+      "C:\\Users\\PC\\AppData\\Local\\Temp\\*"
+    ],
+    "pendingLegacyRequests": 1,
+    "pendingV2Requests": 0,
+    "explanation": "Reviewer redirected invalid-CLI stdout/stderr to the system TEMP directory. The legacy external_directory request remained unanswered in the isolated headless trial. The same Reviewer had no V2 permission request. No permission response or steering was supplied; normal deadline cleanup interrupted the pending tool. Tool interval includes permission wait, not shell execution or model compute."
+  },
+  "attribution": {
+    "root": "D:\\stodex-tests\\general-reviewer-api-b1-1790678806734",
+    "jobs": [
+      {
+        "jobID": "ses_f1339add7ffej5zyxHHyaryaTV",
+        "role": "worker",
+        "elapsedMs": 361189,
+        "requests": 19,
+        "providerTransportMs": 342285,
+        "toolExecutionMs": 15961,
+        "unattributedMs": 4144,
+        "toolCalls": 26,
+        "toolsWithTiming": 26,
+        "toolCounts": {
+          "read": 7,
+          "glob": 2,
+          "apply_patch": 5,
+          "bash": 12
+        }
+      },
+      {
+        "jobID": "ses_f133425beffeenmKXaynd20sfZ",
+        "role": "reviewer",
+        "elapsedMs": 531062,
+        "requests": 4,
+        "providerTransportMs": 35891,
+        "toolExecutionMs": 494306,
+        "unattributedMs": 1049,
+        "toolCalls": 10,
+        "toolsWithTiming": 10,
+        "toolCounts": {
+          "read": 7,
+          "bash": 2,
+          "glob": 1
+        }
+      }
+    ],
+    "interpretation": "Per-job union of captured HTTP transport and persisted tool intervals. Transport includes provider queue, network and generation; it is not pure model compute. Unattributed gaps are not automatically scheduler delay. Parallel intervals are not added twice. No hypothetical token savings."
+  },
+  "cleanup": {
+    "drained": true,
+    "hostsRemaining": 0,
+    "nativeExit": 1
+  },
+  "validation": {
+    "testsPassed": 12,
+    "assertions": 37,
+    "packageTypecheckExit": 0,
+    "preflight": "D:/stodex-tests/general-reviewer-api-preflight-1790678722524",
+    "preflightProviderRequests": 0
+  },
+  "decision": "Follow the registered failure stop rule. Keep the candidate default-off. This operational failure does not support a medium/high performance comparison or API quality equivalence. Do not erase the failed run or deduct its requests. Before a newly registered comparison, validate workspace-local temporary storage and explicit pending-permission detection in the isolated harness without broadening Static role permissions.",
+  "limits": "All captured provider usage is known. The cancelled Reviewer session contains one error-marked turn lacking normal session usage projection; retain it explicitly. Provider/session residual is included in total tokens and is not assumed free. No cross-domain, full-planning or public-benchmark success claim."
+}

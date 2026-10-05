@@ -22,36 +22,39 @@ interface PR {
 }
 
 export default tool({
-  description: `Use this tool to search GitHub pull requests by title and description.
+  description: `Use this tool to search open GitHub pull requests by title and description.
 
-This tool searches PRs in the anomalyco/opencode repository and returns LLM-friendly results including:
-- PR number and title
-- Author
-- State (open/closed/merged)
-- Labels
-- Description snippet
+This tool searches open PRs in the anomalyco/opencode repository and returns their titles and URLs.
+GitHub exposes at most the first 1,000 search results.
 
 Use the query parameter to search for keywords that might appear in PR titles or descriptions.`,
   args: {
     query: tool.schema.string().describe("Search query for PR titles and descriptions"),
-    limit: tool.schema.number().describe("Maximum number of results to return").default(10),
-    offset: tool.schema.number().describe("Number of results to skip for pagination").default(0),
+    limit: tool.schema.number().int().min(1).max(100).describe("Maximum number of results to return").default(10),
+    offset: tool.schema.number().int().min(0).max(999).describe("Number of results to skip for pagination").default(0),
   },
   async execute(args) {
     const owner = "anomalyco"
     const repo = "opencode"
 
-    const page = Math.floor(args.offset / args.limit) + 1
+    const page = Math.floor(args.offset / 100) + 1
     const searchQuery = encodeURIComponent(`${args.query} repo:${owner}/${repo} type:pr state:open`)
     const result = await githubFetch(
-      `/search/issues?q=${searchQuery}&per_page=${args.limit}&page=${page}&sort=updated&order=desc`,
+      `/search/issues?q=${searchQuery}&per_page=100&page=${page}&sort=updated&order=desc`,
     )
 
     if (result.total_count === 0) {
       return `No PRs found matching "${args.query}"`
     }
 
-    const prs = result.items as PR[]
+    const limit = Math.min(args.limit, 1000 - args.offset)
+    const prs = (result.items as PR[]).slice(args.offset % 100, (args.offset % 100) + limit)
+    if (prs.length < limit && args.offset + prs.length < result.total_count && page < 10) {
+      const next = await githubFetch(
+        `/search/issues?q=${searchQuery}&per_page=100&page=${page + 1}&sort=updated&order=desc`,
+      )
+      prs.push(...(next.items as PR[]).slice(0, limit - prs.length))
+    }
 
     if (prs.length === 0) {
       return `No other PRs found matching "${args.query}"`

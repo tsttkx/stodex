@@ -31,7 +31,10 @@ export function createKeybindingRuntime(options: Options): Runtime {
   const load = () => {
     const loaded = files.map(readBlocks)
     const blocks = applyOverrides(
-      [...DEFAULT_BINDINGS, ...loaded.flatMap((result) => result.blocks)],
+      [...DEFAULT_BINDINGS, ...loaded.flatMap((result) => result.blocks)].map((block) => ({
+        ...block,
+        bindings: { ...block.bindings },
+      })),
       options.overrides,
     )
     return { bindings: parseBindings(blocks), warnings: loaded.flatMap((result) => result.warnings) }

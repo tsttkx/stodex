@@ -770,7 +770,8 @@ const COMMAND_ALLOWLIST: Record<string, CommandConfig> = {
         '--date',
         '-r',
         '--reference',
-        '--iso-8601',
+        // --iso-8601 only accepts an attached optional value. A detached
+        // numeric operand sets the clock and must be checked as positional.
         '--rfc-3339',
       ])
       let i = 0

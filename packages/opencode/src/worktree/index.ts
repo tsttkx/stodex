@@ -132,6 +132,7 @@ export interface Interface {
   readonly list: () => Effect.Effect<(Omit<Info, "branch"> & { branch?: string })[], Error>
   readonly remove: (input: RemoveInput) => Effect.Effect<boolean, Error>
   readonly reset: (input: ResetInput) => Effect.Effect<boolean, Error>
+  readonly status: () => Effect.Effect<{ changedFiles: number; commits: number }, NotGitError | StatusFailedError>
   readonly changes: (input: {
     directory: string
     baseCommit?: string
@@ -454,9 +455,6 @@ const layer: Layer.Layer<
         return yield* new NotGitError({ message: "Worktrees are only supported for git projects" })
       }
 
-      // Preserve the loaded path casing for the store cache; `directory` is lowercased on Windows.
-      if (directory !== (yield* canonical(ctx.worktree))) yield* store.disposeDirectory(input.directory)
-
       const list = yield* git(["worktree", "list", "--porcelain"], { cwd: ctx.worktree })
       if (list.code !== 0) {
         return yield* new RemoveFailedError({ message: list.stderr || list.text || "Failed to read git worktrees" })
@@ -469,6 +467,11 @@ const layer: Layer.Layer<
         if (yield* removeByHook(directory)) return true
         const directoryExists = yield* fs.exists(directory).pipe(Effect.orDie)
         if (directoryExists) {
+          const registered = yield* Effect.forEach(yield* project.sandboxes(ctx.project.id), canonical)
+          if (!registered.includes(directory)) {
+            return yield* new RemoveFailedError({ message: "Directory is not a registered worktree" })
+          }
+          yield* store.disposeDirectory(input.directory)
           yield* stopFsmonitor(directory)
           yield* cleanDirectory(directory)
         }
@@ -673,7 +676,10 @@ const layer: Layer.Layer<
     })
 
     const changes = Effect.fn("Worktree.changes")(function* (input: { directory: string; baseCommit?: string }) {
-      const status = yield* git(["status", "--porcelain"], { cwd: input.directory })
+      // User display preferences must not hide work from removal checks.
+      const status = yield* git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], {
+        cwd: input.directory,
+      })
       if (status.code !== 0) {
         return yield* new StatusFailedError({
           message: status.stderr || status.text || `Failed to inspect worktree ${input.directory}`,
@@ -696,7 +702,18 @@ const layer: Layer.Layer<
       }
     })
 
-    return Service.of({ makeWorktreeInfo, createFromInfo, create, list, remove, reset, changes })
+    const status = Effect.fn("Worktree.status")(function* () {
+      const ctx = yield* InstanceState.context
+      if (ctx.project.vcs !== "git") {
+        return yield* new NotGitError({ message: "Worktrees are only supported for git projects" })
+      }
+      // Match reset's default branch; a clean index can still contain unique commits.
+      const base = yield* gitSvc.defaultBranch(ctx.worktree)
+      if (!base) return yield* new StatusFailedError({ message: "Default branch not found" })
+      return yield* changes({ directory: ctx.directory, baseCommit: base.ref })
+    })
+
+    return Service.of({ makeWorktreeInfo, createFromInfo, create, list, remove, reset, changes, status })
   }),
 )
 

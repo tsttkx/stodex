@@ -420,7 +420,12 @@ function CreateAgentPanel({
 
   if (step === "memory") {
     return (
-      <Dialog title="Create new agent" subtitle="Configure agent memory" onCancel={() => setStep("model")} hideInputGuide>
+      <Dialog
+        title="Create new agent"
+        subtitle="Configure agent memory"
+        onCancel={() => setStep("model")}
+        hideInputGuide
+      >
         <Box flexDirection="column">
           <SelectList
             numbered={false}
@@ -431,15 +436,19 @@ function CreateAgentPanel({
               { value: "local", label: "Local scope (.stodex/agent-memory-local/)" },
             ]}
             onCancel={() => setStep("model")}
-            onSelect={(value) => onCreate({
-              name,
-              description,
-              prompt,
-              model,
-              memory: value === "none" ? undefined : value,
-            })}
+            onSelect={(value) =>
+              onCreate({
+                name,
+                description,
+                prompt,
+                model,
+                memory: value === "none" ? undefined : value,
+              })
+            }
           />
-          <Box marginTop={1}><Text dimColor>↑/↓ navigate · Enter select · Esc go back</Text></Box>
+          <Box marginTop={1}>
+            <Text dimColor>↑/↓ navigate · Enter select · Esc go back</Text>
+          </Box>
         </Box>
       </Dialog>
     )
@@ -512,7 +521,7 @@ function CreateAgentPanel({
 }
 
 function displayName(agent: Agent) {
-  return DISPLAY_NAMES[agent.name] ?? agent.name
+  return Object.hasOwn(DISPLAY_NAMES, agent.name) ? DISPLAY_NAMES[agent.name] : agent.name
 }
 
 function modelLabel(agent: Agent, models: ModelChoice[], inherited?: ModelChoice) {

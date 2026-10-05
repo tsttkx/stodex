@@ -123,7 +123,7 @@ export function formatCompactSummary(summary: string) {
   const withoutAnalysis = summary.replace(/<analysis>[\s\S]*?<\/analysis>/, "")
   const match = withoutAnalysis.match(/<summary>([\s\S]*?)<\/summary>/)
   return (match
-    ? withoutAnalysis.replace(/<summary>[\s\S]*?<\/summary>/, `Summary:\n${(match[1] ?? "").trim()}`)
+    ? withoutAnalysis.replace(/<summary>[\s\S]*?<\/summary>/, () => `Summary:\n${(match[1] ?? "").trim()}`)
     : withoutAnalysis
   )
     .replace(/\n\n+/g, "\n\n")

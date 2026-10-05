@@ -25,14 +25,15 @@ export const baseUrl = "https://opencode.ai"
 
 function normalizeDataPathname(pathname: string) {
   const next = localeStrip(pathname)
-  const path = next.startsWith("/") ? next : `/${next}`
+  const suffixIndex = next.search(/[?#]/)
+  const path = suffixIndex < 0 ? next : next.slice(0, suffixIndex)
+  const suffix = suffixIndex < 0 ? "" : next.slice(suffixIndex)
   const trailing = path.endsWith("/")
   const segments = path.split("/").filter(Boolean)
-  const dataIndex = segments.lastIndexOf(basePath.slice(1))
-  const rest = dataIndex === -1 ? segments : segments.slice(dataIndex + 1)
+  const rest = segments[0] === basePath.slice(1) ? segments.slice(1) : segments
   const normalized = `${basePath}${rest.length ? `/${rest.join("/")}` : "/"}`
-  if (trailing && !normalized.endsWith("/")) return `${normalized}/`
-  return normalized
+  if (trailing && !normalized.endsWith("/")) return `${normalized}/${suffix}`
+  return `${normalized}${suffix}`
 }
 
 export function strip(pathname: string) {

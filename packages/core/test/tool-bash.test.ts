@@ -160,6 +160,56 @@ const call = (input: typeof BashTool.Input.Type, id = "call-bash") => ({
 
 const it = testEffect(Layer.empty)
 
+it.live("Ctrl+B releases a real foreground shell without rerunning it and notifies once", () =>
+  Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.gen(function* () {
+    reset()
+    const progress = yield* Deferred.make<void>()
+    const notified = yield* Deferred.make<BackgroundJob.Info>()
+    const notifications: BackgroundJob.Info[] = []
+    const code = "process.stdout.write('started\\n'); while (!await Bun.file('release').exists()) await Bun.sleep(20); process.stdout.write('finished\\n')"
+    // Commands excluded from automatic backgrounding must still accept Ctrl+B.
+    const command = process.platform === "win32"
+      ? `sleep 0; & '${process.execPath.replaceAll("'", "''")}' -e "${code}"`
+      : `sleep 0.001; '${process.execPath}' -e "${code}"`
+    yield* withTool(tmp.path, (registry) => Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const fiber = yield* settleTool(registry, { ...call({ command, timeout: 15000 }),
+        onProgress: () => Deferred.succeed(progress, undefined).pipe(Effect.asVoid),
+        onBackgroundTask: info => Effect.sync(() => { notifications.push(info) }).pipe(
+          Effect.andThen(Deferred.succeed(notified, info)), Effect.asVoid),
+      }).pipe(Effect.forkScoped)
+      yield* Deferred.await(progress).pipe(Effect.timeout("10 seconds"))
+      const job = (yield* jobs.list()).find(item => item.type === "bash")!
+      expect(job.metadata?.background).toBe(false)
+      yield* jobs.promote(job.id)
+      yield* jobs.promote(job.id)
+      const output = yield* Fiber.join(fiber).pipe(Effect.timeout("2 seconds"))
+      expect(output.output?.structured).toMatchObject({ task_id: job.id, metadata: { sessionTurnBoundary: true } })
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      expect(notifications).toHaveLength(0)
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), "go"))
+      expect((yield* Deferred.await(notified).pipe(Effect.timeout("5 seconds"))).output?.trim()).toBe("started\nfinished")
+      expect(notifications).toHaveLength(1)
+    }), LayerNode.compile(AppProcess.node))
+  }), (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())), 20000)
+
+it.live("manual background support preserves timeout and partial output for excluded commands", () =>
+  Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.gen(function* () {
+    reset()
+    yield* withTool(tmp.path, (registry) => Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const output = yield* settleTool(registry, call({
+        command: process.platform === "win32" ? "sleep 0; Write-Output partial-before-timeout; Start-Sleep -Seconds 30" : "sleep 0; printf partial-before-timeout; sleep 30",
+        timeout: 1500,
+      }))
+      expect(output.output?.structured).toMatchObject({ timeout: true })
+      expect(output.output?.structured).not.toHaveProperty("task_id")
+      expect(output.output?.structured).not.toHaveProperty("metadata")
+      expect(output.output?.content).toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("partial-before-timeout") })]))
+      expect(yield* jobs.list()).toEqual([])
+    }), LayerNode.compile(AppProcess.node))
+  }), (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]())), 15000)
+
 describe("Monitor shared shell runtime", () => {
   it.live("Monitor never reports started when cancelled before process launch", () =>
     Effect.acquireUseRelease(Effect.promise(() => tmpdir()), (tmp) => Effect.gen(function* () {

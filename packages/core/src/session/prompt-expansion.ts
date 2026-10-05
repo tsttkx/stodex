@@ -447,7 +447,8 @@ const processMcpResourceAttachments = Effect.fn("PromptExpansion.processMcpResou
 
 export function extractAtMentionedFiles(content: string): string[] {
   const quotedAtMentionRegex = /(^|\s)@"([^"]+)"/g
-  const regularAtMentionRegex = /(^|\s)@([^\s]+)\b/g
+  // Preserve Unicode path endings while excluding surrounding sentence punctuation.
+  const regularAtMentionRegex = /(^|\s)@([^\s]*[\p{L}\p{N}\p{M}_])/gu
   const quotedMatches: string[] = []
   const regularMatches: string[] = []
   let match
@@ -476,7 +477,7 @@ export function extractAgentMentions(content: string): string[] {
 }
 
 export function extractMcpResourceMentions(content: string): string[] {
-  const atMentionRegex = /(^|\s)@([^\s]+:[^\s]+)\b/g
+  const atMentionRegex = /(^|\s)@([^\s]+:[^\s]*[\p{L}\p{N}\p{M}_])/gu
   const matches = content.match(atMentionRegex) || []
   return [...new Set(matches.map((match) => match.slice(match.indexOf("@") + 1)))]
 }

@@ -4,6 +4,27 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { generateKeybindingsTemplate } from "../src-ink/claude-keybindings"
 import { createKeybindingRuntime } from "../src-ink/claude/keybindings"
+import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
+
+test("runtime overrides do not mutate defaults or another runtime", () => {
+  const original = structuredClone(DEFAULT_BINDINGS)
+  const overrides: Record<string, unknown> = { "app.redraw": "ctrl+j" }
+  const first = createKeybindingRuntime({ configDirectory: "", overrides })
+  const second = createKeybindingRuntime({ configDirectory: "", overrides: {} })
+  const expected = second.load()
+  try {
+    expect(first.load().bindings).not.toEqual(expected.bindings)
+    expect(second.load()).toEqual(expected)
+    expect(DEFAULT_BINDINGS).toEqual(original)
+    delete overrides["app.redraw"]
+    expect(first.load()).toEqual(expected)
+  } finally {
+    first.dispose()
+    second.dispose()
+    // Preserve the other tests even when this regression is run before the fix.
+    DEFAULT_BINDINGS.splice(0, DEFAULT_BINDINGS.length, ...original)
+  }
+})
 
 test("Claude keybindings template preserves default contexts and hardcoded shortcuts", () => {
   const template = JSON.parse(generateKeybindingsTemplate()) as {
@@ -24,11 +45,9 @@ test("EffortPanel keeps CCB navigation and cancel bindings", () => {
   const runtime = createKeybindingRuntime({ configDirectory: "", overrides: {} })
   const effort = runtime.load().bindings.filter((binding) => binding.context === "EffortPanel")
   runtime.dispose()
-  expect(effort.map((binding) => binding.action)).toEqual(expect.arrayContaining([
-    "effortPanel:decrease",
-    "effortPanel:increase",
-    "effortPanel:cancel",
-  ]))
+  expect(effort.map((binding) => binding.action)).toEqual(
+    expect.arrayContaining(["effortPanel:decrease", "effortPanel:increase", "effortPanel:cancel"]),
+  )
 })
 
 test("Agent View navigation reloads only the attached directory's keybindings", async () => {

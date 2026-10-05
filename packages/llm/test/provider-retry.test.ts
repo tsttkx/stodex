@@ -120,6 +120,7 @@ type ResponseStep = {
   status?: number
   body?: string
   raw?: string
+  rawChunks?: readonly string[]
   reset?: boolean
   resetMessage?: (authorization: string | undefined) => string
   open?: boolean
@@ -172,7 +173,9 @@ function exercise(
                 headers: { "retry-after-ms": "0" },
               })
             const chunks =
-              step.raw === undefined
+              step.rawChunks !== undefined
+                ? step.rawChunks.map((chunk) => new TextEncoder().encode(chunk))
+                : step.raw === undefined
                 ? (step.chunks ?? []).map((chunk) => new TextEncoder().encode(sseRaw(`data: ${JSON.stringify(chunk)}`)))
                 : [new TextEncoder().encode(step.raw)]
             return input.respond(
@@ -237,7 +240,131 @@ function expectSuccess(result: Effect.Success<ReturnType<typeof exercise>>, atte
 }
 
 describe("provider retries through real transport and protocol", () => {
+  for (const preamble of [false, true]) {
+    it.effect(`Responses retries premature EOF before output with preamble=${preamble}`, () =>
+      Effect.gen(function* () {
+        const protocol = protocols[1]!
+        const result = yield* exercise(protocol, [
+          { chunks: preamble ? protocol.metadata : [] },
+          { chunks: protocol.success },
+        ])
+        expectSuccess(result, 2)
+        expect(result.notices.map((notice) => notice.attempt)).toEqual([1])
+      }),
+    )
+  }
+
+  for (const content of ["text", "reasoning", "toolStart", "tool"] as const) {
+    it.effect(`Responses does not replay ${content} after premature EOF`, () =>
+      Effect.gen(function* () {
+        const protocol = protocols[1]!
+        const result = yield* exercise(protocol, [
+          { chunks: [...protocol.metadata, ...protocol[content]] },
+          { chunks: protocol.success },
+        ])
+        expect(Exit.isSuccess(result.exit)).toBe(true)
+        expect(result.requests).toHaveLength(1)
+        expect(result.notices).toHaveLength(0)
+        expect(result.events.filter(LLMEvent.is.providerError)).toEqual([
+          {
+            type: "provider-error",
+            message: "OpenAI Responses stream ended before a completion event was received.",
+            retryable: true,
+          },
+        ])
+        expect(result.events.filter(LLMEvent.is.finish)).toHaveLength(0)
+      }),
+    )
+  }
+
+  it.effect("Responses premature EOF exhausts the existing retry budget", () =>
+    Effect.gen(function* () {
+      const result = yield* exercise(protocols[1]!, [{ chunks: [] }, { chunks: [] }, { chunks: [] }])
+      expect(result.requests).toHaveLength(3)
+      expect(result.notices.map((notice) => notice.attempt)).toEqual([1, 2])
+      expect(result.events.filter(LLMEvent.is.providerError)).toHaveLength(1)
+      expect(result.events.filter(LLMEvent.is.finish)).toHaveLength(0)
+    }),
+  )
+
+  for (const status of ["completed", "incomplete"] as const) {
+    it.effect(`Responses ${status} is terminal rather than premature EOF`, () =>
+      Effect.gen(function* () {
+        const result = yield* exercise(protocols[1]!, [{
+          chunks: [{
+            type: `response.${status}`,
+            response: {
+              id: "response_terminal",
+              status,
+              ...(status === "incomplete" ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
+            },
+          }],
+        }])
+        expect(result.requests).toHaveLength(1)
+        expect(result.notices).toHaveLength(0)
+        expect(result.events.filter(LLMEvent.is.providerError)).toHaveLength(0)
+        expect(result.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(result.events.find(LLMEvent.is.finish)?.reason).toBe(status === "completed" ? "stop" : "length")
+      }),
+    )
+  }
+
+  for (const boundary of ["reading", "backoff"] as const) {
+    it.effect(`Responses cancellation during ${boundary} does not retry premature EOF`, () =>
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const observed = { requests: 0, retries: 0 }
+        const fiber = yield* LLMClient.stream(LLM.request({ model: protocols[1]!.model, prompt: "Say hello." }), {
+          onRetry: () => Effect.sync(() => { observed.retries++ }).pipe(
+            Effect.andThen(Deferred.succeed(reached, undefined)),
+            Effect.asVoid,
+          ),
+        }).pipe(
+          Stream.runCollect,
+          Effect.provide(dynamicResponse((input) =>
+            Effect.gen(function* () {
+              observed.requests++
+              if (boundary === "reading") yield* Deferred.succeed(reached, undefined)
+              return input.respond(new ReadableStream<Uint8Array>({
+                start(controller) {
+                  if (boundary === "backoff") controller.close()
+                },
+              }), { headers: { "content-type": "text/event-stream" } })
+            }),
+          )),
+          Effect.provideService(RequestExecutor.RetryLimit, 2),
+          Effect.forkChild,
+        )
+        const outcome = yield* Effect.raceFirst(
+          Deferred.await(reached).pipe(Effect.as("reached" as const)),
+          Fiber.await(fiber).pipe(Effect.as("finished" as const)),
+        )
+        expect(outcome).toBe("reached")
+        yield* Fiber.interrupt(fiber)
+        yield* TestClock.adjust(120_000)
+        expect(observed.requests).toBe(1)
+        expect(observed.retries).toBe(boundary === "backoff" ? 1 : 0)
+      }),
+    )
+  }
+
   for (const protocol of protocols) {
+    it.effect(`${protocol.name} ignores SSE reconnection hints without truncating the current response`, () =>
+      Effect.gen(function* () {
+        const result = yield* exercise(protocol, [{
+          rawChunks: [
+            "retry: 1000\n\n",
+            ...protocol.success.flatMap((chunk) => [
+              sseRaw(`data: ${JSON.stringify(chunk)}`),
+              "retry: 2000\n\n",
+            ]),
+          ],
+        }])
+        expectSuccess(result, 1)
+        expect(result.notices).toHaveLength(0)
+      }),
+    )
+
     for (const metadata of [false, true]) {
       it.effect(`${protocol.name} retries overload before output with metadata=${metadata}`, () =>
         Effect.gen(function* () {

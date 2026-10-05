@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createWorkflowTool } from "../tool/WorkflowTool.js"
@@ -74,6 +74,59 @@ test("call returns launch message and completes in background", async () => {
       status: "completed",
     })
     expect(runStatus.get("run-x")).toBe("completed")
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("script metadata names the run and launch points to the singular workflow panel", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wf-tool-meta-"))
+  try {
+    const { ports, events, finished } = mockPorts(dir, new Map())
+    const registered: string[] = []
+    const register = ports.taskRegistrar.register
+    ports.taskRegistrar.register = (params, host) => {
+      registered.push(params.workflowName)
+      return register(params, host)
+    }
+    const result = await createWorkflowTool(ports).call({
+      script: `export const meta = { name: 'check-project', description: '检查项目。' }; return 1`,
+      title: "Outer title",
+    }, undefined, undefined, undefined)
+    await finished
+    expect(registered).toEqual(["check-project"])
+    expect(result.data.output).toContain("workflow: check-project")
+    expect(result.data.output).toContain("Use /workflow to")
+    expect(events.find((event) => event.type === "run_started")).toMatchObject({
+      workflowName: "check-project",
+      meta: { name: "check-project", description: "检查项目。" },
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test.each([false, true])("scriptPath validates canonical symlink destination (inside: %s)", async (inside) => {
+  const dir = await mkdtemp(join(tmpdir(), "wf-tool-link-"))
+  try {
+    const cwd = join(dir, "project")
+    const target = inside ? join(cwd, "scripts") : join(dir, "outside")
+    await mkdir(cwd, { recursive: true })
+    await mkdir(target, { recursive: true })
+    await writeFile(join(target, "run.js"), "return 1")
+    await symlink(target, join(cwd, "linked"), process.platform === "win32" ? "junction" : "dir")
+    const { ports, events, finished } = mockPorts(cwd, new Map())
+    const result = await createWorkflowTool(ports).call({
+      scriptPath: join(cwd, "linked", "run.js"),
+    }, undefined, undefined, undefined)
+    if (result.data.output.includes("run_id:")) await finished
+    if (inside) {
+      expect(result.data.output).toContain("run_id:")
+      expect(events.some((event) => event.type === "run_done" && event.status === "completed")).toBe(true)
+      return
+    }
+    expect(result.data.output).toMatch(/^Error:.*out of bounds/)
+    expect(events).toEqual([])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

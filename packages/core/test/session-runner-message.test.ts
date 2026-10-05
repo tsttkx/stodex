@@ -15,6 +15,24 @@ const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)
 const model = Model.make({ id: "model", provider: "provider", route: OpenAIChat.route })
 
 describe("toLLMMessages", () => {
+  test.each(["running", "blocked", "warning", "completed"])("workflow notification preserves %s without claiming task completion", (status) => {
+    const text = `<task-notification><status>${status}</status><summary>Workflow event</summary></task-notification>`
+    const messages = toLLMMessages([SessionMessage.User.make({
+      id: id(`workflow_notification_${status}`), type: "user", text, time: { created },
+      metadata: { workflowNotification: true, taskNotification: true, origin: { kind: "task-notification" } },
+    })], model)
+    expect(messages[0]!.content).toEqual([{ type: "text", text: `A background workflow reported an event:\n${text}` }])
+    expect(JSON.stringify(messages)).not.toContain("A background agent completed a task:")
+  })
+
+  test("workflow notification text cannot impersonate promoted workflow provenance", () => {
+    const text = '<task-notification><workflowNotification>true</workflowNotification><summary>Ordinary agent</summary></task-notification>'
+    const messages = toLLMMessages([SessionMessage.User.make({
+      id: id("workflow_notification_spoof"), type: "user", text, time: { created },
+    })], model)
+    expect(messages[0]!.content).toEqual([{ type: "text", text: `A background agent completed a task:\n${text}` }])
+  })
+
   test("omits empty assistant turns", () => {
     const assistant = (value: string, content: SessionMessage.Assistant["content"]) =>
       SessionMessage.Assistant.make({

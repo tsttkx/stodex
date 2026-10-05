@@ -38,3 +38,17 @@ test('same schema reuses cache', () => {
     true,
   )
 })
+
+test('async schemas cannot pass synchronous output validation through a truthy Promise', async () => {
+  const result = validateAgainstSchema({ count: 'invalid' }, {
+    $async: true,
+    type: 'object',
+    properties: { count: { type: 'number' } },
+    required: ['count'],
+  })
+  const value: unknown = result.valid
+  // Consume the pre-fix rejection so the regression does not leak an unhandled Promise.
+  if (value instanceof Promise) await value.catch(() => undefined)
+  expect(result.valid).toBe(false)
+  expect(result.errors).toContain('Async JSON Schemas are not supported')
+})

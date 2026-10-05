@@ -18,6 +18,12 @@ export function extractTag(content: string, tagName: string) {
 
 export function taskNotificationSummary(content: string) {
   const summary = extractTag(content, 'summary')
+  if (summary && extractTag(content, 'status') === 'failed' && extractTag(content, 'task-type') === 'local_workflow') {
+    const result = extractTag(content, 'result')
+    const failure = (result ? extractTag(result, 'coordinator-event') ?? result : '')
+      .replace(/<!--planning-session:[\s\S]*?-->/g, '').trim()
+    return failure && failure !== summary ? `${summary}\n${failure}` : summary
+  }
   if (!summary || extractTag(content, 'status') !== 'completed' || !/^Agent "[\s\S]*" (completed|finished)$/.test(summary)) return summary
   const finished = summary.replace(/ completed$/, ' finished')
   const rawDuration = extractTag(content, 'duration_ms')

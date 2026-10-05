@@ -14,7 +14,7 @@ export function ContentCode(props: Props) {
       // TODO: For testing delays
       // await new Promise((resolve) => setTimeout(resolve, 3000))
       return (await codeToHtml(code || "", {
-        lang: lang && lang in bundledLanguages ? lang : "text",
+        lang: lang && Object.hasOwn(bundledLanguages, lang) ? lang : "text",
         themes: {
           light: "github-light",
           dark: "github-dark",

@@ -1,3 +1,4 @@
+import { transformSnowflakeResponse } from "./snowflake-cortex-response"
 import type { Hooks, PluginInput } from "@opencode-ai/plugin"
 import { OAUTH_DUMMY_KEY } from "../auth"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -24,16 +25,22 @@ interface TokenResponse {
 }
 
 interface PendingOAuth {
+  owner: symbol
   account: string
   state: string
   pkce: PkceCodes
+  exchanging: boolean
+  signal: AbortSignal
+  result: Promise<TokenResponse>
   resolve: (tokens: TokenResponse) => void
-  reject: (error: Error) => void
+  reject: (error: Error, closeServer?: boolean) => void
 }
 
 let oauthServer: ReturnType<typeof createServer> | undefined
 let oauthServerReady: Promise<void> | undefined
-let oauthState: string | undefined
+let rejectOAuthServerReady: ((error: Error) => void) | undefined
+let oauthOwner: symbol | undefined
+let oauthAttempt: symbol | undefined
 let pendingOAuth: PendingOAuth | undefined
 let oauthServerPort: number | undefined
 
@@ -104,9 +111,10 @@ function buildAuthorizeUrl(account: string, role: string | undefined, state: str
   return `https://${account}.snowflakecomputing.com/oauth/authorize?${params.toString()}`
 }
 
-async function exchangeCodeForToken(account: string, code: string, pkce: PkceCodes) {
+async function exchangeCodeForToken(account: string, code: string, pkce: PkceCodes, signal: AbortSignal) {
   const response = await fetch(`https://${account}.snowflakecomputing.com/oauth/token-request`, {
     method: "POST",
+    signal,
     headers: {
       ...authHeaders(),
       Authorization: authBasicHeader(),
@@ -126,8 +134,9 @@ async function exchangeCodeForToken(account: string, code: string, pkce: PkceCod
   }
 
   const token = (await response.json()) as TokenResponse
-  if (!token.access_token) throw new Error("Snowflake token response did not include access_token")
-  if (!token.refresh_token) {
+  if (typeof token?.access_token !== "string" || !token.access_token.trim())
+    throw new Error("Snowflake token response did not include a valid access_token")
+  if (typeof token.refresh_token !== "string" || !token.refresh_token.trim()) {
     throw new Error(
       "Snowflake token response did not include refresh_token. Ensure integration issues refresh tokens and scope includes refresh_token.",
     )
@@ -159,8 +168,13 @@ async function refreshAccessToken(account: string, refreshToken: string) {
   return token
 }
 
-async function startOAuthServer() {
-  if (oauthServer) return oauthServerReady
+async function startOAuthServer(owner: symbol) {
+  if (oauthServer) {
+    // Transfer ownership before waiting so an older plugin cannot dispose this request.
+    oauthOwner = owner
+    pendingOAuth?.reject(new Error("Superseded by a newer Snowflake authorize request"), false)
+    return oauthServerReady
+  }
 
   const server = createServer((req, res) => {
     const url = new URL(req.url || "/", `http://${OAUTH_CALLBACK_HOST}`)
@@ -177,7 +191,7 @@ async function startOAuthServer() {
     const errorDescription = url.searchParams.get("error_description")
 
     // CSRF guard: validate state before processing any callback
-    if (!pendingOAuth || state !== pendingOAuth.state) {
+    if (!pendingOAuth || pendingOAuth.exchanging || state !== pendingOAuth.state) {
       const message = "Invalid state - potential CSRF attack"
       res.writeHead(400, { "Content-Type": "text/html" })
       res.end(OauthCallbackPage.error(message, { provider: "Snowflake" }))
@@ -185,7 +199,6 @@ async function startOAuthServer() {
     }
 
     const current = pendingOAuth
-    pendingOAuth = undefined
 
     if (error) {
       const message = errorDescription || error
@@ -203,31 +216,56 @@ async function startOAuthServer() {
       return
     }
 
-    exchangeCodeForToken(current.account, code, current.pkce)
+    current.exchanging = true
+    const disconnect = () => {
+      if (!res.writableEnded) current.reject(new Error("OAuth callback client disconnected"))
+    }
+    req.once("aborted", disconnect)
+    res.once("close", disconnect)
+    void current.result.then(
+      () => {
+        if (req.aborted || res.destroyed || res.writableEnded) return
+        res.writeHead(200, { "Content-Type": "text/html" })
+        res.end(OauthCallbackPage.success({ provider: "Snowflake" }))
+      },
+      () => {
+        if (req.aborted || res.destroyed || res.writableEnded) return
+        res.writeHead(400, { "Content-Type": "text/html" })
+        res.end(
+          OauthCallbackPage.error("Sign-in could not be completed. Please try again from OpenCode.", {
+            provider: "Snowflake",
+          }),
+        )
+      },
+    )
+    exchangeCodeForToken(current.account, code, current.pkce, current.signal)
       .then((tokens) => current.resolve(tokens))
       .catch((err) => current.reject(err instanceof Error ? err : new Error(String(err))))
-
-    res.writeHead(200, { "Content-Type": "text/html" })
-    res.end(OauthCallbackPage.success({ provider: "Snowflake" }))
   })
 
   oauthServer = server
+  oauthOwner = owner
   oauthServerReady = new Promise<void>((resolve, reject) => {
+    rejectOAuthServerReady = reject
     server.on("error", reject)
     server.listen(0, OAUTH_CALLBACK_HOST, () => {
+      if (oauthServer !== server) {
+        server.close(() => {})
+        return
+      }
       const address = server.address()
       if (!address || typeof address === "string") {
         reject(new Error("Unable to resolve Snowflake OAuth callback port"))
         return
       }
       oauthServerPort = address.port
+      rejectOAuthServerReady = undefined
       resolve()
     })
   })
   await oauthServerReady.catch((error) => {
     if (oauthServer === server) {
-      oauthServer = undefined
-      oauthServerReady = undefined
+      stopOAuthServer()
     }
     throw error
   })
@@ -235,44 +273,54 @@ async function startOAuthServer() {
 
 function stopOAuthServer() {
   if (!oauthServer) return
-  oauthServer.close()
+  oauthServer.close(() => {})
+  rejectOAuthServerReady?.(new Error("Authentication provider disposed"))
+  rejectOAuthServerReady = undefined
   oauthServer = undefined
   oauthServerReady = undefined
-  oauthState = undefined
+  oauthOwner = undefined
+  oauthAttempt = undefined
   oauthServerPort = undefined
 }
 
-function waitForOAuthCallback(account: string, pkce: PkceCodes, state: string): Promise<TokenResponse> {
-  if (pendingOAuth) {
-    pendingOAuth.reject(new Error("Superseded by a newer Snowflake authorize request"))
+function waitForOAuthCallback(account: string, pkce: PkceCodes, state: string, owner: symbol): Promise<TokenResponse> {
+  const result = Promise.withResolvers<TokenResponse>()
+  const controller = new AbortController()
+  const timeout = setTimeout(
+    () => attempt.reject(new Error("Snowflake OAuth callback timeout - authorization took too long")),
+    OAUTH_TIMEOUT_MS,
+  )
+  const finish = (closeServer = true) => {
+    clearTimeout(timeout)
+    controller.abort()
+    if (pendingOAuth !== attempt) return
     pendingOAuth = undefined
+    if (closeServer && oauthOwner === owner) stopOAuthServer()
   }
-  oauthState = state
-
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      if (pendingOAuth?.state === state) pendingOAuth = undefined
-      if (oauthState === state) stopOAuthServer()
-      reject(new Error("Snowflake OAuth callback timeout - authorization took too long"))
-    }, OAUTH_TIMEOUT_MS)
-
-    pendingOAuth = {
-      account,
-      state,
-      pkce,
-      resolve: (tokens) => {
-        clearTimeout(timeout)
-        resolve(tokens)
-      },
-      reject: (error) => {
-        clearTimeout(timeout)
-        reject(error)
-      },
-    }
-  })
+  const attempt: PendingOAuth = {
+    owner,
+    account,
+    state,
+    pkce,
+    exchanging: false,
+    signal: controller.signal,
+    result: result.promise,
+    resolve: (tokens) => {
+      finish()
+      result.resolve(tokens)
+    },
+    reject: (error, closeServer) => {
+      finish(closeServer)
+      result.reject(error)
+    },
+  }
+  pendingOAuth = attempt
+  return result.promise
 }
 
 export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Hooks> {
+  const owner = Symbol("Snowflake OAuth owner")
+  let disposed = false
   const prompts = [
     {
       type: "text" as const,
@@ -290,6 +338,11 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
   ]
 
   return {
+    async dispose() {
+      disposed = true
+      if (pendingOAuth?.owner === owner) pendingOAuth.reject(new Error("Authentication provider disposed"))
+      if (oauthOwner === owner) stopOAuthServer()
+    },
     auth: {
       provider: "snowflake-cortex",
       async loader(getAuth, _provider) {
@@ -406,49 +459,6 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
               return { ...init, headers, body }
             }
 
-            const transformResponse = async (response: Response) => {
-              if (!response.ok && response.status === 400) {
-                try {
-                  const errorData = await response.clone().json()
-                  const errorMessage = String(errorData.message || errorData.error || "")
-                  if (errorMessage.toLowerCase().includes("conversation complete")) {
-                    return new Response(
-                      JSON.stringify({
-                        choices: [{ finish_reason: "stop", message: { content: "", role: "assistant" } }],
-                      }),
-                      { status: 200, headers: new Headers({ "content-type": "application/json" }) },
-                    )
-                  }
-                } catch {}
-              }
-
-              if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
-                const encoder = new TextEncoder()
-                let pending = ""
-                const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(
-                  new TransformStream<string, Uint8Array>({
-                    transform(text, controller) {
-                      pending += text
-                      const end = pending.lastIndexOf("\n") + 1
-                      if (!end) return
-                      controller.enqueue(
-                        encoder.encode(pending.slice(0, end).replace(/"role"\s*:\s*""/g, '"role":"assistant"')),
-                      )
-                      pending = pending.slice(end)
-                    },
-                    flush(controller) {
-                      if (pending) {
-                        controller.enqueue(encoder.encode(pending.replace(/"role"\s*:\s*""/g, '"role":"assistant"')))
-                      }
-                    },
-                  }),
-                )
-                return new Response(stream, { headers: response.headers, status: response.status })
-              }
-
-              return response
-            }
-
             const expiresSoon =
               !currentOauth.expires ||
               !currentOauth.access ||
@@ -456,14 +466,23 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
 
             if (expiresSoon) await refresh()
 
-            const response = await fetch(requestInput, prepareRequest())
-
-            if (response.status === 401) {
-              await refresh()
-              return transformResponse(await fetch(requestInput, prepareRequest()))
+            // Both Request bodies and explicit streams are consumed even on 401.
+            const streams = init?.body instanceof ReadableStream ? init.body.tee() : undefined
+            const replay = requestInput instanceof Request && init?.body == null ? requestInput.clone() : undefined
+            try {
+              const response = await fetch(requestInput, { ...prepareRequest(), ...(streams ? { body: streams[0] } : {}) })
+              if (response.status === 401) {
+                await response.body?.cancel()
+                await refresh()
+                return transformSnowflakeResponse(await fetch(replay ?? requestInput, {
+                  ...prepareRequest(), ...(streams ? { body: streams[1] } : {}),
+                }))
+              }
+              return transformSnowflakeResponse(response)
+            } finally {
+              if (replay?.body && !replay.bodyUsed) void replay.body.cancel().catch(() => {})
+              for (const stream of streams ?? []) void stream.cancel().catch(() => {})
             }
-
-            return transformResponse(response)
           },
         }
       },
@@ -473,15 +492,24 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
           label: "Login with Snowflake (External Browser)",
           prompts,
           async authorize(inputs = {}) {
+            if (disposed) throw new Error("Authentication provider disposed")
             const account = normalizeAccount(inputs.account || "")
             if (!account) throw new Error("Snowflake account is required")
 
-            await startOAuthServer()
-            const pkce = await generatePKCE()
+            const attempt = Symbol("Snowflake OAuth attempt")
+            oauthAttempt = attempt
+            const pkce = await startOAuthServer(owner)
+              .then(generatePKCE)
+              .catch((error) => {
+                if (oauthAttempt === attempt && oauthOwner === owner) stopOAuthServer()
+                throw error
+              })
+            if (disposed) throw new Error("Authentication provider disposed")
+            if (oauthAttempt !== attempt) throw new Error("Superseded by a newer Snowflake authorize request")
             const state = generateRandomString(64)
             const role = (inputs.role || "").trim() || undefined
             const url = buildAuthorizeUrl(account, role, state, pkce)
-            const callbackPromise = waitForOAuthCallback(account, pkce, state)
+            const callbackPromise = waitForOAuthCallback(account, pkce, state, owner)
             void callbackPromise.catch(() => {})
             await open(url).catch(() => undefined)
 
@@ -493,6 +521,7 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
               async callback() {
                 try {
                   const tokens = await callbackPromise
+                  if (disposed) return { type: "failed" as const }
                   return {
                     type: "success" as const,
                     refresh: tokens.refresh_token!,
@@ -502,8 +531,6 @@ export async function SnowflakeCortexAuthPlugin(_input: PluginInput): Promise<Ho
                   }
                 } catch {
                   return { type: "failed" as const }
-                } finally {
-                  if (oauthState === state) stopOAuthServer()
                 }
               },
             }

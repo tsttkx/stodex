@@ -16,6 +16,7 @@ interface PendingAuth {
 }
 
 let server: ReturnType<typeof createServer> | undefined
+let lifecycle = Promise.resolve()
 const pendingAuths = new Map<string, PendingAuth>()
 // Reverse index: mcpName → oauthState, so cancelPending(mcpName) can
 // find the right entry in pendingAuths (which is keyed by oauthState).
@@ -34,9 +35,9 @@ function cleanupStateIndex(oauthState: string) {
 
 function stopIfIdle() {
   if (pendingAuths.size > 0 || !server) return
-
-  server.close()
-  server = undefined
+  void serializeLifecycle(async () => {
+    if (pendingAuths.size === 0) await stopServer()
+  })
 }
 
 function handleRequest(req: import("http").IncomingMessage, res: import("http").ServerResponse) {
@@ -63,8 +64,8 @@ function handleRequest(req: import("http").IncomingMessage, res: import("http").
 
   if (error) {
     const errorMsg = errorDescription || error
-    if (pendingAuths.has(state)) {
-      const pending = pendingAuths.get(state)!
+    const pending = pendingAuths.get(state)
+    if (pending) {
       clearTimeout(pending.timeout)
       pendingAuths.delete(state)
       cleanupStateIndex(state)
@@ -72,7 +73,7 @@ function handleRequest(req: import("http").IncomingMessage, res: import("http").
     }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
     res.end(OauthCallbackPage.error(errorMsg, { provider: "MCP" }))
-    stopIfIdle()
+    if (pending) stopIfIdle()
     return
   }
 
@@ -102,41 +103,56 @@ function handleRequest(req: import("http").IncomingMessage, res: import("http").
   stopIfIdle()
 }
 
-export async function ensureRunning(redirectUri?: string): Promise<void> {
-  // Parse the redirect URI to get port and path (uses defaults if not provided)
-  const { port, path } = parseRedirectUri(redirectUri)
+export function ensureRunning(redirectUri?: string): Promise<void> {
+  return serializeLifecycle(() => startServer(redirectUri))
+}
 
-  // If server is running on a different port/path, stop it first
-  if (server && (currentPort !== port || currentPath !== path)) {
-    await stop()
+export function prepareCallback(oauthState: string, redirectUri?: string) {
+  return serializeLifecycle(async () => {
+    await startServer(redirectUri)
+    if (pendingAuths.has(oauthState)) throw new Error("Authorization is already pending")
+    const code = waitForCallback(oauthState)
+    // The callback can reject while the browser is still starting.
+    void code.catch(() => {})
+    return { code }
+  })
+}
+
+async function startServer(redirectUri?: string) {
+  const config = parseRedirectUri(redirectUri)
+  if (server && (currentPort !== config.port || currentPath !== config.path)) {
+    if (pendingAuths.size > 0) throw new Error("Another OAuth callback configuration is still in use")
+    await stopServer()
   }
-
   if (server) return
 
-  const running = await isPortInUse(port)
-  if (running) {
-    return
-  }
-
-  currentPort = port
-  currentPath = path
-
-  server = createServer(handleRequest)
+  currentPort = config.port
+  currentPath = config.path
+  const listener = createServer(handleRequest)
+  server = listener
   await new Promise<void>((resolve, reject) => {
-    server!.listen(currentPort, OAUTH_CALLBACK_HOST, () => {
+    const onError = (error: Error) => {
+      if (server === listener) server = undefined
+      reject(error)
+    }
+    listener.once("error", onError)
+    listener.listen(currentPort, OAUTH_CALLBACK_HOST, () => {
+      listener.removeListener("error", onError)
       resolve()
     })
-    server!.on("error", reject)
   })
 }
 
 export function waitForCallback(oauthState: string, mcpName?: string): Promise<string> {
+  if (pendingAuths.has(oauthState) || (mcpName && mcpNameToState.has(mcpName))) {
+    return Promise.reject(new Error("Authorization is already pending"))
+  }
   if (mcpName) mcpNameToState.set(mcpName, oauthState)
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       if (pendingAuths.has(oauthState)) {
         pendingAuths.delete(oauthState)
-        if (mcpName) mcpNameToState.delete(mcpName)
+        cleanupStateIndex(oauthState)
         reject(new Error("OAuth callback timeout - authorization took too long"))
         stopIfIdle()
       }
@@ -154,7 +170,7 @@ export function cancelPending(mcpName: string): void {
   if (pending) {
     clearTimeout(pending.timeout)
     pendingAuths.delete(key)
-    mcpNameToState.delete(mcpName)
+    cleanupStateIndex(key)
     pending.reject(new Error("Authorization cancelled"))
     stopIfIdle()
   }
@@ -173,22 +189,33 @@ export async function isPortInUse(port: number = OAUTH_CALLBACK_PORT): Promise<b
   })
 }
 
-export async function stop(): Promise<void> {
-  if (server) {
-    await new Promise<void>((resolve) => server!.close(() => resolve()))
-    server = undefined
-  }
-
+async function stopServer(): Promise<void> {
+  const listener = server
+  server = undefined
   for (const [_name, pending] of pendingAuths) {
     clearTimeout(pending.timeout)
     pending.reject(new Error("OAuth callback server stopped"))
   }
   pendingAuths.clear()
   mcpNameToState.clear()
+  if (listener) await new Promise<void>((resolve) => listener.close(() => resolve()))
+}
+
+function serializeLifecycle<A>(run: () => Promise<A>) {
+  const next = lifecycle.then(run)
+  lifecycle = next.then(
+    () => {},
+    () => {},
+  )
+  return next
+}
+
+export function stop(): Promise<void> {
+  return serializeLifecycle(stopServer)
 }
 
 export function isRunning(): boolean {
-  return server !== undefined
+  return server?.listening === true
 }
 
 export * as McpOAuthCallback from "./oauth-callback"

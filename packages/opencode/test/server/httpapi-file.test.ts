@@ -30,6 +30,34 @@ afterEach(async () => {
 })
 
 describe("file HttpApi", () => {
+  for (const content of ["  first\n\tsecond\n\n", " \t\r\n", "\ufeff  leading BOM\n"]) {
+    test(`preserves file text exactly: ${JSON.stringify(content)}`, async () => {
+      await using tmp = await tmpdir({ git: true })
+      await Bun.write(path.join(tmp.path, "content.txt"), content)
+      const response = await request(FilePaths.content, tmp.path, { path: "content.txt" })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ type: "text", content })
+    })
+  }
+
+  for (const bytes of [
+    new Uint8Array([0xff, 0xfe, 0x41]),
+    new Uint8Array([0xc3, 0x28]),
+    new Uint8Array([0x61, 0, 0x62]),
+  ]) {
+    test(`returns binary bytes without a decoding failure: ${Buffer.from(bytes).toString("hex")}`, async () => {
+      await using tmp = await tmpdir({ git: true })
+      await Bun.write(path.join(tmp.path, "content.bin"), bytes)
+      const response = await request(FilePaths.content, tmp.path, { path: "content.bin" })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({
+        type: "binary",
+        content: Buffer.from(bytes).toString("base64"),
+        encoding: "base64",
+      })
+    })
+  }
+
   test("serves read endpoints", async () => {
     await using tmp = await tmpdir({ git: true })
     await Bun.write(path.join(tmp.path, "hello.txt"), "hello")

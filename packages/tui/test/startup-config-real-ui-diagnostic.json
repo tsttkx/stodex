@@ -1,0 +1,322 @@
+{
+  "date": "2026-09-22T08:04:33.345Z",
+  "unixStartMs": 1790064262280,
+  "sampleCount": 1,
+  "boundary": "Before native selection/ensure to actual empty-home TuiRoot frame with provider model and prompt, without Starting or No model. Independent Python health polling starts immediately after host registration.",
+  "actualNativeVerified": true,
+  "nativeBuild": "build-53a9a6f9-0513-4271-87ce-24f006e1afbb",
+  "ownedPID": 32324,
+  "selectedMs": 322.6877999999997,
+  "hostReadyMs": 3469.691,
+  "renderStartMs": 3657.2452000000003,
+  "observed": {
+    "startingMs": 4396.030099999999,
+    "noModelMs": 4396.0317000000005,
+    "readyFrameMs": 8608.443800000001,
+    "last": {
+      "starting": false,
+      "noModel": false,
+      "prompt": true,
+      "manualMode": true
+    }
+  },
+  "counts": {
+    "providers": 5,
+    "models": 9,
+    "forbiddenWrites": 0
+  },
+  "requests": [
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 4427.8507,
+      "endMs": 5861.3455,
+      "durationMs": 1433.4948000000004
+    },
+    {
+      "path": "/session",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4428.306299999999,
+      "endMs": 5861.591299999999,
+      "durationMs": 1433.2849999999999
+    },
+    {
+      "path": "/permission",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4428.693,
+      "endMs": 5906.7201,
+      "durationMs": 1478.0270999999993
+    },
+    {
+      "path": "/question",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4428.7336000000005,
+      "endMs": 5906.9710000000005,
+      "durationMs": 1478.2374
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4428.7774,
+      "endMs": 5907.753599999999,
+      "durationMs": 1478.9761999999992
+    },
+    {
+      "path": "/config/permission-source/userSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 4428.4207,
+      "endMs": 5915.2632,
+      "durationMs": 1486.8425000000007
+    },
+    {
+      "path": "/config/permission-source/projectSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 4428.4939,
+      "endMs": 5915.4121000000005,
+      "durationMs": 1486.9182
+    },
+    {
+      "path": "/config/permission-source/localSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 4428.5469,
+      "endMs": 5915.457599999999,
+      "durationMs": 1486.9106999999985
+    },
+    {
+      "path": "/agent",
+      "method": "GET",
+      "status": 200,
+      "bytes": 77498,
+      "startMs": 4428.6506,
+      "endMs": 6114.579499999999,
+      "durationMs": 1685.928899999999
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 5873.1771,
+      "endMs": 6192.599799999999,
+      "durationMs": 319.42269999999917
+    },
+    {
+      "path": "/config/providers",
+      "method": "GET",
+      "status": 200,
+      "bytes": 10079,
+      "startMs": 4428.6005,
+      "endMs": 8571.336800000001,
+      "durationMs": 4142.736300000001
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 5867.555599999999,
+      "endMs": 8571.6135,
+      "durationMs": 2704.0579000000007
+    },
+    {
+      "path": "/session/recent-activity",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 8607.5844,
+      "endMs": 8641.2663,
+      "durationMs": 33.68189999999959
+    },
+    {
+      "path": "/api/permission/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 8607.908199999998,
+      "endMs": 8715.4843,
+      "durationMs": 107.57610000000204
+    },
+    {
+      "path": "/api/question/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 8607.9732,
+      "endMs": 8719.329699999998,
+      "durationMs": 111.35649999999805
+    },
+    {
+      "path": "/global/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2686,
+      "startMs": 8608.032899999998,
+      "endMs": 8728.3273,
+      "durationMs": 120.2944000000025
+    },
+    {
+      "path": "/experimental/dynamic-workflow/state",
+      "method": "GET",
+      "status": 200,
+      "bytes": 22,
+      "startMs": 8608.091099999998,
+      "endMs": 8831.0232,
+      "durationMs": 222.9321000000018
+    },
+    {
+      "path": "/mcp/project",
+      "method": "GET",
+      "status": 200,
+      "bytes": 26,
+      "startMs": 8627.798299999999,
+      "endMs": 8831.499800000001,
+      "durationMs": 203.70150000000285
+    },
+    {
+      "path": "/api/skill",
+      "method": "GET",
+      "status": 200,
+      "bytes": 21100,
+      "startMs": 8607.8364,
+      "endMs": 8929.2461,
+      "durationMs": 321.40970000000016
+    },
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 8931.362399999998,
+      "endMs": 8992.122299999999,
+      "durationMs": 60.759900000000926
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 9025.297599999998,
+      "endMs": 9107.331900000001,
+      "durationMs": 82.03430000000299
+    },
+    {
+      "path": "/command",
+      "method": "GET",
+      "status": 200,
+      "bytes": 51298,
+      "startMs": 8607.728899999998,
+      "endMs": 9363.7877,
+      "durationMs": 756.0588000000025
+    }
+  ],
+  "dummyMcpProcessStarts": 4,
+  "limitations": [
+    "One diagnostic sample, not a general startup latency guarantee.",
+    "Nine configured model entries retain schema shape but endpoint/key replaced by rejecting loopback; no inference requested.",
+    "Four configured stdio MCP servers replaced by empty local JSON-RPC responders; real external commands/network are not reproduced.",
+    "Private empty database and private project; real coordinator database, authentication and extension content omitted.",
+    "Three settings sources enabled; configured effort and project skill-settings copied. Default plugins/external skills/models-fetch/LSP downloads/filewatcher disabled.",
+    "Health probe is an independent Python client and thread; TUI route proxy and screen polling add overhead."
+  ],
+  "independentPythonHealthSamples": [
+    {
+      "unixStartMs": 1790064265925.2976,
+      "durationMs": 101.44790000049397,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064266539.6145,
+      "durationMs": 16.129399999044836,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064267068.7263,
+      "durationMs": 51.61650001537055,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064267626.7114,
+      "durationMs": 13.43949997681193,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064268151.727,
+      "durationMs": 448.1067000015173,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064269101.0183,
+      "durationMs": 42.43199998745695,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064269656.0068,
+      "durationMs": 39.389100013067946,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064270210.5142,
+      "durationMs": 111.93079999065958,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064270827.0217,
+      "durationMs": 61.41990001196973,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064271396.923,
+      "durationMs": 41.11869999906048,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064271943.7817,
+      "durationMs": 37.26050001569092,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064272494.93,
+      "durationMs": 19.113700021989644,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064273019.3713,
+      "durationMs": 44.66580000007525,
+      "status": 200
+    },
+    {
+      "unixStartMs": 1790064273571.6125,
+      "durationMs": 2.5049999821931124,
+      "status": 200
+    }
+  ],
+  "modelRequestsObserved": 0,
+  "cleanup": {
+    "ownedNativeAndFourDummyMcpProcessesVerifiedExited": true,
+    "ownedPids": [
+      32324,
+      17100,
+      30152,
+      32476,
+      6620
+    ],
+    "privateFixtureRetained": "packages/tui/.tmp/isolated-startup-25f553881b33405abfa9671d67772f39",
+    "realDatabaseOrHostAccessed": false
+  }
+}

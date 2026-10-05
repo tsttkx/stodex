@@ -2,7 +2,28 @@ import { expect, test } from "bun:test"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import { createSessionRuntime } from "../src-ink/session-runtime"
 
-test("hosted runtime exit delegates lease retirement without directly closing the shared runtime", async () => {
+test("prepared runtime is adopted without reopening and still participates in exit", async () => {
+  const requests: string[] = []
+  const server = Bun.serve({ port: 0, fetch(request) {
+    requests.push(new URL(request.url).pathname)
+    return new Response(null, { status: 204 })
+  } })
+  try {
+    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    runtime.adopt("ses_prepared")
+    runtime.adopt("ses_prepared")
+    await runtime.open("ses_prepared")
+    expect(requests).toEqual([])
+    await runtime.close()
+    expect(requests).toEqual(["/api/session/ses_prepared/runtime/close"])
+    await runtime.open("ses_prepared")
+    expect(requests.at(-1)).toBe("/api/session/ses_prepared/runtime/open")
+  } finally {
+    server.stop(true)
+  }
+})
+
+test.each(["opened", "adopted"])("hosted %s runtime exit delegates lease retirement without directly closing the shared runtime", async (source) => {
   const closing = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()
   const requests: string[] = []
@@ -24,18 +45,20 @@ test("hosted runtime exit delegates lease retirement without directly closing th
         if (releases.length === 1) throw new Error("Last attachment still settling")
       },
     )
-    await runtime.open("ses_shared")
+    if (source === "adopted") runtime.adopt("ses_shared")
+    if (source === "opened") await runtime.open("ses_shared")
     const pending = runtime.close()
     const failed = pending.catch((error: unknown) => error)
     expect(runtime.close()).toBe(pending)
     await entered.promise
-    expect(requests).toEqual(["/api/session/ses_shared/runtime/open"])
+    expect(() => runtime.adopt("ses_other")).toThrow("Session runtime is closing")
+    expect(requests).toEqual(source === "opened" ? ["/api/session/ses_shared/runtime/open"] : [])
     closing.resolve()
     expect(await failed).toMatchObject({ message: "Last attachment still settling" })
     await runtime.close()
     await runtime.close()
     expect(releases).toEqual(["ses_shared", "ses_shared"])
-    expect(requests).toEqual(["/api/session/ses_shared/runtime/open"])
+    expect(requests).toEqual(source === "opened" ? ["/api/session/ses_shared/runtime/open"] : [])
   } finally {
     closing.resolve()
     await server.stop(true)

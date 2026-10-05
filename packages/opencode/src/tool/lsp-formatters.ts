@@ -1,23 +1,25 @@
 import { relative } from "path"
-import type {
-  CallHierarchyIncomingCall,
-  CallHierarchyItem,
-  CallHierarchyOutgoingCall,
+import { fileURLToPath } from "node:url"
+import {
+  type CallHierarchyIncomingCall,
+  type CallHierarchyItem,
+  type CallHierarchyOutgoingCall,
   DocumentSymbol,
   Hover,
   Location,
   LocationLink,
-  MarkedString,
-  MarkupContent,
-  SymbolInformation,
-  SymbolKind,
+  type MarkedString,
+  type MarkupContent,
+  Range,
+  type SymbolInformation,
+  type SymbolKind,
 } from "vscode-languageserver-types"
 const logForDebugging = (..._args: unknown[]) => undefined
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const plural = (count: number, singular: string) => (count === 1 ? singular : `${singular}s`)
 
 /**
- * Formats a URI by converting it to a relative path if possible.
+ * Formats a file URI as a relative path when possible, preserving other URIs.
  * Handles URI decoding and gracefully falls back to un-decoded path if malformed.
  * Only uses relative paths when shorter and not starting with ../../
  */
@@ -30,24 +32,27 @@ function formatUri(uri: string | undefined, cwd?: string): string {
     return "<unknown location>"
   }
 
-  // Remove file:// protocol if present
-  // On Windows, file:///C:/path becomes /C:/path after replacing file://
-  // We need to strip the leading slash for Windows drive-letter paths
-  let filePath = uri.replace(/^file:\/\//, "")
-  if (/^\/[A-Za-z]:/.test(filePath)) {
-    filePath = filePath.slice(1)
-  }
+  // Filesystem conversion would change non-file identities or discard URI components.
+  if (!/^file:/i.test(uri) || uri.includes("?") || uri.includes("#")) return uri
 
-  // Decode URI encoding - handle malformed URIs gracefully
+  let filePath = uri
   try {
-    filePath = decodeURIComponent(filePath)
-  } catch (error) {
-    // Log for debugging but continue with un-decoded path
-    const errorMsg = errorMessage(error)
-    logForDebugging(`Failed to decode LSP URI '${uri}': ${errorMsg}. Using un-decoded path: ${filePath}`, {
-      level: "warn",
-    })
-    // filePath already contains the un-decoded path, which is still usable
+    filePath = fileURLToPath(uri)
+  } catch {
+    // Unsupported authorities must not become local relative paths.
+    if (/^file:\/\/[^/]/i.test(uri)) return uri
+
+    // Keep the existing tolerance for synthetic POSIX paths on Windows and malformed escapes.
+    filePath = uri.replace(/^file:\/\//i, "")
+    if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1)
+    try {
+      filePath = decodeURIComponent(filePath)
+    } catch (error) {
+      const errorMsg = errorMessage(error)
+      logForDebugging(`Failed to decode LSP URI '${uri}': ${errorMsg}. Using un-decoded path: ${filePath}`, {
+        level: "warn",
+      })
+    }
   }
 
   // Convert to relative path if cwd is provided
@@ -106,80 +111,78 @@ function locationLinkToLocation(link: LocationLink): Location {
   }
 }
 
-/**
- * Checks if an object is a LocationLink (has targetUri) vs Location (has uri)
- */
-function isLocationLink(item: Location | LocationLink): item is LocationLink {
-  return "targetUri" in item
+function isRange(value: unknown): value is Range {
+  return (
+    Range.is(value) &&
+    [value.start.line, value.start.character, value.end.line, value.end.character].every(Number.isInteger) &&
+    (value.start.line < value.end.line ||
+      (value.start.line === value.end.line && value.start.character <= value.end.character))
+  )
+}
+
+function isLocation(value: unknown): value is Location {
+  return Location.is(value) && typeof value.uri === "string" && value.uri.length > 0 && isRange(value.range)
+}
+
+function isSymbolInformation(value: unknown): value is SymbolInformation {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "kind" in value &&
+    typeof value.kind === "number" &&
+    "location" in value &&
+    isLocation(value.location)
+  )
+}
+
+function isCallHierarchyItem(value: unknown): value is CallHierarchyItem {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "kind" in value &&
+    typeof value.kind === "number" &&
+    "uri" in value &&
+    typeof value.uri === "string" &&
+    value.uri.length > 0 &&
+    "range" in value &&
+    isRange(value.range) &&
+    "selectionRange" in value &&
+    isRange(value.selectionRange)
+  )
 }
 
 /**
  * Formats goToDefinition result
  * Can return Location, LocationLink, or arrays of either
  */
-export function formatGoToDefinitionResult(
-  result: Location | Location[] | LocationLink | LocationLink[] | null,
-  cwd?: string,
-): string {
-  if (!result) {
+export function formatGoToDefinitionResult(result: unknown, cwd?: string): string {
+  const locations = (Array.isArray(result) ? result : [result])
+    .map((item) => (LocationLink.is(item) ? locationLinkToLocation(item) : item))
+    .filter(isLocation)
+  if (locations.length === 0) {
     return "No definition found. This may occur if the cursor is not on a symbol, or if the definition is in an external library not indexed by the LSP server."
   }
 
-  if (Array.isArray(result)) {
-    // Convert LocationLinks to Locations for uniform handling
-    const locations: Location[] = result.map((item) => (isLocationLink(item) ? locationLinkToLocation(item) : item))
-
-    // Log and filter out any locations with undefined uris
-    const invalidLocations = locations.filter((loc) => !loc || !loc.uri)
-    if (invalidLocations.length > 0) {
-      logForDebugging(
-        `formatGoToDefinitionResult: Filtering out ${invalidLocations.length} invalid location(s) - this should have been caught earlier`,
-        { level: "warn" },
-      )
-    }
-
-    const validLocations = locations.filter((loc) => loc && loc.uri)
-
-    if (validLocations.length === 0) {
-      return "No definition found. This may occur if the cursor is not on a symbol, or if the definition is in an external library not indexed by the LSP server."
-    }
-    if (validLocations.length === 1) {
-      return `Defined in ${formatLocation(validLocations[0]!, cwd)}`
-    }
-    const locationList = validLocations.map((loc) => `  ${formatLocation(loc, cwd)}`).join("\n")
-    return `Found ${validLocations.length} definitions:\n${locationList}`
-  }
-
-  // Single result - convert LocationLink if needed
-  const location = isLocationLink(result) ? locationLinkToLocation(result) : result
-  return `Defined in ${formatLocation(location, cwd)}`
+  if (locations.length === 1) return `Defined in ${formatLocation(locations[0], cwd)}`
+  return `Found ${locations.length} definitions:\n${locations.map((loc) => `  ${formatLocation(loc, cwd)}`).join("\n")}`
 }
 
 /**
  * Formats findReferences result
  */
-export function formatFindReferencesResult(result: Location[] | null, cwd?: string): string {
-  if (!result || result.length === 0) {
-    return "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace."
-  }
-
-  // Log and filter out any locations with undefined uris
-  const invalidLocations = result.filter((loc) => !loc || !loc.uri)
-  if (invalidLocations.length > 0) {
-    logForDebugging(
-      `formatFindReferencesResult: Filtering out ${invalidLocations.length} invalid location(s) - this should have been caught earlier`,
-      { level: "warn" },
-    )
-  }
-
-  const validLocations = result.filter((loc) => loc && loc.uri)
+export function formatFindReferencesResult(result: unknown, cwd?: string): string {
+  const validLocations = Array.isArray(result) ? result.filter(isLocation) : []
 
   if (validLocations.length === 0) {
     return "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace."
   }
 
   if (validLocations.length === 1) {
-    return `Found 1 reference:\n  ${formatLocation(validLocations[0]!, cwd)}`
+    return `Found 1 reference:\n  ${formatLocation(validLocations[0], cwd)}`
   }
 
   // Group references by file
@@ -230,20 +233,21 @@ function extractMarkupText(contents: MarkupContent | MarkedString | MarkedString
 /**
  * Formats hover result
  */
-export function formatHoverResult(result: Hover | null, _cwd?: string): string {
-  if (!result) {
+export function formatHoverResult(result: unknown, _cwd?: string): string {
+  const hovers = (Array.isArray(result) ? result : [result])
+    .filter(Hover.is)
+    .filter((hover) => !hover.range || isRange(hover.range))
+  if (hovers.length === 0) {
     return "No hover information available. This may occur if the cursor is not on a symbol, or if the LSP server has not fully indexed the file."
   }
 
-  const content = extractMarkupText(result.contents)
-
-  if (result.range) {
-    const line = result.range.start.line + 1
-    const character = result.range.start.character + 1
-    return `Hover info at ${line}:${character}:\n\n${content}`
-  }
-
-  return content
+  return hovers
+    .map((hover) => {
+      const content = extractMarkupText(hover.contents)
+      if (!hover.range) return content
+      return `Hover info at ${hover.range.start.line + 1}:${hover.range.start.character + 1}:\n\n${content}`
+    })
+    .join("\n\n")
 }
 
 /**
@@ -284,7 +288,8 @@ function symbolKindToString(kind: SymbolKind): string {
 /**
  * Formats a single DocumentSymbol with indentation
  */
-function formatDocumentSymbolNode(symbol: DocumentSymbol, indent: number = 0): string[] {
+function formatDocumentSymbolNode(symbol: unknown, indent: number = 0): string[] {
+  if (!DocumentSymbol.is(symbol) || !isRange(symbol.range) || !isRange(symbol.selectionRange)) return []
   const lines: string[] = []
   const prefix = "  ".repeat(indent)
   const kind = symbolKindToString(symbol.kind)
@@ -314,52 +319,25 @@ function formatDocumentSymbolNode(symbol: DocumentSymbol, indent: number = 0): s
  * Handles both DocumentSymbol[] (hierarchical, with range) and SymbolInformation[] (flat, with location.range)
  * per LSP spec which allows textDocument/documentSymbol to return either format
  */
-export function formatDocumentSymbolResult(
-  result: DocumentSymbol[] | SymbolInformation[] | null,
-  cwd?: string,
-): string {
-  if (!result || result.length === 0) {
+export function formatDocumentSymbolResult(result: unknown, cwd?: string): string {
+  const symbols = Array.isArray(result) ? result : []
+  const outline = symbols.flatMap((symbol) => formatDocumentSymbolNode(symbol))
+  const flat = symbols.filter(isSymbolInformation)
+  if (outline.length === 0 && flat.length === 0) {
     return "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file."
   }
 
-  // Detect format: DocumentSymbol has 'range' directly, SymbolInformation has 'location.range'
-  // Check the first valid element to determine format
-  const firstSymbol = result[0]
-  const isSymbolInformation = firstSymbol && "location" in firstSymbol
-
-  if (isSymbolInformation) {
-    // Delegate to workspace symbol formatter which handles SymbolInformation[]
-    return formatWorkspaceSymbolResult(result as SymbolInformation[], cwd)
-  }
-
-  // Handle DocumentSymbol[] format (hierarchical)
-  const lines: string[] = ["Document symbols:"]
-
-  for (const symbol of result as DocumentSymbol[]) {
-    lines.push(...formatDocumentSymbolNode(symbol))
-  }
-
-  return lines.join("\n")
+  return [
+    ...(outline.length ? ["Document symbols:", ...outline] : []),
+    ...(flat.length ? [formatWorkspaceSymbolResult(flat, cwd)] : []),
+  ].join("\n")
 }
 
 /**
  * Formats workspaceSymbol result (flat list of symbols)
  */
-export function formatWorkspaceSymbolResult(result: SymbolInformation[] | null, cwd?: string): string {
-  if (!result || result.length === 0) {
-    return "No symbols found in workspace. This may occur if the workspace is empty, or if the LSP server has not finished indexing the project."
-  }
-
-  // Log and filter out any symbols with undefined location.uri
-  const invalidSymbols = result.filter((sym) => !sym || !sym.location || !sym.location.uri)
-  if (invalidSymbols.length > 0) {
-    logForDebugging(
-      `formatWorkspaceSymbolResult: Filtering out ${invalidSymbols.length} invalid symbol(s) - this should have been caught earlier`,
-      { level: "warn" },
-    )
-  }
-
-  const validSymbols = result.filter((sym) => sym && sym.location && sym.location.uri)
+export function formatWorkspaceSymbolResult(result: unknown, cwd?: string): string {
+  const validSymbols = Array.isArray(result) ? result.filter(isSymbolInformation) : []
 
   if (validSymbols.length === 0) {
     return "No symbols found in workspace. This may occur if the workspace is empty, or if the LSP server has not finished indexing the project."
@@ -414,17 +392,18 @@ function formatCallHierarchyItem(item: CallHierarchyItem, cwd?: string): string 
  * Formats prepareCallHierarchy result
  * Returns the call hierarchy item(s) at the given position
  */
-export function formatPrepareCallHierarchyResult(result: CallHierarchyItem[] | null, cwd?: string): string {
-  if (!result || result.length === 0) {
+export function formatPrepareCallHierarchyResult(result: unknown, cwd?: string): string {
+  const items = Array.isArray(result) ? result.filter(isCallHierarchyItem) : []
+  if (items.length === 0) {
     return "No call hierarchy item found at this position"
   }
 
-  if (result.length === 1) {
-    return `Call hierarchy item: ${formatCallHierarchyItem(result[0]!, cwd)}`
+  if (items.length === 1) {
+    return `Call hierarchy item: ${formatCallHierarchyItem(items[0], cwd)}`
   }
 
-  const lines = [`Found ${result.length} call hierarchy items:`]
-  for (const item of result) {
+  const lines = [`Found ${items.length} call hierarchy items:`]
+  for (const item of items) {
     lines.push(`  ${formatCallHierarchyItem(item, cwd)}`)
   }
   return lines.join("\n")
@@ -434,16 +413,22 @@ export function formatPrepareCallHierarchyResult(result: CallHierarchyItem[] | n
  * Formats incomingCalls result
  * Shows all functions/methods that call the target
  */
-export function formatIncomingCallsResult(result: CallHierarchyIncomingCall[] | null, cwd?: string): string {
-  if (!result || result.length === 0) {
+export function formatIncomingCallsResult(result: unknown, cwd?: string): string {
+  const items = Array.isArray(result)
+    ? result.filter(
+        (call): call is CallHierarchyIncomingCall =>
+          !!call && typeof call === "object" && isCallHierarchyItem(call.from),
+      )
+    : []
+  if (items.length === 0) {
     return "No incoming calls found (nothing calls this function)"
   }
 
-  const lines = [`Found ${result.length} incoming ${plural(result.length, "call")}:`]
+  const lines = [`Found ${items.length} incoming ${plural(items.length, "call")}:`]
 
   // Group by file
   const byFile = new Map<string, CallHierarchyIncomingCall[]>()
-  for (const call of result) {
+  for (const call of items) {
     if (!call.from) {
       logForDebugging("formatIncomingCallsResult: CallHierarchyIncomingCall has undefined from field", {
         level: "warn",
@@ -470,8 +455,9 @@ export function formatIncomingCallsResult(result: CallHierarchyIncomingCall[] | 
       let callLine = `  ${call.from.name} (${kind}) - Line ${line}`
 
       // Show call sites within the caller
-      if (call.fromRanges && call.fromRanges.length > 0) {
-        const callSites = call.fromRanges.map((r) => `${r.start.line + 1}:${r.start.character + 1}`).join(", ")
+      const ranges = Array.isArray(call.fromRanges) ? call.fromRanges.filter(isRange) : []
+      if (ranges.length > 0) {
+        const callSites = ranges.map((r) => `${r.start.line + 1}:${r.start.character + 1}`).join(", ")
         callLine += ` [calls at: ${callSites}]`
       }
 
@@ -486,16 +472,21 @@ export function formatIncomingCallsResult(result: CallHierarchyIncomingCall[] | 
  * Formats outgoingCalls result
  * Shows all functions/methods called by the target
  */
-export function formatOutgoingCallsResult(result: CallHierarchyOutgoingCall[] | null, cwd?: string): string {
-  if (!result || result.length === 0) {
+export function formatOutgoingCallsResult(result: unknown, cwd?: string): string {
+  const items = Array.isArray(result)
+    ? result.filter(
+        (call): call is CallHierarchyOutgoingCall => !!call && typeof call === "object" && isCallHierarchyItem(call.to),
+      )
+    : []
+  if (items.length === 0) {
     return "No outgoing calls found (this function calls nothing)"
   }
 
-  const lines = [`Found ${result.length} outgoing ${plural(result.length, "call")}:`]
+  const lines = [`Found ${items.length} outgoing ${plural(items.length, "call")}:`]
 
   // Group by file
   const byFile = new Map<string, CallHierarchyOutgoingCall[]>()
-  for (const call of result) {
+  for (const call of items) {
     if (!call.to) {
       logForDebugging("formatOutgoingCallsResult: CallHierarchyOutgoingCall has undefined to field", { level: "warn" })
       continue
@@ -520,8 +511,9 @@ export function formatOutgoingCallsResult(result: CallHierarchyOutgoingCall[] | 
       let callLine = `  ${call.to.name} (${kind}) - Line ${line}`
 
       // Show call sites within the current function
-      if (call.fromRanges && call.fromRanges.length > 0) {
-        const callSites = call.fromRanges.map((r) => `${r.start.line + 1}:${r.start.character + 1}`).join(", ")
+      const ranges = Array.isArray(call.fromRanges) ? call.fromRanges.filter(isRange) : []
+      if (ranges.length > 0) {
+        const callSites = ranges.map((r) => `${r.start.line + 1}:${r.start.character + 1}`).join(", ")
         callLine += ` [called from: ${callSites}]`
       }
 

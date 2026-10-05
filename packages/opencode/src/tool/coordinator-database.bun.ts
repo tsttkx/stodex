@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite"
 import type { CoordinatorDatabase, CoordinatorDatabaseValue, CoordinatorStatement } from "./coordinator-database"
 
-export function openCoordinatorDatabase(filename: string): CoordinatorDatabase {
-  const database = new Database(filename, { create: true, strict: true })
+export function openCoordinatorDatabase(filename: string, options?: { readonly?: boolean }): CoordinatorDatabase {
+  const database = new Database(filename, { create: !options?.readonly, readonly: options?.readonly, strict: true })
   return {
     exec: (sql) => database.exec(sql),
     statement(sql) {

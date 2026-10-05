@@ -15,7 +15,7 @@ import { queryBillingInfo } from "../../common"
 import styles from "./lite-section.module.css"
 import { useI18n } from "~/context/i18n"
 import { useLanguage } from "~/context/language"
-import { formError } from "~/lib/form-error"
+import { formError, localizeError } from "~/lib/form-error"
 import { formatResetTime, liteResetTimeKeys } from "~/lib/format-reset-time"
 import { createReferralFromCookie } from "~/lib/referral-invite"
 import { getRequestEvent } from "solid-js/web"
@@ -100,16 +100,10 @@ const createLiteCheckoutUrl = action(
 const createSessionUrl = action(async (workspaceID: string, returnUrl: string) => {
   "use server"
   return json(
-    await withActor(
-      () =>
-        Billing.generateSessionUrl({ returnUrl })
-          .then((data) => ({ error: undefined, data }))
-          .catch((e) => ({
-            error: e.message as string,
-            data: undefined,
-          })),
-      workspaceID,
-    ),
+    await withActor(async () => {
+      await requireLiteOwner()
+      return { error: undefined, data: await Billing.generateSessionUrl({ returnUrl }) }
+    }, workspaceID).catch((e) => ({ error: e.message as string, data: undefined })),
     { revalidate: [queryBillingInfo.key, queryLiteSubscription.key] },
   )
 }, "liteSessionUrl")
@@ -122,6 +116,7 @@ const setLiteUseBalance = action(async (form: FormData) => {
 
   return json(
     await withActor(async () => {
+      await requireLiteOwner()
       await Database.use((tx) =>
         tx
           .update(BillingTable)
@@ -135,6 +130,23 @@ const setLiteUseBalance = action(async (form: FormData) => {
     { revalidate: [queryBillingInfo.key, queryLiteSubscription.key] },
   )
 }, "setLiteUseBalance")
+
+async function requireLiteOwner() {
+  const owner = await Database.use((tx) =>
+    tx
+      .select({ userID: LiteTable.userID })
+      .from(LiteTable)
+      .where(
+        and(
+          eq(LiteTable.workspaceID, Actor.workspace()),
+          eq(LiteTable.userID, Actor.userID()),
+          isNull(LiteTable.timeDeleted),
+        ),
+      )
+      .then((rows) => rows[0]),
+  )
+  if (!owner) throw new Error("Subscription access denied")
+}
 
 const setGoProviderRouting = action(async (form: FormData) => {
   "use server"
@@ -181,36 +193,48 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
   const billingInfo = createAsync(() => queryBillingInfo(params.id!))
   const isBlack = createMemo(() => billingInfo()?.subscriptionID || billingInfo()?.timeSubscriptionBooked)
   const sessionAction = useAction(createSessionUrl)
-  const sessionSubmission = useSubmission(createSessionUrl)
+  const sessionSubmission = useSubmission(createSessionUrl, (input) => input[0] === params.id)
   const checkoutAction = useAction(createLiteCheckoutUrl)
-  const checkoutSubmission = useSubmission(createLiteCheckoutUrl)
-  const useBalanceSubmission = useSubmission(setLiteUseBalance)
+  const checkoutSubmission = useSubmission(createLiteCheckoutUrl, (input) => input[0] === params.id)
+  const useBalanceSubmission = useSubmission(setLiteUseBalance, (input) => input[0].get("workspaceID") === params.id)
   const providerRoutingSubmission = useSubmission(setGoProviderRouting)
   const [store, setStore] = createStore({
     loading: undefined as undefined | "session" | "checkout" | "alipay" | "upi",
+    workspaceID: undefined as string | undefined,
     showModal: false,
   })
 
-  const busy = createMemo(() => !!store.loading)
+  const loading = createMemo(() => (store.workspaceID === params.id ? store.loading : undefined))
+  const busy = createMemo(() => !!loading())
+  const sessionError = createMemo(() => sessionSubmission.result?.error || sessionSubmission.error?.message)
+  const checkoutError = createMemo(() => checkoutSubmission.result?.error || checkoutSubmission.error?.message)
+  const balanceError = createMemo(() => useBalanceSubmission.result?.error || useBalanceSubmission.error?.message)
 
   async function onClickSession() {
-    setStore("loading", "session")
-    const result = await sessionAction(params.id!, window.location.href)
-    if (result.data) {
+    const workspaceID = params.id!
+    setStore({ loading: "session", workspaceID })
+    // Router submissions retain transport errors for the inline error message.
+    const result = await sessionAction(workspaceID, window.location.href).catch(() => undefined)
+    if (store.workspaceID === workspaceID) setStore("loading", undefined)
+    if (workspaceID !== params.id) return
+    if (result?.data) {
       window.location.href = result.data
       return
     }
-    setStore("loading", undefined)
   }
 
   async function onClickSubscribe(method?: "alipay" | "upi") {
-    setStore("loading", method ?? "checkout")
-    const result = await checkoutAction(params.id!, window.location.href, window.location.href, method)
-    if (result.data) {
+    const workspaceID = params.id!
+    setStore({ loading: method ?? "checkout", workspaceID })
+    const result = await checkoutAction(workspaceID, window.location.href, window.location.href, method).catch(
+      () => undefined,
+    )
+    if (store.workspaceID === workspaceID) setStore("loading", undefined)
+    if (workspaceID !== params.id) return
+    if (result?.data) {
       window.location.href = result.data
       return
     }
-    setStore("loading", undefined)
   }
 
   return (
@@ -227,12 +251,19 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
               <div data-slot="title-row">
                 <p>{i18n.t("workspace.lite.subscription.message")}</p>
                 <button data-color="primary" disabled={sessionSubmission.pending || busy()} onClick={onClickSession}>
-                  {store.loading === "session"
+                  {loading() === "session"
                     ? i18n.t("workspace.lite.loading")
                     : i18n.t("workspace.lite.subscription.manage")}
                 </button>
               </div>
             </div>
+            <Show when={sessionError()}>
+              {(error) => (
+                <div data-slot="form-error" role="alert">
+                  {localizeError(i18n.t, error())}
+                </div>
+              )}
+            </Show>
             <div data-slot="beta-notice">
               {i18n.t("workspace.lite.subscription.selectProvider")}{" "}
               <a href={language.route("/docs/providers/#opencode-go")} target="_blank" rel="noopener noreferrer">
@@ -254,11 +285,21 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
                   type="checkbox"
                   checked={sub().useBalance}
                   disabled={useBalanceSubmission.pending}
-                  onChange={(e) => e.currentTarget.form?.requestSubmit()}
+                  onChange={(e) => {
+                    e.currentTarget.form?.requestSubmit()
+                    e.currentTarget.checked = sub().useBalance
+                  }}
                 />
                 <span></span>
               </label>
             </form>
+            <Show when={balanceError()}>
+              {(error) => (
+                <div data-slot="form-error" role="alert">
+                  {localizeError(i18n.t, error())}
+                </div>
+              )}
+            </Show>
             {/*
             <div data-slot="providers-section">
               <div data-slot="providers-header">
@@ -328,7 +369,7 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
               disabled={checkoutSubmission.pending || busy()}
               onClick={() => onClickSubscribe()}
             >
-              {store.loading === "checkout"
+              {loading() === "checkout"
                 ? i18n.t("workspace.lite.promo.subscribing")
                 : i18n.t("workspace.lite.promo.subscribe")}
             </button>
@@ -347,6 +388,13 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
               </span>
             </button>
           </div>
+          <Show when={checkoutError() && !store.showModal && checkoutError()}>
+            {(error) => (
+              <div data-slot="form-error" role="alert">
+                {localizeError(i18n.t, error())}
+              </div>
+            )}
+          </Show>
           <Modal
             open={store.showModal}
             onClose={() => setStore("showModal", false)}
@@ -361,10 +409,10 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
                   disabled={checkoutSubmission.pending || busy()}
                   onClick={() => onClickSubscribe("alipay")}
                 >
-                  <Show when={store.loading !== "alipay"}>
+                  <Show when={loading() !== "alipay"}>
                     <IconAlipay style={{ width: "24px", height: "24px" }} />
                   </Show>
-                  {store.loading === "alipay" ? i18n.t("workspace.lite.promo.subscribing") : "Alipay"}
+                  {loading() === "alipay" ? i18n.t("workspace.lite.promo.subscribing") : "Alipay"}
                 </button>
                 <button
                   type="button"
@@ -373,12 +421,19 @@ export function LiteSection(props: { lite: LiteSubscription | undefined }) {
                   disabled={checkoutSubmission.pending || busy()}
                   onClick={() => onClickSubscribe("upi")}
                 >
-                  <Show when={store.loading !== "upi"}>
+                  <Show when={loading() !== "upi"}>
                     <IconUpi style={{ width: "auto", height: "16px" }} />
                   </Show>
-                  {store.loading === "upi" ? i18n.t("workspace.lite.promo.subscribing") : "UPI"}
+                  {loading() === "upi" ? i18n.t("workspace.lite.promo.subscribing") : "UPI"}
                 </button>
               </div>
+              <Show when={checkoutError()}>
+                {(error) => (
+                  <div data-slot="form-error" role="alert">
+                    {localizeError(i18n.t, error())}
+                  </div>
+                )}
+              </Show>
             </div>
           </Modal>
         </section>

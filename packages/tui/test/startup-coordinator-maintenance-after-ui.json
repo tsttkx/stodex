@@ -1,0 +1,582 @@
+{
+  "date": "2026-09-22T08:18:22.651Z",
+  "unixStartMs": 1790065072728,
+  "sampleCount": 1,
+  "boundary": "Before native selection/ensure to actual empty-home TuiRoot frame with provider model and prompt, without Starting or No model. Independent Python health polling starts immediately after host registration.",
+  "actualNativeVerified": true,
+  "nativeBuild": "build-da68d166-f572-42d4-a01e-3911636fcc2b",
+  "ownedPID": 5632,
+  "selectedMs": 0.6201000000000931,
+  "hostReadyMs": 3139.0099,
+  "renderStartMs": 3297.1253000000006,
+  "observed": {
+    "startingMs": 4140.8639,
+    "noModelMs": 4140.8658,
+    "readyFrameMs": 9088.5579,
+    "last": {
+      "starting": false,
+      "noModel": false,
+      "prompt": true,
+      "manualMode": true
+    }
+  },
+  "counts": {
+    "providers": 5,
+    "models": 9,
+    "forbiddenWrites": 0
+  },
+  "requests": [
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 4173.540500000001,
+      "endMs": 5571.6078,
+      "durationMs": 1398.0672999999988
+    },
+    {
+      "path": "/session",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4173.9995,
+      "endMs": 5571.956,
+      "durationMs": 1397.9565000000002
+    },
+    {
+      "path": "/permission",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4175.1386999999995,
+      "endMs": 5653.4972,
+      "durationMs": 1478.3585000000003
+    },
+    {
+      "path": "/question",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4175.1945,
+      "endMs": 5653.814,
+      "durationMs": 1478.6195000000007
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 4175.247600000001,
+      "endMs": 5653.887200000001,
+      "durationMs": 1478.6396000000004
+    },
+    {
+      "path": "/config/permission-source/userSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 4174.718700000001,
+      "endMs": 5653.927300000001,
+      "durationMs": 1479.2086
+    },
+    {
+      "path": "/config/permission-source/projectSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 4174.8573,
+      "endMs": 5653.974900000001,
+      "durationMs": 1479.1176000000014
+    },
+    {
+      "path": "/config/permission-source/localSettings",
+      "method": "GET",
+      "status": 200,
+      "bytes": 17,
+      "startMs": 4174.936600000001,
+      "endMs": 5654.009600000001,
+      "durationMs": 1479.0730000000003
+    },
+    {
+      "path": "/agent",
+      "method": "GET",
+      "status": 200,
+      "bytes": 77498,
+      "startMs": 4175.0686000000005,
+      "endMs": 5834.0607,
+      "durationMs": 1658.9920999999995
+    },
+    {
+      "path": "/session/status",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 5607.7621,
+      "endMs": 5850.659,
+      "durationMs": 242.89689999999973
+    },
+    {
+      "path": "/config/providers",
+      "method": "GET",
+      "status": 200,
+      "bytes": 10079,
+      "startMs": 4174.989800000001,
+      "endMs": 9037.6167,
+      "durationMs": 4862.626899999999
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 5574.774000000001,
+      "endMs": 9039.4468,
+      "durationMs": 3464.6727999999985
+    },
+    {
+      "path": "/session/recent-activity",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2,
+      "startMs": 9087.1514,
+      "endMs": 9133.679600000001,
+      "durationMs": 46.52820000000065
+    },
+    {
+      "path": "/api/permission/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 9087.5962,
+      "endMs": 9261.2297,
+      "durationMs": 173.6334999999999
+    },
+    {
+      "path": "/api/question/request",
+      "method": "GET",
+      "status": 200,
+      "bytes": 260,
+      "startMs": 9087.7455,
+      "endMs": 9262.004200000001,
+      "durationMs": 174.25870000000032
+    },
+    {
+      "path": "/global/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2686,
+      "startMs": 9088.0347,
+      "endMs": 9262.2372,
+      "durationMs": 174.20249999999942
+    },
+    {
+      "path": "/mcp/project",
+      "method": "GET",
+      "status": 200,
+      "bytes": 26,
+      "startMs": 9110.5709,
+      "endMs": 9262.3129,
+      "durationMs": 151.7420000000002
+    },
+    {
+      "path": "/experimental/dynamic-workflow/state",
+      "method": "GET",
+      "status": 200,
+      "bytes": 22,
+      "startMs": 9088.1506,
+      "endMs": 9374.6082,
+      "durationMs": 286.45759999999973
+    },
+    {
+      "path": "/api/skill",
+      "method": "GET",
+      "status": 200,
+      "bytes": 21100,
+      "startMs": 9087.4985,
+      "endMs": 9456.3771,
+      "durationMs": 368.8786
+    },
+    {
+      "path": "/config",
+      "method": "GET",
+      "status": 200,
+      "bytes": 2775,
+      "startMs": 9458.639000000001,
+      "endMs": 9498.382800000001,
+      "durationMs": 39.74380000000019
+    },
+    {
+      "path": "/config/statusline",
+      "method": "POST",
+      "status": 200,
+      "bytes": 20,
+      "startMs": 9503.343700000001,
+      "endMs": 9571.6761,
+      "durationMs": 68.33239999999932
+    },
+    {
+      "path": "/command",
+      "method": "GET",
+      "status": 200,
+      "bytes": 51298,
+      "startMs": 9087.341,
+      "endMs": 9874.3688,
+      "durationMs": 787.0277999999998
+    }
+  ],
+  "observationEndMs": 29922.658900000002,
+  "postReadyObservationMs": 20000,
+  "dummyMcpProcessStarts": 4,
+  "limitations": [
+    "One diagnostic sample, not a general startup latency guarantee.",
+    "Nine configured model entries retain schema shape but endpoint/key replaced by rejecting loopback; no inference requested.",
+    "Four configured stdio MCP servers replaced by empty local JSON-RPC responders; real external commands/network are not reproduced.",
+    "Three settings sources enabled; configured effort and project skill-settings copied. Default plugins/external skills/models-fetch/LSP downloads/filewatcher disabled.",
+    "Health probe is an independent Python client and thread; TUI route proxy and screen polling add overhead.",
+    "Private coordinator copy retains historical rows but all executions/jobs/outbox/wakes are terminal; main session database is empty. Actual authentication and extensions omitted.",
+    "Old/new samples had changing external CPU/memory load; cold-start absolute latency is not a controlled comparison or SLA."
+  ],
+  "independentPythonHealthSamples": [
+    {
+      "unixStartMs": 1790065076068.889,
+      "durationMs": 71.96319999638945,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065076645.9375,
+      "durationMs": 44.060499989427626,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065077205.4387,
+      "durationMs": 38.42050000093877,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065077748.9663,
+      "durationMs": 50.72130000917241,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065078302.4583,
+      "durationMs": 583.429399994202,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065079398.648,
+      "durationMs": 253.34579998161644,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065080160.696,
+      "durationMs": 122.32130000484176,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065080792.6038,
+      "durationMs": 418.1302000069991,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065081718.9268,
+      "durationMs": 96.52610000921413,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065082319.8477,
+      "durationMs": 68.462900002487,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065082901.9841,
+      "durationMs": 36.34530000272207,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065083444.9036,
+      "durationMs": 23.929699993459508,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065083980.1284,
+      "durationMs": 2.7015999949071556,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065084485.5298,
+      "durationMs": 18.343999981880188,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065085005.6494,
+      "durationMs": 36.219799978425726,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065085545.0093,
+      "durationMs": 42.0538000180386,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065086097.907,
+      "durationMs": 23.15900000394322,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065086634.5737,
+      "durationMs": 40.49109999323264,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065087190.7437,
+      "durationMs": 31.319300003815442,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065087726.8071,
+      "durationMs": 40.405400010058656,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065088280.5413,
+      "durationMs": 7.674099993892014,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065088790.8625,
+      "durationMs": 15.981100004864857,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065089310.8022,
+      "durationMs": 14.794199989410117,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065089837.2253,
+      "durationMs": 9.89420001860708,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065090361.1619,
+      "durationMs": 3.4675999777391553,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065090868.8435,
+      "durationMs": 15.30800000182353,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065091389.2932,
+      "durationMs": 17.857400001958013,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065091911.8782,
+      "durationMs": 22.27610000409186,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065092441.5894,
+      "durationMs": 2.7494000096339732,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065092951.5703,
+      "durationMs": 4.299099993659183,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065093459.482,
+      "durationMs": 29.38330001779832,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065093997.2588,
+      "durationMs": 53.94649997469969,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065094555.4822,
+      "durationMs": 2.740099997026846,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065095061.3372,
+      "durationMs": 34.8826999834273,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065095610.866,
+      "durationMs": 3.4328000037930906,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065096116.8599,
+      "durationMs": 26.43490000627935,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065096653.4297,
+      "durationMs": 25.245400000130758,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065097190.9846,
+      "durationMs": 26.686099998187274,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065097725.6091,
+      "durationMs": 3.224300016881898,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065098234.9583,
+      "durationMs": 15.413699991768226,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065098755.3704,
+      "durationMs": 17.52150000538677,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065099277.8909,
+      "durationMs": 16.57929999055341,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065099796.0984,
+      "durationMs": 21.37090000906028,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065100333.3633,
+      "durationMs": 18.626200006110594,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065100853.8025,
+      "durationMs": 21.18829998653382,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065101389.0032,
+      "durationMs": 22.84510000026785,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065101914.3245,
+      "durationMs": 28.52670001448132,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065102453.2056,
+      "durationMs": 2.6399999915156513,
+      "status": 200,
+      "overlapsOwnedShutdown": false
+    },
+    {
+      "unixStartMs": 1790065102964.4368,
+      "durationMs": 2212.1112999739125,
+      "status": "timeout-or-error",
+      "overlapsOwnedShutdown": true
+    }
+  ],
+  "modelRequestsObserved": 0,
+  "coordinatorBefore": {
+    "rows": {
+      "coordinator_execution": 20,
+      "coordinator_session_binding": 368,
+      "coordinator_session_execution_history": 414,
+      "coordinator_event": 17162,
+      "coordinator_outbox": 434,
+      "coordinator_job": 290
+    },
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "databaseBytes": 15155200,
+    "sequence": {
+      "coordinator_session_execution_history": 1856612388
+    }
+  },
+  "coordinatorAfter": {
+    "rows": {
+      "coordinator_execution": 20,
+      "coordinator_session_binding": 368,
+      "coordinator_session_execution_history": 414,
+      "coordinator_event": 17162,
+      "coordinator_outbox": 434,
+      "coordinator_job": 290
+    },
+    "pendingWork": {
+      "executions": 0,
+      "wakes": 0,
+      "outbox": 0,
+      "jobs": 0,
+      "dispatch": 0
+    },
+    "databaseBytes": 15155200,
+    "sequence": {
+      "coordinator_session_execution_history": 1856612388
+    }
+  },
+  "coordinatorCountsUnchanged": true,
+  "launchSelection": "Explicit native executable via test-only launcher; manifest validation excluded for both before and after.",
+  "loadCondition": "Parent reported all owned typecheck/regression tasks finished before this sample."
+}

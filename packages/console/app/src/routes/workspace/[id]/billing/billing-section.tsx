@@ -1,8 +1,8 @@
 import { action, useParams, useAction, createAsync, useSubmission, json } from "@solidjs/router"
-import { createMemo, Match, Show, Switch, createEffect } from "solid-js"
+import { createMemo, Match, Show, Switch, createEffect, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Billing } from "@opencode-ai/console-core/billing.js"
-import { withActor } from "~/context/auth.withActor"
+import { withAdmin } from "~/context/auth.withActor"
 import { IconAlipay, IconCreditCard, IconStripe, IconUpi, IconWechat } from "~/component/icon"
 import styles from "./billing-section.module.css"
 import { createCheckoutUrl, formatBalance, queryBillingInfo } from "../../common"
@@ -12,7 +12,7 @@ import { localizeError } from "~/lib/form-error"
 const createSessionUrl = action(async (workspaceID: string, returnUrl: string) => {
   "use server"
   return json(
-    await withActor(
+    await withAdmin(
       () =>
         Billing.generateSessionUrl({ returnUrl })
           .then((data) => ({ error: undefined, data }))
@@ -32,9 +32,11 @@ export function BillingSection() {
   // ORIGINAL CODE - COMMENTED OUT FOR TESTING
   const billingInfo = createAsync(() => queryBillingInfo(params.id!))
   const checkoutAction = useAction(createCheckoutUrl)
-  const checkoutSubmission = useSubmission(createCheckoutUrl)
+  const checkoutSubmission = useSubmission(createCheckoutUrl, (input) => input[0] === params.id)
   const sessionAction = useAction(createSessionUrl)
-  const sessionSubmission = useSubmission(createSessionUrl)
+  const sessionSubmission = useSubmission(createSessionUrl, (input) => input[0] === params.id)
+  const checkoutError = createMemo(() => checkoutSubmission.result?.error || checkoutSubmission.error?.message)
+  const sessionError = createMemo(() => sessionSubmission.result?.error || sessionSubmission.error?.message)
   const [store, setStore] = createStore({
     showAddBalanceForm: false,
     addBalanceAmount: billingInfo()?.reloadAmount.toString() ?? "",
@@ -42,19 +44,39 @@ export function BillingSection() {
     sessionRedirecting: false,
   })
 
+  let active = true
+  onCleanup(() => {
+    active = false
+  })
+
+  createEffect(
+    on(
+      () => params.id,
+      () =>
+        setStore({
+          showAddBalanceForm: false,
+          checkoutRedirecting: false,
+          sessionRedirecting: false,
+        }),
+    ),
+  )
+
   createEffect(() => {
     const info = billingInfo()
-    if (info) {
+    if (info && !store.showAddBalanceForm) {
       setStore("addBalanceAmount", info.reloadAmount.toString())
     }
   })
   const balance = createMemo(() => formatBalance(billingInfo()?.balance ?? 0))
 
   async function onClickCheckout() {
-    const amount = parseInt(store.addBalanceAmount)
+    if (!billingInfo()) return
+    const workspaceID = params.id!
+    const amount = Number(store.addBalanceAmount)
     const baseUrl = window.location.href
 
-    const checkout = await checkoutAction(params.id!, amount, baseUrl, baseUrl)
+    const checkout = await checkoutAction(workspaceID, amount, baseUrl, baseUrl).catch(() => undefined)
+    if (!active || workspaceID !== params.id) return
     if (checkout && checkout.data) {
       setStore("checkoutRedirecting", true)
       window.location.href = checkout.data
@@ -62,8 +84,10 @@ export function BillingSection() {
   }
 
   async function onClickSession() {
+    const workspaceID = params.id!
     const baseUrl = window.location.href
-    const sessionUrl = await sessionAction(params.id!, baseUrl)
+    const sessionUrl = await sessionAction(workspaceID, baseUrl).catch(() => undefined)
+    if (!active || workspaceID !== params.id) return
     if (sessionUrl && sessionUrl.data) {
       setStore("sessionRedirecting", true)
       window.location.href = sessionUrl.data
@@ -73,7 +97,7 @@ export function BillingSection() {
   function showAddBalanceForm() {
     while (true) {
       checkoutSubmission.clear()
-      if (!checkoutSubmission.result) break
+      if (!checkoutSubmission.result && !checkoutSubmission.error) break
     }
     setStore({
       showAddBalanceForm: true,
@@ -159,13 +183,20 @@ export function BillingSection() {
                 when={!store.showAddBalanceForm}
                 fallback={
                   <div data-slot="add-balance-form-container">
-                    <div data-slot="add-balance-form">
+                    <form
+                      data-slot="add-balance-form"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        void onClickCheckout()
+                      }}
+                    >
                       <label>{i18n.t("workspace.billing.add")}</label>
                       <input
                         data-component="input"
                         type="number"
                         min={billingInfo()?.reloadAmountMin.toString()}
                         step="1"
+                        disabled={checkoutSubmission.pending || store.checkoutRedirecting}
                         value={store.addBalanceAmount}
                         onInput={(e) => {
                           setStore("addBalanceAmount", e.currentTarget.value)
@@ -179,18 +210,21 @@ export function BillingSection() {
                         </button>
                         <button
                           data-color="primary"
-                          type="button"
+                          type="submit"
                           disabled={!store.addBalanceAmount || checkoutSubmission.pending || store.checkoutRedirecting}
-                          onClick={onClickCheckout}
                         >
                           {checkoutSubmission.pending || store.checkoutRedirecting
                             ? i18n.t("workspace.billing.loading")
                             : i18n.t("workspace.billing.addAction")}
                         </button>
                       </div>
-                    </div>
-                    <Show when={checkoutSubmission.result && (checkoutSubmission.result as any).error}>
-                      {(err: any) => <div data-slot="form-error">{localizeError(i18n.t, err())}</div>}
+                    </form>
+                    <Show when={checkoutError()}>
+                      {(error) => (
+                        <div data-slot="form-error" role="alert">
+                          {localizeError(i18n.t, error())}
+                        </div>
+                      )}
                     </Show>
                   </div>
                 }
@@ -245,6 +279,13 @@ export function BillingSection() {
                     : i18n.t("workspace.billing.manage")}
                 </button>
               </div>
+              <Show when={sessionError()}>
+                {(error) => (
+                  <div data-slot="form-error" role="alert">
+                    {localizeError(i18n.t, error())}
+                  </div>
+                )}
+              </Show>
             </div>
           </Show>
         </div>
@@ -252,13 +293,20 @@ export function BillingSection() {
           <button
             data-slot="enable-billing-button"
             data-color="primary"
-            disabled={checkoutSubmission.pending || store.checkoutRedirecting}
+            disabled={!billingInfo() || checkoutSubmission.pending || store.checkoutRedirecting}
             onClick={onClickCheckout}
           >
             {checkoutSubmission.pending || store.checkoutRedirecting
               ? i18n.t("workspace.billing.loading")
               : i18n.t("workspace.billing.enable")}
           </button>
+          <Show when={checkoutError()}>
+            {(error) => (
+              <div data-slot="form-error" role="alert">
+                {localizeError(i18n.t, error())}
+              </div>
+            )}
+          </Show>
         </Show>
       </div>
     </section>

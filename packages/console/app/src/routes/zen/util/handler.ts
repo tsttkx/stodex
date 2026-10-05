@@ -49,7 +49,6 @@ import { localeFromRequest } from "~/lib/language"
 import { createModelTpmLimiter } from "./modelTpmLimiter"
 import { createModelTpsLimiter } from "./modelTpsLimiter"
 import { createProviderBudgetTracker } from "./providerBudgetTracker"
-import { accumulateUsage, HOT_WORKSPACES } from "./usageBatcher"
 import { Workspace } from "@opencode-ai/console-core/workspace.js"
 import { countryFromRequest } from "~/lib/request-country"
 
@@ -194,7 +193,7 @@ export async function handler(
               Object.fromEntries(
                 Object.entries(obj).flatMap(([k, v]) => {
                   if (Array.isArray(v)) return [[k, v]]
-                  if (typeof v === "object") return [[k, replacer(v)]]
+                  if (v !== null && typeof v === "object") return [[k, replacer(v)]]
                   if (typeof v === "string") {
                     if (v === "$workspace") return authInfo?.workspaceID ? [[k, authInfo?.workspaceID]] : []
                     if (v === "$user") return stickyId ? [[k, stickyId]] : []
@@ -219,6 +218,9 @@ export async function handler(
           method: "POST",
           headers: (() => {
             const headers = new Headers(input.request.headers)
+            for (const name of ["authorization", "x-api-key", "x-goog-api-key", "cookie", "proxy-authorization"]) {
+              headers.delete(name)
+            }
             providerInfo.modifyHeaders(headers, providerInfo.apiKey, stickyId)
             Object.entries(providerInfo.headerModifier ?? {}).forEach(([k, v]) => {
               if (v === "$ip") return headers.set(k, ip)
@@ -277,7 +279,7 @@ export async function handler(
         // ie. cannot change codex model providers mid-session
         modelInfo.stickyProvider !== "strict" &&
         modelInfo.fallbackProvider &&
-        providerInfo.id !== modelInfo.fallbackProvider
+        providerInfo.baseID !== modelInfo.fallbackProvider
       ) {
         return retriableRequest({
           excludeProviders: [...retry.excludeProviders, providerInfo.id],
@@ -318,7 +320,7 @@ export async function handler(
         await modelTpmLimiter?.track(providerInfo.id, providerInfo.model, usageInfo)
         await providerBudgetTracker?.track(providerInfo.id, providerInfo.budgetPriority, costInfo.totalCostInCent)
         await trackUsage(sessionId, billingSource, authInfo, modelInfo, providerInfo, usageInfo, costInfo)
-        await reload(billingSource, authInfo, costInfo)
+        await reload(billingSource, authInfo)
         json.cost = calculateOccurredCost(billingSource, costInfo)
       }
       if (res.status === 400) {
@@ -358,6 +360,8 @@ export async function handler(
           return (
             reader?.read().then(async ({ done, value: rawValue }) => {
               if (done) {
+                const remaining = streamConverter.finish()
+                if (remaining) c.enqueue(encoder.encode(remaining + "\n\n"))
                 const timestampLastByte = Date.now()
                 logger.metric({
                   response_length: responseLength,
@@ -384,7 +388,7 @@ export async function handler(
                     costInfo.totalCostInCent,
                   )
                   await trackUsage(sessionId, billingSource, authInfo, modelInfo, providerInfo, usageInfo, costInfo)
-                  await reload(billingSource, authInfo, costInfo)
+                  await reload(billingSource, authInfo)
                   const cost = calculateOccurredCost(billingSource, costInfo)
                   c.enqueue(encoder.encode(buildCostChunk(opts.format, cost)))
                 }
@@ -417,7 +421,7 @@ export async function handler(
 
                 if (providerInfo.format !== opts.format) {
                   part = streamConverter(part)
-                  c.enqueue(encoder.encode(part + "\n\n"))
+                  if (part) c.enqueue(encoder.encode(part + "\n\n"))
                 }
               }
 
@@ -533,7 +537,8 @@ export async function handler(
   }
 
   function validateModel(zenData: ZenData, reqModel: string) {
-    if (!(reqModel in zenData.models)) throw new ModelError(t("zen.api.error.modelNotSupported", { model: reqModel }))
+    if (!Object.hasOwn(zenData.models, reqModel))
+      throw new ModelError(t("zen.api.error.modelNotSupported", { model: reqModel }))
 
     const modelId = reqModel
     const modelData = Array.isArray(zenData.models[modelId])
@@ -583,7 +588,7 @@ export async function handler(
       // Byok is top priority b/c if user set their own API key, we should use it
       // instead of using the sticky provider for the same session
       if (authInfo?.provider?.credentials) {
-        return modelInfo.providers.find((provider) => provider.id === modelInfo.byokProvider)
+        return modelInfo.providers.find((provider) => provider.baseID === modelInfo.byokProvider)
       }
 
       // Prioritize trial providers
@@ -596,7 +601,7 @@ export async function handler(
       }
 
       // Use fallback provider if max retries reached
-      const fallbackProvider = allProviders.find((provider) => provider.id === modelInfo.fallbackProvider)
+      const fallbackProvider = allProviders.find((provider) => provider.baseID === modelInfo.fallbackProvider)
       if (retry.retryCount === MAX_FAILOVER_RETRIES) return fallbackProvider
 
       let topPriority = Infinity
@@ -627,7 +632,6 @@ export async function handler(
           return provider
         })
         .filter((p) => p.priority <= topPriority)
-        .flatMap((provider) => Array<typeof provider>(provider.weight).fill(provider))
 
       // Use the last 4 characters of session ID to select a provider
       let h = 0
@@ -635,13 +639,19 @@ export async function handler(
       for (let i = l - 4; i < l; i++) {
         h = (h * 31 + stickyId.charCodeAt(i)) | 0 // 32-bit int
       }
-      const index = (h >>> 0) % providers.length // make unsigned + range 0..length-1
-      const provider = providers[index || 0] ?? fallbackProvider
+      // Preserve the existing integer-weight buckets without materializing one entry per unit of weight.
+      let index = (h >>> 0) % providers.reduce((sum, provider) => sum + provider.weight, 0)
+      const provider =
+        providers.find((provider) => {
+          index -= provider.weight
+          return index < 0
+        }) ?? fallbackProvider
 
       // sticky provider does not exist => use selected provider
       if (!stickyProviderId) return provider
       const stickProvider = allProviders.find((provider) => provider.id === stickyProviderId)
       if (!stickProvider) return provider
+      if (!provider) return stickProvider
 
       const preferBudgetProvider =
         provider.budgetPriority !== undefined && providerBudget?.prefer(provider.id, provider.budgetPriority)
@@ -661,7 +671,7 @@ export async function handler(
     })()
 
     if (!modelProvider) throw new ModelError(t("zen.api.error.noProviderAvailable"))
-    if (!(modelProvider.id in zenData.providers))
+    if (!Object.hasOwn(zenData.providers, modelProvider.id))
       throw new ModelError(t("zen.api.error.providerNotSupported", { provider: modelProvider.id }))
 
     return {
@@ -705,6 +715,7 @@ export async function handler(
             monthlyUsage: BillingTable.monthlyUsage,
             timeMonthlyUsageUpdated: BillingTable.timeMonthlyUsageUpdated,
             reloadTrigger: BillingTable.reloadTrigger,
+            reload: BillingTable.reload,
             timeReloadLockedTill: BillingTable.timeReloadLockedTill,
             subscription: BillingTable.subscription,
             lite: BillingTable.lite,
@@ -1097,19 +1108,9 @@ export async function handler(
 
     const cost = centsToMicroCents(totalCostInCent)
 
-    // For hot workspaces, batch balance/usage updates through Redis to avoid
-    // row-level lock contention on BillingTable/UserTable. Returns the amount
-    // to flush this request, or null to skip the DB writes entirely.
-    const balanceFlush = await (async () => {
-      if (billingSource !== "subscription" && billingSource !== "lite" && HOT_WORKSPACES.has(authInfo.workspaceID)) {
-        const workspaceCost = billingSource === "free" || billingSource === "byok" ? 0 : cost
-        const flush = await accumulateUsage(authInfo.workspaceID, authInfo.user.id, workspaceCost, cost)
-        return { batched: true as const, flush }
-      }
-      return { batched: false as const, flush: null }
-    })()
-
-    await Database.use((db) =>
+    // The usage record and its charges must commit together. Redis counters cannot
+    // participate in this transaction or recover a failed/ambiguous SQL commit.
+    await Database.transaction((db) =>
       Promise.all([
         db.insert(UsageTable).values({
           workspaceID: authInfo.workspaceID,
@@ -1210,12 +1211,7 @@ export async function handler(
             ]
           }
 
-          // Batched hot workspace: skip DB writes unless this request is the flush.
-          if (balanceFlush.batched && !balanceFlush.flush) return []
-
-          const workspaceDelta = balanceFlush.flush?.workspaceCost ?? cost
-          const userDelta = balanceFlush.flush?.userCost ?? cost
-          const balanceDelta = billingSource === "free" || billingSource === "byok" ? 0 : workspaceDelta
+          const balanceDelta = billingSource === "free" || billingSource === "byok" ? 0 : cost
 
           return [
             db
@@ -1224,8 +1220,8 @@ export async function handler(
                 balance: sql`${BillingTable.balance} - ${balanceDelta}`,
                 monthlyUsage: sql`
               CASE
-                WHEN MONTH(${BillingTable.timeMonthlyUsageUpdated}) = MONTH(now()) AND YEAR(${BillingTable.timeMonthlyUsageUpdated}) = YEAR(now()) THEN ${BillingTable.monthlyUsage} + ${workspaceDelta}
-                ELSE ${workspaceDelta}
+                WHEN MONTH(${BillingTable.timeMonthlyUsageUpdated}) = MONTH(now()) AND YEAR(${BillingTable.timeMonthlyUsageUpdated}) = YEAR(now()) THEN ${BillingTable.monthlyUsage} + ${cost}
+                ELSE ${cost}
               END
             `,
                 timeMonthlyUsageUpdated: sql`now()`,
@@ -1236,8 +1232,8 @@ export async function handler(
               .set({
                 monthlyUsage: sql`
               CASE
-                WHEN MONTH(${UserTable.timeMonthlyUsageUpdated}) = MONTH(now()) AND YEAR(${UserTable.timeMonthlyUsageUpdated}) = YEAR(now()) THEN ${UserTable.monthlyUsage} + ${userDelta}
-                ELSE ${userDelta}
+                WHEN MONTH(${UserTable.timeMonthlyUsageUpdated}) = MONTH(now()) AND YEAR(${UserTable.timeMonthlyUsageUpdated}) = YEAR(now()) THEN ${UserTable.monthlyUsage} + ${cost}
+                ELSE ${cost}
               END
             `,
                 timeMonthlyUsageUpdated: sql`now()`,
@@ -1251,12 +1247,10 @@ export async function handler(
     return { costInMicroCents: cost }
   }
 
-  async function reload(billingSource: BillingSource, authInfo: AuthInfo, costInfo: CostInfo) {
-    if (billingSource !== "balance") return
-    authInfo = authInfo!
+  async function reload(billingSource: BillingSource, authInfo: AuthInfo) {
+    if (billingSource !== "balance" || !authInfo?.billing.reload) return
 
     const reloadTrigger = centsToMicroCents((authInfo.billing.reloadTrigger ?? Billing.RELOAD_TRIGGER) * 100)
-    if (authInfo.billing.balance - costInfo.totalCostInCent >= reloadTrigger) return
     if (authInfo.billing.timeReloadLockedTill && authInfo.billing.timeReloadLockedTill > new Date()) return
 
     const lock = await Database.use((tx) =>
