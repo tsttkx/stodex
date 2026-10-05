@@ -1,5 +1,22 @@
 import { describe, expect, test } from "bun:test"
-import { authFromToken, authTokenFromCredentials, createSdkForServer } from "./server"
+import { authFromToken, authTokenFromCredentials, createSdkForServer, webAuth } from "./server"
+
+test("keeps Web link authentication across reloads in the current tab and server", () => {
+  const url = "http://127.0.0.1:49157"
+  const key = `stodex.web-auth:${url}`
+  sessionStorage.removeItem(key)
+  const auth = { username: "stodex", password: "secret:with:colons" }
+  expect(webAuth(url, `?auth_token=${encodeURIComponent(authTokenFromCredentials(auth))}`)).toEqual(auth)
+  expect(webAuth(url, "")).toEqual(auth)
+  expect(webAuth("http://127.0.0.1:49158", "")).toBeUndefined()
+  expect(localStorage.getItem(key)).toBeNull()
+  const replacement = { username: "stodex", password: "new-secret" }
+  expect(webAuth(url, `?auth_token=${encodeURIComponent(authTokenFromCredentials(replacement))}`)).toEqual(replacement)
+  expect(webAuth(url, "")).toEqual(replacement)
+  expect(webAuth(url, "?auth_token=invalid")).toBeUndefined()
+  expect(webAuth(url, "")).toBeUndefined()
+  expect(sessionStorage.getItem(key)).toBeNull()
+})
 
 describe("authFromToken", () => {
   test("decodes basic auth credentials from auth_token", () => {
@@ -37,7 +54,11 @@ test("server SDK preserves tuple headers and overrides stale authorization", asy
   const requests: Request[] = []
   const client = createSdkForServer({
     server: { url: "http://localhost:4096", username: "用户", password: "密码" },
-    headers: [["x-custom", "one"], ["x-custom", "two"], ["authorization", "Basic stale"]],
+    headers: [
+      ["x-custom", "one"],
+      ["x-custom", "two"],
+      ["authorization", "Basic stale"],
+    ],
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push(new Request(input, init))
       return Response.json({ healthy: true, version: "fixture" })

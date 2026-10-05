@@ -78,6 +78,7 @@ export const Transcript = React.memo(function Transcript({
   hideLogo = true,
   version,
   directory,
+  webUrl,
   localOutputs = emptyLocalOutputs,
   dividerIndex,
   onUnseenMessageCountChange,
@@ -107,6 +108,7 @@ export const Transcript = React.memo(function Transcript({
   hideLogo?: boolean
   version?: string
   directory?: string
+  webUrl?: string
   localOutputs?: TranscriptLocalOutput[]
   dividerIndex?: number | null
   onUnseenMessageCountChange?: (count: number) => void
@@ -316,7 +318,7 @@ export const Transcript = React.memo(function Transcript({
 
   return (
     <>
-      {!hideLogo && <Welcome version={version} directory={directory} />}
+      {!hideLogo && <Welcome version={version} directory={directory} webUrl={webUrl} />}
       <ClaudeTranscriptBoundary>
         <ClaudeMessages
           messages={displayedMessages}

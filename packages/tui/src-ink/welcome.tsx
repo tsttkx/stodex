@@ -1,4 +1,4 @@
-import { Box, Text, useTerminalSize } from "@anthropic/ink"
+import { Box, Link, Text, useTerminalSize } from "@anthropic/ink"
 import React from "react"
 import packageInfo from "../package.json"
 import { calculateLayoutDimensions, getLayoutMode } from "../src-claude/utils/logoV2Utils"
@@ -6,7 +6,7 @@ import { StodexLogo } from "./stodex-logo"
 import { selectAgent, selectModel, selectSession, supportedVariant, useAppState } from "./state"
 import { truncateToWidth } from "./claude/truncate"
 
-export function Welcome({ version = packageInfo.version, directory }: { version?: string; directory?: string }) {
+export function Welcome({ version = packageInfo.version, directory, webUrl }: { version?: string; directory?: string; webUrl?: string }) {
   const columns = useTerminalSize().columns
   const model = useAppState(selectModel)
   const variant = useAppState((state) => {
@@ -51,6 +51,7 @@ export function Welcome({ version = packageInfo.version, directory }: { version?
           </Box>
         </>}
       </Box>
+      {webUrl && <Box paddingX={1}><Text>Web UI  <Link url={webUrl} /></Text></Box>}
     </Box>
   )
 }

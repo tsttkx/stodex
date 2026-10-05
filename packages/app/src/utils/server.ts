@@ -21,6 +21,20 @@ export function authFromToken(token: string | null) {
   }
 }
 
+export function webAuth(serverUrl: string, search: string) {
+  const token = new URLSearchParams(search).get("auth_token")
+  const auth = authFromToken(token)
+  const key = `stodex.web-auth:${serverUrl}`
+  try {
+    if (token === null) return authFromToken(sessionStorage.getItem(key))
+    if (auth) sessionStorage.setItem(key, token)
+    else sessionStorage.removeItem(key)
+  } catch {
+    // A blocked browser store must not prevent the original authenticated link from opening.
+  }
+  return auth
+}
+
 export function createSdkForServer({
   server,
   ...config

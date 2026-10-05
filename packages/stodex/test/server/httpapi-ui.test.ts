@@ -15,7 +15,7 @@ import {
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { RuntimeFlags } from "../../src/effect/runtime-flags"
 import { ServerAuth } from "../../src/server/auth"
-import { authorizationRouterMiddleware } from "../../src/server/routes/instance/httpapi/middleware/authorization"
+import { uiAuthorizationRouterMiddleware } from "../../src/server/routes/instance/httpapi/middleware/authorization"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 import { serveEmbeddedUIEffect, serveUIEffect } from "../../src/server/shared/ui"
 import { testEffect } from "../lib/effect"
@@ -103,7 +103,7 @@ function uiApp(input?: {
         )
       }),
     ).pipe(
-      Layer.provide(authorizationRouterMiddleware.layer.pipe(Layer.provide(authConfigLayer(input)))),
+      Layer.provide(uiAuthorizationRouterMiddleware.layer.pipe(Layer.provide(authConfigLayer(input)))),
       Layer.provide([
         fsUtilLayer,
         input?.client ?? httpClient(new Response("ui")),
@@ -420,16 +420,43 @@ describe("HttpApi UI fallback", () => {
     }),
   )
 
-  it.live("requires server password for the web UI", () =>
+  it.live("serves the app shell and assets before the browser can attach API credentials", () =>
+    Effect.gen(function* () {
+      const server = uiApp({ password: "secret", disableEmbeddedWebUi: true })
+      for (const path of [
+        "/",
+        "/assets/main.js",
+        "/assets/main.css",
+        "/assets/font.woff2",
+        "/favicon.svg",
+        "/new-session",
+        "/server/local/session/ses_existing",
+      ]) {
+        expect((yield* server.request(path)).status).toBe(200)
+        expect((yield* server.request(path, { method: "HEAD" })).status).toBe(200)
+      }
+    }),
+  )
+
+  it.live("requires server password for non-read requests to the UI fallback", () =>
     Effect.gen(function* () {
       const response = yield* uiApp({
         password: "secret",
         username: "stodex",
         disableEmbeddedWebUi: true,
-      }).request("/")
+      }).request("/", { method: "POST" })
 
       expect(response.status).toBe(401)
       expect(response.headers.get("www-authenticate")).toBe('Basic realm="Secure Area"')
+    }),
+  )
+
+  it.live("keeps API data and documentation protected while the app shell is public", () =>
+    Effect.gen(function* () {
+      const server = app({ password: "secret", username: "stodex" })
+      for (const path of ["/session", "/api/session", "/config", "/doc"]) {
+        expect((yield* server.request(path)).status).toBe(401)
+      }
     }),
   )
 

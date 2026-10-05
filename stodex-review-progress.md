@@ -4,6 +4,16 @@
 
 状态：进行中，不能声明全仓库 review 已完成。
 
+2026-10-06 启动首屏 Web 入口（分支 `web-codebuddy`）：
+
+- 按用户要求实际运行本地 Tencent CodeBuddy Code 2.155.0 对照：它打印实际 Web UI 地址，未指定端口时自动选端口。Stodex 普通 TUI 首屏现在显示可点击的 `Web UI` 链接，直接使用当前会话宿主的监听地址与现有鉴权信息；同一会话复用宿主，不额外启动网关。源码运行和开发缓存宿主优先服务本地 `packages/app/dist`，打包版本继续使用内嵌资源。
+- 真实浏览器发现 HTML 返回 200，但 JS／CSS 无凭据请求返回 401，导致白屏。现仅允许 Web fallback 的 GET／HEAD 页面与静态资源直接加载；会话、配置、文件、终端、事件、API 文档的原有授权边界不变。回归同时验证未授权 API 被拒绝；实际源码和缓存宿主的四类 API 均为无凭据 401、有效凭据 200。
+- 继续发现地址栏清除 `auth_token` 后，页面刷新会丢失认证。现按服务地址在当前标签页的 `sessionStorage` 保存凭据；不写入长期 `localStorage`。覆盖刷新恢复、不同地址隔离、新链接替换凭据及无效链接清理。只修改 Web 入口与认证辅助函数，没有改动会话执行和时间线实现。
+- TUI 链接／60 与 100 列首屏及首条消息滚动 **13 pass / 37 断言**；服务加载／监听端口／宿主复用首轮 **36 pass / 6 既有平台 skip**；最终 UI／本地资源回归 **21 pass / 71 断言**；鉴权、SSE 和终端连接专项 **16 pass / 29 断言**。App 全部单元 **727 pass / 3592 断言**。各测试组可能重叠，不合计为唯一用例总数。
+- 真实 ConPTY 启动验证：相同会话的两次启动共用地址，新会话使用另一个可用端口；源码宿主和缓存原生宿主均实际服务本地 JS／CSS。首次浏览器白屏、构建期间资源暂时缺失以及后续复验记录全部保留在 `.tmp/stodex-web-startup-20261006/`。未调用外部模型。
+- TUI、最终 Stodex、App 包级类型检查通过；14 份变更 TypeScript 文件的类型感知 lint 合计 **39 warnings / 0 errors**，保留既有告警。新增／主要修改文件的格式检查及产品 `git diff --check` 通过；未重排已有格式差异的大型文件。Worker／Session host／Ink 缓存构建通过。
+- 最终 Windows x64 构建 **exit 0，220654ms**，版本 `0.0.0-web-codebuddy-20261006`，`--version` 与 `serve --help` 自检通过。实际运行新 `stodex.exe` 的 ConPTY 首屏，打开其带认证链接，确认地址栏清理 token、当前标签页保存认证；再进入实际 TUI 会话并刷新，模型选择和输入框恢复，浏览器运行时错误 **0**。实际内嵌 JS／CSS 返回 200，四类 API 无凭据均 401、有效凭据均 200。截图 `native-web-startup.png`，可执行文件 SHA-256 `391a75cb940265290d5fb61c8d4e52ea9ec6eaf4311ab1161d9b4e9c9fde9730`。不将本轮启动验证记为新增真实模型任务测试或全平台验证。
+
 2026-10-05 CodeBuddy Web 设计适配（基于 `999078ef`，分支 `web-codebuddy`）：
 
 - 先完成并提交全仓测试修复，再创建 Web 分支。实际运行的参考是本地 Tencent CodeBuddy Code 2.155.0 Web；`D:\ccb\claude-code-main` 是另一套 CCB 参考，不混称为腾讯 CodeBuddy。

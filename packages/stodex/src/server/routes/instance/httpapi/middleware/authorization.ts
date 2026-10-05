@@ -98,22 +98,30 @@ function validateRawCredential<A, E, R>(
   return effect
 }
 
-export const authorizationRouterMiddleware = HttpRouter.middleware()(
-  Effect.gen(function* () {
-    const config = yield* ServerAuth.Config
-    if (!ServerAuth.required(config)) return (effect) => effect
+function routerAuthorization(publicUI: boolean) {
+  return HttpRouter.middleware()(
+    Effect.gen(function* () {
+      const config = yield* ServerAuth.Config
+      if (!ServerAuth.required(config)) return (effect) => effect
 
-    return (effect) =>
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest
-        const url = new URL(request.url, "http://localhost")
-        if (isPublicUIPath(request.method, url.pathname)) return yield* effect
-        return yield* credentialFromURL(url, request).pipe(
-          Effect.flatMap((credential) => validateRawCredential(effect, credential, config)),
-        )
-      })
-  }),
-)
+      return (effect) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest
+          const url = new URL(request.url, "http://localhost")
+          // The UI fallback serves only the app shell and static assets. Browser
+          // navigation cannot carry the credentials that the app sends to APIs.
+          if (publicUI && (request.method === "GET" || request.method === "HEAD")) return yield* effect
+          if (isPublicUIPath(request.method, url.pathname)) return yield* effect
+          return yield* credentialFromURL(url, request).pipe(
+            Effect.flatMap((credential) => validateRawCredential(effect, credential, config)),
+          )
+        })
+    }),
+  )
+}
+
+export const authorizationRouterMiddleware = routerAuthorization(false)
+export const uiAuthorizationRouterMiddleware = routerAuthorization(true)
 
 export const authorizationLayer = Layer.effect(
   Authorization,

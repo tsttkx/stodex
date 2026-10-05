@@ -2,7 +2,11 @@ import { FSUtil } from "@stodex-ai/core/fs-util"
 import { Effect, Stream } from "effect"
 import { HttpBody, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { createHash } from "node:crypto"
+import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { ProxyUtil } from "../proxy-util"
+
+declare const STODEX_SOURCE_CLI: string | undefined
 
 let embeddedUIPromise: Promise<Record<string, string> | null> | undefined
 
@@ -46,9 +50,29 @@ export function upstreamURL(path: string, search = "") {
 
 export function embeddedUI(disableEmbeddedWebUi: boolean) {
   if (disableEmbeddedWebUi) return Promise.resolve(null)
-  return (embeddedUIPromise ??=
+  return (embeddedUIPromise ??= (async () => {
     // @ts-expect-error - generated file at build time
-    import("stodex-web-ui.gen.ts").then((module) => module.default as Record<string, string>).catch(() => null))
+    const generated = await import("stodex-web-ui.gen.ts").catch(() => undefined)
+    if (generated) return generated.default as Record<string, string>
+    // Source and cached development hosts serve the same locally built Web UI.
+    return localUI(
+      fileURLToPath(
+        typeof STODEX_SOURCE_CLI === "string"
+          ? new URL("../../app/dist/", pathToFileURL(STODEX_SOURCE_CLI))
+          : new URL("../../../../app/dist/", import.meta.url),
+      ),
+    )
+  })())
+}
+
+export async function localUI(directory: string) {
+  if (!(await Bun.file(path.join(directory, "index.html")).exists())) return null
+  const files = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: directory, onlyFiles: true }))
+  return Object.fromEntries(
+    files
+      .filter((file) => !file.endsWith(".map"))
+      .map((file) => [file.replaceAll("\\", "/"), path.join(directory, file)]),
+  )
 }
 
 function notFound() {

@@ -43,6 +43,7 @@ import { captureTransientError, clearTransientError, setTransientErrorView } fro
 import type { AppState, MessageBundle } from "./state"
 import { Transcript, messagesForAgentTranscript } from "./transcript"
 import type { TranscriptLocalOutput } from "./transcript"
+import { webUrl } from "./web-url"
 import type { JumpHandle } from "../src-claude/components/VirtualMessageList"
 import {
   FullscreenLayout,
@@ -2517,6 +2518,7 @@ function TuiAppView({
       key={viewingAgentID ?? "main"}
       version={input.version}
       directory={input.directory}
+      webUrl={webUrl(input)}
       hideLogo={Boolean(viewingAgentID)}
       screen="prompt"
       verbose={false}

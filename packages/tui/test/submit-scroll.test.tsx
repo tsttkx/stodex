@@ -26,7 +26,7 @@ test.each([100, 60])("the Stodex welcome stays above the first message at %s col
   const scrollRef = React.createRef<ScrollBoxHandle>()
   const instance = renderSync(<ThemeProvider initialState="dark"><ClaudeAppStateProvider><AppStoreContext value={store}>
     <AlternateScreen><ScrollBox ref={scrollRef} flexGrow={1} flexDirection="column" stickyScroll>
-      <Transcript scrollRef={scrollRef} hideLogo={false} version="9.9.9" directory="D:\workspace" />
+      <Transcript scrollRef={scrollRef} hideLogo={false} version="9.9.9" directory="D:\workspace" webUrl="http://127.0.0.1:58212/?auth_token=c3RvZGV4OnRlc3Q%3D" />
     </ScrollBox></AlternateScreen>
   </AppStoreContext></ClaudeAppStateProvider></ThemeProvider>, {
     stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false,
@@ -43,7 +43,8 @@ test.each([100, 60])("the Stodex welcome stays above the first message at %s col
     expect(screen()).toContain("Stodex v9.9.9")
     expect(screen()).toContain("D:\\workspace")
     expect(screen()).toContain("▄██████▄")
-    expect(screen()).not.toContain("127.0.0.1")
+    expect(screen()).toContain("Web UI")
+    expect(screen().replace(/\s/g, "")).toContain("http://127.0.0.1:58212/?auth_token=c3RvZGV4OnRlc3Q%3D")
     await Bun.write(`../../.tmp/stodex-welcome-${columns}.txt`, screen())
     scrollRef.current?.scrollToBottom()
     store.setState(current => ({ ...current, messages: { "submit-session": [{
