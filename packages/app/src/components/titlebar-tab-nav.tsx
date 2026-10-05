@@ -308,6 +308,7 @@ export function TabNavItem(props: {
           size="small"
           variant="ghost-muted"
           class="hover-reveal relative z-10 group-hover:opacity-100 group-data-[active=true]:opacity-100 group-data-[editing=true]:opacity-100"
+          aria-label={language.t("command.tab.close")}
           onPointerDown={(event) => {
             event.preventDefault()
             event.stopPropagation()

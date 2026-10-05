@@ -23,6 +23,7 @@ import { useSDK } from "@/context/sdk"
 import { useTerminal } from "@/context/terminal"
 import { focusTerminalById } from "@/pages/session/helpers"
 import { useSessionLayout } from "@/pages/session/session-layout"
+import { SESSION_OPEN_FILE_TAB } from "@/context/layout-tabs"
 import { messageAgentColor } from "@/utils/agent"
 import { fileManagerApp } from "@/utils/file-manager"
 import { Persist, persisted } from "@/utils/persist"
@@ -147,7 +148,7 @@ export function SessionHeader() {
   const sync = useSync()
   const sdk = useSDK()
   const terminal = useTerminal()
-  const { params, view } = useSessionLayout()
+  const { params, view, tabs } = useSessionLayout()
 
   const projectDirectory = createMemo(() => sdk().directory)
   const project = createMemo(() => {
@@ -508,7 +509,39 @@ export function SessionHeader() {
                 </div>
               }
             >
-              <SessionHeaderV2Actions state={v2ActionsState()} />
+              <div class="flex items-center gap-1">
+                <Show when={platform.platform === "web" && isDesktop()}>
+                  <div class="flex items-center gap-1" data-component="web-workbench-actions">
+                    <IconButtonV2
+                      icon={<IconV2 name="folder" />}
+                      variant="ghost-muted"
+                      size="large"
+                      aria-label={language.t("session.files.all")}
+                      onClick={() => {
+                        void tabs().open(SESSION_OPEN_FILE_TAB)
+                        tabs().setActive(SESSION_OPEN_FILE_TAB)
+                        view().reviewPanel.open()
+                      }}
+                    />
+                    <IconButtonV2
+                      icon={<IconV2 name="magnifying-glass" />}
+                      variant="ghost-muted"
+                      size="large"
+                      aria-label={language.t("command.file.open")}
+                      onClick={() => command.trigger("file.open")}
+                    />
+                    <IconButtonV2
+                      icon={<Icon name="terminal" />}
+                      variant="ghost-muted"
+                      size="large"
+                      aria-label={language.t("command.terminal.toggle")}
+                      aria-expanded={view().terminal.opened()}
+                      onClick={toggleTerminal}
+                    />
+                  </div>
+                </Show>
+                <SessionHeaderV2Actions state={v2ActionsState()} />
+              </div>
             </Show>
           </Portal>
         )}

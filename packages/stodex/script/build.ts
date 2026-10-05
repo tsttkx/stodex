@@ -131,8 +131,6 @@ const targets = singleFlag
     })
   : allTargets
 
-await $`rm -rf dist`
-
 const binaries: Record<string, string> = {}
 if (!skipInstall) {
   await $`bun install --os="*" --cpu="*" @parcel/watcher@${pkg.dependencies["@parcel/watcher"]}`
@@ -150,6 +148,10 @@ for (const item of targets) {
     .filter(Boolean)
     .join("-")
   console.log(`building ${name}`)
+  // Session-host executables also live in dist and may still be running.
+  // Replace only this target and its archives, preserving other runtime artifacts.
+  await $`rm -rf dist/${name}`
+  await $`rm -f dist/${name}.zip dist/${name}.tar.gz`
   await $`mkdir -p dist/${name}/bin`
 
   const workerPath = "./src/cli/tui/worker.ts"
@@ -161,7 +163,9 @@ for (const item of targets) {
     format: "esm",
     minify: true,
     sourcemap: sourcemapsFlag ? "linked" : "none",
-    splitting: true,
+    // Bun 1.3.14 emits calls to an unbound __promiseAll in shared async chunks.
+    // Keep each executable entry self-contained so CLI and worker imports load.
+    splitting: false,
     naming: { entry: "[name].[ext]" },
     compile: {
       autoloadBunfig: false,
@@ -175,7 +179,8 @@ for (const item of targets) {
     },
     files: embeddedFileMap ? { "stodex-web-ui.gen.ts": embeddedFileMap } : {},
     entrypoints: [
-      "./src/index.ts", workerPath,
+      "./src/index.ts",
+      workerPath,
       "../workflow-engine/src/engine/script-worker.ts",
       "../codemode/src/interpreter/program-worker.ts",
       ...(embeddedFileMap ? ["stodex-web-ui.gen.ts"] : []),
@@ -201,6 +206,9 @@ for (const item of targets) {
     try {
       const versionOutput = await $`${binaryPath} --version`.text()
       console.log(`Smoke test passed: ${versionOutput.trim()}`)
+      // --version bypasses the CLI import graph and cannot detect broken bundles.
+      await $`${binaryPath} serve --help`.quiet()
+      console.log(`Smoke test passed: ${binaryPath} serve --help`)
     } catch (e) {
       console.error(`Smoke test failed for ${name}:`, e)
       process.exit(1)
@@ -233,7 +241,7 @@ if (Script.release) {
       await $`zip -r ../../${key}.zip *`.cwd(`dist/${key}/bin`)
     }
   }
-  await $`gh release upload v${Script.version} ./dist/*.zip ./dist/*.tar.gz --clobber --repo ${process.env.GH_REPO}`
+  await $`gh release upload v${Script.version} ${Object.keys(binaries).map((key) => `./dist/${key}.${key.includes("linux") ? "tar.gz" : "zip"}`)} --clobber --repo ${process.env.GH_REPO}`
 }
 
 export { binaries }

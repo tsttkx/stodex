@@ -2131,6 +2131,7 @@ function ComposerModelControl(props: { state: ComposerModelControlState }) {
         when={props.state.paid}
         fallback={
           <TooltipV2
+            class="composer-model-control"
             placement="top"
             gutter={4}
             value={
@@ -2168,6 +2169,7 @@ function ComposerModelControl(props: { state: ComposerModelControlState }) {
         }
       >
         <TooltipV2
+          class="composer-model-control"
           placement="top"
           gutter={4}
           value={

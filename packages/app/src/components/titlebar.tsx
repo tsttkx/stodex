@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, Match, onMount, Show, Switch, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -66,7 +67,15 @@ export function useTitlebarRightMount() {
   return mount
 }
 
-export function Titlebar(props: { update?: TitlebarUpdate }) {
+export function Titlebar(props: {
+  update?: TitlebarUpdate
+  navigation?: {
+    mount: () => HTMLElement | undefined
+    expanded: () => boolean
+    toggle: () => void
+    onNavigate: () => void
+  }
+}) {
   const layout = useLayout()
   const platform = usePlatform()
   const command = useCommand()
@@ -79,7 +88,9 @@ export function Titlebar(props: { update?: TitlebarUpdate }) {
   const params = useParams()
   const useV2Titlebar = createMemo(() => settings.general.newLayoutDesigns())
   const mobile = createMediaQuery("(max-width: 767px)")
-  const bottom = createMemo(() => useV2Titlebar() && mobile() && settings.general.mobileTitlebarPosition() === "bottom")
+  const bottom = createMemo(
+    () => !props.navigation && useV2Titlebar() && mobile() && settings.general.mobileTitlebarPosition() === "bottom",
+  )
 
   const mac = createMemo(() => platform.platform === "desktop" && platform.os === "macos")
   const windows = createMemo(() => platform.platform === "desktop" && platform.os === "windows")
@@ -271,6 +282,14 @@ export function Titlebar(props: { update?: TitlebarUpdate }) {
                   .then((x) => x.data)
                   .catch(() => {}),
             )
+            const headingSession = createMemo(() => {
+              const route = layout.route()
+              if (route.type !== "session") return
+              const conn = global.servers
+                .list()
+                .find((item) => ServerConnection.key(item) === (route.server ?? server.key))
+              return (conn ? global.ensureServerCtx(conn).sync.session.peek(route.sessionId) : undefined) ?? session()
+            })
 
             const matchRoute = (route: LayoutRoute) => {
               if (route.type === "home") return
@@ -443,6 +462,25 @@ export function Titlebar(props: { update?: TitlebarUpdate }) {
             })
 
             const [tabsAreOverflowing, setTabsAreOverflowing] = createSignal(false)
+            const strip = () => (
+              <TitlebarTabStrip
+                tabs={tabsStore}
+                currentTab={currentTab}
+                vertical={!!props.navigation}
+                forceTruncate={tabsAreOverflowing()}
+                onOverflowChange={setTabsAreOverflowing}
+                onNavigate={(tab, el) => {
+                  tabs.select(tab)
+                  el?.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" })
+                  props.navigation?.onNavigate()
+                }}
+                onClose={(tab) => {
+                  const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
+                  if (index !== -1) tabsStoreActions.closeTab(index)
+                }}
+                onReorder={(keys) => tabsStoreActions.reorder(keys)}
+              />
+            )
 
             return (
               <div
@@ -454,48 +492,64 @@ export function Titlebar(props: { update?: TitlebarUpdate }) {
                   "md:pl-4": !mac(),
                 }}
               >
-                <ChannelIndicator />
+                <Show when={!props.navigation}>
+                  <ChannelIndicator />
+                </Show>
+                <Show when={props.navigation}>
+                  {(navigation) => (
+                    <>
+                      <IconButtonV2
+                        icon={<IconV2 name="menu" />}
+                        variant="ghost-muted"
+                        size="large"
+                        aria-label={language.t("sidebar.menu.toggle")}
+                        aria-expanded={navigation().expanded()}
+                        onClick={navigation().toggle}
+                      />
+                      <div class="web-conversation-heading">
+                        <span>
+                          {headingSession()?.title ??
+                            (creating() ? language.t("command.session.new") : language.t("home.title"))}
+                        </span>
+                        <Show when={headingSession()?.directory}>
+                          <small>{headingSession()?.directory}</small>
+                        </Show>
+                      </div>
+                    </>
+                  )}
+                </Show>
                 <Show when={windows() || linux()}>
                   <WindowsAppMenu command={command} platform={platform} variant="v2" />
                 </Show>
-                <TooltipV2
-                  placement="bottom"
-                  value={
-                    <>
-                      {language.t("home.title")}
-                      <KeybindV2 keys={command.keybindParts("home.toggle")} variant="neutral" />
-                    </>
-                  }
-                  class="shrink-0"
-                >
-                  <IconButtonV2
-                    type="button"
-                    variant="ghost-muted"
-                    size="large"
-                    class="!w-9 shrink-0"
-                    icon={<IconV2 name="grid-plus" />}
-                    state={layout.route().type === "home" ? "pressed" : undefined}
-                    onClick={toggleHome}
-                    aria-label={language.t("home.title")}
-                    aria-pressed={layout.route().type === "home"}
-                  />
-                </TooltipV2>
-
-                <TitlebarTabStrip
-                  tabs={tabsStore}
-                  currentTab={currentTab}
-                  forceTruncate={tabsAreOverflowing()}
-                  onOverflowChange={setTabsAreOverflowing}
-                  onNavigate={(tab, el) => {
-                    tabs.select(tab)
-                    el?.scrollIntoView({ behavior: "instant" })
-                  }}
-                  onClose={(tab) => {
-                    const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
-                    if (index !== -1) tabsStoreActions.closeTab(index)
-                  }}
-                  onReorder={(keys) => tabsStoreActions.reorder(keys)}
-                />
+                <Show when={!props.navigation}>
+                  <TooltipV2
+                    placement="bottom"
+                    value={
+                      <>
+                        {language.t("home.title")}
+                        <KeybindV2 keys={command.keybindParts("home.toggle")} variant="neutral" />
+                      </>
+                    }
+                    class="shrink-0"
+                  >
+                    <IconButtonV2
+                      type="button"
+                      variant="ghost-muted"
+                      size="large"
+                      class="!w-9 shrink-0"
+                      icon={<IconV2 name="grid-plus" />}
+                      state={layout.route().type === "home" ? "pressed" : undefined}
+                      onClick={toggleHome}
+                      aria-label={language.t("home.title")}
+                      aria-pressed={layout.route().type === "home"}
+                    />
+                  </TooltipV2>
+                </Show>
+                <Show when={props.navigation} fallback={strip()}>
+                  {(navigation) => (
+                    <Show when={navigation().mount()}>{(mount) => <Portal mount={mount()}>{strip()}</Portal>}</Show>
+                  )}
+                </Show>
                 <Show when={!creating()}>
                   <TooltipV2
                     placement="bottom"

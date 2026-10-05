@@ -11,7 +11,7 @@ test.use({
   deviceScaleFactor: 1,
 })
 
-test("matches the rounded panel corners to the dark new-session background", async ({ page }, testInfo) => {
+test("matches the panel corners to the dark new-session background", async ({ page }, testInfo) => {
   await mockStodexServer(page, {
     directory,
     project: {
@@ -49,14 +49,21 @@ test("matches the rounded panel corners to the dark new-session background", asy
   await page.goto(`/new-session?draftId=${draftID}`)
   await expectAppVisible(page.locator('[data-component="prompt-input"]'))
   await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark")
+  // The development help button casts a shadow over the bottom-right panel corner.
+  const help = page.getByRole("button", { name: "Help", exact: true })
+  if (await help.count()) {
+    await help.click()
+    await page.getByRole("button", { name: "Close", exact: true }).click()
+    await expect(help).toHaveCount(0)
+  }
   const panel = page.locator('main div[class*="rounded-[10px]"][class*="overflow-hidden"]')
   await expect(panel).toHaveCount(1)
   const box = await panel.boundingBox()
   if (!box) throw new Error("New-session panel bounds are unavailable")
 
   const screenshot = await page.screenshot({ path: testInfo.outputPath("new-session-dark.png") })
-  const corners = await page.evaluate(
-    async ({ source, points }) => {
+  const pixels = await page.evaluate(
+    async ({ source, points, background }) => {
       const image = new Image()
       image.src = source
       await image.decode()
@@ -66,10 +73,13 @@ test("matches the rounded panel corners to the dark new-session background", asy
       const context = canvas.getContext("2d")
       if (!context) throw new Error("2D canvas is unavailable")
       context.drawImage(image, 0, 0)
-      return points.map((point) => Array.from(context.getImageData(point.x, point.y, 1, 1).data))
+      const corners = points.map((point) => Array.from(context.getImageData(point.x, point.y, 1, 1).data))
+      // Compare pixels from the same screenshot to avoid CSS-to-canvas color conversion rounding.
+      return { corners, expected: Array.from(context.getImageData(background.x, background.y, 1, 1).data) }
     },
     {
       source: `data:image/png;base64,${screenshot.toString("base64")}`,
+      background: { x: Math.floor(box.x) + 12, y: Math.floor(box.y) + 12 },
       points: [
         { x: Math.floor(box.x), y: Math.floor(box.y) },
         { x: Math.ceil(box.x + box.width) - 1, y: Math.floor(box.y) },
@@ -79,5 +89,6 @@ test("matches the rounded panel corners to the dark new-session background", asy
     },
   )
 
-  expect(corners.every(([red, green, blue, alpha]) => red <= 8 && green <= 8 && blue <= 8 && alpha === 255)).toBe(true)
+  expect(pixels.expected[3]).toBe(255)
+  for (const corner of pixels.corners) expect(corner).toEqual(pixels.expected)
 })
