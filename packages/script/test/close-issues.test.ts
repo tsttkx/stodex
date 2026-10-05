@@ -19,10 +19,7 @@ for (const scenario of [
   },
   {
     name: "leaves pull requests open",
-    issues: [
-      { ...issue(1), pull_request: { url: "https://api.github.com/repos/tsttkx/tech/pulls/1" } },
-      issue(2),
-    ],
+    issues: [{ ...issue(1), pull_request: { url: "https://api.github.com/repos/tsttkx/tech/pulls/1" } }, issue(2)],
     expected: [2],
   },
   {
@@ -64,7 +61,7 @@ globalThis.fetch = async (input, options = {}) => {
     const size = Number(url.searchParams.get("per_page"))
     return Response.json(issues.filter(issue => !closed.has(issue.number)).slice((page - 1) * size, page * size))
   }
-  const match = url.pathname.match(/^\\/repos\\/anomalyco\\/stodex\\/issues\\/(\\d+)(\\/comments)?$/)
+  const match = url.pathname.match(/^\\/repos\\/tsttkx\\/tech\\/issues\\/(\\d+)(\\/comments)?$/)
   if (!match || !["POST", "PATCH"].includes(method)) throw new Error("Unexpected GitHub request")
   const number = Number(match[1])
   const body = JSON.parse(options.body)

@@ -21,18 +21,16 @@ test("binds Claude UI storage to the Stodex config directory before loading the 
 test("uses the Stodex config override when the caller omits a directory", () => {
   const stodex = process.env.STODEX_CONFIG_DIR
   const claude = process.env.CLAUDE_CONFIG_DIR
-  const legacy = process.env.STODEX_CONFIG_DIR
   try {
     process.env.STODEX_CONFIG_DIR = "C:\\Users\\test\\.config\\stodex-primary"
-    process.env.STODEX_CONFIG_DIR = "C:\\Users\\test\\.config\\stodex-legacy"
+    process.env.CLAUDE_CONFIG_DIR = "C:\\Users\\test\\.claude"
     void run({} as never)
+    expect<string | undefined>(process.env.STODEX_CONFIG_DIR).toBe("C:\\Users\\test\\.config\\stodex-primary")
     expect<string | undefined>(process.env.CLAUDE_CONFIG_DIR).toBe("C:\\Users\\test\\.config\\stodex-primary")
   } finally {
     if (stodex === undefined) delete process.env.STODEX_CONFIG_DIR
     else process.env.STODEX_CONFIG_DIR = stodex
     if (claude === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = claude
-    if (legacy === undefined) delete process.env.STODEX_CONFIG_DIR
-    else process.env.STODEX_CONFIG_DIR = legacy
   }
 })

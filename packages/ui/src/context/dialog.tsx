@@ -87,7 +87,8 @@ function init() {
       }
       // Portalled controls must dismiss their own layer before the containing dialog.
       if (event.target instanceof Element && event.target.closest("[data-kb-top-layer]")) return
-      close()
+      // A new keypress targets the visible layer, even while its child is finishing an exit animation.
+      close(stack().findLast((item) => item !== closing.current)?.id)
       event.preventDefault()
       event.stopPropagation()
     }

@@ -5402,7 +5402,7 @@ describe("SessionRunnerLLM", () => {
         const system = request.system.map((part) => part.text).join("\n")
         expect(system).toContain("You are Stodex")
         expect(system).not.toContain("https://opencode.ai")
-        expect(system).not.toMatch(/you are stodex/i)
+        expect(system).not.toMatch(/you are opencode/i)
       }
     }),
   )

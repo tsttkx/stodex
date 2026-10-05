@@ -9962,6 +9962,7 @@ test.skipIf(!process.env.STODEX_RESUME_BENCHMARK)(
               }
               if (url.pathname === `/api/session/${selected.id}/runtime/open`) runtimeOpens++
               if (url.pathname === `/session/${selected.id}`) return Response.json(selected)
+              if (url.pathname === `/session/${previous.id}`) return Response.json(previous)
               if (url.pathname === `/session/${previous.id}/message`)
                 return Response.json([userMessage(previous.id, "BENCHMARK_ORIGINAL")])
               if (url.pathname === `/session/${selected.id}/message`) return Response.json([])

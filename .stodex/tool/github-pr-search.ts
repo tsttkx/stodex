@@ -34,8 +34,8 @@ Use the query parameter to search for keywords that might appear in PR titles or
     offset: tool.schema.number().int().min(0).max(999).describe("Number of results to skip for pagination").default(0),
   },
   async execute(args) {
-    const owner = "anomalyco"
-    const repo = "stodex"
+    const owner = "tsttkx"
+    const repo = "tech"
 
     const page = Math.floor(args.offset / 100) + 1
     const searchQuery = encodeURIComponent(`${args.query} repo:${owner}/${repo} type:pr state:open`)

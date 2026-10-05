@@ -16,7 +16,7 @@ Options:
       --mdns         enable mDNS service discovery (defaults hostname to 0.0.0.0)
                                                                           [boolean] [default: false]
       --mdns-domain  custom domain name for mDNS service (default: stodex.local)
-                                                                [string] [default: "stodex.local"]
+                                                                  [string] [default: "stodex.local"]
       --cors         additional domains to allow for CORS                      [array] [default: []]
       --cwd          working directory [string] [default: "<HOME>"]"
 `;
@@ -59,9 +59,8 @@ Options:
   -c, --continue      continue the last session                                            [boolean]
   -s, --session       session id to continue                                                [string]
       --fork          fork the session when continuing (use with --continue or --session)  [boolean]
-  -p, --password      basic auth password (defaults to STODEX_SERVER_PASSWORD)            [string]
-  -u, --username      basic auth username (defaults to STODEX_SERVER_USERNAME or 'stodex')
-                                                                                            [string]
+  -p, --password      basic auth password (defaults to STODEX_SERVER_PASSWORD)              [string]
+  -u, --username      basic auth username (defaults to STODEX_SERVER_USERNAME or 'stodex')  [string]
       --mini          alias for the Ink interactive interface             [boolean] [default: false]
       --no-replay     disable mini session history replay on resume and after resize       [boolean]
       --replay-limit  cap visible mini replay to the newest N messages                      [number]"
@@ -146,9 +145,9 @@ Options:
       --attach                               attach to a running stodex server (e.g.,
                                              http://localhost:4096)                         [string]
   -p, --password                             basic auth password (defaults to
-                                             STODEX_SERVER_PASSWORD)                      [string]
-  -u, --username                             basic auth username (defaults to
-                                             STODEX_SERVER_USERNAME or 'stodex')        [string]
+                                             STODEX_SERVER_PASSWORD)                        [string]
+  -u, --username                             basic auth username (defaults to STODEX_SERVER_USERNAME
+                                             or 'stodex')                                   [string]
       --dir                                  directory to run in, path on remote server if attaching
                                                                                             [string]
       --port                                 port for the local server (defaults to random port if
@@ -260,7 +259,7 @@ Options:
       --mdns         enable mDNS service discovery (defaults hostname to 0.0.0.0)
                                                                           [boolean] [default: false]
       --mdns-domain  custom domain name for mDNS service (default: stodex.local)
-                                                                [string] [default: "stodex.local"]
+                                                                  [string] [default: "stodex.local"]
       --cors         additional domains to allow for CORS                      [array] [default: []]"
 `;
 
@@ -280,7 +279,7 @@ Options:
       --mdns         enable mDNS service discovery (defaults hostname to 0.0.0.0)
                                                                           [boolean] [default: false]
       --mdns-domain  custom domain name for mDNS service (default: stodex.local)
-                                                                [string] [default: "stodex.local"]
+                                                                  [string] [default: "stodex.local"]
       --cors         additional domains to allow for CORS                      [array] [default: []]"
 `;
 

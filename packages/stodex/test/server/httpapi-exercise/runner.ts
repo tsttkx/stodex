@@ -7,7 +7,7 @@ import type { Config } from "../../../src/config/config"
 
 import type { MessageV2 } from "../../../src/session/message-v2"
 import { MessageID, PartID } from "../../../src/session/schema"
-import { call, callAuthProbe, disposeApps } from "./backend"
+import { call, callAuthProbe, disposeApps, request } from "./backend"
 import { original } from "./environment"
 import { runtime } from "./runtime"
 import type { ActiveScenario, Options, ProjectOptions, Result, Scenario, ScenarioContext, SeededContext } from "./types"
@@ -30,7 +30,7 @@ export function runScenario(options: Options) {
 }
 
 function runActive(options: Options, scenario: ActiveScenario) {
-  if (options.mode === "auth") return runAuth(scenario)
+  if (options.mode === "auth") return runAuth(options, scenario)
 
   return withContext(options, scenario, "shared", (ctx) =>
     Effect.gen(function* () {
@@ -44,19 +44,28 @@ function runActive(options: Options, scenario: ActiveScenario) {
   )
 }
 
-function runAuth(scenario: ActiveScenario) {
-  return Effect.gen(function* () {
-    const result = yield* callAuthProbe(scenario, "missing")
-    if (scenario.auth === "protected") {
-      if (result.status !== 401) throw new Error(`auth expected 401, got ${result.status}`)
-      const authed = yield* callAuthProbe(scenario, "valid")
-      if (authed.status === 401) throw new Error("auth rejected valid credentials")
-      return
-    }
+function runAuth(options: Options, scenario: ActiveScenario) {
+  // Auth probes need isolated paths and queued events for long-poll routes too.
+  return withContext(options, scenario, "auth", (ctx) =>
+    Effect.gen(function* () {
+      const result = yield* callAuthProbe(scenario, "missing", ctx.headers())
+      if (scenario.auth === "protected") {
+        if (result.status !== 401) throw new Error(`auth expected 401, got ${result.status}`)
+        const authed = yield* callAuthProbe(
+          scenario,
+          "valid",
+          ctx.headers(),
+          Duration.toMillis(options.scenarioTimeout),
+        )
+        if (authed.timedOut) throw new Error("auth probe with valid credentials timed out")
+        if (authed.status === 401) throw new Error("auth rejected valid credentials")
+        return
+      }
 
-    if (result.status === 401) throw new Error("auth expected public access, got 401")
-    if (result.timedOut) throw new Error("auth expected public access, probe timed out")
-  })
+      if (result.status === 401) throw new Error("auth expected public access, got 401")
+      if (result.timedOut) throw new Error("auth expected public access, probe timed out")
+    }),
+  )
 }
 
 function withContext<A, E>(
@@ -124,6 +133,21 @@ function withContext<A, E>(
           return context.llm
         }
         const base: ScenarioContext = {
+          request: (method, spec) =>
+            request(
+              method,
+              {
+                ...spec,
+                headers: {
+                  ...spec.headers,
+                  ...(options.mode === "auth"
+                    ? { authorization: `Basic ${Buffer.from("stodex:secret").toString("base64")}` }
+                    : {}),
+                },
+              },
+              "full",
+              options.mode === "auth" ? { auth: { password: "secret" } } : {},
+            ),
           directory: context.dir?.path,
           headers: (extra) => ({
             ...(context.dir?.path ? { "x-stodex-directory": context.dir.path } : {}),

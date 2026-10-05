@@ -1,6 +1,6 @@
 import { Context } from "effect"
 
-const stodexOrigin = /^https:\/\/([a-z0-9-]+\.)*stodex\.ai$/
+const hostedAppOrigin = /^https:\/\/([a-z0-9-]+\.)*opencode\.ai$/
 
 export type CorsOptions = { readonly cors?: ReadonlyArray<string> }
 
@@ -14,7 +14,7 @@ export function isAllowedCorsOrigin(input: string | undefined, opts?: CorsOption
   if (input === "oc://renderer") return true
   if (input === "tauri://localhost" || input === "http://tauri.localhost" || input === "https://tauri.localhost")
     return true
-  if (stodexOrigin.test(input)) return true
+  if (hostedAppOrigin.test(input)) return true
   return opts?.cors?.includes(input) ?? false
 }
 

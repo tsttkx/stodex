@@ -3,6 +3,7 @@ import { HttpApiBuilder, OpenApi } from "effect/unstable/httpapi"
 import { HttpClient, HttpMiddleware, HttpRouter, HttpServer, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Global } from "@stodex-ai/core/global"
 import * as Observability from "@stodex-ai/core/observability"
 import { Account } from "@/account/account"
 import { Agent } from "@/agent/agent"
@@ -232,6 +233,7 @@ const app = LayerNode.group([
   Npm.node,
   AppProcess.node,
   FSUtil.node,
+  Global.node,
   Database.node,
   SessionStore.node,
   Auth.node,

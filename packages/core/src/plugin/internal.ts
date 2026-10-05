@@ -30,7 +30,6 @@ import { FetchHttpClient, HttpClient } from "effect/unstable/http"
 import { AgentPlugin } from "./agent"
 import { CommandPlugin } from "./command"
 import { ModelsDevPlugin } from "./models-dev"
-import { ProviderPlugins } from "./provider"
 import { SkillPlugin } from "./skill"
 
 export type Requirements =
@@ -77,6 +76,8 @@ const layer = Layer.effectDiscard(
     const http = yield* HttpClient.HttpClient
     const skill = yield* SkillV2.Service
     const reference = yield* Reference.Service
+    // Provider definitions import `define` from this module, so load the registry after initialization.
+    const { ProviderPlugins } = yield* Effect.promise(() => import("./provider"))
     const add = <R>(input: Plugin<R>) => {
       const loaded = {
         id: input.id,

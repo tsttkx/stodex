@@ -19,7 +19,6 @@ export const exerciseDatabasePath =
   process.env.STODEX_HTTPAPI_EXERCISE_DB ??
   path.join(process.env.TMPDIR ?? "/tmp", `stodex-httpapi-exercise-${process.pid}.db`)
 process.env.STODEX_DB = exerciseDatabasePath
-process.env.STODEX_DB = exerciseDatabasePath
 Flag.STODEX_DB = exerciseDatabasePath
 
 export const original = {

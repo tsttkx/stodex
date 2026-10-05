@@ -39,6 +39,14 @@ benchmark.describe("performance: home and tab navigation", () => {
 
   benchmark("stages the review body after cold session content", async ({ page, report }) => {
     await setup(page, [])
+    await page.addInitScript(
+      (server) => {
+        for (const key of ["stodex.global.dat:layout", `stodex.global.dat:${server}\u0000layout`]) {
+          localStorage.setItem(key, JSON.stringify({ review: { diffStyle: "split", panelOpened: true } }))
+        }
+      },
+      `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`,
+    )
     await page.goto("/")
     const row = page.locator(homeRow).filter({ hasText: fixture.expected.targetTitle }).first()
     await expect(row).toBeVisible()
@@ -49,7 +57,7 @@ benchmark.describe("performance: home and tab navigation", () => {
           const sample = () => {
             samples++
             const content = !!document.querySelector(contentSelector)
-            const review = !!document.querySelector('[data-component="session-review"]')
+            const review = !!document.querySelector('#review-panel [data-component="session-review-v2"]')
             if (content && !review) {
               resolve({ contentBeforeReview: true, samples })
               return
@@ -75,7 +83,7 @@ benchmark.describe("performance: home and tab navigation", () => {
     )
     report(result)
     expect(result.contentBeforeReview).toBe(true)
-    await expect(page.locator('[data-component="session-review"]')).toBeVisible()
+    await expect(page.locator('#review-panel [data-component="session-review-v2"]')).toBeVisible()
   })
 
   benchmark("closes the only session tab and paints home", async ({ page, report }) => {

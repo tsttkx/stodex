@@ -218,6 +218,7 @@ export function hoist<A, E, T extends Tag, const Items extends Replacements = re
 } {
   const hoisted = new Map<string, AnyNode>()
   const replacementMap = replacementMapFrom(replacements)
+  const rewritten = new Map<AnyNode, AnyNode>()
 
   const node = walk<AnyNode>(
     root,
@@ -230,7 +231,7 @@ export function hoist<A, E, T extends Tag, const Items extends Replacements = re
         if (existing && existing !== node) {
           throw new Error(`Tag ${tag} has conflicting implementations for ${node.name}`)
         }
-        hoisted.set(node.name, rewriteReplacementDependencies(node, replacementMap))
+        hoisted.set(node.name, rewriteReplacementDependencies(node, replacementMap, rewritten))
         return group([])
       }
       if (node.kind === "unbound") {
@@ -278,20 +279,17 @@ export function compile<A, E, const Items extends Replacements = readonly []>(
 }
 
 function replacementMapFrom(replacements?: Replacements) {
-  return (
-    replacements?.reduce((map, [source, replacement]) => {
-      const normalized = rewriteReplacementDependencies(replacementNode(source, replacement), map)
-      const current = new Map([[source.name, normalized]])
-      for (const [name, node] of map) map.set(name, rewriteReplacementDependencies(node, current))
-      map.set(source.name, normalized)
-      return map
-    }, new Map<string, AnyNode>()) ?? new Map<string, AnyNode>()
-  )
+  // Resolve dependencies during traversal. Rewriting each replacement separately
+  // creates different node identities for a shared dependency and breaks hoisting.
+  return new Map(replacements?.map(([source, replacement]) => [source.name, replacementNode(source, replacement)]))
 }
 
-function rewriteReplacementDependencies(root: AnyNode, replacements: ReadonlyMap<string, AnyNode>) {
+function rewriteReplacementDependencies(
+  root: AnyNode,
+  replacements: ReadonlyMap<string, AnyNode>,
+  cache: Map<AnyNode, AnyNode>,
+) {
   if (replacements.size === 0) return root
-  const cache = new Map<AnyNode, AnyNode>()
   const visiting = new Set<AnyNode>()
   const stack: AnyNode[] = []
 

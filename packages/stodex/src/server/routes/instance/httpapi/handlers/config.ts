@@ -40,6 +40,7 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
     const installation = yield* Installation.Service
     const appProcess = yield* AppProcess.Service
     const locations = yield* LocationServiceMap.Service
+    const global = yield* Global.Service
 
     const runConfigChangeHook = Effect.fn("ConfigHttpApi.runConfigChangeHook")(function* (
       filePath: string,
@@ -193,7 +194,10 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
 
     const outputStyles = Effect.fn("ConfigHttpApi.outputStyles")(function* () {
       const directory = yield* InstanceState.directory
-      return yield* ConfigOutputStyle.loadAll({ directory }).pipe(Effect.catch(() => Effect.succeed([])))
+      return yield* ConfigOutputStyle.loadAll({ directory }).pipe(
+        Effect.provideService(Global.Service, global),
+        Effect.catch(() => Effect.succeed([])),
+      )
     })
 
     const statusLine = Effect.fn("ConfigHttpApi.statusLine")(function* (ctx) {

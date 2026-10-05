@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect, Fiber, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { CodeMode, Tool, toolError } from "../src/index.js"
 
 // Wave 5 acceptance suite: first-class promise values. Un-awaited tool calls start eagerly on
@@ -17,7 +18,7 @@ type Trace = {
 const makeTrace = (): Trace => ({ starts: [], active: 0, maxActive: 0, completed: 0, interrupted: 0 })
 
 /** Echoes `id` after `ms` milliseconds, recording start order, live concurrency, and interruption. */
-const sleepyTool = (trace: Trace) =>
+const sleepyTool = (trace: Trace, started?: () => void) =>
   Tool.make({
     description: "Echo an id after a delay",
     input: Schema.Struct({ id: Schema.Number, ms: Schema.optionalKey(Schema.Number) }),
@@ -27,6 +28,7 @@ const sleepyTool = (trace: Trace) =>
         trace.starts.push(id)
         trace.active += 1
         trace.maxActive = Math.max(trace.maxActive, trace.active)
+        started?.()
         yield* Effect.sleep(ms ?? 20)
         trace.active -= 1
         trace.completed += 1
@@ -448,35 +450,48 @@ describe("Promise.resolve / Promise.reject", () => {
 })
 
 describe("timeout interruption of forked calls", () => {
-  test("the execution timeout interrupts in-flight forked fibers", async () => {
-    const trace = makeTrace()
-    const result = await run(
-      `
+  test.each([
+    {
+      name: "the execution timeout interrupts in-flight forked fibers",
+      code: `
         const a = tools.host.sleepy({ id: 1, ms: 60000 })
         const b = tools.host.sleepy({ id: 2, ms: 60000 })
         return await a
       `,
-      { trace, limits: { timeoutMs: 100 } },
+    },
+    {
+      name: "the timeout also interrupts calls inside Promise.all",
+      code: "return await Promise.all([tools.host.sleepy({ id: 1, ms: 60000 }), tools.host.sleepy({ id: 2, ms: 60000 })])",
+    },
+  ])("$name", async ({ code }) => {
+    const trace = makeTrace()
+    const started = Promise.withResolvers<void>()
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const execution = yield* CodeMode.execute({
+          code,
+          tools: {
+            host: {
+              sleepy: sleepyTool(trace, () => {
+                if (trace.starts.length === 2) started.resolve()
+              }),
+            },
+          },
+          limits: { timeoutMs: 100 },
+        }).pipe(Effect.forkChild)
+        // Worker scheduling must not consume the interval before both calls are in flight.
+        yield* Effect.promise(() => started.promise)
+        yield* TestClock.adjust(100)
+        return yield* Fiber.join(execution)
+      }).pipe(Effect.provide(TestClock.layer())),
     )
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.error.kind).toBe("TimeoutExceeded")
-    // Both calls started; neither escaped the timeout - the awaited one AND the abandoned one.
     expect(trace.starts).toEqual([1, 2])
     expect(trace.interrupted).toBe(2)
     expect(trace.completed).toBe(0)
-  })
-
-  test("the timeout also interrupts calls inside Promise.all", async () => {
-    const trace = makeTrace()
-    const result = await run(
-      `return await Promise.all([tools.host.sleepy({ id: 1, ms: 60000 }), tools.host.sleepy({ id: 2, ms: 60000 })])`,
-      { trace, limits: { timeoutMs: 100 } },
-    )
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.error.kind).toBe("TimeoutExceeded")
-    expect(trace.interrupted).toBe(2)
+    expect(trace.active).toBe(0)
   })
 })
 

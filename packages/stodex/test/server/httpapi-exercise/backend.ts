@@ -2,7 +2,7 @@ import { ConfigProvider, Effect, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
 import { parse } from "./assertions"
 import { runtime, type Runtime } from "./runtime"
-import type { ActiveScenario, BackendApp, CallResult, CaptureMode, SeededContext } from "./types"
+import type { ActiveScenario, BackendApp, CallResult, CaptureMode, Method, RequestSpec, SeededContext } from "./types"
 
 type CallOptions = {
   auth?: {
@@ -12,21 +12,28 @@ type CallOptions = {
 }
 
 export function call(scenario: ActiveScenario, ctx: SeededContext<unknown>, options: CallOptions = {}) {
-  return Effect.promise(async () =>
-    capture(await app(await runtime(), options).request(toRequest(scenario, ctx)), scenario.capture),
-  )
+  return request(scenario.method, scenario.request(ctx, ctx.state), scenario.capture, options)
 }
 
-export function callAuthProbe(scenario: ActiveScenario, credentials: "missing" | "valid" = "missing") {
+export function request(method: Method, spec: RequestSpec, mode: CaptureMode = "full", options: CallOptions = {}) {
+  return Effect.promise(async () => capture(await app(await runtime(), options).request(toRequest(method, spec)), mode))
+}
+
+export function callAuthProbe(
+  scenario: ActiveScenario,
+  credentials: "missing" | "valid" = "missing",
+  headers: Record<string, string> = {},
+  timeoutMs = 1_000,
+) {
   return Effect.promise(async () => {
     const controller = new AbortController()
     return Promise.race([
       Promise.resolve(
         app(await runtime(), { auth: { password: "secret" } }).request(
-          toAuthProbeRequest(scenario, credentials, controller.signal),
+          toAuthProbeRequest(scenario, credentials, controller.signal, headers),
         ),
       ).then((response) => capture(response, scenario.capture)),
-      Bun.sleep(1_000).then(() => {
+      Bun.sleep(timeoutMs).then(() => {
         controller.abort("auth probe timed out")
         return {
           status: 0,
@@ -77,26 +84,35 @@ function app(modules: Runtime, options: CallOptions) {
   })
 }
 
-function toRequest(scenario: ActiveScenario, ctx: SeededContext<unknown>) {
-  const spec = scenario.request(ctx, ctx.state)
+function toRequest(method: Method, spec: RequestSpec) {
   return new Request(new URL(spec.path, "http://localhost"), {
-    method: scenario.method,
+    method,
     headers: spec.body === undefined ? spec.headers : { "content-type": "application/json", ...spec.headers },
     body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
   })
 }
 
-function toAuthProbeRequest(scenario: ActiveScenario, credentials: "missing" | "valid", signal: AbortSignal) {
+function toAuthProbeRequest(
+  scenario: ActiveScenario,
+  credentials: "missing" | "valid",
+  signal: AbortSignal,
+  contextHeaders: Record<string, string>,
+) {
   const spec = scenario.authProbe ?? {
     path: authProbePath(scenario.path),
     body: scenario.method === "GET" ? undefined : {},
   }
   const headers = {
+    ...contextHeaders,
     ...(spec.body === undefined ? {} : { "content-type": "application/json" }),
     ...spec.headers,
     ...(credentials === "valid" ? { authorization: basic("stodex", "secret") } : {}),
   }
-  return new Request(new URL(spec.path, "http://localhost"), {
+  const url = new URL(spec.path, "http://localhost")
+  // Legacy routes read the header; V2 Location-scoped routes read this query.
+  const directory = contextHeaders["x-stodex-directory"]
+  if (directory && !url.searchParams.has("directory")) url.searchParams.set("directory", directory)
+  return new Request(url, {
     method: scenario.method,
     headers,
     body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
@@ -128,7 +144,24 @@ async function capture(response: Response, mode: CaptureMode): Promise<CallResul
 async function captureStream(response: Response) {
   if (!response.body) return ""
   const reader = response.body.getReader()
-  const read = reader.read().then(
+  const decoder = new TextDecoder()
+  const chunks: string[] = []
+  // SSE comments may arrive first, and one event may span several transport chunks.
+  const read = (async () => {
+    while (true) {
+      const next = await reader.read()
+      chunks.push(decoder.decode(next.value, { stream: !next.done }))
+      const text = chunks.join("")
+      if (
+        next.done ||
+        text
+          .split(/\r?\n\r?\n/)
+          .slice(0, -1)
+          .some((frame) => /^data:/m.test(frame))
+      )
+        return text
+    }
+  })().then(
     (result) => ({ result }),
     (error: unknown) => ({ error }),
   )
@@ -139,6 +172,5 @@ async function captureStream(response: Response) {
   }
   if ("error" in winner) throw winner.error
   await reader.cancel().catch(() => undefined)
-  if (winner.result.done) return ""
-  return new TextDecoder().decode(winner.result.value)
+  return winner.result
 }

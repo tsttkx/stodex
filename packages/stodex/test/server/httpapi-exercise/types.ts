@@ -52,6 +52,7 @@ export type BackendApp = {
 
 /** Effect-native helpers available while setting up and asserting a scenario. */
 export type ScenarioContext = {
+  request: (method: Method, spec: RequestSpec) => Effect.Effect<CallResult>
   directory: string | undefined
   headers: (extra?: Record<string, string>) => Record<string, string>
   file: (name: string, content: string) => Effect.Effect<void>

@@ -143,3 +143,38 @@ test("disposing during the close animation cleans up once and cancels the delaye
   await new Promise((resolve) => setTimeout(resolve, 150))
   expect(disposed).toEqual(["dialog"])
 })
+
+test("successive Escape presses close nested layers while duplicate callbacks and IME Escape remain isolated", async () => {
+  const state = mount()
+  const disposed: string[] = []
+  const closed: string[] = []
+  try {
+    await state.api.show(
+      () => {
+        onCleanup(() => disposed.push("base"))
+        return document.createElement("div")
+      },
+      () => closed.push("base"),
+    )
+    await state.api.push(
+      () => {
+        onCleanup(() => disposed.push("child"))
+        return document.createElement("div")
+      },
+      () => closed.push("child"),
+    )
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+    expect(closed).toEqual(["child"])
+    state.api.close()
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, cancelable: true }))
+    expect(closed).toEqual(["child"])
+    // A distinct keypress must reach the visible parent before the child's 100 ms timer ends.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }))
+    expect(closed).toEqual(["child", "base"])
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(disposed).toEqual(["child", "base"])
+    expect(state.api.active).toBeUndefined()
+  } finally {
+    state.dispose()
+  }
+})

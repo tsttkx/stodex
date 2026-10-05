@@ -122,28 +122,26 @@ describe("Config", () => {
     )
   }
 
-  it.live("loads inline configuration with native-name precedence and before explicit Claude settings", () =>
+  it.live("loads inline configuration after files and before explicit Claude settings", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ).pipe(Effect.flatMap((tmp) => Effect.acquireUseRelease(
       Effect.sync(() => Object.fromEntries(
-        ["STODEX_CONFIG_CONTENT", "STODEX_CONFIG_CONTENT", "STODEX_CLAUDE_FLAG_SETTINGS"]
+        ["STODEX_CONFIG_CONTENT", "STODEX_CLAUDE_FLAG_SETTINGS"]
           .map((key) => [key, process.env[key]]),
       )),
       () => Effect.gen(function* () {
         yield* Effect.promise(() => Bun.write(path.join(tmp.path, "stodex.json"), JSON.stringify({ model: "file/model" })))
         for (const entry of [
-          { legacy: '{"model":"legacy/model","provider":{"inline":{"models":{"extra":{"name":"Extra"}}}}}', expected: "legacy/model", provider: true },
-          { legacy: '{"model":"legacy/model"}', native: '{"model":"native/model"}', expected: "native/model" },
-          { native: '{"model":"inline/model"}', settings: true, expected: "explicit/model" },
-          { native: '{"model":', expected: "file/model" },
+          { content: '{"model":"inline/provider","provider":{"inline":{"models":{"extra":{"name":"Extra"}}}}}', expected: "inline/provider", provider: true },
+          { content: '{"model":"inline/model"}', expected: "inline/model" },
+          { content: '{"model":"inline/model"}', settings: true, expected: "explicit/model" },
+          { content: '{"model":', expected: "file/model" },
         ]) {
           delete process.env.STODEX_CONFIG_CONTENT
-          delete process.env.STODEX_CONFIG_CONTENT
           delete process.env.STODEX_CLAUDE_FLAG_SETTINGS
-          if (entry.legacy !== undefined) process.env.STODEX_CONFIG_CONTENT = entry.legacy
-          if (entry.native !== undefined) process.env.STODEX_CONFIG_CONTENT = entry.native
+          process.env.STODEX_CONFIG_CONTENT = entry.content
           if (entry.settings) {
             const file = path.join(tmp.path, "settings.json")
             yield* Effect.promise(() => Bun.write(file, JSON.stringify({ model: "explicit/model" })))

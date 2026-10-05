@@ -17,7 +17,7 @@
  * - `.json(...)` / `.jsonEffect(...)` assert response shape and optional side effects.
  * - `.mutating()` tells the runner to reset isolated state after destructive routes.
  */
-import { Effect } from "effect"
+import { Effect, Layer, Scope } from "effect"
 import { OpenApi } from "effect/unstable/httpapi"
 import { TestLLMServer } from "../../lib/llm-server"
 import path from "path"
@@ -36,6 +36,7 @@ import { runScenario } from "./runner"
 import { disposeApps } from "./backend"
 import { runtime } from "./runtime"
 import { type Scenario } from "./types"
+import { extendedScenarios } from "./extensions"
 
 function cursor(input: Record<string, unknown>) {
   return Buffer.from(JSON.stringify(input)).toString("base64url")
@@ -58,6 +59,7 @@ function locationData(validate: (value: any) => void) {
 }
 
 const scenarios: Scenario[] = [
+  ...extendedScenarios,
   http.protected
     .get("/global/health", "global.health")
     .global()
@@ -97,9 +99,7 @@ const scenarios: Scenario[] = [
         Effect.gen(function* () {
           object(body)
           check(body.username === "httpapi-global", "global config update should return patched config")
-          const text = yield* Effect.promise(() =>
-            Bun.file(path.join(exerciseConfigDirectory, "stodex.jsonc")).text(),
-          )
+          const text = yield* Effect.promise(() => Bun.file(path.join(exerciseConfigDirectory, "stodex.jsonc")).text())
           check(text.includes('"username": "httpapi-global"'), "global config update should write isolated config file")
         }),
       "status",
@@ -354,7 +354,7 @@ const scenarios: Scenario[] = [
     .at((ctx) => ({ path: `/file/content?${new URLSearchParams({ path: "hello.txt" })}`, headers: ctx.headers() }))
     .json(200, (body) => {
       object(body)
-      check(body.content === "hello", `content should match seeded file: ${JSON.stringify(body)}`)
+      check(body.content === "hello\n", `content should preserve the seeded file's newline: ${JSON.stringify(body)}`)
     }),
   http.protected
     .get("/file/content", "file.read.missing")
@@ -465,7 +465,7 @@ const scenarios: Scenario[] = [
       (body, ctx) => {
         object(body)
         check(body.title === "HTTP API PTY", "PTY create should return requested title")
-        check(body.command === "/bin/sh", "PTY create should use controlled shell command")
+        check(body.command === process.execPath, "PTY create should use the controlled cross-platform executable")
         check(body.cwd === ctx.directory, "PTY create should default cwd to scenario directory")
       },
       "status",
@@ -704,7 +704,13 @@ const scenarios: Scenario[] = [
       headers: ctx.headers(),
       body: { key: "test" },
     }))
-    .status(500, undefined, "status"),
+    .json(400, (body) => {
+      object(body)
+      check(
+        body._tag === "InvalidRequestError" && body.kind === "integration_authorization",
+        "missing integration key authorization should be rejected",
+      )
+    }),
   http.protected
     .post("/api/integration/{integrationID}/connect/oauth", "v2.integration.connect.oauth")
     .at((ctx) => ({
@@ -712,7 +718,13 @@ const scenarios: Scenario[] = [
       headers: ctx.headers(),
       body: { methodID: "missing", inputs: {} },
     }))
-    .status(500, undefined, "status"),
+    .json(400, (body) => {
+      object(body)
+      check(
+        body._tag === "InvalidRequestError" && body.kind === "integration_authorization",
+        "missing integration OAuth authorization should be rejected",
+      )
+    }),
   http.protected
     .get("/api/integration/attempt/{attemptID}", "v2.integration.attempt.status")
     .at((ctx) => ({
@@ -727,7 +739,13 @@ const scenarios: Scenario[] = [
       headers: ctx.headers(),
       body: {},
     }))
-    .status(500, undefined, "status"),
+    .json(400, (body) => {
+      object(body)
+      check(
+        body._tag === "InvalidRequestError" && body.kind === "integration_authorization",
+        "missing authorization attempts should be rejected",
+      )
+    }),
   http.protected
     .delete("/api/integration/attempt/{attemptID}", "v2.integration.attempt.cancel")
     .at((ctx) => ({
@@ -1138,7 +1156,11 @@ const scenarios: Scenario[] = [
       path: route("/api/session/{sessionID}/interrupt", { sessionID: ctx.state.id }),
       headers: ctx.headers(),
     }))
-    .status(204, undefined, "none"),
+    .json(200, (body) => {
+      object(body)
+      array(body.cancelled)
+      check(body.cancelled.length === 0, "interrupting an idle session must not cancel an input")
+    }),
   http.protected
     .get("/api/session/{sessionID}/message/{messageID}", "v2.session.message.missing")
     .at((ctx) => ({
@@ -1577,7 +1599,19 @@ const scenarios: Scenario[] = [
     .seeded((ctx) =>
       Effect.gen(function* () {
         const session = yield* ctx.session({ title: "Summarize session" })
-        yield* ctx.message(session.id, { text: "summarize this work" })
+        yield* ctx.llmText("Earlier assistant response.")
+        const admitted = yield* ctx.request("POST", {
+          path: `/api/session/${session.id}/prompt`,
+          headers: ctx.headers(),
+          body: { prompt: { text: "Summarize this work. ".repeat(200) }, resume: false },
+        })
+        check(admitted.status === 200, `V2 history seed must admit a prompt: ${admitted.text}`)
+        const resumed = yield* ctx.request("POST", {
+          path: `/api/session/${session.id}/resume`,
+          headers: ctx.headers(),
+        })
+        check(resumed.status === 204, `V2 history seed must complete: ${resumed.text}`)
+        yield* ctx.llmWait(1)
         const summary = [
           "## Objective",
           "- Exercise session summarize.",
@@ -1610,12 +1644,24 @@ const scenarios: Scenario[] = [
       (body, ctx) =>
         Effect.gen(function* () {
           check(body === true, "summarize should return true")
-          const messages = yield* ctx.messages(ctx.state.id)
+          const context = yield* ctx.request("GET", {
+            path: `/api/session/${ctx.state.id}/context`,
+            headers: ctx.headers(),
+          })
+          check(context.status === 200, "compacted context should remain readable")
+          object(context.body)
+          array(context.body.data)
           check(
-            messages.some((message) => message.info.role === "assistant" && message.info.summary === true),
-            "summarize should create a summary assistant message",
+            context.body.data.some(
+              (message) =>
+                isRecord(message) &&
+                message.type === "compaction" &&
+                typeof message.summary === "string" &&
+                message.summary.includes("Exercise session summarize."),
+            ),
+            "summarize should persist a V2 compaction containing the model's summary",
           )
-          yield* ctx.llmWait(1)
+          yield* ctx.llmWait(2)
         }),
       "status",
     ),
@@ -1777,6 +1823,11 @@ const main = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => Effect.promise(() => disposeApps()).pipe(Effect.andThen(cleanupExercisePaths)))
   const options = parseOptions(Bun.argv.slice(2))
   const modules = yield* Effect.promise(() => runtime())
+  if (options.mode !== "coverage") {
+    // Cached HTTP handlers share these services across scenario scopes.
+    const scope = yield* Scope.Scope
+    yield* Layer.buildWithMemoMap(modules.AppLayer, modules.memoMap, scope)
+  }
   const effectRoutes = routeKeys(OpenApi.fromApi(modules.PublicApi))
   const selected = selectedScenarios(options, scenarios)
   const missing = effectRoutes.filter((route) => !scenarios.some((scenario) => route === routeKey(scenario)))

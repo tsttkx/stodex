@@ -1,9 +1,7 @@
 import path from "path"
 
-// The Stodex alias takes precedence over STODEX_DB, including inherited values.
-// This hook is for package-local `bun test`; standalone `bun run` probes must
-// isolate both database aliases and HOME/XDG paths before importing source.
-process.env.STODEX_DB = ":memory:"
+// Override inherited database paths before package-local tests import runtime code.
+// Standalone probes must also isolate their database and HOME/XDG paths.
 process.env.STODEX_DB = ":memory:"
 process.env.STODEX_MODELS_PATH = path.join(import.meta.dir, "plugin", "fixtures", "models-dev.json")
 process.env.STODEX_DISABLE_MODELS_FETCH = "true"

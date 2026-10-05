@@ -28,7 +28,6 @@ for (const boundary of ["remote-ack", "before-public-check", "after-public-check
     const freshSynced = Promise.withResolvers<void>()
     const saved = {
       db: process.env.STODEX_DB,
-      legacyDB: process.env.STODEX_DB,
       plugins: process.env.STODEX_DISABLE_DEFAULT_PLUGINS,
     }
     const syncs: { secret: string; data: ReturnType<typeof Share.Data.parse>[] }[] = []
@@ -82,7 +81,6 @@ for (const boundary of ["remote-ack", "before-public-check", "after-public-check
       },
     })
     process.env.STODEX_DB = path.join(directory.path, "concurrent-share.db")
-    process.env.STODEX_DB = process.env.STODEX_DB
     process.env.STODEX_DISABLE_DEFAULT_PLUGINS = "1"
     const listeners: Awaited<ReturnType<typeof Server.listen>>[] = []
     const pending: Promise<unknown>[] = []
@@ -212,8 +210,6 @@ for (const boundary of ["remote-ack", "before-public-check", "after-public-check
       for (const spy of spies.toReversed()) spy.mockRestore()
       if (saved.db === undefined) delete process.env.STODEX_DB
       else process.env.STODEX_DB = saved.db
-      if (saved.legacyDB === undefined) delete process.env.STODEX_DB
-      else process.env.STODEX_DB = saved.legacyDB
       if (saved.plugins === undefined) delete process.env.STODEX_DISABLE_DEFAULT_PLUGINS
       else process.env.STODEX_DISABLE_DEFAULT_PLUGINS = saved.plugins
     }

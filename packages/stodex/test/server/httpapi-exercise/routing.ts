@@ -72,6 +72,7 @@ export function selectedScenarios(options: Options, scenarios: Scenario[]) {
     : included.length - 1
   if (start === -1) throw new Error(`--start-at matched no scenario: ${options.startAt}`)
   if (end === -1) throw new Error(`--stop-at matched no scenario: ${options.stopAt}`)
+  if (end < start) throw new Error("--stop-at must not precede --start-at")
   return included.slice(start, end + 1)
 }
 
