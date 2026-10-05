@@ -4,6 +4,15 @@
 
 状态：进行中，不能声明全仓库 review 已完成。
 
+2026-10-05 后续缺陷回归（基于 `0d62fc84`）：
+
+- 新确认的产品缺陷：Dynamic Workflow 快照读写未验证运行 ID，`../escaped` 和 Windows `..\escaped` 可越出 `.stodex/workflow-runs` 读写邻接 `state.json`。隔离目录中的 4 条回归在修复前失败；现复用引擎已有的运行 ID 校验，写入拒绝非法 ID，读取忽略非法 ID。另覆盖异常目录不能遮蔽有效历史、不能成为清理对象；Dynamic Workflow 及工具边界最终 **91 pass / 461 断言**。该复现针对实际持久化接口，不夸大为已验证的远程权限绕过。
+- 修正内置配置帮助：不再把上游 OpenCode schema 当作 Stodex 的完整配置定义或要求重新插入其地址，指向当前版本的实际配置定义及兼容加载逻辑。修正改名后重复设置同一环境变量、未真正覆盖优先级的测试，验证显式配置和 plans 覆盖；相关 Core **5 pass / 14 断言**。
+- 主会话恢复／并发协调／团队生命周期 **59 pass / 321 断言**；TUI Workflow／历史保留／恢复选择器 **132 pass / 1555 断言**。Stodex 包类型检查通过。Worker／Session host／Ink 缓存构建通过。
+- CLI `run` 的 MCP 配置 **6 pass**、权限提示 **4 pass**；独立进程／共享 daemon／恢复与分叉／权限覆盖 **51 pass / 219 断言**，结果汇总 **5 pass / 37 断言**，启动参数 **4 pass / 12 断言**，流式 JSON **5 pass / 18 断言**，共 **75 pass**。首轮在并行类型检查期间出现两项 15 秒服务就绪超时，保留失败日志并仅结束该测试进程树；类型检查结束后的单并发整文件复测通过。没有放宽产品或测试的超时，也未将中断的首轮记为通过。
+- 新的实际 `tiaohe/gpt-5.6-luna` / `high` 主会话中型任务完成：两次独立 CLI 调用恢复同一会话，12 + 7 共 **19 轮模型调用、32 次工具调用**，全部结算且无失败，无子代理委派；观察标记保留且未写入工作区，原始 scaffold 哈希不变。CSV 解析／SQLite 导入／预览全图、原子回滚、5001 行输入、Unicode 引号分隔、重复调用隔离和原输入保留的独立验收全部通过。审计为 `.tmp/stodex-bugs-20261005/luna-main.audit.json`，原始结果 SHA-256 为 `db144a75b44b46d8885187ebdd38e2af9cc5291c88665a3bc747c6840eb1d181`。
+- 本轮证据：`.tmp/stodex-bugs-20261005/`；真实模型原始事件和验收位于 `.tmp/luna-more-20261005/main-medium-3.*`。继续按 [Claude Code headless 文档](https://code.claude.com/docs/en/headless)与 [CLI reference](https://code.claude.com/docs/en/cli-reference)核对恢复、流式结果和 CLI 失败行为；这些回归不代表全部 CLI 语义或费用统计已达到完整兼容。
+
 2026-10-05 全面改名收口（分支 `stodex-rename`，审阅基线提交 `473c07de`）：
 
 - 第一方目录 `packages/stodex`、包作用域 `@stodex-ai/*`、SDK 导出、命令、配置／数据目录、环境变量、构建与桌面资源均完成迁移；全局 Bun `stodex` 启动脚本已修正并通过 `--version` 验证。保留第三方真实 npm 包名、供应商协议 ID、上游服务 URL、旧数据库／存储迁移输入和原始历史证据，不虚构已发布的 Stodex 包或服务。

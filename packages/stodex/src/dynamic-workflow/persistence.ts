@@ -1,4 +1,4 @@
-import type { ProgressEvent } from "@stodex-ai/workflow-engine"
+import { requireWorkflowRunId, WORKFLOW_RUN_ID_PATTERN, type ProgressEvent } from "@stodex-ai/workflow-engine"
 import { Option, Schema } from "effect"
 import { mkdir, readdir, rename, rm } from "node:fs/promises"
 import path from "node:path"
@@ -51,7 +51,7 @@ export function dynamicWorkflowRunsDirectory(directory: string) {
 }
 
 export async function writeDynamicWorkflowRun(directory: string, run: DynamicWorkflowRunProgress) {
-  const runDirectory = path.join(dynamicWorkflowRunsDirectory(directory), run.runId)
+  const runDirectory = path.join(dynamicWorkflowRunsDirectory(directory), requireWorkflowRunId(run.runId))
   const target = path.join(runDirectory, STATE_FILE)
   const temporary = path.join(runDirectory, STATE_TEMP)
   const pending = (writes.get(target) ?? Promise.resolve())
@@ -68,6 +68,7 @@ export async function writeDynamicWorkflowRun(directory: string, run: DynamicWor
 }
 
 export async function readDynamicWorkflowRun(directory: string, runId: string) {
+  if (!WORKFLOW_RUN_ID_PATTERN.test(runId)) return
   const file = Bun.file(path.join(dynamicWorkflowRunsDirectory(directory), runId, STATE_FILE))
   if (!(await file.exists())) return
   const parsed = await file.json().catch(() => undefined)

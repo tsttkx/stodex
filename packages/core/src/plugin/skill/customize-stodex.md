@@ -13,19 +13,20 @@ is wrong. The shapes below cover the common surface area, but they are a
 
 ## Full schema reference
 
-The authoritative list of every config option — with field types, enums,
-defaults, and descriptions — lives in the published JSON Schema:
+The authoritative definitions for this checkout are `Config.Info` in
+`packages/core/src/config.ts`, the compatibility input in
+`packages/core/src/v1/config/config.ts`, and their imported configuration modules.
+Read the loader and migration in those modules when checking accepted file
+formats. Use definitions matching the installed Stodex version when confirming
+field types, enums, defaults, and descriptions.
 
-**<https://opencode.ai/config.json>**
+If a field is not documented here, read the matching definition before writing
+config. Stodex hard-fails on invalid config, so a wrong shape can prevent startup.
+`stodex debug config` shows the resolved configuration; it is not a schema listing.
 
-If a field is not documented in this skill, or you need to confirm an exact
-shape before writing config, **fetch that URL and read the schema directly**
-rather than guessing. Stodex hard-fails on invalid config, so the cost of a
-wrong shape is a broken startup.
-
-Independently, every `stodex.json` should declare
-`"$schema": "https://opencode.ai/config.json"` so the user's editor catches
-mistakes as they type.
+`$schema` is optional. Preserve a user's custom schema, but do not insert an
+upstream schema or invent a Stodex schema URL. No published Stodex schema endpoint
+is configured in this checkout.
 
 ## Applying changes
 
@@ -58,7 +59,6 @@ Every field is optional.
 
 ```json
 {
-  "$schema": "https://opencode.ai/config.json",
   "username": "string",
   "model": "provider/model-id",
   "small_model": "provider/model-id",
@@ -182,7 +182,6 @@ Provider CLI, or their authentication UI.
 
 ```jsonc
 {
-  "$schema": "https://opencode.ai/config.json",
   "model": "codemao/gpt-5.6-sol",
   "models": [
     {
@@ -497,7 +496,7 @@ When a user's config is broken and Stodex won't start, these env vars help:
   and start from globals only. Run from the project directory, Stodex loads,
   the user edits the broken file, then they restart without the flag.
 - `STODEX_CONFIG=/path/to/file.json`: load an additional explicit config.
-- `STODEX_CONFIG_CONTENT='{"$schema":"https://opencode.ai/config.json"}'`:
+- `STODEX_CONFIG_CONTENT='{}'`:
   inject inline JSON as a final local-scope merge.
 - `STODEX_DISABLE_DEFAULT_PLUGINS=1`: skip default plugins.
 - `STODEX_PURE=1`: skip external plugins entirely.
@@ -507,9 +506,9 @@ When a user's config is broken and Stodex won't start, these env vars help:
 
 ## When proposing edits
 
-- Validate against the schema before writing. If you are unsure of a field's
-  exact shape, or the field is not covered in this skill, fetch
-  `https://opencode.ai/config.json` and read the schema rather than guessing.
+- Validate against the matching Stodex config definition before writing. If a
+  field's shape is unclear or not covered here, read its definition rather than
+  guessing or using an upstream product's schema.
 - Preserve `$schema` and any existing fields the user did not ask to change.
 - For agent, command, skill, and plugin definitions, prefer creating new files
   in the correct location over inlining everything in `stodex.json`.

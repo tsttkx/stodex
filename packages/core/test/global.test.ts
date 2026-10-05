@@ -26,22 +26,24 @@ describe("global paths", () => {
     expect((await fs.stat(Global.Path.plans)).isDirectory()).toBe(true)
   })
 
-  test("Stodex config overrides legacy config and keeps plans under the selected root", () => {
+  test("explicit config overrides the environment and keeps plans under the selected root", () => {
     const stodex = process.env.STODEX_CONFIG_DIR
-    const legacy = process.env.STODEX_CONFIG_DIR
     try {
       process.env.STODEX_CONFIG_DIR = path.join(os.tmpdir(), "stodex-primary")
-      process.env.STODEX_CONFIG_DIR = path.join(os.tmpdir(), "stodex-legacy")
       expect(Global.make().config).toBe(process.env.STODEX_CONFIG_DIR)
       expect(Global.make().plans).toBe(path.join(process.env.STODEX_CONFIG_DIR, "plans"))
+      expect(Global.make({ config: path.join(os.tmpdir(), "stodex-explicit") }).config).toBe(
+        path.join(os.tmpdir(), "stodex-explicit"),
+      )
       expect(Global.make({ config: path.join(os.tmpdir(), "stodex-explicit") }).plans).toBe(
         path.join(os.tmpdir(), "stodex-explicit", "plans"),
+      )
+      expect(Global.make({ plans: path.join(os.tmpdir(), "stodex-plans") }).plans).toBe(
+        path.join(os.tmpdir(), "stodex-plans"),
       )
     } finally {
       if (stodex === undefined) delete process.env.STODEX_CONFIG_DIR
       else process.env.STODEX_CONFIG_DIR = stodex
-      if (legacy === undefined) delete process.env.STODEX_CONFIG_DIR
-      else process.env.STODEX_CONFIG_DIR = legacy
     }
   })
 })

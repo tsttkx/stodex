@@ -6,6 +6,7 @@ import {
   dynamicWorkflowRunsDirectory,
   listPersistedDynamicWorkflowRuns,
   persistDynamicWorkflowRuns,
+  readDynamicWorkflowRun,
   writeDynamicWorkflowRun,
 } from "../../src/dynamic-workflow/persistence"
 import {
@@ -13,6 +14,29 @@ import {
   createDynamicWorkflowProgressStore,
   type DynamicWorkflowRunProgress,
 } from "../../src/dynamic-workflow/progress"
+
+test.each(["../escaped", "..\\escaped"])("rejects snapshot writes outside the run directory: %s", async (runId) => {
+  await using tmp = await tmpdir()
+  const outside = path.join(tmp.path, ".stodex", "escaped", "state.json")
+  await Bun.write(outside, "preserve unrelated data")
+  await expect(writeDynamicWorkflowRun(tmp.path, {
+    runId, workflowName: "invalid-path", status: "completed", startedAt: 1, updatedAt: 2,
+    phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+  })).rejects.toThrow("Invalid workflow run ID")
+  expect(await Bun.file(outside).text()).toBe("preserve unrelated data")
+})
+
+test.each(["../escaped", "..\\escaped"])("does not load a snapshot outside the run directory: %s", async (runId) => {
+  await using tmp = await tmpdir()
+  await Bun.write(path.join(tmp.path, ".stodex", "escaped", "state.json"), JSON.stringify({
+    schemaVersion: 1,
+    run: {
+      runId, hostSessionID: "ses_parent", workflowName: "foreign-data", status: "completed",
+      startedAt: 1, updatedAt: 2, phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+    },
+  }))
+  expect(await readDynamicWorkflowRun(tmp.path, runId)).toBeUndefined()
+})
 
 test("history restoration includes all 50 retained runs and preserves their host session", async () => {
   await using tmp = await tmpdir()
@@ -132,6 +156,21 @@ test("ignores malformed and mismatched persisted run snapshots", async () => {
     })),
   ])
   expect(await listPersistedDynamicWorkflowRuns(tmp.path)).toEqual([])
+})
+
+test("invalid directory names do not hide valid history or become cleanup candidates", async () => {
+  await using tmp = await tmpdir()
+  const run: DynamicWorkflowRunProgress = {
+    runId: "wfr_valid", workflowName: "saved-run", status: "completed", startedAt: 1, updatedAt: 2,
+    phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+  }
+  const invalid = path.join(dynamicWorkflowRunsDirectory(tmp.path), "..foreign", "state.json")
+  await writeDynamicWorkflowRun(tmp.path, run)
+  await Bun.write(invalid, JSON.stringify({ schemaVersion: 1, run: { ...run, runId: "..foreign" } }))
+  expect(await listPersistedDynamicWorkflowRuns(tmp.path)).toEqual([run])
+  await cleanupDynamicWorkflowRuns(tmp.path, 0)
+  expect(await readDynamicWorkflowRun(tmp.path, run.runId)).toBeUndefined()
+  expect(await Bun.file(invalid).exists()).toBe(true)
 })
 
 test("persists running lifecycle snapshots so interrupted runs can be recovered", async () => {
