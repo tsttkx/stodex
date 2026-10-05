@@ -1,7 +1,7 @@
 export * as SessionStore from "./store"
 
 import { eq } from "drizzle-orm"
-import { EffortValue, Message, QuerySource, SystemPart, ThinkingConfig, ToolDefinition } from "@opencode-ai/llm"
+import { EffortValue, Message, QuerySource, SystemPart, ThinkingConfig, ToolDefinition } from "@stodex-ai/llm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { makeGlobalNode } from "../effect/app-node"
@@ -12,7 +12,7 @@ import { SessionSchema } from "./schema"
 import { SessionMessageTable, SessionTable } from "./sql"
 import { fromRow } from "./info"
 import type { PermissionV2 } from "../permission"
-import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 
 export interface Interface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info | undefined>
@@ -72,7 +72,7 @@ export const ForkTranscript = Schema.Struct({
 }).annotate({ identifier: "Session.ForkTranscript" })
 export type ForkTranscript = typeof ForkTranscript.Type
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionStore") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/SessionStore") {}
 
 const layer = Layer.effect(
   Service,

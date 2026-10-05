@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
-import { AISDK } from "@opencode-ai/core/aisdk"
-import { ModelV2 } from "@opencode-ai/core/model"
-import { ProviderV2 } from "@opencode-ai/core/provider"
+import { AISDK } from "@stodex-ai/core/aisdk"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { ProviderV2 } from "@stodex-ai/core/provider"
 import { Deferred, Effect, Fiber } from "effect"
 import { testEffect } from "./lib/effect"
 

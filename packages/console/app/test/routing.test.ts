@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import { sqlite, database, reset } from "../../core/test/fixture/zen-routing"
-import type { ZenData } from "@opencode-ai/console-core/model.js"
+import type { ZenData } from "@stodex-ai/console-core/model.js"
 import { Anthropic } from "../../../workflow-engine/node_modules/@anthropic-ai/sdk/index.js"
 let configuration = ""
 let handler: typeof import("../src/routes/zen/util/handler").handler
@@ -32,7 +32,7 @@ const server = Bun.serve({
 })
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: {
       App: { stage: "production" },
       Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
@@ -117,7 +117,7 @@ function request(
     {
       request: new Request("http://localhost/zen/v1/chat/completions", {
         method: "POST",
-        headers: { "x-opencode-session": session, ...options.headers },
+        headers: { "x-stodex-session": session, ...options.headers },
         body: JSON.stringify({ model: "fixture", stream: options.stream }),
       }),
     } as Parameters<typeof handler>[0],

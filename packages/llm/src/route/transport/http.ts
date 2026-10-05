@@ -29,7 +29,7 @@ export interface StreamIdleWatchdogOptions {
   readonly timeoutMs: number
 }
 
-export const StreamIdleWatchdog = Context.Reference<StreamIdleWatchdogOptions>("@opencode/LLM/StreamIdleWatchdog", {
+export const StreamIdleWatchdog = Context.Reference<StreamIdleWatchdogOptions>("@stodex/LLM/StreamIdleWatchdog", {
   defaultValue: () => ({
     enabled: booleanEnvironment("CLAUDE_ENABLE_STREAM_WATCHDOG", true),
     timeoutMs: Math.max(300_000, numericEnvironment("CLAUDE_STREAM_IDLE_TIMEOUT_MS", 300_000, 1)),

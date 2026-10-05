@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Patch } from "@opencode-ai/core/patch"
+import { Patch } from "@stodex-ai/core/patch"
 
 describe("Patch", () => {
   test("applies large inserted chunks without overflowing the argument stack", () => {

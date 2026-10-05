@@ -1,9 +1,9 @@
-import { clampEffort } from "@opencode-ai/omp/runtime"
-import type { TaskList } from "@opencode-ai/schema/task-list"
-import { Goal } from "@opencode-ai/schema/goal"
+import { clampEffort } from "@stodex-ai/omp/runtime"
+import type { TaskList } from "@stodex-ai/schema/task-list"
+import { Goal } from "@stodex-ai/schema/goal"
 import type { TimestampedHistoryEntry } from "../src-claude/history"
 import { switchedEffort } from "./effort-display"
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2"
 import { Buffer } from "node:buffer"
 import path from "node:path"
 import { stat } from "node:fs/promises"
@@ -40,7 +40,7 @@ import type {
   SnapshotFileDiff,
   ConfigOutputStyleInfo,
   SessionContextRequest,
-} from "@opencode-ai/sdk/v2"
+} from "@stodex-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
 import { isStaticWorkflowUnfinished } from "./workflow/status"
@@ -457,7 +457,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   })
   const client = useMemo(
     () =>
-      createOpencodeClient({
+      createStodexClient({
         baseUrl: input.url,
         directory: input.directory,
         fetch: input.fetch,
@@ -1383,7 +1383,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         sessionID !== input.args.sessionID
       ) {
         const connection = await input.host.connect(sessionID, placement.directory)
-        const target = createOpencodeClient({
+        const target = createStodexClient({
           baseUrl: connection.url,
           headers: connection.headers,
           directory: placement.directory,
@@ -3348,8 +3348,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           return false
         }
         if (!cancelled && (!result || result.response.status !== 204 || result.error || Array.isArray(result.data))) {
-          const { createOpencodeClient } = await import("@opencode-ai/sdk")
-          const stopped = await createOpencodeClient({
+          const { createStodexClient } = await import("@stodex-ai/sdk")
+          const stopped = await createStodexClient({
             baseUrl: input.url,
             directory: input.directory,
             fetch: input.fetch,
@@ -4005,7 +4005,7 @@ async function loadLegacySessionMessages(input: TuiInput, sessionID: string, dir
 }
 
 export async function loadSessionMessageHistory(
-  client: ReturnType<typeof createOpencodeClient>,
+  client: ReturnType<typeof createStodexClient>,
   input: TuiInput,
   sessionID: string,
   directory = input.directory,
@@ -4019,7 +4019,7 @@ export async function loadSessionMessageHistory(
 }
 
 async function loadProjectedSessionMessages(
-  client: ReturnType<typeof createOpencodeClient>,
+  client: ReturnType<typeof createStodexClient>,
   sessionID: string,
   signal?: AbortSignal,
 ) {

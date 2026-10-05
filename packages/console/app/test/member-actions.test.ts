@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, mock, test } from "bun:test"
 const actions = new Map<string, (form: FormData) => Promise<unknown>>()
 const writes: unknown[] = []
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-core/user.js", () => ({
+  await mock.module("@stodex-ai/console-core/user.js", () => ({
     User: {
       invite: async (input: unknown) => {
         writes.push(input)

@@ -17,7 +17,7 @@ export interface Interface {
   readonly list: (sessionID?: SessionSchema.ID) => Effect.Effect<ReadonlyMap<string, Tool.AnyTool>>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/MCPTools") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/MCPTools") {}
 
 export const emptyLayer = Layer.succeed(Service, Service.of({ list: () => Effect.succeed(new Map()) }))
 

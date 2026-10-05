@@ -1,6 +1,6 @@
 import { onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
-import type { FileNode } from "@opencode-ai/sdk/v2"
+import type { FileNode } from "@stodex-ai/sdk/v2"
 import { storeEntry } from "@/utils/store-entry"
 
 type DirectoryState = {

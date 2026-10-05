@@ -9,7 +9,7 @@ import {
   useIsInsideModal,
   HIDE_CURSOR,
 } from "@anthropic/ink"
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Select } from "./claude/CustomSelect"
 import TextInput from "./claude/TextInput"

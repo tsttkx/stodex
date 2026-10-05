@@ -1,30 +1,30 @@
 import { describe, expect, beforeAll, beforeEach, afterAll } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Flag } from "@opencode-ai/core/flag/flag"
-import { Global } from "@opencode-ai/core/global"
-import { ModelsDev } from "@opencode-ai/core/models-dev"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { LayerNodePlatform } from "@stodex-ai/core/effect/app-node-platform"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { Flag } from "@stodex-ai/core/flag/flag"
+import { Global } from "@stodex-ai/core/global"
+import { ModelsDev } from "@stodex-ai/core/models-dev"
 import { it } from "./lib/effect"
 import { readFile, rm, writeFile, utimes, mkdir } from "fs/promises"
 import path from "path"
 
-// test/preload.ts pins OPENCODE_MODELS_PATH to a fixture so other tests can
+// test/preload.ts pins STODEX_MODELS_PATH to a fixture so other tests can
 // resolve providers without network. These tests need to drive the on-disk
 // cache themselves and silence the eager refresh fork. Save/restore around
 // the suite — never leak the mutation to subsequent test files in the same
 // bun process.
-const ORIGINAL_MODELS_PATH = Flag.OPENCODE_MODELS_PATH
-const ORIGINAL_DISABLE_FETCH = Flag.OPENCODE_DISABLE_MODELS_FETCH
+const ORIGINAL_MODELS_PATH = Flag.STODEX_MODELS_PATH
+const ORIGINAL_DISABLE_FETCH = Flag.STODEX_DISABLE_MODELS_FETCH
 beforeAll(() => {
-  Flag.OPENCODE_MODELS_PATH = undefined
-  Flag.OPENCODE_DISABLE_MODELS_FETCH = true
+  Flag.STODEX_MODELS_PATH = undefined
+  Flag.STODEX_DISABLE_MODELS_FETCH = true
 })
 afterAll(() => {
-  Flag.OPENCODE_MODELS_PATH = ORIGINAL_MODELS_PATH
-  Flag.OPENCODE_DISABLE_MODELS_FETCH = ORIGINAL_DISABLE_FETCH
+  Flag.STODEX_MODELS_PATH = ORIGINAL_MODELS_PATH
+  Flag.STODEX_DISABLE_MODELS_FETCH = ORIGINAL_DISABLE_FETCH
 })
 
 const cacheFile = path.join(Global.Path.cache, "models.json")
@@ -117,14 +117,14 @@ const provided = <A, E>(state: Ref.Ref<MockState>, eff: Effect.Effect<A, E, Mode
 const withFetchEnabled = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
-      const previous = Flag.OPENCODE_DISABLE_MODELS_FETCH
-      Flag.OPENCODE_DISABLE_MODELS_FETCH = false
+      const previous = Flag.STODEX_DISABLE_MODELS_FETCH
+      Flag.STODEX_DISABLE_MODELS_FETCH = false
       return previous
     }),
     () => effect,
     (previous) =>
       Effect.sync(() => {
-        Flag.OPENCODE_DISABLE_MODELS_FETCH = previous
+        Flag.STODEX_DISABLE_MODELS_FETCH = previous
       }),
   )
 
@@ -490,7 +490,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("refresh is disabled by OPENCODE_DISABLE_MODELS_FETCH", () =>
+  it.live("refresh is disabled by STODEX_DISABLE_MODELS_FETCH", () =>
     Effect.gen(function* () {
       yield* writeCache(fixture)
       const state = yield* Ref.make(initialState)

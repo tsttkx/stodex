@@ -82,7 +82,7 @@ export interface Interface {
   readonly checkout: (snapshot: ID) => Effect.Effect<void, Error>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Snapshot") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/Snapshot") {}
 
 const layer = Layer.effect(
   Service,

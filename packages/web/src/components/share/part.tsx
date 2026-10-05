@@ -34,7 +34,7 @@ import {
   useShareMessages,
 } from "../share/common"
 import { ContentMarkdown } from "./content-markdown"
-import type { AssistantMessage, SessionMessageResponse, ToolPart, ToolStateCompleted } from "@opencode-ai/sdk/v2"
+import type { AssistantMessage, SessionMessageResponse, ToolPart, ToolStateCompleted } from "@stodex-ai/sdk/v2"
 import { Diagnostic } from "vscode-languageserver-types"
 
 import styles from "./part.module.css"

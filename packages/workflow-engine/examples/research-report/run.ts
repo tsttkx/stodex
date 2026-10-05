@@ -25,7 +25,7 @@ import {
   type AgentRunResult,
   type ProgressEvent,
   type WorkflowPorts,
-} from '@opencode-ai/workflow-engine'
+} from '@stodex-ai/workflow-engine'
 
 const SCRIPT_FILE = `${import.meta.dir}/research-report.workflow.mjs`
 const DEFAULT_MODEL = process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-4-5'

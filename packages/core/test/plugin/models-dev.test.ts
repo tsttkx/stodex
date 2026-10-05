@@ -1,20 +1,20 @@
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
-import { Catalog } from "@opencode-ai/core/catalog"
-import { Config } from "@opencode-ai/core/config"
-import { ConfigProviderPlugin } from "@opencode-ai/core/config/plugin/provider"
-import { Integration } from "@opencode-ai/core/integration"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { EventV2 } from "@opencode-ai/core/event"
-import { Flag } from "@opencode-ai/core/flag/flag"
-import { Location } from "@opencode-ai/core/location"
-import { ModelV2 } from "@opencode-ai/core/model"
-import { ModelsDev } from "@opencode-ai/core/models-dev"
-import { ModelsDevPlugin } from "@opencode-ai/core/plugin/models-dev"
-import { ProviderV2 } from "@opencode-ai/core/provider"
-import { AbsolutePath } from "@opencode-ai/core/schema"
+import { Catalog } from "@stodex-ai/core/catalog"
+import { Config } from "@stodex-ai/core/config"
+import { ConfigProviderPlugin } from "@stodex-ai/core/config/plugin/provider"
+import { Integration } from "@stodex-ai/core/integration"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { EventV2 } from "@stodex-ai/core/event"
+import { Flag } from "@stodex-ai/core/flag/flag"
+import { Location } from "@stodex-ai/core/location"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { ModelsDev } from "@stodex-ai/core/models-dev"
+import { ModelsDevPlugin } from "@stodex-ai/core/plugin/models-dev"
+import { ProviderV2 } from "@stodex-ai/core/provider"
+import { AbsolutePath } from "@stodex-ai/core/schema"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { catalogHost, host, integrationHost } from "./host"
@@ -258,7 +258,7 @@ describe("ModelsDevPlugin", () => {
             opencode: {
               id: "opencode",
               name: "OpenCode Zen",
-              env: ["OPENCODE_API_KEY"],
+              env: ["STODEX_API_KEY"],
               models: {
                 "free-model": {
                   id: "free-model", name: "Free model", release_date: "2026-01-01",
@@ -313,7 +313,7 @@ describe("ModelsDevPlugin", () => {
       })
 
       yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, models))
-      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* catalog.provider.get(ProviderV2.ID.stodex)).toBeUndefined()
       expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
       yield* ConfigProviderPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Config.Service, config))
 
@@ -325,7 +325,7 @@ describe("ModelsDevPlugin", () => {
       })
       expect(model?.limit).toEqual({ context: 1_000_000, output: 64_000 })
       expect((yield* catalog.model.available()).map((item) => item.id)).toContain(ModelV2.ID.make("reasoning-model"))
-      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* catalog.provider.get(ProviderV2.ID.stodex)).toBeUndefined()
 
       online.name = "Reasoning Model Updated"
       online.context = 1_500_000
@@ -333,7 +333,7 @@ describe("ModelsDevPlugin", () => {
       yield* catalog.reload()
 
       const refreshed = yield* catalog.model.get(providerID, ModelV2.ID.make("reasoning-model"))
-      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* catalog.provider.get(ProviderV2.ID.stodex)).toBeUndefined()
       expect(refreshed?.name).toBe("Reasoning Model Updated")
       expect(refreshed?.limit).toEqual({ context: 1_500_000, output: 96_000 })
       expect(refreshed?.api.url).toBe("https://relay.acme.test/v1")
@@ -465,11 +465,11 @@ describe("ModelsDevPlugin", () => {
     Effect.acquireUseRelease(
       Effect.sync(() => {
         const previous = {
-          path: Flag.OPENCODE_MODELS_PATH,
-          disabled: Flag.OPENCODE_DISABLE_MODELS_FETCH,
+          path: Flag.STODEX_MODELS_PATH,
+          disabled: Flag.STODEX_DISABLE_MODELS_FETCH,
         }
-        Flag.OPENCODE_MODELS_PATH = path.join(import.meta.dir, "fixtures", "models-dev.json")
-        Flag.OPENCODE_DISABLE_MODELS_FETCH = true
+        Flag.STODEX_MODELS_PATH = path.join(import.meta.dir, "fixtures", "models-dev.json")
+        Flag.STODEX_DISABLE_MODELS_FETCH = true
         return previous
       }),
       () =>
@@ -499,8 +499,8 @@ describe("ModelsDevPlugin", () => {
         }).pipe(Effect.provide(AppNodeBuilder.build(ModelsDev.node))),
       (previous) =>
         Effect.sync(() => {
-          Flag.OPENCODE_MODELS_PATH = previous.path
-          Flag.OPENCODE_DISABLE_MODELS_FETCH = previous.disabled
+          Flag.STODEX_MODELS_PATH = previous.path
+          Flag.STODEX_DISABLE_MODELS_FETCH = previous.disabled
         }),
     ),
   )

@@ -1,6 +1,6 @@
 export * as SessionPlugin from "./session"
 
-import type { SessionHookSpec, SessionHooks } from "@opencode-ai/plugin/v2/effect"
+import type { SessionHookSpec, SessionHooks } from "@stodex-ai/plugin/v2/effect"
 import {
   GenerationOptions,
   HttpOptions,
@@ -11,7 +11,7 @@ import {
   mergeGenerationOptions,
   mergeHttpOptions,
   mergeProviderOptions,
-} from "@opencode-ai/llm"
+} from "@stodex-ai/llm"
 import { Context, Effect, Layer, Scope } from "effect"
 import { makeGlobalNode } from "../effect/app-node"
 import { Location } from "../location"
@@ -35,7 +35,7 @@ export interface Interface {
   readonly at: (location: Location.Ref) => Bound
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Plugin/Session") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/Plugin/Session") {}
 
 type HookState = {
   message: Callback<SessionHookSpec["message"]>[]

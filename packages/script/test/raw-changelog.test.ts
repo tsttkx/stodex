@@ -68,8 +68,8 @@ for (const scenario of [
           expected.set(await commit(`packages/${pkg}/src/change.ts`, `fix(${pkg}): retain this change`), area)
         await commit("packages/web/src/unrelated.ts", "fix(web): unrelated website change")
       } else {
-        const first = await commit("packages/opencode/src/first.ts", "fix: repeated title")
-        const second = await commit("packages/opencode/src/second.ts", "fix: repeated title")
+        const first = await commit("packages/stodex/src/first.ts", "fix: repeated title")
+        const second = await commit("packages/stodex/src/second.ts", "fix: repeated title")
         expected.set(first, "core")
         expected.set(second, "core")
         if (scenario === "revert-before-base") {
@@ -99,7 +99,7 @@ for (const scenario of [
           }
         }
         if (scenario === "title-only-revert") {
-          expected.set(await commit("packages/opencode/src/third.ts", 'Revert "fix: repeated title"'), "core")
+          expected.set(await commit("packages/stodex/src/third.ts", 'Revert "fix: repeated title"'), "core")
         }
       }
       const file = path.resolve(import.meta.dir, "../../../script/raw-changelog.ts")

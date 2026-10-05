@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { Model } from "@opencode-ai/sdk/v2"
+import type { Model } from "@stodex-ai/sdk/v2"
 import { supportedVariant } from "../src-ink/state"
 import type { ModelChoice } from "../src-ink/state"
 

@@ -3,15 +3,15 @@ import path from "node:path"
 import { Layer, Option } from "effect"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
-import { Database } from "@opencode-ai/core/database/database"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { FileSystemSearch } from "@opencode-ai/core/filesystem/search"
-import { Global } from "@opencode-ai/core/global"
-import { buildLocationServiceMap } from "@opencode-ai/core/location-services"
-import { PtyTicket } from "@opencode-ai/core/pty/ticket"
-import { SessionExecution } from "@opencode-ai/core/session/execution"
-import { IntegrationGroup } from "@opencode-ai/protocol/groups/integration"
-import { SchemaErrorMiddleware } from "@opencode-ai/protocol/middleware/schema-error"
+import { Database } from "@stodex-ai/core/database/database"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { FileSystemSearch } from "@stodex-ai/core/filesystem/search"
+import { Global } from "@stodex-ai/core/global"
+import { buildLocationServiceMap } from "@stodex-ai/core/location-services"
+import { PtyTicket } from "@stodex-ai/core/pty/ticket"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
+import { IntegrationGroup } from "@stodex-ai/protocol/groups/integration"
+import { SchemaErrorMiddleware } from "@stodex-ai/protocol/middleware/schema-error"
 import { ServerAuth } from "../src/auth"
 import { IntegrationHandler } from "../src/handlers/integration"
 import { layer } from "../src/location"
@@ -36,7 +36,7 @@ test("invalid integration requests return declared errors through the real HTTP 
       Layer.provide(layer),
       Layer.provide(authorizationLayer),
       Layer.provide(schemaErrorLayer),
-      Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.none() })),
+      Layer.provide(ServerAuth.Config.configLayer({ username: "stodex", password: Option.none() })),
       Layer.provide(services),
       Layer.provide(LayerNode.compile(PtyTicket.node)),
       Layer.provide(HttpServer.layerServices),

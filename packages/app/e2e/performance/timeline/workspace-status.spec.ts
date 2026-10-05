@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test"
-import { base64Encode } from "@opencode-ai/core/util/encode"
-import { mockOpenCodeServer } from "../../utils/mock-server"
+import { base64Encode } from "@stodex-ai/core/util/encode"
+import { mockStodexServer } from "../../utils/mock-server"
 import { fixture } from "./session-timeline-stress.fixture"
 import { installStressSessionTabs, stressSessionHref } from "./timeline-test-helpers"
 
@@ -11,15 +11,15 @@ for (const action of ["Delete", "Reset"] as const) {
       const server = `http://127.0.0.1:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`
       await page.addInitScript(
         ({ server }) => {
-          localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale: "en" }))
+          localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
           localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: false } }))
-          for (const key of ["opencode.global.dat:layout", `opencode.global.dat:${server}\u0000layout`]) {
+          for (const key of ["stodex.global.dat:layout", `stodex.global.dat:${server}\u0000layout`]) {
             localStorage.setItem(key, JSON.stringify({ sidebar: { opened: true, workspacesDefault: true } }))
           }
         },
         { server },
       )
-      await mockOpenCodeServer(page, {
+      await mockStodexServer(page, {
         sessions: fixture.sessions,
         provider: fixture.provider,
         directory: fixture.directory,

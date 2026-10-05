@@ -1,6 +1,6 @@
-# OpenCode Desktop
+# Stodex Desktop
 
-The OpenCode Desktop app, built with Electron.
+The Stodex Desktop app, built with Electron.
 
 ## Development
 

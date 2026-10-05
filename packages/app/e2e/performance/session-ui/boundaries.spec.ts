@@ -313,7 +313,7 @@ test("v2 icon falls back for prototype names and follows size updates", async ({
   const icon = page.locator('[data-fixture="icon"] svg')
   for (const name of ["constructor", "__proto__", "toString", "unknown-icon"]) {
     await page.evaluate((name) => window.icon.setState("name", name), name)
-    await expect.soft(icon.locator("use")).toHaveAttribute("href", "#opencode-v2-icon-plus")
+    await expect.soft(icon.locator("use")).toHaveAttribute("href", "#stodex-v2-icon-plus")
     await expect.soft(icon).toHaveAttribute("viewBox", "0 0 16 16")
   }
   await page.evaluate(() => window.icon.setState({ name: "close", size: "large" }))
@@ -558,8 +558,8 @@ for (const size of [10, 150_000]) {
         const initial = {
           count: find.count(),
           index: find.index(),
-          matches: CSS.highlights.get("opencode-find")?.size,
-          active: CSS.highlights.get("opencode-find-current")?.size,
+          matches: CSS.highlights.get("stodex-find")?.size,
+          active: CSS.highlights.get("stodex-find-current")?.size,
         }
         find.next(-1)
         const last = find.index()

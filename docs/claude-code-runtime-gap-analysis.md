@@ -8,26 +8,26 @@
 
 差异仍然是“核心执行层”级别，不是再补几个记忆功能就能解决。
 
-Stodex 已经移植了 Claude Code 的部分记忆机制和 UI，但当前 TUI 主会话仍走 OpenCode 的旧 `SessionPrompt + AI SDK` 链路。缓存、长任务、内部记忆、effort、压缩仍会各自分叉。
+Stodex 已经移植了 Claude Code 的部分记忆机制和 UI，但当前 TUI 主会话仍走 Stodex 的旧 `SessionPrompt + AI SDK` 链路。缓存、长任务、内部记忆、effort、压缩仍会各自分叉。
 
-真正需要换掉的是 OpenCode 的“会话编排权”，不是只换 SDK。Stodex 的数据库、SessionV2 持久化和多供应商连接可以作为数据边界保留，但模型执行语义必须只有 Claude Code 那一套，不能让旧 `SessionPrompt`、新 Runner、fork loop 三套同时存在。
+真正需要换掉的是 Stodex 的“会话编排权”，不是只换 SDK。Stodex 的数据库、SessionV2 持久化和多供应商连接可以作为数据边界保留，但模型执行语义必须只有 Claude Code 那一套，不能让旧 `SessionPrompt`、新 Runner、fork loop 三套同时存在。
 
 ## 逐项差异
 
 | 模块                | Stodex 当前状态                                                                                                                                                                      | 与 Claude Code 的关键差异                                                                                                                                                                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 主执行引擎          | TUI 仍调用旧会话接口，`packages/tui/src-ink/state.tsx:873` 最终进入 `packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts` 中的 `SessionPrompt`                  | Claude Code 前台、fork、压缩都复用同一套 `query()`。Stodex V2 Runner 尚未接管 TUI，而且自身还有工具、恢复、压缩、后台维护等未完成项，见 `packages/core/src/session/runner/llm.ts:43`                                                                     |
-| 上下文前缀          | 每轮重新加载环境、instructions、skills、MCP，见 `packages/opencode/src/session/prompt.ts:1927`；还注入自创的 `[session-agent]`，见 `packages/opencode/src/session/llm/request.ts:58` | Claude Code 在会话开始时固定 system/user/system context，见 `src/context.ts:113`、`src/QueryEngine.ts:273`。Stodex 的动态拼装会改变缓存前缀并造成上下文污染                                                                                              |
-| Stodex 自有记忆边界 | `/memory` UI 已使用 `STODEX.md` 和项目 `MEMORY.md`                                                                                                                                   | 实际模型上下文仍默认读取 `~/.claude/CLAUDE.md`、项目 `CLAUDE.md`，见 `packages/opencode/src/session/instruction.ts:68`。也就是说 UI 数据边界改了，运行时边界还没完全改                                                                                   |
-| 内部 fork/记忆任务  | `CacheSafeParams` 只有三个字段，见 `packages/opencode/src/session/forked-agent.ts:53`，并且 `querySource`、`skipCacheWrite`、transcript 等直接被忽略，见同文件 `:141`                | Claude 完整保存五段缓存前缀、克隆文件/权限/替换状态，并直接调用主 `query()`，见 `src/utils/forkedAgent.ts:57`、`:345`、`:545`                                                                                                                            |
-| Prompt Cache        | OpenCode 通用规则给多个 system/末尾消息打缓存点，见 `packages/opencode/src/provider/transform.ts:323`                                                                                | Claude Code 精确控制唯一共享前缀、TTL、`skipCacheWrite`，并记录 system/tool/model/beta/effort 等哪个字段导致 cache break。Stodex 没有对应的 cache-break detector                                                                                         |
-| 长上下文处理        | 完成响应后才判断 overflow；旧 prune 只清理较老工具输出，见 `packages/opencode/src/session/compaction.ts:285`                                                                         | Claude 每次 API 请求前依次执行工具结果预算、history snip、microcompact、context collapse、自动压缩，见 `src/query.ts:369`。413 后还会 collapse drain，再 reactive compact，见 `src/query.ts:1065`                                                        |
-| 流式重试            | 重试前只重置当前 text/reasoning 状态，见 `packages/opencode/src/session/processor.ts:635`                                                                                            | Claude 会 tombstone 失败尝试的部分消息、丢弃旧工具执行器、重建 tool-use/result 配对，见 `src/query.ts:713`。这是长任务可靠性的明显差距                                                                                                                   |
-| MCP/工具上下文      | 每轮物化全部 MCP 工具，见 `packages/opencode/src/session/tools.ts:520`；`/context` 把它们全部标成 loaded，见 `packages/tui/src-ink/context/data.ts:54`                               | Claude 支持 `defer_loading`，只有真正加载的工具进入缓存前缀；所以 Claude Code 的 `/context all` 中未加载 MCP 工具显示 0 tokens                                                                                                                           |
+| 主执行引擎          | TUI 仍调用旧会话接口，`packages/tui/src-ink/state.tsx:873` 最终进入 `packages/stodex/src/server/routes/instance/httpapi/handlers/session.ts` 中的 `SessionPrompt`                  | Claude Code 前台、fork、压缩都复用同一套 `query()`。Stodex V2 Runner 尚未接管 TUI，而且自身还有工具、恢复、压缩、后台维护等未完成项，见 `packages/core/src/session/runner/llm.ts:43`                                                                     |
+| 上下文前缀          | 每轮重新加载环境、instructions、skills、MCP，见 `packages/stodex/src/session/prompt.ts:1927`；还注入自创的 `[session-agent]`，见 `packages/stodex/src/session/llm/request.ts:58` | Claude Code 在会话开始时固定 system/user/system context，见 `src/context.ts:113`、`src/QueryEngine.ts:273`。Stodex 的动态拼装会改变缓存前缀并造成上下文污染                                                                                              |
+| Stodex 自有记忆边界 | `/memory` UI 已使用 `STODEX.md` 和项目 `MEMORY.md`                                                                                                                                   | 实际模型上下文仍默认读取 `~/.claude/CLAUDE.md`、项目 `CLAUDE.md`，见 `packages/stodex/src/session/instruction.ts:68`。也就是说 UI 数据边界改了，运行时边界还没完全改                                                                                   |
+| 内部 fork/记忆任务  | `CacheSafeParams` 只有三个字段，见 `packages/stodex/src/session/forked-agent.ts:53`，并且 `querySource`、`skipCacheWrite`、transcript 等直接被忽略，见同文件 `:141`                | Claude 完整保存五段缓存前缀、克隆文件/权限/替换状态，并直接调用主 `query()`，见 `src/utils/forkedAgent.ts:57`、`:345`、`:545`                                                                                                                            |
+| Prompt Cache        | Stodex 通用规则给多个 system/末尾消息打缓存点，见 `packages/stodex/src/provider/transform.ts:323`                                                                                | Claude Code 精确控制唯一共享前缀、TTL、`skipCacheWrite`，并记录 system/tool/model/beta/effort 等哪个字段导致 cache break。Stodex 没有对应的 cache-break detector                                                                                         |
+| 长上下文处理        | 完成响应后才判断 overflow；旧 prune 只清理较老工具输出，见 `packages/stodex/src/session/compaction.ts:285`                                                                         | Claude 每次 API 请求前依次执行工具结果预算、history snip、microcompact、context collapse、自动压缩，见 `src/query.ts:369`。413 后还会 collapse drain，再 reactive compact，见 `src/query.ts:1065`                                                        |
+| 流式重试            | 重试前只重置当前 text/reasoning 状态，见 `packages/stodex/src/session/processor.ts:635`                                                                                            | Claude 会 tombstone 失败尝试的部分消息、丢弃旧工具执行器、重建 tool-use/result 配对，见 `src/query.ts:713`。这是长任务可靠性的明显差距                                                                                                                   |
+| MCP/工具上下文      | 每轮物化全部 MCP 工具，见 `packages/stodex/src/session/tools.ts:520`；`/context` 把它们全部标成 loaded，见 `packages/tui/src-ink/context/data.ts:54`                               | Claude 支持 `defer_loading`，只有真正加载的工具进入缓存前缀；所以 Claude Code 的 `/context all` 中未加载 MCP 工具显示 0 tokens                                                                                                                           |
 | `/context all`      | UI 外形已经移植，但主要靠本地估算、按最近 usage 缩放                                                                                                                                 | Claude 先生成与 API 完全一致的 context view，再应用 collapse 和 microcompact，然后统计，见 `src/commands/context/context.tsx:12`。目前 Stodex 显示的并不等于模型真正收到的内容                                                                           |
-| effort/query 身份   | `StreamInput` 没有一等的 `querySource`、resolved effort 或 thinking snapshot，见 `packages/opencode/src/session/llm.ts:40`                                                           | Claude 主请求每次明确携带 effort，见 `src/query.ts:659`，并由唯一函数解析，见 `src/utils/effort.ts:152`。标题、记忆筛选等 side query 本来可以无 effort，但会以独立 `querySource` 记录。因此观测到的“掉 effort”有一部分其实是内部请求被错误混进主请求观测 |
-| 记忆生命周期        | 自动提取、session memory、dream 已经有较多移植                                                                                                                                       | 仍受简化 fork 限制；没有 Claude 的进程退出 extraction drain；team memory 明确退回 auto-only，见 `packages/opencode/src/memory/extraction-prompt.ts:105`                                                                                                  |
-| 多模型传输          | AI SDK 仍是默认运行时，见 `packages/opencode/src/session/llm.ts:377`；native 只是实验性回退路径                                                                                      | Claude Code 本身只解决 Anthropic。Stodex 必须保留一层模型数据边界，但这层只能负责把 Claude 的统一请求语义映射到 Grok、OpenAI、DeepSeek、Gemini 等，不能再拥有另一套上下文或循环逻辑                                                                      |
+| effort/query 身份   | `StreamInput` 没有一等的 `querySource`、resolved effort 或 thinking snapshot，见 `packages/stodex/src/session/llm.ts:40`                                                           | Claude 主请求每次明确携带 effort，见 `src/query.ts:659`，并由唯一函数解析，见 `src/utils/effort.ts:152`。标题、记忆筛选等 side query 本来可以无 effort，但会以独立 `querySource` 记录。因此观测到的“掉 effort”有一部分其实是内部请求被错误混进主请求观测 |
+| 记忆生命周期        | 自动提取、session memory、dream 已经有较多移植                                                                                                                                       | 仍受简化 fork 限制；没有 Claude 的进程退出 extraction drain；team memory 明确退回 auto-only，见 `packages/stodex/src/memory/extraction-prompt.ts:105`                                                                                                  |
+| 多模型传输          | AI SDK 仍是默认运行时，见 `packages/stodex/src/session/llm.ts:377`；native 只是实验性回退路径                                                                                      | Claude Code 本身只解决 Anthropic。Stodex 必须保留一层模型数据边界，但这层只能负责把 Claude 的统一请求语义映射到 Grok、OpenAI、DeepSeek、Gemini 等，不能再拥有另一套上下文或循环逻辑                                                                      |
 
 ## 已经较为接近 Claude Code 的部分
 
@@ -47,7 +47,7 @@ Stodex 已经移植了 Claude Code 的部分记忆机制和 UI，但当前 TUI �
 
 Stop Hook 子系统的当前源码迁移范围已经完成。验证包括 Hook `44/44`、完整 Session Runner `110/110`、Plugin Hook/Promise adapter `4/4`、Skill/Config `22/22`、ToolRegistry `18/18`，以及 core/plugin typecheck。当前仍没有同环境 benchmark，而且 Stodex 的 SessionV2 durable persistence 与多供应商 lowering 会增加 Claude 原运行时没有的固定开销，因此不能宣称端到端延迟、内存占用或吞吐与 Claude Code 相同。
 
-这些部分并不等于运行语义已经一致。它们目前仍然依赖旧主循环、简化 fork 或 OpenCode 请求装配，因此会继承相同的缓存和长任务问题。
+这些部分并不等于运行语义已经一致。它们目前仍然依赖旧主循环、简化 fork 或 Stodex 请求装配，因此会继承相同的缓存和长任务问题。
 
 ## 必须完整替换的顺序
 
@@ -157,7 +157,7 @@ AI SDK 可以暂时作为传输实现保留，但不能继续拥有 system promp
 
 ## DeepSeek `thinking + tool_choice` 问题
 
-当前 JSON Schema 输出路径在 `packages/opencode/src/session/prompt.ts:2028` 强制设置：
+当前 JSON Schema 输出路径在 `packages/stodex/src/session/prompt.ts:2028` 强制设置：
 
 ```ts
 toolChoice: format.type === "json_schema" ? "required" : undefined

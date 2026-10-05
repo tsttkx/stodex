@@ -13,9 +13,9 @@ import {
   ToolResultPart,
   isContextOverflowFailure,
   type ProviderErrorEvent,
-} from "@opencode-ai/llm"
-import * as AnthropicMessages from "@opencode-ai/llm/protocols/anthropic-messages"
-import { SessionContext } from "@opencode-ai/schema/session-context"
+} from "@stodex-ai/llm"
+import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
+import { SessionContext } from "@stodex-ai/schema/session-context"
 import {
   Cause,
   Context,
@@ -295,7 +295,7 @@ const retryError = (error: LLMError): SessionEvent.RetryError => {
  *
  * - One provider turn
  *   - [x] Translate every projected V2 Session message variant into canonical
- *     `@opencode-ai/llm` messages.
+ *     `@stodex-ai/llm` messages.
  *   - [x] Resolve policy-filtered built-in, MCP, plugin, and structured-output tool definitions.
  *   - [x] Stream exactly one `llm.stream(request)` provider turn.
  *   - [x] Persist assistant text and usage events incrementally as they arrive.

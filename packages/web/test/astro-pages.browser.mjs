@@ -87,7 +87,7 @@ try {
   })
   await check("language selection persists the real selected language", async (page) => {
     await page.goto(`${base}/docs/cli/`)
-    const select = page.locator("opencode-language-select select:visible").first()
+    const select = page.locator("stodex-language-select select:visible").first()
     await select.selectOption({ label: "简体中文" })
     await page.waitForURL("**/docs/zh-cn/cli/**")
     assert.equal((await page.context().cookies()).find((cookie) => cookie.name === "oc_locale")?.value, "zh-cn")

@@ -1,5 +1,5 @@
-import type { PermissionRuleset } from "@opencode-ai/sdk/v2"
-import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import type { PermissionRuleset } from "@stodex-ai/sdk/v2"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 import { PAUSE_ICON } from "../src-claude/constants/figures.js"
 import type { PermissionMode } from "./types"
 

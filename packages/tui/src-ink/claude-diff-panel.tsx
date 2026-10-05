@@ -1,5 +1,5 @@
 import { Box, Dialog, Text, useInput, useTerminalSize } from "@anthropic/ink"
-import type { SnapshotFileDiff } from "@opencode-ai/sdk/v2"
+import type { SnapshotFileDiff } from "@stodex-ai/sdk/v2"
 import { useEffect, useMemo, useState } from "react"
 import { parsePatch } from "diff"
 import { StructuredDiff } from "./structured-diff"

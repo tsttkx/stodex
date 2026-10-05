@@ -63,7 +63,7 @@ for (const scenario of [
   test.skipIf(process.platform === "win32")(scenario.name, async () => {
     const root = await mkdtemp(path.join(tmpdir(), "stodex-installer-path-"))
     try {
-      const binary = path.join(root, scenario.bin, "opencode")
+      const binary = path.join(root, scenario.bin, "stodex")
       const config = path.join(root, scenario.config, ".zshrc")
       await Bun.write(binary, "#!/bin/sh\nprintf 'fixture command\\n'\n")
       await chmod(binary, 0o755)
@@ -100,9 +100,9 @@ for (const scenario of [
         expect(await Bun.file(config).text()).toBe("# fixture shell configuration\n")
         return
       }
-      expect(await Bun.file(config).text()).toContain("# opencode")
-      expect((await Bun.file(config).text()).match(/# opencode/g)).toHaveLength(1)
-      const shell = Bun.spawn(["bash", "-c", 'source "$1"; command -v opencode', "fixture", config], {
+      expect(await Bun.file(config).text()).toContain("# stodex")
+      expect((await Bun.file(config).text()).match(/# stodex/g)).toHaveLength(1)
+      const shell = Bun.spawn(["bash", "-c", 'source "$1"; command -v stodex', "fixture", config], {
         cwd: root,
         stdout: "pipe",
         stderr: "pipe",

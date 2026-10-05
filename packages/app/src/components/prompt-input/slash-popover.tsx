@@ -1,9 +1,9 @@
 import { Component, For, Match, Show, Switch } from "solid-js"
-import { FileIcon } from "@opencode-ai/ui/file-icon"
-import { Icon } from "@opencode-ai/ui/icon"
-import { Tag } from "@opencode-ai/ui/v2/badge-v2"
-import { KeybindV2 } from "@opencode-ai/ui/v2/keybind-v2"
-import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
+import { FileIcon } from "@stodex-ai/ui/file-icon"
+import { Icon } from "@stodex-ai/ui/icon"
+import { Tag } from "@stodex-ai/ui/v2/badge-v2"
+import { KeybindV2 } from "@stodex-ai/ui/v2/keybind-v2"
+import { getDirectory, getFilename } from "@stodex-ai/core/util/path"
 
 export type AtOption = { type: "file"; path: string; display: string; recent?: boolean }
 

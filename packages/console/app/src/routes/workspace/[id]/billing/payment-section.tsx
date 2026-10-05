@@ -1,4 +1,4 @@
-import { Billing } from "@opencode-ai/console-core/billing.js"
+import { Billing } from "@stodex-ai/console-core/billing.js"
 import { query, action, useParams, createAsync, useAction, useSubmission } from "@solidjs/router"
 import { createEffect, For, Match, on, onCleanup, Show, Switch } from "solid-js"
 import { withAdmin } from "~/context/auth.withActor"

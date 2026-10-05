@@ -1,9 +1,9 @@
 export * as SessionWorktree from "./worktree"
-export { Enter, Exit, Result } from "@opencode-ai/schema/session-worktree"
+export { Enter, Exit, Result } from "@stodex-ai/schema/session-worktree"
 
 import path from "node:path"
 import { DateTime, Effect, Option, Schema } from "effect"
-import type { SessionWorktree } from "@opencode-ai/schema/session-worktree"
+import type { SessionWorktree } from "@stodex-ai/schema/session-worktree"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
 import { Git } from "../git"

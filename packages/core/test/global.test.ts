@@ -3,8 +3,8 @@ import fs from "fs/promises"
 import os from "os"
 import path from "path"
 import { xdgData } from "xdg-basedir"
-import { Global } from "@opencode-ai/core/global"
-import { SessionPlan } from "@opencode-ai/core/session/plan"
+import { Global } from "@stodex-ai/core/global"
+import { SessionPlan } from "@stodex-ai/core/session/plan"
 
 describe("global paths", () => {
   test("tmp path is under the system temp directory", () => {
@@ -28,10 +28,10 @@ describe("global paths", () => {
 
   test("Stodex config overrides legacy config and keeps plans under the selected root", () => {
     const stodex = process.env.STODEX_CONFIG_DIR
-    const legacy = process.env.OPENCODE_CONFIG_DIR
+    const legacy = process.env.STODEX_CONFIG_DIR
     try {
       process.env.STODEX_CONFIG_DIR = path.join(os.tmpdir(), "stodex-primary")
-      process.env.OPENCODE_CONFIG_DIR = path.join(os.tmpdir(), "stodex-legacy")
+      process.env.STODEX_CONFIG_DIR = path.join(os.tmpdir(), "stodex-legacy")
       expect(Global.make().config).toBe(process.env.STODEX_CONFIG_DIR)
       expect(Global.make().plans).toBe(path.join(process.env.STODEX_CONFIG_DIR, "plans"))
       expect(Global.make({ config: path.join(os.tmpdir(), "stodex-explicit") }).plans).toBe(
@@ -40,8 +40,8 @@ describe("global paths", () => {
     } finally {
       if (stodex === undefined) delete process.env.STODEX_CONFIG_DIR
       else process.env.STODEX_CONFIG_DIR = stodex
-      if (legacy === undefined) delete process.env.OPENCODE_CONFIG_DIR
-      else process.env.OPENCODE_CONFIG_DIR = legacy
+      if (legacy === undefined) delete process.env.STODEX_CONFIG_DIR
+      else process.env.STODEX_CONFIG_DIR = legacy
     }
   })
 })

@@ -1,6 +1,6 @@
 export * as Database from "./database"
 
-import { EffectDrizzleSqlite } from "@opencode-ai/effect-drizzle-sqlite"
+import { EffectDrizzleSqlite } from "@stodex-ai/effect-drizzle-sqlite"
 import { layer as sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer } from "effect"
 import { Global } from "../global"
@@ -18,7 +18,7 @@ export interface Interface {
   db: DatabaseShape
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/storage/Database") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/storage/Database") {}
 
 const layer = Layer.effect(
   Service,
@@ -48,14 +48,14 @@ export function path(input: {
   disableChannel?: boolean
 } = {}) {
   const data = input.data ?? Global.Path.data
-  const configured = input.configured ?? process.env.STODEX_DB ?? Flag.OPENCODE_DB
+  const configured = input.configured ?? process.env.STODEX_DB ?? Flag.STODEX_DB
   if (configured) {
     if (configured === ":memory:" || isAbsolute(configured)) return configured
     return join(data, configured)
   }
   const channel = input.channel ?? InstallationChannel
   const disableChannel = input.disableChannel ?? ["1", "true"].includes(
-    process.env.STODEX_DISABLE_CHANNEL_DB ?? process.env.OPENCODE_DISABLE_CHANNEL_DB ?? "",
+    process.env.STODEX_DISABLE_CHANNEL_DB ?? "",
   )
   const suffix = ["latest", "beta", "prod"].includes(channel) || disableChannel
     ? ""

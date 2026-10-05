@@ -6,7 +6,7 @@
 # Design notes:
 # - Deliberately does NOT use `bun run --cwd`: the process cwd stays wherever you invoked it,
 #   so the CLI picks up the project you are actually standing in.
-# - `--config` pins bun to packages/opencode/bunfig.toml so bun does not read the
+# - `--config` pins bun to packages/stodex/bunfig.toml so bun does not read the
 #   *target project's* bunfig.toml, whose preload would
 #   otherwise be executed inside the stodex process or crash startup if it doesn't resolve.
 #
@@ -25,7 +25,7 @@ else
 fi
 
 STODEX_ROOT="${STODEX_ROOT:-$(dirname "$(dirname "$SELF")")}"
-PKG="$STODEX_ROOT/packages/opencode"
+PKG="$STODEX_ROOT/packages/stodex"
 ENTRY="$PKG/src/index.ts"
 
 if [ ! -f "$ENTRY" ]; then

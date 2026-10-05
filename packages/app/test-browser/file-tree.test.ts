@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createMemo, createRoot } from "solid-js"
-import type { FileNode } from "@opencode-ai/sdk/v2"
+import type { FileNode } from "@stodex-ai/sdk/v2"
 import { createFileTreeStore } from "../src/context/file/tree-store"
 
 test.each(["constructor", "__proto__", "toString"])("file tree handles prototype-named directory %s", async (name) => {

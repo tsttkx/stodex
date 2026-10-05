@@ -14,18 +14,18 @@ for (const scenario of ["missing-file", "success", "prompt-failure", "missing-me
         Bun.file(path.resolve(import.meta.dir, "../../../script/duplicate-pr.ts")),
       )
       await Bun.write(
-        path.join(root, "node_modules/@opencode-ai/sdk/package.json"),
-        JSON.stringify({ name: "@opencode-ai/sdk", type: "module", exports: "./index.ts" }),
+        path.join(root, "node_modules/@stodex-ai/sdk/package.json"),
+        JSON.stringify({ name: "@stodex-ai/sdk", type: "module", exports: "./index.ts" }),
       )
       // Replace only the SDK boundary in this child: no real server or model is started.
       // The script's parsing, attachment checks, exit behavior and finally all execute.
       await Bun.write(
-        path.join(root, "node_modules/@opencode-ai/sdk/index.ts"),
+        path.join(root, "node_modules/@stodex-ai/sdk/index.ts"),
         `
 import { writeFileSync } from "node:fs"
 const actions = []
 process.on("exit", () => writeFileSync(${JSON.stringify(journal)}, JSON.stringify(actions)))
-export async function createOpencode() {
+export async function createStodex() {
   actions.push("start")
   return {
     server: { close() { actions.push("close") } },

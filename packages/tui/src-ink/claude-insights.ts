@@ -2,7 +2,7 @@ import { diffLines } from "diff"
 import { Option, Schema } from "effect"
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
 import { extname, join } from "node:path"
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import { generateInsightsHtmlReport } from "./claude-insights-report"
 import type { MessageBundle } from "./state"
 

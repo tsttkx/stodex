@@ -1,7 +1,7 @@
 /// <reference types="bun" />
 import { expect, mock, test } from "bun:test"
 
-mock.module("@opencode-ai/console-resource", () => ({ Resource: {} }))
+mock.module("@stodex-ai/console-resource", () => ({ Resource: {} }))
 const { default: stat } = await import("../src/stat")
 
 test.each(["{", "null", "[]", "42", '"text"', "{}", '{"ids":null}', '{"ids":"id"}', '{"ids":[1]}'])(

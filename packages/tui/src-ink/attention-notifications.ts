@@ -1,5 +1,5 @@
 import { useTerminalFocus, useTerminalNotification } from "@anthropic/ink"
-import type { Session, SessionStatus } from "@opencode-ai/sdk/v2"
+import type { Session, SessionStatus } from "@stodex-ai/sdk/v2"
 import { useEffect, useRef } from "react"
 import type { TuiConfig } from "./config"
 import { sendNotification } from "./permission-notification"

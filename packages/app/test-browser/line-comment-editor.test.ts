@@ -8,7 +8,7 @@ import { build } from "vite"
 import solid from "vite-plugin-solid"
 
 let directory: string
-let comment: typeof import("@opencode-ai/ui/v2/line-comment-v2")
+let comment: typeof import("@stodex-ai/ui/v2/line-comment-v2")
 
 beforeAll(async () => {
   directory = await mkdtemp(fileURLToPath(new URL("./.comment-", import.meta.url)))

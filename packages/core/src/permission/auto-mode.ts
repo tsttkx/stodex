@@ -1,7 +1,7 @@
 export * as AutoMode from "./auto-mode"
 
 import { Effect, Schema } from "effect"
-import { LLM, LLMEvent, type LLMClientShape, type Model } from "@opencode-ai/llm"
+import { LLM, LLMEvent, type LLMClientShape, type Model } from "@stodex-ai/llm"
 import type { SessionMessage } from "../session/message"
 import BASE_PROMPT from "./auto-mode-classifier.txt"
 import PERMISSIONS_PROMPT from "./auto-mode-permissions.txt"

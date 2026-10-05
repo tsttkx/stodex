@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import { sqlite, database } from "../../core/test/fixture/lite-actions"
-import type { Actor } from "@opencode-ai/console-core/actor.js"
+import type { Actor } from "@stodex-ai/console-core/actor.js"
 
 const actions = new Map<string, (...args: unknown[]) => Promise<unknown>>()
 const calls: string[] = []
 let userID = "usr_owner"
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" }, ZEN_LITE_PRICE: {} },
   }))
   await mock.module("drizzle-orm/planetscale-serverless", () => ({ drizzle: () => database }))
@@ -16,7 +16,7 @@ beforeAll(async () => {
       properties: { workspaceID, userID, accountID: "acc_fixture", role: "member" },
     }),
   }))
-  await mock.module("@opencode-ai/console-core/billing.js", () => ({
+  await mock.module("@stodex-ai/console-core/billing.js", () => ({
     Billing: {
       generateSessionUrl: async () => {
         calls.push("portal")

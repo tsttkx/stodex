@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import path from "node:path"
 import fs from "node:fs/promises"
-import { SessionMessage } from "@opencode-ai/core/session/message"
-import { MemoryWrites } from "@opencode-ai/core/session/runner/memory-writes"
+import { SessionMessage } from "@stodex-ai/core/session/message"
+import { MemoryWrites } from "@stodex-ai/core/session/runner/memory-writes"
 import { tmpdir } from "./fixture/tmpdir"
 
 const directory = path.resolve("memory-fixture")

@@ -1,7 +1,7 @@
 export * as AgentListing from "./agent-listing"
 
-import { Message, type ToolDefinition } from "@opencode-ai/llm"
-import type { Permission } from "@opencode-ai/schema/permission"
+import { Message, type ToolDefinition } from "@stodex-ai/llm"
+import type { Permission } from "@stodex-ai/schema/permission"
 import type { AgentV2 } from "../../agent"
 import { PermissionV2 } from "../../permission"
 

@@ -3,7 +3,7 @@ import { z } from "zod"
 
 let User: typeof import("../src/user").User
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" }, ZEN_LITE_PRICE: {} },
   }))
   User = (await import("../src/user")).User

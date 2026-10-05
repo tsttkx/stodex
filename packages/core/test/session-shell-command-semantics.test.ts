@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { interpretBashCommandResult } from "@opencode-ai/core/session/shell-bash-command-semantics"
-import { interpretPowerShellCommandResult } from "@opencode-ai/core/session/shell-powershell-command-semantics"
+import { interpretBashCommandResult } from "@stodex-ai/core/session/shell-bash-command-semantics"
+import { interpretPowerShellCommandResult } from "@stodex-ai/core/session/shell-powershell-command-semantics"
 
 describe("Claude shell command semantics", () => {
   test("uses the last Bash pipeline command and preserves informational exit codes", () => {

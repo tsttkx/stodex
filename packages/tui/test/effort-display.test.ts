@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { Model } from "@opencode-ai/sdk/v2"
+import type { Model } from "@stodex-ai/sdk/v2"
 import { displayedEffort, switchedEffort, modelEffortLevels } from "../src-ink/effort-display"
 import type { ModelChoice } from "../src-ink/state"
 

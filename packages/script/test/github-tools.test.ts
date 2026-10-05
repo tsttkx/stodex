@@ -13,7 +13,7 @@ async function runTool(input: {
 }) {
   const root = await mkdtemp(path.join(tmpdir(), "stodex-github-tools-"))
   try {
-    const source = pathToFileURL(path.resolve(import.meta.dir, `../../../.opencode/tool/${input.tool}.ts`)).href
+    const source = pathToFileURL(path.resolve(import.meta.dir, `../../../.stodex/tool/${input.tool}.ts`)).href
     // Execute the real tool in a child whose only network function is this fixture.
     // It must never submit assignments or queries to a real GitHub account.
     await Bun.write(path.join(root, "input.json"), JSON.stringify(input))
@@ -104,7 +104,7 @@ for (const scenario of [
     expect(
       result.requests.every(
         (request) =>
-          request.method === "GET" && request.query.q === "test fix repo:anomalyco/opencode type:pr state:open",
+          request.method === "GET" && request.query.q === "test fix repo:tsttkx/tech type:pr state:open",
       ),
     ).toBe(true)
   })
@@ -144,6 +144,6 @@ test("triage assigns the exact issue to a configured team member", async () => {
   const result = await runTool({ tool: "github-triage", args: { team: "tui" }, issue: "12" })
   expect(result.error).toBeUndefined()
   expect(result.requests).toHaveLength(1)
-  expect(result.requests[0]).toMatchObject({ method: "POST", path: "/repos/anomalyco/opencode/issues/12/assignees" })
+  expect(result.requests[0]).toMatchObject({ method: "POST", path: "/repos/tsttkx/tech/issues/12/assignees" })
   expect(["kommander", "simonklee"]).toContain(JSON.parse(result.requests[0]!.body!).assignees[0])
 })

@@ -1,7 +1,7 @@
-export * as OpenCode from "./opencode"
+export * as Stodex from "./stodex"
 export * as Tool from "./tool"
 
-export { ClientError } from "@opencode-ai/client/effect"
+export { ClientError } from "@stodex-ai/client/effect"
 export {
   AbsolutePath,
   Agent,
@@ -13,5 +13,5 @@ export {
   Session,
   SessionInput,
   SessionMessage,
-} from "@opencode-ai/client/effect"
-export type { OpenCodeEvent } from "@opencode-ai/client/effect"
+} from "@stodex-ai/client/effect"
+export type { StodexEvent } from "@stodex-ai/client/effect"

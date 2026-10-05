@@ -1,6 +1,6 @@
 export * as SessionMemoryCompaction from "./session-memory-compaction"
 
-import { Message } from "@opencode-ai/llm"
+import { Message } from "@stodex-ai/llm"
 import { Token } from "../../util/token"
 
 export const DEFAULT_CONFIG = {

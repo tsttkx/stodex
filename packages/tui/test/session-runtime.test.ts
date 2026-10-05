@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2"
 import { createSessionRuntime } from "../src-ink/session-runtime"
 
 test("prepared runtime is adopted without reopening and still participates in exit", async () => {
@@ -9,7 +9,7 @@ test("prepared runtime is adopted without reopening and still participates in ex
     return new Response(null, { status: 204 })
   } })
   try {
-    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }))
     runtime.adopt("ses_prepared")
     runtime.adopt("ses_prepared")
     await runtime.open("ses_prepared")
@@ -37,7 +37,7 @@ test.each(["opened", "adopted"])("hosted %s runtime exit delegates lease retirem
   })
   try {
     const runtime = createSessionRuntime(
-      createOpencodeClient({ baseUrl: server.url.toString() }),
+      createStodexClient({ baseUrl: server.url.toString() }),
       async (sessionID) => {
         releases.push(sessionID)
         entered.resolve()
@@ -89,7 +89,7 @@ test("runtime SDK coalesces open requests and close waits for both server acknow
     },
   })
   try {
-    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }))
     const first = runtime.open("ses_runtime")
     expect(runtime.open("ses_runtime")).toBe(first)
     await openStarted.promise
@@ -129,7 +129,7 @@ test("runtime SDK retries a rejected open before attaching and never closes the 
     },
   })
   try {
-    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }))
     await expect(runtime.open("ses_retry")).rejects.toMatchObject({ message: "Open unavailable" })
     await runtime.close()
     expect(requests).toEqual(["POST /api/session/ses_retry/runtime/open"])
@@ -165,7 +165,7 @@ test("runtime SDK retains a failed close for retry without closing successfully 
     },
   })
   try {
-    const runtime = createSessionRuntime(createOpencodeClient({ baseUrl: server.url.toString() }))
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }))
     await Promise.all([runtime.open("ses_first"), runtime.open("ses_second")])
     await expect(runtime.close()).rejects.toMatchObject({ message: "Members still settling" })
     await runtime.close()
@@ -205,7 +205,7 @@ test("runtime SDK shares concurrent close through an HTTP failure and rejects op
   })
   try {
     const runtime = createSessionRuntime(
-      createOpencodeClient({
+      createStodexClient({
         baseUrl: server.url.toString(),
         fetch: async (request, init) => {
           const response = await fetch(request, init)

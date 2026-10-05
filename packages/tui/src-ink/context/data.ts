@@ -1,6 +1,6 @@
 import path from "node:path"
-import { contextBudget } from "@opencode-ai/schema/context-budget"
-import type { Agent, Config, Model, Path, SessionContextRequest, ToolListItem } from "@opencode-ai/sdk/v2"
+import { contextBudget } from "@stodex-ai/schema/context-budget"
+import type { Agent, Config, Model, Path, SessionContextRequest, ToolListItem } from "@stodex-ai/sdk/v2"
 import type { MemoryFileInfo } from "../memory/types"
 import type { MessageBundle } from "../state"
 import type {

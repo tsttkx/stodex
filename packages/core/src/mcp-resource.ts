@@ -22,7 +22,7 @@ export interface Interface {
   readonly read: (server: string, uri: string, sessionID?: SessionSchema.ID) => Effect.Effect<ReadResult | undefined>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/MCPResource") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/MCPResource") {}
 
 export const emptyLayer = Layer.succeed(
   Service,

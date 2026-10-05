@@ -24,7 +24,7 @@ test.each([...manifests.map((_, index) => index), -1])(
         import { tmpdir } from "node:os"
         import { join } from "node:path"
         const root = await mkdtemp(join(tmpdir(), "stodex-release-yml-"))
-        Object.assign(process.env, { GH_REPO: "example/stodex", OPENCODE_VERSION: "1.2.3", LATEST_YML_DIR: root, RUNNER_TEMP: root })
+        Object.assign(process.env, { GH_REPO: "example/stodex", STODEX_VERSION: "1.2.3", LATEST_YML_DIR: root, RUNNER_TEMP: root })
         try {
           await Bun.write(join(root, "upload.ts"), "export const uploads = []; export const $ = (strings, ...values) => { uploads.push(values); return Promise.resolve() }")
           const { uploads } = await import(join(root, "upload.ts"))

@@ -6,7 +6,7 @@ import { Box, Text, type KeyboardEvent, useTerminalSize, useIsInsideModal, Divid
 import { useModalOrTerminalSize } from "../../src-claude/context/modalContext"
 import { useKeybinding, useKeybindings } from "@anthropic/ink"
 import { useAppState } from "../state"
-import type { QuestionInfo } from "@opencode-ai/sdk/v2"
+import type { QuestionInfo } from "@stodex-ai/sdk/v2"
 import { editPromptInEditor, getExternalEditor, toIDEDisplayName } from "../memory/external"
 
 

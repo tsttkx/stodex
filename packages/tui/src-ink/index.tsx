@@ -1,8 +1,8 @@
 import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, setThemeConfigCallbacks, ThemeProvider } from "@anthropic/ink"
 import type { KeybindingWarning } from "@anthropic/ink"
 import { Effect } from "effect"
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
-import type { Session } from "@opencode-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { TuiApp } from "./app"
 import { AppStateProvider, loadSessionMessageHistory } from "./state"
@@ -127,7 +127,7 @@ export function TuiRoot({
         // Local hosts share durable history. Read it while the destination host
         // starts; its event subscription reconciles writes made during attachment.
         const source = current.current
-        const sourceClient = createOpencodeClient({
+        const sourceClient = createStodexClient({
           baseUrl: source.url,
           directory,
           headers: source.headers,
@@ -166,7 +166,7 @@ export function TuiRoot({
               : undefined,
           },
         }
-        const client = createOpencodeClient({ baseUrl: next.url, directory, headers: next.headers })
+        const client = createStodexClient({ baseUrl: next.url, directory, headers: next.headers })
         const ready = await (async () => {
           const initial = client.session.get({ sessionID }, { throwOnError: true, signal })
           const runtime = client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal })
@@ -188,7 +188,7 @@ export function TuiRoot({
                 : initial.data
               const core = session.directory === directory && !initial.data.metadata?.sessionWorktree ? prefetchedCore : undefined
               const destination = { ...next, directory: session.directory }
-              const targetClient = session.directory === directory ? client : createOpencodeClient({
+              const targetClient = session.directory === directory ? client : createStodexClient({
                 baseUrl: next.url, directory: session.directory, headers: next.headers,
               })
               // A stuck source host must not hold a ready destination hostage.

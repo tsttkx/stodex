@@ -6,8 +6,8 @@ import { dirname } from "path"
 import { KeyedMutex } from "./effect/keyed-mutex"
 import { FSUtil } from "./fs-util"
 import { EventV2 } from "./event"
-import { FileSystem } from "@opencode-ai/schema/filesystem"
-import { FileSystemWatcher } from "@opencode-ai/schema/filesystem-watcher"
+import { FileSystem } from "@stodex-ai/schema/filesystem"
+import { FileSystemWatcher } from "@stodex-ai/schema/filesystem-watcher"
 import { FileMutationHooks } from "./file-mutation-hooks"
 
 export interface Target {
@@ -77,11 +77,11 @@ export interface Interface {
   readonly remove: (input: RemoveInput) => Effect.Effect<RemoveResult, FSUtil.Error>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/FileMutation") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/FileMutation") {}
 
 /**
  * Serialize file changes by canonical target. Conditional writes compare and
- * write under the same process-local lock so cooperating OpenCode mutations do
+ * write under the same process-local lock so cooperating Stodex mutations do
  * not overwrite changes made from the same stale content.
  */
 const locks = KeyedMutex.makeUnsafe<string>()

@@ -94,7 +94,7 @@ describe.skipIf(!mysqlURL)("Zen usage billing against MySQL", () => {
         ]),
       ),
     })
-    await mock.module("@opencode-ai/console-resource", () => ({
+    await mock.module("@stodex-ai/console-resource", () => ({
       Resource: {
         App: { stage: "production" },
         Database: { host: "unused.invalid", username: "fixture", password: "fixture" },

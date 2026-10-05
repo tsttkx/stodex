@@ -1,7 +1,7 @@
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
-import type { Session } from "@opencode-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 
-type Client = ReturnType<typeof createOpencodeClient>
+type Client = ReturnType<typeof createStodexClient>
 
 export function loadBootstrapCore(client: Client, onStatusRequest?: () => void, signal?: AbortSignal, target?: Session | Promise<Session>) {
   const sessions = target

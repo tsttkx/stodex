@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test"
-import { base64Encode, checksum } from "@opencode-ai/core/util/encode"
-import { mockOpenCodeServer } from "../../utils/mock-server"
+import { base64Encode, checksum } from "@stodex-ai/core/util/encode"
+import { mockStodexServer } from "../../utils/mock-server"
 import { fixture } from "./session-timeline-stress.fixture"
 import { installStressSessionTabs, stressSessionHref } from "./timeline-test-helpers"
 
@@ -87,13 +87,13 @@ for (const value of cases) {
       const workspace = `${server}\u0000${fixture.directory}`
       const storage = [workspace, fixture.directory].map(
         (key) =>
-          `opencode.workspace.${key.slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, "-")}.${checksum(key)}.dat:workspace:followup`,
+          `stodex.workspace.${key.slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, "-")}.${checksum(key)}.dat:workspace:followup`,
       )
       await page.addInitScript(
         ({ value, server, storage, sessionID, directory, modern }) => {
-          localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale: value.locale }))
+          localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: value.locale }))
           localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: modern } }))
-          for (const key of ["opencode.global.dat:layout", `opencode.global.dat:${server}\u0000layout`]) {
+          for (const key of ["stodex.global.dat:layout", `stodex.global.dat:${server}\u0000layout`]) {
             localStorage.setItem(key, JSON.stringify({ fileTree: { opened: true, width: 280, tab: "changes" } }))
           }
           const followup = JSON.stringify({
@@ -105,7 +105,7 @@ for (const value of cases) {
                 prompt: [{ type: "text", content: `Queued message ${index}`, start: 0, end: 16 }],
                 context: [],
                 agent: "build",
-                model: { providerID: "opencode", modelID: "claude-opus-4-6" },
+                model: { providerID: "stodex", modelID: "claude-opus-4-6" },
               })),
             },
             paused: { [sessionID]: true },
@@ -135,7 +135,7 @@ for (const value of cases) {
         status: "added",
         patch: `diff --git a/src/count-${index}.ts b/src/count-${index}.ts\n--- /dev/null\n+++ b/src/count-${index}.ts\n@@ -0,0 +1 @@\n+export const count = ${index}\n`,
       }))
-      await mockOpenCodeServer(page, {
+      await mockStodexServer(page, {
         sessions: fixture.sessions.map((session) =>
           session.id === fixture.sourceID ? { ...session, revert: { messageID: messages[1]!.info.id } } : session,
         ),
@@ -191,9 +191,9 @@ for (const value of [
     const server = `http://127.0.0.1:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`
     await page.addInitScript(
       ({ locale, server }) => {
-        localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
+        localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale }))
         localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: false } }))
-        for (const key of ["opencode.global.dat:layout", `opencode.global.dat:${server}\u0000layout`]) {
+        for (const key of ["stodex.global.dat:layout", `stodex.global.dat:${server}\u0000layout`]) {
           localStorage.setItem(key, JSON.stringify({ sidebar: { opened: true, workspacesDefault: true } }))
         }
       },
@@ -205,7 +205,7 @@ for (const value of [
       directory: sandbox,
       time: { ...fixture.sessions[0]!.time, ...(index === value.count ? { archived: 1700000000001 } : {}) },
     }))
-    await mockOpenCodeServer(page, {
+    await mockStodexServer(page, {
       sessions: fixture.sessions,
       provider: fixture.provider,
       directory: fixture.directory,

@@ -4,7 +4,7 @@ import { Schema, SchemaGetter } from "effect"
 import { PositiveInt } from "../../schema"
 import { ConfigPermissionV1 } from "./permission"
 import { ConfigAgent } from "../../config/agent"
-import { Agent } from "@opencode-ai/schema/agent"
+import { Agent } from "@stodex-ai/schema/agent"
 import { ConfigHook } from "../../config/hook"
 
 const Color = Schema.Union([

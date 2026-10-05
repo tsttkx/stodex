@@ -1,5 +1,5 @@
 import type { ModelChoice } from "./state"
-import { clampEffort, modelSwitchEffort } from "@opencode-ai/omp/runtime"
+import { clampEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
 
 export function modelEffortLevels(model: ModelChoice | undefined) {
   if (model?.model.thinking) {

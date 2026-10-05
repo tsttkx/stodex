@@ -24,7 +24,7 @@ export interface Interface {
   readonly path: (sessionID: SessionSchema.ID) => Effect.Effect<string>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionTranscript") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/SessionTranscript") {}
 
 const layer = Layer.effect(
   Service,

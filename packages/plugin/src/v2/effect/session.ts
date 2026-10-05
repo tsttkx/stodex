@@ -1,4 +1,4 @@
-import type { ModelRef, Prompt } from "@opencode-ai/sdk/v2/types"
+import type { ModelRef, Prompt } from "@stodex-ai/sdk/v2/types"
 import type { Hooks } from "./registration.js"
 
 export type ModelMessagePart =

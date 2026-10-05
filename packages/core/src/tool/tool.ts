@@ -1,6 +1,6 @@
 export * as Tool from "./tool"
 
-import { ToolDefinition, ToolFailure, ToolOutput, type ToolCall } from "@opencode-ai/llm"
+import { ToolDefinition, ToolFailure, ToolOutput, type ToolCall } from "@stodex-ai/llm"
 import { Effect, JsonSchema, Option, Schema } from "effect"
 import type { AgentV2 } from "../agent"
 import type { SkillV2 } from "../skill"
@@ -10,7 +10,7 @@ import type { SubagentPolicy } from "../session/subagent-policy"
 import { PermissionV2 } from "../permission"
 import type { BackgroundJob } from "../background-job"
 import type { ModelV2 } from "../model"
-import type { Permission } from "@opencode-ai/schema/permission"
+import type { Permission } from "@stodex-ai/schema/permission"
 
 export interface Context {
   readonly sessionID: SessionSchema.ID

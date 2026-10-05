@@ -1,6 +1,6 @@
 import { Box, NoSelect, ScrollBox, Text, useHasSelection } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
-import type { CoordinatorTaskSnapshot } from "@opencode-ai/sdk/v2"
+import type { CoordinatorTaskSnapshot } from "@stodex-ai/sdk/v2"
 import React, { useMemo, useState } from "react"
 import { useAppState } from "./state"
 

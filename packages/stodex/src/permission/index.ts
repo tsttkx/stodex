@@ -1,0 +1,309 @@
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { ConfigPermissionV1 } from "@stodex-ai/core/v1/config/permission"
+import { InstanceState } from "@/effect/instance-state"
+import { Wildcard } from "@stodex-ai/core/util/wildcard"
+import { Deferred, Effect, Layer, Context } from "effect"
+import os from "os"
+import { PermissionV1 } from "@stodex-ai/core/v1/permission"
+import { EventV2Bridge } from "@/event-v2-bridge"
+import { dynamicWorkflowApprovalScope } from "@/dynamic-workflow/permission"
+
+export const Event = PermissionV1.Event
+
+export interface Interface {
+  readonly check: (input: PermissionV1.AskInput) => Effect.Effect<PermissionV1.Action>
+  readonly ask: (
+    input: PermissionV1.AskInput,
+    options?: { readonly remember?: boolean },
+  ) => Effect.Effect<void, PermissionV1.Error>
+  readonly reply: (
+    input: PermissionV1.ReplyInput,
+    options?: { readonly sessionID: PermissionV1.Request["sessionID"] },
+  ) => Effect.Effect<void, PermissionV1.NotFoundError>
+  readonly list: () => Effect.Effect<ReadonlyArray<PermissionV1.Request>>
+}
+
+interface PendingEntry {
+  info: PermissionV1.Request
+  deferred: Deferred.Deferred<void, PermissionV1.RejectedError | PermissionV1.CorrectedError>
+  remember: boolean
+}
+
+interface State {
+  pending: Map<PermissionV1.ID, PendingEntry>
+  approved: PermissionV1.Rule[]
+  sessionApproved: Map<string, PermissionV1.Rule[]>
+}
+
+export function evaluate(permission: string, pattern: string, ...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule {
+  return (
+    rulesets
+      .flat()
+      .findLast((rule) => Wildcard.match(permission, rule.permission) && Wildcard.match(pattern, rule.pattern)) ?? {
+      action: "ask",
+      permission,
+      pattern: "*",
+    }
+  )
+}
+
+export class Service extends Context.Service<Service, Interface>()("@stodex/Permission") {}
+
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const events = yield* EventV2Bridge.Service
+    const state = yield* InstanceState.make<State>(
+      Effect.fn("Permission.state")(function* (ctx) {
+        void ctx
+        const state = {
+          pending: new Map<PermissionV1.ID, PendingEntry>(),
+          approved: [],
+          sessionApproved: new Map<string, PermissionV1.Rule[]>(),
+        }
+
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function* () {
+            for (const item of state.pending.values()) {
+              yield* Deferred.fail(item.deferred, new PermissionV1.RejectedError())
+            }
+            state.pending.clear()
+          }),
+        )
+
+        return state
+      }),
+    )
+
+    const ask = Effect.fn("Permission.ask")(function* (
+      input: PermissionV1.AskInput,
+      options?: { readonly remember?: boolean },
+    ) {
+      const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
+      const remember = options?.remember !== false
+      const checked = checkRequest(input, remember ? approved : [], remember ? sessionApproved : new Map())
+      for (const item of checked.items) {
+        yield* Effect.logInfo("evaluated", { permission: input.permission, pattern: item.pattern, action: item.rule })
+        if (item.rule.action === "deny") {
+          return yield* new PermissionV1.DeniedError({
+            ruleset: input.ruleset.filter((rule) => Wildcard.match(input.permission, rule.permission)),
+          })
+        }
+      }
+
+      if (checked.action === "allow") return
+
+      const { ruleset: _, ...request } = input
+      const id = request.id ?? PermissionV1.ID.ascending()
+      const info: PermissionV1.Request = {
+        id,
+        sessionID: request.sessionID,
+        permission: request.permission,
+        patterns: request.patterns,
+        metadata: request.metadata,
+        always: remember ? request.always : [],
+        tool: request.tool,
+      }
+      yield* Effect.logInfo("asking", { id, permission: info.permission, patterns: info.patterns })
+
+      const deferred = yield* Deferred.make<void, PermissionV1.RejectedError | PermissionV1.CorrectedError>()
+      if (pending.has(id)) return yield* Effect.die(`Duplicate pending permission ID: ${id}`)
+      pending.set(id, { info, deferred, remember })
+      return yield* events.publish(Event.Asked, info).pipe(
+        Effect.andThen(Deferred.await(deferred)),
+        Effect.onInterrupt(() =>
+          Effect.gen(function* () {
+            if (pending.get(id)?.deferred !== deferred) return
+            pending.delete(id)
+            // Withdraw this prompt without applying reply()'s session-wide rejection.
+            yield* events.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (pending.get(id)?.deferred === deferred) pending.delete(id)
+          }),
+        ),
+      )
+    })
+
+    const reply = Effect.fn("Permission.reply")(
+      (input: PermissionV1.ReplyInput, options?: { readonly sessionID: PermissionV1.Request["sessionID"] }) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const { approved, pending, sessionApproved } = yield* InstanceState.get(state)
+            const existing = pending.get(input.requestID)
+            if (!existing || (options && existing.info.sessionID !== options.sessionID))
+              return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
+
+            // A failed or interrupted notification must leave the request retryable.
+            yield* restore(
+              events.publish(Event.Replied, {
+                sessionID: existing.info.sessionID,
+                requestID: existing.info.id,
+                reply: input.reply,
+              }),
+            )
+            if (pending.get(input.requestID) !== existing)
+              return yield* new PermissionV1.NotFoundError({ requestID: input.requestID })
+            pending.delete(input.requestID)
+
+            if (input.reply === "reject") {
+              yield* Deferred.fail(
+                existing.deferred,
+                input.message
+                  ? new PermissionV1.CorrectedError({ feedback: input.message })
+                  : new PermissionV1.RejectedError(),
+              )
+
+              for (const [id, item] of pending.entries()) {
+                if (item.info.sessionID !== existing.info.sessionID) continue
+                yield* restore(
+                  events.publish(Event.Replied, {
+                    sessionID: item.info.sessionID,
+                    requestID: item.info.id,
+                    reply: "reject",
+                  }),
+                )
+                if (pending.get(id) !== item) continue
+                pending.delete(id)
+                yield* Deferred.fail(item.deferred, new PermissionV1.RejectedError())
+              }
+              return
+            }
+
+            if (input.reply === "once" || !existing.remember) {
+              yield* Deferred.succeed(existing.deferred, undefined)
+              return
+            }
+
+            const approvalScope = dynamicWorkflowApprovalScope(existing.info.metadata)
+            const approvals = approvalScope ? (sessionApproved.get(approvalScope) ?? []) : approved
+            if (approvalScope && !sessionApproved.has(approvalScope)) sessionApproved.set(approvalScope, approvals)
+            for (const pattern of existing.info.always) {
+              approvals.push({
+                permission: existing.info.permission,
+                pattern,
+                action: "allow",
+              })
+            }
+            yield* Deferred.succeed(existing.deferred, undefined)
+
+            for (const [id, item] of pending.entries()) {
+              if (!item.remember) continue
+              const itemScope = dynamicWorkflowApprovalScope(item.info.metadata)
+              if (approvalScope ? itemScope !== approvalScope : item.info.sessionID !== existing.info.sessionID)
+                continue
+              const ok = item.info.patterns.every(
+                (pattern) => evaluate(item.info.permission, pattern, approvals).action === "allow",
+              )
+              if (!ok) continue
+              yield* restore(
+                events.publish(Event.Replied, {
+                  sessionID: item.info.sessionID,
+                  requestID: item.info.id,
+                  reply: "always",
+                }),
+              )
+              if (pending.get(id) !== item) continue
+              pending.delete(id)
+              yield* Deferred.succeed(item.deferred, undefined)
+            }
+          }),
+        ),
+    )
+
+    const list = Effect.fn("Permission.list")(function* () {
+      const pending = (yield* InstanceState.get(state)).pending
+      return Array.from(pending.values(), (item) => item.info)
+    })
+
+    const check = Effect.fn("Permission.check")(function* (input: PermissionV1.AskInput) {
+      const { approved, sessionApproved } = yield* InstanceState.get(state)
+      return checkRequest(input, approved, sessionApproved).action
+    })
+
+    return Service.of({ check, ask, reply, list })
+  }),
+)
+
+function checkRequest(
+  input: PermissionV1.AskInput,
+  approved: PermissionV1.Rule[],
+  sessionApproved: Map<string, PermissionV1.Rule[]>,
+) {
+  const approvalScope = dynamicWorkflowApprovalScope(input.metadata)
+  const approvals = approvalScope ? (sessionApproved.get(approvalScope) ?? []) : approved
+  const items = input.patterns.map((pattern) => {
+    const configured = evaluate(input.permission, pattern, input.ruleset)
+    const remembered = evaluate(input.permission, pattern, approvals)
+    const rule =
+      approvalScope && configured.action === "deny"
+        ? configured
+        : approvalScope && remembered.action === "allow"
+          ? remembered
+          : approvalScope
+            ? configured
+            : evaluate(input.permission, pattern, input.ruleset, approved)
+    return { pattern, rule }
+  })
+  const action = items.some((item) => item.rule.action === "deny")
+    ? ("deny" as const)
+    : items.some((item) => item.rule.action === "ask")
+      ? ("ask" as const)
+      : ("allow" as const)
+  return { action, items }
+}
+
+function expand(pattern: string): string {
+  if (pattern.startsWith("~/")) return os.homedir() + pattern.slice(1)
+  if (pattern === "~") return os.homedir()
+  if (pattern.startsWith("$HOME/")) return os.homedir() + pattern.slice(5)
+  if (pattern.startsWith("$HOME")) return os.homedir() + pattern.slice(5)
+  return pattern
+}
+
+export function fromConfig(permission: ConfigPermissionV1.Info) {
+  const ruleset: PermissionV1.Rule[] = []
+  for (const [key, value] of Object.entries(permission)) {
+    if (typeof value === "string") {
+      ruleset.push({ permission: key, action: value, pattern: "*" })
+      continue
+    }
+    ruleset.push(
+      ...Object.entries(value).map(([pattern, action]) => ({ permission: key, pattern: expand(pattern), action })),
+    )
+  }
+  return ruleset
+}
+
+export function merge(...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule[] {
+  return rulesets.flat()
+}
+
+export function disabled(tools: string[], ruleset: PermissionV1.Ruleset): Set<string> {
+  const edits = ["edit", "write", "apply_patch"]
+  const reads = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]
+  return new Set(
+    tools.filter((tool) => {
+      const permission = edits.includes(tool)
+        ? "edit"
+        : reads.includes(tool)
+          ? "read"
+          : tool === "AskUserQuestion"
+            ? "question"
+            : tool
+      const rule = ruleset.findLast((rule) => Wildcard.match(permission, rule.permission))
+      return rule?.pattern === "*" && rule.action === "deny"
+    }),
+  )
+}
+
+export function visibleTools<T>(tools: Record<string, T>, ruleset: PermissionV1.Ruleset): Record<string, T> {
+  const hidden = disabled(Object.keys(tools), ruleset)
+  return Object.fromEntries(Object.entries(tools).filter(([name]) => !hidden.has(name)))
+}
+
+export const node = LayerNode.make({ service: Service, layer: layer, deps: [EventV2Bridge.node] })
+
+export * as Permission from "."

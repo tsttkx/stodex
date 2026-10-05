@@ -3,7 +3,7 @@ export * as PermissionV2 from "./permission"
 import { makeLocationNode } from "./effect/app-node"
 import { Cause, Context, Deferred, Effect as EffectRuntime, Layer, Option, Schema, Semaphore } from "effect"
 import { eq } from "drizzle-orm"
-import { Permission } from "@opencode-ai/schema/permission"
+import { Permission } from "@stodex-ai/schema/permission"
 import { Database } from "./database/database"
 import { EventV2 } from "./event"
 import { Location } from "./location"
@@ -30,7 +30,7 @@ import {
   dynamicWorkflowApprovalScope,
 } from "./dynamic-workflow/permission"
 
-export { Effect, Rule, Ruleset } from "@opencode-ai/schema/permission"
+export { Effect, Rule, Ruleset } from "@stodex-ai/schema/permission"
 const missingAgentPermissions: Permission.Ruleset = [{ action: "*", resource: "*", effect: "deny" }]
 
 export const ID = Permission.ID
@@ -181,7 +181,7 @@ export interface Interface {
   readonly list: () => EffectRuntime.Effect<ReadonlyArray<Request>>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Permission") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/Permission") {}
 
 interface Pending {
   readonly request: Request

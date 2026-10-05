@@ -1,4 +1,4 @@
-import { LLM, LLMEvent, type LLMClientShape } from "@opencode-ai/llm"
+import { LLM, LLMEvent, type LLMClientShape } from "@stodex-ai/llm"
 import { DateTime, Effect, Schema } from "effect"
 import type { EventV2 } from "../../event"
 import { SessionEvent } from "../event"

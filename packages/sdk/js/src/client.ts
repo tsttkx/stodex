@@ -3,9 +3,9 @@ export * from "./gen/types.gen.js"
 import { createClient } from "./gen/client/client.gen.js"
 import { type Config } from "./gen/client/types.gen.js"
 import { mergeHeaders } from "./gen/client/utils.gen.js"
-import { OpencodeClient } from "./gen/sdk.gen.js"
+import { StodexClient } from "./gen/sdk.gen.js"
 import { wrapClientError } from "./error-interceptor.js"
-export { type Config as OpencodeClientConfig, OpencodeClient }
+export { type Config as StodexClientConfig, StodexClient }
 
 function pick(value: string | null, fallback?: string) {
   if (!value) return
@@ -18,7 +18,7 @@ function pick(value: string | null, fallback?: string) {
 function rewrite(request: Request, directory?: string) {
   if (request.method !== "GET" && request.method !== "HEAD") return request
 
-  const value = pick(request.headers.get("x-opencode-directory"), directory)
+  const value = pick(request.headers.get("x-stodex-directory"), directory)
   if (!value) return request
 
   const url = new URL(request.url)
@@ -27,11 +27,11 @@ function rewrite(request: Request, directory?: string) {
   }
 
   const next = new Request(url, request)
-  next.headers.delete("x-opencode-directory")
+  next.headers.delete("x-stodex-directory")
   return next
 }
 
-export function createOpencodeClient(config?: Config & { directory?: string }) {
+export function createStodexClient(config?: Config & { directory?: string }) {
   if (Array.isArray(config?.headers)) {
     config = { ...config, headers: new Headers(config.headers) }
   }
@@ -51,7 +51,7 @@ export function createOpencodeClient(config?: Config & { directory?: string }) {
     config = {
       ...config,
       headers: mergeHeaders(config.headers, {
-        "x-opencode-directory": encodeURIComponent(config.directory),
+        "x-stodex-directory": encodeURIComponent(config.directory),
       }),
     }
   }
@@ -59,5 +59,5 @@ export function createOpencodeClient(config?: Config & { directory?: string }) {
   const client = createClient(config)
   client.interceptors.request.use((request) => rewrite(request, config?.directory))
   client.interceptors.error.use(wrapClientError)
-  return new OpencodeClient({ client })
+  return new StodexClient({ client })
 }

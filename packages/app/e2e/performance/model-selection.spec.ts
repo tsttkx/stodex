@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
-import { base64Encode } from "@opencode-ai/core/util/encode"
-import { mockOpenCodeServer } from "../utils/mock-server"
+import { base64Encode } from "@stodex-ai/core/util/encode"
+import { mockStodexServer } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
 
 for (const item of [
@@ -11,11 +11,11 @@ for (const item of [
   ...["missing", "constructor", "__proto__", "toString"].map((modelID) => ({ modelID, exists: false })),
 ]) {
   test(`configured model selection preserves ${item.modelID}${item.exists ? "" : " fallback"}`, async ({ page }) => {
-    const directory = "C:/OpenCode/ModelSelection"
+    const directory = "C:/Stodex/ModelSelection"
     const sessionID = "ses_model_selection"
     const title = "Configured model selection"
     const time = { created: 1700000000000, updated: 1700000000000 }
-    await mockOpenCodeServer(page, {
+    await mockStodexServer(page, {
       directory,
       project: { id: "proj_model_selection", worktree: directory, time },
       sessions: [{ id: sessionID, slug: "model-selection", projectID: "proj_model_selection", directory, title, time }],

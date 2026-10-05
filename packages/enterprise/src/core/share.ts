@@ -1,4 +1,4 @@
-import type { Message, Model, Part, Session, SnapshotFileDiff } from "@opencode-ai/sdk/v2"
+import type { Message, Model, Part, Session, SnapshotFileDiff } from "@stodex-ai/sdk/v2"
 import z from "zod"
 import { Storage } from "./storage"
 

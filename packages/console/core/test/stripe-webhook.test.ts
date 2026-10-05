@@ -71,7 +71,7 @@ describe.skipIf(!mysqlURL)("Stripe webhook payment idempotency", () => {
       time_updated timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), time_deleted timestamp(3) NULL,
       PRIMARY KEY (workspace_id, id)
     ) ENGINE=InnoDB`)
-    mock.module("@opencode-ai/console-core/drizzle/index.js", () => ({
+    mock.module("@stodex-ai/console-core/drizzle/index.js", () => ({
       and,
       eq,
       or,
@@ -81,15 +81,15 @@ describe.skipIf(!mysqlURL)("Stripe webhook payment idempotency", () => {
         transaction: (callback: Parameters<typeof database.transaction>[0]) => database.transaction(callback),
       },
     }))
-    mock.module("@opencode-ai/console-resource", () => ({ Resource: { STRIPE_WEBHOOK_SECRET: { value: secret } } }))
-    mock.module("@opencode-ai/console-core/lite.js", () => ({ LiteData: { productID: () => "prod_lite" } }))
-    mock.module("@opencode-ai/console-core/black.js", () => ({ BlackData: { productID: () => "prod_black" } }))
-    mock.module("@opencode-ai/console-core/referral.js", () => ({
+    mock.module("@stodex-ai/console-resource", () => ({ Resource: { STRIPE_WEBHOOK_SECRET: { value: secret } } }))
+    mock.module("@stodex-ai/console-core/lite.js", () => ({ LiteData: { productID: () => "prod_lite" } }))
+    mock.module("@stodex-ai/console-core/black.js", () => ({ BlackData: { productID: () => "prod_black" } }))
+    mock.module("@stodex-ai/console-core/referral.js", () => ({
       Referral: {
         completeFromLiteSubscription: async (input: { workspaceID: string }) => referralCalls.push(input.workspaceID),
       },
     }))
-    mock.module("@opencode-ai/console-core/billing.js", () => ({
+    mock.module("@stodex-ai/console-core/billing.js", () => ({
       Billing: {
         get: () =>
           database

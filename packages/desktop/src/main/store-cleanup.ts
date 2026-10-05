@@ -79,8 +79,8 @@ export function deleteStoreFileIfEmpty(userDataPath: string, name: string) {
 
 function storeKind(name: string): StoreKind | undefined {
   if (!isStoreName(name)) return
-  if (/^opencode\.draft\..+\.dat$/.test(name)) return "draft"
-  if (/^opencode\.workspace\..+\.dat$/.test(name)) return "workspace"
+  if (/^stodex\.draft\..+\.dat$/.test(name)) return "draft"
+  if (/^stodex\.workspace\..+\.dat$/.test(name)) return "workspace"
 }
 
 async function isEmptyStore(file: string, size: number) {

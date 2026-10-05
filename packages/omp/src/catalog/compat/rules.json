@@ -58,9 +58,9 @@
 		"providers/ollama.kdl",
 		"providers/openai-codex.kdl",
 		"providers/openai.kdl",
-		"providers/opencode-go.kdl",
-		"providers/opencode-zen.kdl",
-		"providers/opencode.kdl",
+		"providers/stodex-go.kdl",
+		"providers/stodex-zen.kdl",
+		"providers/stodex.kdl",
 		"providers/openrouter.kdl",
 		"providers/qianfan.kdl",
 		"providers/sakana.kdl",
@@ -366,11 +366,11 @@
 						"class": "deepseek"
 					},
 					{
-						"id": "opencode-zen-big-pickle-family",
+						"id": "stodex-zen-big-pickle-family",
 						"model": "big-pickle",
-						"rationale": "OpenCode Zen's big-pickle is a DeepSeek reasoning alias whose upstream 400s require exact reasoning_content replay",
+						"rationale": "Stodex Zen's big-pickle is a DeepSeek reasoning alias whose upstream 400s require exact reasoning_content replay",
 						"provenance": "models.json census",
-						"provider": "opencode-zen",
+						"provider": "stodex-zen",
 						"class": "deepseek"
 					},
 					{
@@ -3124,17 +3124,17 @@
 		"discovery": {
 			"canonicalRecovery": [
 				"gmi-cloud",
-				"opencode-go",
+				"stodex-go",
 				"yolo-auto"
 			],
 			"responsesHintGroups": [
 				[
-					"opencode-go",
-					"opencode-zen"
+					"stodex-go",
+					"stodex-zen"
 				]
 			],
 			"responsesRouteModels": {
-				"opencode-go": [
+				"stodex-go": [
 					"deepseek-v4-flash",
 					"muse-spark-1.2"
 				]
@@ -3304,7 +3304,7 @@
 					"gitlab-duo",
 					"google-antigravity",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway",
 					"zenmux"
 				],
@@ -3333,7 +3333,7 @@
 					"github-copilot",
 					"gitlab-duo",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway"
 				],
 				"family": "haiku",
@@ -3351,7 +3351,7 @@
 					"github-copilot",
 					"gitlab-duo",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway",
 					"zenmux"
 				],
@@ -3379,7 +3379,7 @@
 					"cloudflare-ai-gateway",
 					"github-copilot",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"openrouter",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -3413,7 +3413,7 @@
 					"cloudflare-ai-gateway",
 					"github-copilot",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway",
 					"zenmux"
 				],
@@ -3439,7 +3439,7 @@
 					"amazon-bedrock",
 					"anthropic",
 					"cloudflare-ai-gateway",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway",
 					"zenmux"
 				],
@@ -3545,7 +3545,7 @@
 					"cloudflare-ai-gateway",
 					"github-copilot",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"openrouter",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -3578,7 +3578,7 @@
 					"cloudflare-ai-gateway",
 					"github-copilot",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway",
 					"zenmux"
 				],
@@ -3609,7 +3609,7 @@
 					"cloudflare-ai-gateway",
 					"github-copilot",
 					"google-vertex",
-					"opencode-zen",
+					"stodex-zen",
 					"vercel-ai-gateway",
 					"zenmux"
 				],
@@ -4098,8 +4098,8 @@
 					"nanogpt",
 					"novita",
 					"nvidia",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"together",
 					"venice",
 					"wafer-serverless",
@@ -4130,8 +4130,8 @@
 					"novita",
 					"nvidia",
 					"ollama-cloud",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"openrouter",
 					"together",
 					"venice",
@@ -4318,7 +4318,7 @@
 				"class": "deepseek",
 				"providers": [
 					"deepseek",
-					"opencode-go"
+					"stodex-go"
 				],
 				"family": "pro",
 				"wire": {
@@ -4362,7 +4362,7 @@
 					"deepseek",
 					"fireworks",
 					"nanogpt",
-					"opencode-go",
+					"stodex-go",
 					"openrouter"
 				],
 				"wire": {
@@ -4457,7 +4457,7 @@
 				"providers": [
 					"google",
 					"google-vertex",
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"family": "pro",
 				"revision": [
@@ -4487,7 +4487,7 @@
 				"providers": [
 					"google",
 					"google-vertex",
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"family": "flash",
 				"revision": [
@@ -4517,7 +4517,7 @@
 				"providers": [
 					"google",
 					"google-vertex",
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"family": "lite",
 				"revision": [
@@ -4559,7 +4559,7 @@
 				"class": "gemini",
 				"providers": [
 					"google",
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"revision": [
 					{
@@ -4964,8 +4964,8 @@
 					"kilo",
 					"nanogpt",
 					"novita",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"together",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -5049,8 +5049,8 @@
 					"nanogpt",
 					"novita",
 					"nvidia",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"together",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -5078,9 +5078,9 @@
 					"nanogpt",
 					"novita",
 					"nvidia",
-					"opencode",
-					"opencode-go",
-					"opencode-zen",
+					"stodex",
+					"stodex-go",
+					"stodex-zen",
 					"together",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -5142,7 +5142,7 @@
 					"nanogpt",
 					"novita",
 					"nvidia",
-					"opencode-zen",
+					"stodex-zen",
 					"venice",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -5324,8 +5324,8 @@
 					"kilo",
 					"nanogpt",
 					"novita",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"openrouter",
 					"venice",
 					"zenmux"
@@ -5348,8 +5348,8 @@
 					"kilo",
 					"nanogpt",
 					"novita",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"openrouter",
 					"venice",
 					"zenmux"
@@ -5394,8 +5394,8 @@
 					"nanogpt",
 					"novita",
 					"nvidia",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"together",
 					"venice",
 					"wafer-serverless",
@@ -5430,8 +5430,8 @@
 					"novita",
 					"nvidia",
 					"ollama-cloud",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"openrouter",
 					"together",
 					"venice",
@@ -5767,8 +5767,8 @@
 					"nanogpt",
 					"novita",
 					"ollama-cloud",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"synthetic",
 					"together",
 					"umans",
@@ -6063,8 +6063,8 @@
 					"aimlapi",
 					"kilo",
 					"nanogpt",
-					"opencode-go",
-					"opencode-zen",
+					"stodex-go",
+					"stodex-zen",
 					"venice",
 					"vercel-ai-gateway",
 					"zenmux"
@@ -10336,10 +10336,10 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:6",
+				"source": "providers/stodex-go.kdl:6",
 				"class": "deepseek",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"family": "flash",
 				"wire": {
@@ -10347,19 +10347,19 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:4",
+				"source": "providers/stodex-go.kdl:4",
 				"class": "deepseek",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:11",
+				"source": "providers/stodex-go.kdl:11",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10372,9 +10372,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:17",
+				"source": "providers/stodex-go.kdl:17",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10394,30 +10394,30 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:23",
+				"source": "providers/stodex-go.kdl:23",
 				"class": "glm",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:26",
+				"source": "providers/stodex-go.kdl:26",
 				"class": "kimi",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:30",
+				"source": "providers/stodex-go.kdl:30",
 				"class": "mimo",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"family": "v2",
 				"thinking": {
@@ -10425,20 +10425,20 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:29",
+				"source": "providers/stodex-go.kdl:29",
 				"class": "mimo",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"wire": {
 					"supportsToolChoice": false
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:37",
+				"source": "providers/stodex-go.kdl:37",
 				"class": "qwen",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"revision": [
 					{
@@ -10461,10 +10461,10 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:41",
+				"source": "providers/stodex-go.kdl:41",
 				"class": "qwen",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"revision": [
 					{
@@ -10487,9 +10487,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:47",
+				"source": "providers/stodex-go.kdl:47",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10512,9 +10512,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:52",
+				"source": "providers/stodex-go.kdl:52",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10532,9 +10532,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:57",
+				"source": "providers/stodex-go.kdl:57",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10554,9 +10554,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:62",
+				"source": "providers/stodex-go.kdl:62",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10575,9 +10575,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:66",
+				"source": "providers/stodex-go.kdl:66",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10602,9 +10602,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:70",
+				"source": "providers/stodex-go.kdl:70",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10624,9 +10624,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:75",
+				"source": "providers/stodex-go.kdl:75",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10639,9 +10639,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-go.kdl:79",
+				"source": "providers/stodex-go.kdl:79",
 				"providers": [
-					"opencode-go"
+					"stodex-go"
 				],
 				"models": [
 					{
@@ -10654,10 +10654,10 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:5",
+				"source": "providers/stodex-zen.kdl:5",
 				"class": "anthropic",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"revision": [
 					{
@@ -10680,40 +10680,40 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:9",
+				"source": "providers/stodex-zen.kdl:9",
 				"class": "deepseek",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:12",
+				"source": "providers/stodex-zen.kdl:12",
 				"class": "glm",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:15",
+				"source": "providers/stodex-zen.kdl:15",
 				"class": "kimi",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:19",
+				"source": "providers/stodex-zen.kdl:19",
 				"class": "mimo",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"family": "v2",
 				"thinking": {
@@ -10721,10 +10721,10 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:24",
+				"source": "providers/stodex-zen.kdl:24",
 				"class": "minimax",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"family": "m3",
 				"thinking": {
@@ -10732,10 +10732,10 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:29",
+				"source": "providers/stodex-zen.kdl:29",
 				"class": "openai",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"revision": [
 					{
@@ -10752,20 +10752,20 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:33",
+				"source": "providers/stodex-zen.kdl:33",
 				"class": "unknown",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"thinking": {
 					"mode": "effort"
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:37",
+				"source": "providers/stodex-zen.kdl:37",
 				"class": "xai",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"family": "grok",
 				"thinking": {
@@ -10773,9 +10773,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:42",
+				"source": "providers/stodex-zen.kdl:42",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10795,9 +10795,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:47",
+				"source": "providers/stodex-zen.kdl:47",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10813,9 +10813,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:51",
+				"source": "providers/stodex-zen.kdl:51",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10870,9 +10870,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:56",
+				"source": "providers/stodex-zen.kdl:56",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10891,9 +10891,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:60",
+				"source": "providers/stodex-zen.kdl:60",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10915,9 +10915,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:64",
+				"source": "providers/stodex-zen.kdl:64",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10933,9 +10933,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:68",
+				"source": "providers/stodex-zen.kdl:68",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10956,9 +10956,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:73",
+				"source": "providers/stodex-zen.kdl:73",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10980,9 +10980,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:78",
+				"source": "providers/stodex-zen.kdl:78",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -10995,9 +10995,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode-zen.kdl:82",
+				"source": "providers/stodex-zen.kdl:82",
 				"providers": [
-					"opencode-zen"
+					"stodex-zen"
 				],
 				"models": [
 					{
@@ -11016,9 +11016,9 @@
 				}
 			},
 			{
-				"source": "providers/opencode.kdl:3",
+				"source": "providers/stodex.kdl:3",
 				"providers": [
-					"opencode"
+					"stodex"
 				],
 				"thinking": {
 					"mode": "effort"
@@ -13492,7 +13492,7 @@
 				"default": "openai-completions"
 			},
 			{
-				"provider": "opencode-zen",
+				"provider": "stodex-zen",
 				"routes": [
 					{
 						"api": "openai-completions",
@@ -13506,7 +13506,7 @@
 				]
 			},
 			{
-				"provider": "opencode-go",
+				"provider": "stodex-go",
 				"routes": [
 					{
 						"api": "openai-responses",

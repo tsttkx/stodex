@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { Message, ToolDefinition } from "@opencode-ai/llm"
-import { AgentV2 } from "@opencode-ai/core/agent"
-import { AgentListing } from "@opencode-ai/core/session/runner/agent-listing"
+import { Message, ToolDefinition } from "@stodex-ai/llm"
+import { AgentV2 } from "@stodex-ai/core/agent"
+import { AgentListing } from "@stodex-ai/core/session/runner/agent-listing"
 
 const original = process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES
 

@@ -79,8 +79,8 @@ function installShortcuts() {
 function clearHighlightFind() {
   const api = (globalThis as { CSS?: { highlights?: { delete: (name: string) => void } } }).CSS?.highlights
   if (!api) return
-  api.delete("opencode-find")
-  api.delete("opencode-find-current")
+  api.delete("stodex-find")
+  api.delete("stodex-find-current")
 }
 
 function supportsHighlights() {
@@ -297,17 +297,17 @@ export function createFileFind(opts: CreateFileFindOptions) {
     const Highlight = (globalThis as { Highlight?: typeof globalThis.Highlight }).Highlight
     if (!api || typeof Highlight !== "function") return false
 
-    api.delete("opencode-find")
-    api.delete("opencode-find-current")
+    api.delete("stodex-find")
+    api.delete("stodex-find-current")
 
     const active = ranges[currentIndex]
-    if (active) api.set("opencode-find-current", new Highlight(active))
+    if (active) api.set("stodex-find-current", new Highlight(active))
 
     const rest = new Highlight()
     ranges.forEach((range, index) => {
       if (index !== currentIndex) rest.add(range)
     })
-    if (rest.size > 0) api.set("opencode-find", rest)
+    if (rest.size > 0) api.set("stodex-find", rest)
     return true
   }
 

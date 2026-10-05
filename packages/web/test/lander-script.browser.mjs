@@ -15,7 +15,7 @@ async function check(name, run) {
   page.on("pageerror", (error) => errors.push(error.message))
   try {
     await page.clock.install()
-    await page.setContent('<button class="command" data-command="npm install -g opencode-ai">Copy</button>')
+    await page.setContent('<button class="command" data-command="npm install -g stodex-ai">Copy</button>')
     await page.evaluate(() => {
       let attempt = 0
       Object.defineProperty(navigator, "clipboard", {

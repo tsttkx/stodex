@@ -2052,7 +2052,7 @@ export type GlobalEvent = {
 export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR"
 
 /**
- * Server configuration for opencode serve and web commands
+ * Server configuration for stodex serve and web commands
  */
 export type ServerConfig = {
   port?: number

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ConfigClaudeSettings } from "@opencode-ai/core/config/claude-settings"
-import { ConfigPermissionV1 } from "@opencode-ai/core/v1/config/permission"
-import { Permission } from "@opencode-ai/schema/permission"
+import { ConfigClaudeSettings } from "@stodex-ai/core/config/claude-settings"
+import { ConfigPermissionV1 } from "@stodex-ai/core/v1/config/permission"
+import { Permission } from "@stodex-ai/schema/permission"
 
 for (const name of ["__proto__", "constructor", "toString"]) {
   test(`Claude settings retain the custom ${name} tool in V2 permissions`, () => {

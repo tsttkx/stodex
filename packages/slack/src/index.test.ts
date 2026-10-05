@@ -20,8 +20,8 @@ mock.module("@slack/bolt", () => ({
     async start() {}
   },
 }))
-mock.module("@opencode-ai/sdk", () => ({
-  createOpencode: async () => ({
+mock.module("@stodex-ai/sdk", () => ({
+  createStodex: async () => ({
     client: {
       event: { subscribe: async () => ({ stream: (async function* () {})() }) },
       session: {

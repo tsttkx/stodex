@@ -9,7 +9,7 @@ import type {
   SystemPart,
   ThinkingConfig,
   ToolDefinition,
-} from "@opencode-ai/llm"
+} from "@stodex-ai/llm"
 import { Context, Effect, Schema } from "effect"
 import type { AgentV2 } from "../../agent"
 import type { ModelV2 } from "../../model"
@@ -22,13 +22,13 @@ import type { ContextSnapshotDecodeError, MessageDecodeError } from "../error"
 import { SessionRunnerModel } from "./model"
 import type { SystemContext } from "../../system-context/index"
 import type { ToolOutputStore } from "../../tool-output-store"
-import type { SessionContext } from "@opencode-ai/schema/session-context"
+import type { SessionContext } from "@stodex-ai/schema/session-context"
 import type { Tool } from "../../tool/tool"
 import type { PermissionV2 } from "../../permission"
 import type { Hook } from "../../hook"
 import type { SessionInput } from "../input"
 import type { SessionFork } from "../fork"
-import type { Worktree } from "@opencode-ai/schema/session-agent-task"
+import type { Worktree } from "@stodex-ai/schema/session-agent-task"
 
 export type RunError =
   | LLMError
@@ -216,4 +216,4 @@ export interface Interface {
   }) => Effect.Effect<void, RunError>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionRunner") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/SessionRunner") {}

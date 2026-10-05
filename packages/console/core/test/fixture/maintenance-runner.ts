@@ -14,7 +14,7 @@ if (script !== "freeze-workspace.ts" && script !== "credit-workspace.ts")
   throw new Error("Unexpected maintenance script")
 const pool = createPool({ uri: connection.toString() })
 const database = drizzle({ client: pool })
-mock.module("@opencode-ai/console-resource", () => ({
+mock.module("@stodex-ai/console-resource", () => ({
   Resource: {
     Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
     STRIPE_SECRET_KEY: { value: "sk_test_fixture" },

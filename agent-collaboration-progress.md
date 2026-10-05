@@ -56,7 +56,7 @@
 
 详细历史记录见 [本机协作验收报告](./agent-collaboration-verification.md)。真实模型验收报告：`D:\stodex-tests\agent-collaboration-live-1789552257750\report.json`；主会话和两个子 Agent 均为 `tiaohe/gpt-5.6-luna`，结果 `ALPHA=81; BETA=77; TOTAL=158`。这不是 1000 Agent 或大型项目性能验收。
 
-本会话此前还修复了共享宿主退出、Team 输入所有权交接、Worktree 准备取消及后台状态兼容。记录结果：Core 81 测试通过；共享宿主 10 个场景经过首轮及超时场景重跑验证；退出 5 测试通过。TUI 后续修复状态栏权限闭包和交互夹具，23 个交互测试加 46 个组件测试通过。Core、OpenCode、TUI 类型检查通过。对应日志保存在 Windows 临时目录的 `stodex-resume-*` 和 `stodex-six-*` 文件中。这些结果为历史验证，本批不冒记为重新运行。
+本会话此前还修复了共享宿主退出、Team 输入所有权交接、Worktree 准备取消及后台状态兼容。记录结果：Core 81 测试通过；共享宿主 10 个场景经过首轮及超时场景重跑验证；退出 5 测试通过。TUI 后续修复状态栏权限闭包和交互夹具，23 个交互测试加 46 个组件测试通过。Core、Stodex、TUI 类型检查通过。对应日志保存在 Windows 临时目录的 `stodex-resume-*` 和 `stodex-six-*` 文件中。这些结果为历史验证，本批不冒记为重新运行。
 
 ### 批次 1：Workflow 执行规模与恢复边界（已完成）
 
@@ -80,7 +80,7 @@
 
 #### 2B：宿主、权限与 UI 核对（已完成）
 
-- 在 `packages/opencode` 执行 `bun test test/dynamic-workflow test/tool/workflow.test.ts test/command/workflow-save.test.ts`：**50 pass / 0 fail、195 断言、7 文件**。覆盖暂停／恢复、单 Agent 停止与重启、预算、角色隔离、权限交集、保存冲突及完成通知。日志：`%TEMP%\stodex-collaboration-workflow-host-tests.log`。
+- 在 `packages/stodex` 执行 `bun test test/dynamic-workflow test/tool/workflow.test.ts test/command/workflow-save.test.ts`：**50 pass / 0 fail、195 断言、7 文件**。覆盖暂停／恢复、单 Agent 停止与重启、预算、角色隔离、权限交集、保存冲突及完成通知。日志：`%TEMP%\stodex-collaboration-workflow-host-tests.log`。
 - 真实共享 daemon 审批回归：`bun test test/tool/task.test.ts --test-name-pattern 'shared daemon publishes a real Dynamic Workflow permission'`。审批请求和启动均正常；原断言遗漏现有启动提示中的 Workflow 名称，已修正测试，重跑 **1 pass / 0 fail、4 断言**。日志：`%TEMP%\stodex-collaboration-workflow-launch-permission-final.log`；初次失败另保留，未计作成功。
 - 权限边界保持：Static Workflow 原权限不变；Dynamic 启动走宿主审批与会话授权；子 Agent 能力由定义和继承规则交集决定，deny 优先，脚本声明不能自行授权；副作用通过 Agent 工具执行。测试覆盖不代替全部真实服务验收。
 - 在 `packages/tui` 执行 `bun test test/workflows.test.ts test/workflow-retention.test.ts test/workflow-activity.test.ts test/workflow-dialog-regressions.test.tsx`：初轮 **83 pass / 1 timeout**。唯一超时为 Static 页面列对齐（默认 5 秒，实际约 6.2 秒）。随后保留默认时限，单独复核两种页面对齐并补验审批弹窗：`bun test test/workflow-dialog-regressions.test.tsx test/app-render.test.tsx --test-name-pattern 'pages share aligned frames|workflow.start renders|child permissions and questions preempt|a permission already resolved elsewhere'`，**5 pass / 0 fail、728 断言**；Static 对齐约 1.86 秒。未放宽断言或超时；这证明独立重跑通过，不能声称首轮零失败，也不能单凭重跑确定超时根因。日志：`%TEMP%\stodex-collaboration-workflow-ui-tests.log`、`stodex-collaboration-workflow-ui-recheck.log`。
@@ -95,7 +95,7 @@
 - 恢复前计入所有已有结果的预算，包括脚本后面才会读到的缓存结果；失败重试只能使用剩余额度。连续失败恢复到预算上限后不再派发，1000 Agent 上限仍有效。
 - 宿主验证覆盖从保存的 `scriptPath` 恢复同一个 run：首次失败，第二次只重试失败项并继续后续任务，第三次全部复用，源码哈希保持一致。
 - 引擎验证：新增测试先复现旧失败无法恢复；`packages/workflow-engine` 的 `bun test` **217 pass / 0 fail、568 断言、21 文件**。之后补旧版日志兼容测试，先复现失败再修复；`bun test src/__tests__/journal.test.ts src/__tests__/integration.test.ts` **21 pass / 0 fail、76 断言**。这些测试有重叠，不累加。日志：`%TEMP%\stodex-collaboration-resume-engine-final.log`、`stodex-collaboration-resume-journal-final.log`。
-- 宿主验证：在 `packages/opencode` 执行 `bun test test/dynamic-workflow/runtime.test.ts`，**20 pass / 0 fail、94 断言**；`bun typecheck` 通过。Workflow 引擎最终 `bun typecheck` 也通过。日志：`%TEMP%\stodex-collaboration-resume-host-tests.log`、`stodex-collaboration-resume-host-typecheck.log`、`stodex-collaboration-resume-engine-typecheck-final.log`。最终 `git diff --check` 通过。
+- 宿主验证：在 `packages/stodex` 执行 `bun test test/dynamic-workflow/runtime.test.ts`，**20 pass / 0 fail、94 断言**；`bun typecheck` 通过。Workflow 引擎最终 `bun typecheck` 也通过。日志：`%TEMP%\stodex-collaboration-resume-host-tests.log`、`stodex-collaboration-resume-host-typecheck.log`、`stodex-collaboration-resume-engine-typecheck-final.log`。最终 `git diff --check` 通过。
 - 验证边界：使用真实隔离脚本、文件日志和 Stodex 宿主适配器，额度错误由测试后端返回；未使用真实供应商账号制造额度耗尽或等待配额重置，不将其记为线上验收。
 - 此时发现的终止运行面板恢复／重跑缺口已在 2D 补齐，额度等待和实际交互在 2E 另行验证，不用本批选择性恢复测试替代。
 
@@ -151,8 +151,8 @@
 
 - 原生面板真实 HTTP／V2 回归增加旧会话无权限规则场景：拒绝后可以再次申请；选择本会话授权后恢复复用成功结果，后续重跑不重复询问；新运行可停止；追加显式 deny 后旧授权不能绕过。最终 **1 pass / 0 fail、18 断言**，日志 `%TEMP%\stodex-collaboration-panel-grants-final.log`。这与 3A 的 HTTP 组合有重叠，不累加成不同场景总数。
 - 共享 daemon 的真实审批请求／批准／后台启动回归：最终代码首轮四项断言执行后整例超时（默认 5 秒，实际约 9.4 秒），日志 `stodex-collaboration-final-shared-approval.log`。没有放宽该测试时限，独立复核 **1 pass / 0 fail、4 断言**，案例约 3.19 秒，日志 `stodex-collaboration-final-shared-approval2.log`。首轮超时保留，不据此推定唯一根因。
-- 包目录内类型检查通过：Workflow Engine（`stodex-collaboration-resume-engine-typecheck-final.log`）、Core（`stodex-collaboration-final-core-typecheck.log`）、TUI（`stodex-collaboration-final-tui-typecheck.log`）、OpenCode 最终审批修改后（`stodex-collaboration-final-opencode-typecheck2.log`）、legacy JS SDK（`stodex-collaboration-final-sdk-typecheck.log`）。均使用 `bun typecheck`，没有直接运行 `tsc`。
-- 新 HTTP API 后执行 `bun packages/sdk/js/script/build.ts` 和 `packages/client` 内 `bun run generate`，分别见 `stodex-relaunch-sdk.log`、`stodex-relaunch-client.log`。没有手改生成文件。最终 `packages/opencode` 内 `bun run build:worker` 通过，**3691 verified files**，日志 `stodex-collaboration-final-worker2.log`。
+- 包目录内类型检查通过：Workflow Engine（`stodex-collaboration-resume-engine-typecheck-final.log`）、Core（`stodex-collaboration-final-core-typecheck.log`）、TUI（`stodex-collaboration-final-tui-typecheck.log`）、Stodex 最终审批修改后（`stodex-collaboration-final-stodex-typecheck2.log`）、legacy JS SDK（`stodex-collaboration-final-sdk-typecheck.log`）。均使用 `bun typecheck`，没有直接运行 `tsc`。
+- 新 HTTP API 后执行 `bun packages/sdk/js/script/build.ts` 和 `packages/client` 内 `bun run generate`，分别见 `stodex-relaunch-sdk.log`、`stodex-relaunch-client.log`。没有手改生成文件。最终 `packages/stodex` 内 `bun run build:worker` 通过，**3691 verified files**，日志 `stodex-collaboration-final-worker2.log`。
 - 最终 diff 审阅覆盖恢复归属与同步注册顺序、启动参数／journal 复用、审批覆盖后的面板返回、Team 关闭边界和 LocationServiceMap 共用所有者；`git diff --check` 通过。修改保留在当前工作区，未提交、推送或修改用户开关。
 
 ## 当前范围结论与验证限制
@@ -176,5 +176,5 @@
 - 已贯通 runtime、WorkflowV2、SessionFork 和面板 relaunch，复用既有 TaskIsolation 的 Git／Hook／锁与清理实现；继承宿主配置与权限，保护原目录，释放目标 Runner 缓存。
 - 新增 10 个真实 HTTP／Git 用例通过，验证并发独立 checkout、清理／脏目录保留、创建失败拒绝、取消、重启、恢复／重跑及审批。另验证共享目录旧入口 2 项、Static Coordinator 2 项、Workflow 宿主 58 项。详细命令、首轮失败及日志见 `agent-collaboration-review.md` 的 R6。
 - 普通 Agent 调度定向复核 41 项／321 断言通过，测试进程显式设置 `STODEX_EXPERIMENTAL_AGENT_TEAMS=0`；本机用户 Teams 开关仍保持启用。混合回归首轮受本机开关影响的 4 项失败记录保留，不以它们修改产品行为。
-- Core 其余 6 文件共 78 项首轮通过；Core／OpenCode 最终类型检查与 worker **3693 verified files** 构建通过，`git diff --check` 通过。本批未改变公共 API 或 TUI；没有重复累计先前测试结果。
+- Core 其余 6 文件共 78 项首轮通过；Core／Stodex 最终类型检查与 worker **3693 verified files** 构建通过，`git diff --check` 通过。本批未改变公共 API 或 TUI；没有重复累计先前测试结果。
 - 当前文档约定范围已补齐；分屏 Teams、远程／云端通信继续暂缓，全仓 review 继续保持未完成状态。未提交、推送或重启用户应用。

@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { Message, ToolResultPart } from "@opencode-ai/llm"
-import { SessionV2 } from "@opencode-ai/core/session"
-import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
-import { ToolResultBudget } from "@opencode-ai/core/session/runner/tool-result-budget"
+import { Message, ToolResultPart } from "@stodex-ai/llm"
+import { SessionV2 } from "@stodex-ai/core/session"
+import { ToolOutputStore } from "@stodex-ai/core/tool-output-store"
+import { ToolResultBudget } from "@stodex-ai/core/session/runner/tool-result-budget"
 import { testEffect } from "./lib/effect"
 
 const sessionID = SessionV2.ID.make("ses_budget_test")

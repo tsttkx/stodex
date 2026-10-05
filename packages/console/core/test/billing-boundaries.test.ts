@@ -26,7 +26,7 @@ describe.skipIf(!mysqlURL)("Billing ownership and coupon admission", () => {
     await pool.query(
       "CREATE TABLE coupon (email varchar(255), type varchar(32), time_redeemed timestamp(3) NULL, PRIMARY KEY(email, type))",
     )
-    await mock.module("@opencode-ai/console-resource", () => ({
+    await mock.module("@stodex-ai/console-resource", () => ({
       Resource: {
         Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
         ZEN_LITE_PRICE: {},

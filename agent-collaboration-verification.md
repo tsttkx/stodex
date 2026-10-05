@@ -46,11 +46,11 @@
 | Agent View 停止交互 | 慢停止完成后才开启移除确认窗口，失败不误删 | 3 项、17 个断言通过 |
 | 实际 `/batch` 入口 | 使用共享原生模板；参数只解释一次，不重复追加 | 2 项、12 个断言通过 |
 
-此外已运行定义解析、生命周期 Hooks、任务路由、Team Plan 审批、普通 Plan 和权限边界的相关回归。测试代码位于 `packages/core/test`、`packages/opencode/test`、`packages/server/test` 与 `packages/tui/test`。
+此外已运行定义解析、生命周期 Hooks、任务路由、Team Plan 审批、普通 Plan 和权限边界的相关回归。测试代码位于 `packages/core/test`、`packages/stodex/test`、`packages/server/test` 与 `packages/tui/test`。
 
-Schema、Protocol、Client、Core、OpenCode、Server、TUI 七个包的 `bun typecheck` 均已通过，命令从对应包目录执行。公共接口已通过 `packages/client` 的生成脚本及 legacy JavaScript SDK 构建脚本重新生成，没有手工修改生成代码。
+Schema、Protocol、Client、Core、Stodex、Server、TUI 七个包的 `bun typecheck` 均已通过，命令从对应包目录执行。公共接口已通过 `packages/client` 的生成脚本及 legacy JavaScript SDK 构建脚本重新生成，没有手工修改生成代码。
 
-最终代码冻结后，`packages/opencode` 的 `bun run build:worker` 成功构建并验证 3690 个输入文件；随后实际 CLI Worktree 启动与宿主回收测试再次通过（1 项、127 个断言、64.53 秒）。当前运行中的旧 Stodex 进程需要重启后才能使用这次实现。
+最终代码冻结后，`packages/stodex` 的 `bun run build:worker` 成功构建并验证 3690 个输入文件；随后实际 CLI Worktree 启动与宿主回收测试再次通过（1 项、127 个断言、64.53 秒）。当前运行中的旧 Stodex 进程需要重启后才能使用这次实现。
 
 ## 实际边界
 
@@ -65,5 +65,5 @@ Schema、Protocol、Client、Core、OpenCode、Server、TUI 七个包的 `bun ty
 - R6 已补齐：显式 `agent(prompt, { isolation: "worktree" })` 使用真实独立 checkout，首次启动及面板重跑共用宿主 Runner 的隔离服务；不是只记录目录或通过提示词约束写入。
 - 新增 10 个实际 HTTP／Git 用例通过，涵盖独立并发目录与锁、宿主配置继承、真实写入与保留、原目录防写、权限过滤、非 Git／Hook 失败拒绝、提前／运行中取消、写入后取消保留、恢复与重跑、单 Agent 重启。
 - 相邻共享入口 2 项、Static Coordinator 2 项、Workflow 宿主 58 项通过。Core 的 78 项相邻用例首轮通过；普通调度夹具按普通模式设置测试环境后 41 项通过，首轮受本机 Teams 开关影响的 4 项失败及复核过程保留在 review 报告。
-- 本批 Core／OpenCode 包内 `bun typecheck` 通过；worker 重新构建，**3693 verified files**。本批未修改公共 Protocol／HttpApi，不需要重新生成客户端。未重启当前用户进程。
+- 本批 Core／Stodex 包内 `bun typecheck` 通过；worker 重新构建，**3693 verified files**。本批未修改公共 Protocol／HttpApi，不需要重新生成客户端。未重启当前用户进程。
 - 详细日志、首轮失败和修复依据见 [R6 review](./agent-collaboration-review.md)。此结论覆盖文档约定的本机实现范围，全仓 review 仍未完成。

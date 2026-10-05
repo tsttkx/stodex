@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ClaudePermissionUpdate } from "@opencode-ai/core/permission/claude-update"
+import { ClaudePermissionUpdate } from "@stodex-ai/core/permission/claude-update"
 
 for (const name of ["constructor", "toString", "valueOf", "__proto__"]) {
   test(`permission updates retain literal tool name ${name}`, () => {

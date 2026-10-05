@@ -1,5 +1,5 @@
 import { Box, NoSelect, Text, useTerminalSize } from "@anthropic/ink"
-import type { PermissionRequest } from "@opencode-ai/sdk/v2"
+import type { PermissionRequest } from "@stodex-ai/sdk/v2"
 import { parsePatch } from "diff"
 import { basename, relative } from "node:path"
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react"

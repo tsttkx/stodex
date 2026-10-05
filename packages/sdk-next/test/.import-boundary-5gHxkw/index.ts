@@ -1,1 +1,1 @@
-export * from "@opencode-ai/sdk-next"
+export * from "@stodex-ai/sdk-next"

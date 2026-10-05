@@ -1,8 +1,8 @@
-import type { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import type { createStodexClient } from "@stodex-ai/sdk/v2"
 
 /** A lightweight list is never an authoritative replacement for fork history. */
 export async function completeSessionMetadata(
-  client: ReturnType<typeof createOpencodeClient>,
+  client: ReturnType<typeof createStodexClient>,
   sessionID: string,
   metadata: Record<string, unknown>,
 ) {

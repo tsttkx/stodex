@@ -7,7 +7,7 @@ import {
   wslTerminalArgs,
 } from "./policy"
 import {
-  expectOpencodeVersion,
+  expectStodexVersion,
   pendingRestartAfterWslInstall,
   pollWslHealth,
   wslServerIdsToStartOnInitialize,
@@ -23,7 +23,7 @@ mock.module("../store", () => ({
 const { createWslServersController } = await import("./servers")
 
 let persistedServers: WslServerConfig[] = []
-let releaseOpencodeResolve: (() => void) | undefined
+let releaseStodexResolve: (() => void) | undefined
 
 test("starts every configured WSL server on initialization", () => {
   expect(
@@ -35,13 +35,13 @@ test("starts every configured WSL server on initialization", () => {
 })
 
 test("rejects an update that did not install the desktop version", () => {
-  expect(() => expectOpencodeVersion("1.16.2", "1.16.2")).not.toThrow()
-  expect(() => expectOpencodeVersion("1.14.35", "1.16.2")).toThrow(
-    "OpenCode update finished but Debian still reports 1.14.35; expected 1.16.2",
+  expect(() => expectStodexVersion("1.16.2", "1.16.2")).not.toThrow()
+  expect(() => expectStodexVersion("1.14.35", "1.16.2")).toThrow(
+    "Stodex update finished but Debian still reports 1.14.35; expected 1.16.2",
   )
 })
 
-test("restarts an existing distro server after updating OpenCode", () => {
+test("restarts an existing distro server after updating Stodex", () => {
   expect(
     wslServerIdToRestart(
       [
@@ -63,7 +63,7 @@ test("clears cached distro probes when removing a WSL server", () => {
       {
         Debian: {
           distro: "Debian",
-          resolvedPath: "/home/luke/.opencode/bin/opencode",
+          resolvedPath: "/home/luke/.stodex/bin/stodex",
           version: "1.16.2",
           expectedVersion: "1.16.2",
           matchesDesktop: true,
@@ -72,7 +72,7 @@ test("clears cached distro probes when removing a WSL server", () => {
       },
       "Debian",
     ),
-  ).toEqual({ distroProbes: {}, opencodeChecks: {} })
+  ).toEqual({ distroProbes: {}, stodexChecks: {} })
 })
 
 test("opens terminals for distro names containing spaces", () => {
@@ -112,9 +112,9 @@ test("derives a required Windows restart from the post-install runtime probe", (
   expect(pendingRestartAfterWslInstall({ available: true, version: "WSL version: 2.6.1", error: null })).toBe(false)
 })
 
-test("ignores stale background OpenCode checks after removing a WSL server", async () => {
+test("ignores stale background Stodex checks after removing a WSL server", async () => {
   persistedServers = []
-  releaseOpencodeResolve = undefined
+  releaseStodexResolve = undefined
   const controller = createWslServersController(
     "1.16.2",
     async () => ({
@@ -123,25 +123,25 @@ test("ignores stale background OpenCode checks after removing a WSL server", asy
         onExit: () => undefined,
       },
       url: "http://127.0.0.1:4096",
-      username: "opencode",
+      username: "stodex",
       password: "secret",
     }),
     testControllerOptions(),
   )
 
   await controller.addServer("Debian")
-  await waitFor(() => !!releaseOpencodeResolve)
+  await waitFor(() => !!releaseStodexResolve)
   await controller.removeServer("wsl:Debian")
-  releaseOpencodeResolve?.()
+  releaseStodexResolve?.()
   await new Promise((resolve) => setTimeout(resolve, 0))
 
   expect(controller.getState().servers).toEqual([])
-  expect(controller.getState().opencodeChecks).toEqual({})
+  expect(controller.getState().stodexChecks).toEqual({})
 })
 
-test("ignores stale startup OpenCode checks after removing a WSL server", async () => {
+test("ignores stale startup Stodex checks after removing a WSL server", async () => {
   persistedServers = [{ id: "wsl:Debian", distro: "Debian" }]
-  releaseOpencodeResolve = undefined
+  releaseStodexResolve = undefined
   const controller = createWslServersController(
     "1.16.2",
     async () => new Promise<never>(() => undefined),
@@ -149,20 +149,20 @@ test("ignores stale startup OpenCode checks after removing a WSL server", async 
   )
 
   await controller.initialize()
-  await waitFor(() => !!releaseOpencodeResolve)
+  await waitFor(() => !!releaseStodexResolve)
   await controller.removeServer("wsl:Debian")
-  releaseOpencodeResolve?.()
+  releaseStodexResolve?.()
   await new Promise((resolve) => setTimeout(resolve, 0))
 
   expect(controller.getState().servers).toEqual([])
-  expect(controller.getState().opencodeChecks).toEqual({})
+  expect(controller.getState().stodexChecks).toEqual({})
 })
 
-test("probes addable distros in parallel before checking OpenCode", async () => {
+test("probes addable distros in parallel before checking Stodex", async () => {
   persistedServers = []
   const started: string[] = []
   const release = new Map<string, () => void>()
-  const opencode: string[] = []
+  const stodex: string[] = []
   const controller = createWslServersController("1.16.2", async () => new Promise<never>(() => undefined), {
     ...testControllerOptions(),
     probeDistro: async (distro) => {
@@ -170,28 +170,28 @@ test("probes addable distros in parallel before checking OpenCode", async () => 
       await new Promise<void>((resolve) => release.set(distro, resolve))
       return { name: distro, canExecute: true, hasBash: true, hasCurl: true, error: null }
     },
-    resolveOpencode: async (distro) => {
-      opencode.push(distro)
-      return "/home/me/.opencode/bin/opencode"
+    resolveStodex: async (distro) => {
+      stodex.push(distro)
+      return "/home/me/.stodex/bin/stodex"
     },
   })
 
   const task = controller.probeAddable(["Debian", "Ubuntu"])
   await waitFor(() => started.length === 2)
   expect(started).toEqual(["Debian", "Ubuntu"])
-  expect(opencode).toEqual([])
+  expect(stodex).toEqual([])
   release.get("Debian")?.()
   release.get("Ubuntu")?.()
   await task
 
   expect(Object.keys(controller.getState().distroProbes)).toEqual(["Debian", "Ubuntu"])
-  expect(opencode).toEqual(["Debian", "Ubuntu"])
-  expect(Object.keys(controller.getState().opencodeChecks)).toEqual(["Debian", "Ubuntu"])
+  expect(stodex).toEqual(["Debian", "Ubuntu"])
+  expect(Object.keys(controller.getState().stodexChecks)).toEqual(["Debian", "Ubuntu"])
 })
 
-test("does not check OpenCode in addable distros that cannot execute commands", async () => {
+test("does not check Stodex in addable distros that cannot execute commands", async () => {
   persistedServers = []
-  const opencode: string[] = []
+  const stodex: string[] = []
   const controller = createWslServersController("1.16.2", async () => new Promise<never>(() => undefined), {
     ...testControllerOptions(),
     probeDistro: async (distro) => ({
@@ -201,17 +201,17 @@ test("does not check OpenCode in addable distros that cannot execute commands", 
       hasCurl: distro === "Debian",
       error: distro === "Debian" ? null : "Open Ubuntu once to finish setup",
     }),
-    resolveOpencode: async (distro) => {
-      opencode.push(distro)
-      return "/home/me/.opencode/bin/opencode"
+    resolveStodex: async (distro) => {
+      stodex.push(distro)
+      return "/home/me/.stodex/bin/stodex"
     },
   })
 
   await controller.probeAddable(["Debian", "Ubuntu"])
 
   expect(Object.keys(controller.getState().distroProbes)).toEqual(["Debian", "Ubuntu"])
-  expect(opencode).toEqual(["Debian"])
-  expect(Object.keys(controller.getState().opencodeChecks)).toEqual(["Debian"])
+  expect(stodex).toEqual(["Debian"])
+  expect(Object.keys(controller.getState().stodexChecks)).toEqual(["Debian"])
 })
 
 test.each(["distro", "version"])("superseded %s probes cannot overwrite newer WSL results", async (stage) => {
@@ -231,7 +231,7 @@ test.each(["distro", "version"])("superseded %s probes cannot overwrite newer WS
       }
       return { name, canExecute: true, hasBash: true, hasCurl: true, error: null }
     },
-    resolveOpencode: async () => "/home/me/.opencode/bin/opencode",
+    resolveStodex: async () => "/home/me/.stodex/bin/stodex",
     readCommandVersion: async () => {
       const first = versions++ === 0
       if (stage === "version" && first) {
@@ -248,7 +248,7 @@ test.each(["distro", "version"])("superseded %s probes cannot overwrite newer WS
     await controller.probeAddable(["Debian"])
     const latest = structuredClone(controller.getState())
     expect(latest.distroProbes.Debian.canExecute).toBe(true)
-    expect(latest.opencodeChecks.Debian.version).toBe("1.16.2")
+    expect(latest.stodexChecks.Debian.version).toBe("1.16.2")
     gate.resolve()
     await old
     expect(controller.getState()).toEqual(latest)
@@ -270,7 +270,7 @@ test("stopping WSL servers cancels a pending probe and prevents follow-up work",
       await gate.promise
       return { name, canExecute: true, hasBash: true, hasCurl: true, error: null }
     },
-    resolveOpencode: async () => {
+    resolveStodex: async () => {
       commands++
       return null
     },
@@ -284,7 +284,7 @@ test("stopping WSL servers cancels a pending probe and prevents follow-up work",
     await task
     expect(commands).toBe(0)
     expect(controller.getState().distroProbes).toEqual({})
-    expect(controller.getState().opencodeChecks).toEqual({})
+    expect(controller.getState().stodexChecks).toEqual({})
   } finally {
     gate.resolve()
     await task
@@ -306,11 +306,11 @@ function testControllerOptions() {
       persistedServers = servers
     },
     readCommandVersion: async () => "1.16.2",
-    resolveOpencode: async () => {
+    resolveStodex: async () => {
       await new Promise<void>((resolve) => {
-        releaseOpencodeResolve = resolve
+        releaseStodexResolve = resolve
       })
-      return "/home/me/.opencode/bin/opencode"
+      return "/home/me/.stodex/bin/stodex"
     },
   }
 }

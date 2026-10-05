@@ -96,7 +96,7 @@ describe.skipIf(!mysqlURL)("Checkout currency recovery with local Stripe HTTP an
     await pool.query(
       "INSERT INTO workspace (id, name) VALUES ('wrk_fixture', 'Fixture'); INSERT INTO account (id) VALUES ('acc_fixture'); INSERT INTO auth (id, provider, subject, account_id) VALUES ('aut_fixture', 'email', 'fixture@example.test', 'acc_fixture'); INSERT INTO user (id, workspace_id, account_id, name, role) VALUES ('usr_fixture', 'wrk_fixture', 'acc_fixture', 'Fixture', 'admin')",
     )
-    mock.module("@opencode-ai/console-resource", () => ({
+    mock.module("@stodex-ai/console-resource", () => ({
       Resource: {
         Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
         STRIPE_SECRET_KEY: { value: "sk_test_fixture" },

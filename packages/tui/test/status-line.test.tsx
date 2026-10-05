@@ -10,7 +10,7 @@ import { createStore } from "../src-ink/store"
 import { contextUsageMessage } from "../src-ink/context-progress"
 import { cellAt } from "../../ink/src/core/screen"
 import type { Frame } from "../../ink/src/core/frame"
-import type { SessionMessage } from "@opencode-ai/sdk/v2"
+import type { SessionMessage } from "@stodex-ai/sdk/v2"
 
 test("StatusLine ignores parent input renders but updates from store changes", async () => {
   let tokenReads = 0

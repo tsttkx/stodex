@@ -1,0 +1,233 @@
+import type { ProgressEvent } from "@stodex-ai/workflow-engine"
+import { inspect } from "node:util"
+import { resolveDynamicWorkflowAgent } from "./agent"
+
+export type DynamicWorkflowAgentProgress = {
+  id: number
+  label?: string
+  phase?: string
+  agentType?: string
+  status: "running" | "done"
+  resultKind?: string
+  outputShape?: "text" | "object"
+  model?: string
+  tokenCount?: number
+  toolCount?: number
+  sessionId?: string
+}
+
+export type DynamicWorkflowRunProgress = {
+  runId: string
+  hostSessionID?: string
+  workflowName: string
+  status: "running" | "completed" | "failed" | "killed"
+  paused?: boolean
+  phases: Array<{ title: string; status: "running" | "done" }>
+  declaredPhases: string[]
+  currentPhase: string | null
+  agents: DynamicWorkflowAgentProgress[]
+  agentCount: number
+  returnValue?: unknown
+  error?: string
+  startedAt: number
+  description?: string
+  updatedAt: number
+}
+
+export type DynamicWorkflowProgressBus = {
+  emit(event: ProgressEvent): void
+  subscribe(listener: (event: ProgressEvent) => void): () => void
+}
+
+export type DynamicWorkflowProgressStore = {
+  apply(event: ProgressEvent): void
+  list(): DynamicWorkflowRunProgress[]
+  get(runId: string): DynamicWorkflowRunProgress | undefined
+  hydrate(run: DynamicWorkflowRunProgress): void
+  subscribe(listener: () => void): () => void
+  getSnapshot(): DynamicWorkflowRunProgress[]
+}
+
+export function createDynamicWorkflowProgressBus(): DynamicWorkflowProgressBus {
+  const listeners = new Set<(event: ProgressEvent) => void>()
+  return {
+    emit(event) {
+      listeners.forEach((listener) => {
+        try {
+          listener(event)
+        } catch {
+          // Progress observers must not interrupt the workflow they observe.
+        }
+      })
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressBus): DynamicWorkflowProgressStore {
+  const runs = new Map<string, DynamicWorkflowRunProgress>()
+  const listeners = new Set<() => void>()
+  const notify = () =>
+    listeners.forEach((listener) => {
+      try {
+        listener()
+      } catch {
+        // UI observers are independent; one failed refresh must not suppress the others.
+      }
+    })
+  const ensure = (runId: string, workflowName: string) => {
+    const existing = runs.get(runId)
+    if (existing) return existing
+    const run: DynamicWorkflowRunProgress = {
+      runId,
+      workflowName,
+      status: "running",
+      phases: [],
+      declaredPhases: [],
+      currentPhase: null,
+      agents: [],
+      agentCount: 0,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    runs.set(runId, run)
+    return run
+  }
+
+  const apply = (event: ProgressEvent) => {
+    if (event.type === "log") return
+    const run = ensure(event.runId, "workflowName" in event ? event.workflowName : "workflow")
+    run.updatedAt = Date.now()
+    if (event.type === "run_started") {
+      run.workflowName = event.workflowName
+      run.status = "running"
+      run.startedAt = run.updatedAt
+      run.paused = false
+      // Journal replay rebuilds the current run; removed calls and old failures must not survive a resume.
+      run.phases = []
+      run.currentPhase = null
+      run.agents = []
+      run.agentCount = 0
+      delete run.returnValue
+      delete run.error
+      run.declaredPhases = event.meta?.phases?.map((phase) => phase.title) ?? []
+      run.description = event.meta?.description
+    }
+    if (event.type === "run_paused") run.paused = event.paused
+    if (event.type === "phase_started") {
+      if (!run.phases.some((phase) => phase.title === event.phase)) {
+        run.phases.push({ title: event.phase, status: "running" })
+      }
+      run.currentPhase = event.phase
+    }
+    if (event.type === "phase_done") {
+      run.phases = run.phases.map((phase) =>
+        phase.title === event.phase ? { ...phase, status: "done" as const } : phase,
+      )
+      if (run.currentPhase === event.phase) run.currentPhase = null
+    }
+    if (event.type === "agent_started") {
+      const existing = run.agents.find((agent) => agent.id === event.agentId)
+      if (existing) {
+        existing.status = "running"
+        existing.label = event.label
+        existing.phase = event.phase ?? existing.phase
+        existing.agentType = resolveDynamicWorkflowAgent(event.agentType)
+        existing.resultKind = undefined
+        existing.sessionId = undefined
+      }
+      if (!existing) {
+        run.agents.push({
+          id: event.agentId,
+          label: event.label,
+          phase: event.phase,
+          agentType: resolveDynamicWorkflowAgent(event.agentType),
+          status: "running",
+        })
+        run.agentCount = run.agents.length
+      }
+    }
+    if (event.type === "agent_progress") {
+      const agent = run.agents.find((candidate) => candidate.id === event.agentId)
+      if (agent) {
+        agent.tokenCount = event.tokenCount
+        agent.toolCount = event.toolCount
+      }
+    }
+    if (event.type === "agent_done") {
+      const existing = run.agents.find((agent) => agent.id === event.agentId)
+      const result =
+        event.result.kind === "ok"
+          ? {
+              outputShape:
+                typeof event.result.output === "object" && event.result.output !== null
+                  ? ("object" as const)
+                  : ("text" as const),
+              tokenCount: event.result.tokenCount,
+              toolCount: event.result.toolCount,
+              model: event.result.model,
+              sessionId: event.result.sessionId,
+            }
+          : {}
+      const resultKind =
+        event.result.kind === "dead" && event.result.reason === "stopped" ? "stopped" : event.result.kind
+      if (existing) Object.assign(existing, { status: "done", resultKind, ...result })
+      if (!existing) {
+        run.agents.push({
+          id: event.agentId,
+          label: event.label,
+          phase: event.phase,
+          agentType: resolveDynamicWorkflowAgent(event.agentType),
+          status: "done",
+          resultKind,
+          ...result,
+        })
+        run.agentCount = run.agents.length
+      }
+    }
+    if (event.type === "run_done") {
+      run.status = event.status
+      run.paused = false
+      if (event.status === "killed" || event.status === "failed") {
+        run.agents.forEach((agent) => {
+          if (agent.status !== "running") return
+          agent.status = "done"
+          agent.resultKind = event.status === "killed" ? "stopped" : "dead"
+        })
+      }
+      if (event.returnValue !== undefined) run.returnValue = serializableResult(event.returnValue)
+      if (event.error !== undefined) run.error = event.error
+    }
+    notify()
+  }
+
+  bus.subscribe(apply)
+  return {
+    apply,
+    list: () => [...runs.values()].sort((left, right) => right.updatedAt - left.updatedAt),
+    get: (runId) => runs.get(runId),
+    hydrate(run) {
+      if (runs.has(run.runId)) return
+      runs.set(run.runId, run)
+      notify()
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    getSnapshot: () => [...runs.values()].sort((left, right) => right.updatedAt - left.updatedAt),
+  }
+}
+
+function serializableResult(value: unknown) {
+  try {
+    // Workers can return structured-clone values that JSON history and API responses cannot encode.
+    JSON.stringify(value)
+    return value
+  } catch {
+    return inspect(value, { customInspect: false, getters: false })
+  }
+}

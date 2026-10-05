@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { PlanModePrompt } from "@opencode-ai/core/session/plan-mode-prompt"
-import { SessionMessage } from "@opencode-ai/core/session/message"
-import { SessionSchema } from "@opencode-ai/core/session/schema"
+import { PlanModePrompt } from "@stodex-ai/core/session/plan-mode-prompt"
+import { SessionMessage } from "@stodex-ai/core/session/message"
+import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { DateTime } from "effect"
 
 const sessionID = SessionSchema.ID.make("ses_plan_mode_prompt")

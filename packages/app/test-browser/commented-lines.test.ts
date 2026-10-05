@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
-import { markCommentedFileLines } from "@opencode-ai/session-ui/pierre/commented-lines"
+import { markCommentedFileLines } from "@stodex-ai/session-ui/pierre/commented-lines"
 
 function fixture() {
   const root = document.createElement("div").attachShadow({ mode: "open" })

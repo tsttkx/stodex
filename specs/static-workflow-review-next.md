@@ -380,13 +380,13 @@ AgentBench 原任务用于可复现的外部对照，原评分器、固定提交
 
 实验驱动现已增加上游硬限制：预检仍记录宿主尝试，但不转发给模型；正式执行保持正常转发。非零预检调用先将结果标为失败，再保存完整报告。正式 A/B 从启动宿主之前开始计时，含通知和启动开销，不能将原先从 resume 后开始的历史耗时作为新配对控制。原输入、权限和生产通知行为均未改变。真实 HTTP 桥测试及修正后的零调用预检另行记录；在它们和整包类型检查完成前不启动计时模型实验。
 
-最新集成回归 `packages/opencode/.tmp/api-types-regression.log` 为 **56 pass、245 条断言**。HTTP 桥测试实际启动本地上游与 Python 中转：关闭转发时收到 502，上游观察到 0 次请求，拒绝记录仍保存；普通模式实际转发且正常结束。不是只检查配置开关。
+最新集成回归 `packages/stodex/.tmp/api-types-regression.log` 为 **56 pass、245 条断言**。HTTP 桥测试实际启动本地上游与 Python 中转：关闭转发时收到 502，上游观察到 0 次请求，拒绝记录仍保存；普通模式实际转发且正常结束。不是只检查配置开关。
 
 修正后的两组宿主预检 `contract-review-api-types-off-preflight-2-1790629507993`、`contract-review-api-types-on-preflight-1790629573791` 均通过，上游调用 0、残留宿主 0。任务图、角色/effort、归一化权限、宿主和冻结源码一致；脚手架除各自路径外，仅 B 增加四个类型断言文件，两组完整提交计划都为相同八步。预注册 `api-types-comparison-1790629673644/plan.json`，SHA256 `4d667f3926dfb7617c5407dad4b9fbee573cd3f09999f9d65f2badab33457a38`。仍先筛选 B，质量或每角色十分钟条件失败则不购买 A；通过后才执行配对、修复、反向重复及全规划，不靠历史最佳样本拼出优化结论。
 
 ## 27. 接口反馈前移真实试验：拒绝采纳及失效链
 
-试验 `D:/stodex-tests/contract-review-api-types-candidate-1-1790630084613` 已终止且宿主清理完成（0 残留）。Worker medium、Reviewer high，均由真实 tiaohe Luna 执行，原始请求再次核对 effort。计时期间没有并发测试、类型检查、构建、另一组付费试验，也没有人工修改产物或引导。正式运行前的包级类型检查实际原生退出 0，证据为 `packages/opencode/.tmp/api-types-typecheck-native.json`。
+试验 `D:/stodex-tests/contract-review-api-types-candidate-1-1790630084613` 已终止且宿主清理完成（0 残留）。Worker medium、Reviewer high，均由真实 tiaohe Luna 执行，原始请求再次核对 effort。计时期间没有并发测试、类型检查、构建、另一组付费试验，也没有人工修改产物或引导。正式运行前的包级类型检查实际原生退出 0，证据为 `packages/stodex/.tmp/api-types-typecheck-native.json`。
 
 | 环节 | 实际用时 | 结果 |
 | --- | ---: | --- |
@@ -423,9 +423,9 @@ AgentBench 原任务用于可复现的外部对照，原评分器、固定提交
 
 真实历史边界回放最终版 `completion-sequence-replay-1790633060762/report.json`：旧实现源码重建后 SHA256 与实际付费宿主构建记录一致，工具证据投影依赖的源码也与该构建一致；从真实会话截取旧失败和随后组合验收两次调用，截止于 synthetic feedback 前。复制该次验收保存的真实输入，逐字节及原哈希校验，将目录和回执项目路径迁到独立副本，保留工具时间及原回执 mtime。旧调用缺少逐工具 shell 字段，新门禁直接判 unsupported_invocation；离线控制核对原宿主日志唯一 Shell 为 pwsh 后，才在控制副本明确补入该字段。旧门禁判 check_failed，新门禁判 ok；随后改变提交源文件则判 inputs_changed。生产代码不通过外部日志推测历史 Shell，旧归档未变，不启动模型或应用。这是具有明确补充运行证据的边界回放，不是旧调用能被生产系统无条件重认、新的模型耗时对照或最终审查通过，也不改写第 27 节失败结果。
 
-相关回归 `packages/opencode/.tmp/completion-mechanics-regression.log`：122 pass、414 条断言，覆盖真实 Shell、权限、执行证据、完成反馈及回执。随后补充预算字段校验后，完成门禁文件复测为 13 pass、72 条断言，两个统计有重叠，不相加冒充独立用例数。原生 Shell 测试分别以 Worker、Reviewer 身份证明不足预算没有启动 sentinel 命令，足够预算后命令实际写出文件且权限请求仍发生；其他任务、没有预算字段的旧计划、无工作流身份会话及无关命令也实际执行成功。声明预算必须为正整数且不超过原十分钟工具上限。
+相关回归 `packages/stodex/.tmp/completion-mechanics-regression.log`：122 pass、414 条断言，覆盖真实 Shell、权限、执行证据、完成反馈及回执。随后补充预算字段校验后，完成门禁文件复测为 13 pass、72 条断言，两个统计有重叠，不相加冒充独立用例数。原生 Shell 测试分别以 Worker、Reviewer 身份证明不足预算没有启动 sentinel 命令，足够预算后命令实际写出文件且权限请求仍发生；其他任务、没有预算字段的旧计划、无工作流身份会话及无关命令也实际执行成功。声明预算必须为正整数且不超过原十分钟工具上限。
 
-补审实际 Shell 语义并记录运行时元数据后，最终四文件回归 `packages/opencode/.tmp/completion-mechanics-shell-regression.log` 为 **123 pass、425 条断言**，包括不支持 Shell 拒绝和正常工具 Shell 字段验证。最终 `bun run typecheck --singleThreaded` 从包目录执行，真实原生退出 **0**、signal null，见 `packages/opencode/.tmp/completion-mechanics-shell-typecheck.json`，不是 PowerShell 外层末条命令的状态。新变更、回放、日志和原失败试验引用的 SHA256 已写入总证据清单 `completionMechanics`。本次机械修复验证没有新增付费模型调用，也没有新宿主的计时交付结论。
+补审实际 Shell 语义并记录运行时元数据后，最终四文件回归 `packages/stodex/.tmp/completion-mechanics-shell-regression.log` 为 **123 pass、425 条断言**，包括不支持 Shell 拒绝和正常工具 Shell 字段验证。最终 `bun run typecheck --singleThreaded` 从包目录执行，真实原生退出 **0**、signal null，见 `packages/stodex/.tmp/completion-mechanics-shell-typecheck.json`，不是 PowerShell 外层末条命令的状态。新变更、回放、日志和原失败试验引用的 SHA256 已写入总证据清单 `completionMechanics`。本次机械修复验证没有新增付费模型调用，也没有新宿主的计时交付结论。
 
 ## 29. 下一候选的划分及验证边界（设计，实施证据见第 30 节）
 
@@ -463,9 +463,9 @@ Schema 不能生成占位 store/seed 帮后续提前过关；Assembly 将已验�
 
 删除行为控制明确暴露旧持久测试缺口：元数据检出不等于模型写的回归测试充分。因此新单元要求持久行为断言，仍保留独立语义审查。原归档输入前后哈希一致；本控制没有模型调用，不用于声称优化幅度或模型修复能力。
 
-`packages/opencode/.tmp/contract-stages-regression.log` 为 **137 pass、488 条断言**，包括原 Shell/完成门禁回归、真实调度器在 Schema 未完成及等待 Reviewer 时不派发 Assembly、完成后正常派发，以及真实 SQLite/outbox/manifest 生命周期控制。后者验证未完成、未提交、旧 spec、manifest 改动、已验收源文件变化均拒绝，正常冻结输入可实际执行验证并通过。状态控制不是模型审查证据。
+`packages/stodex/.tmp/contract-stages-regression.log` 为 **137 pass、488 条断言**，包括原 Shell/完成门禁回归、真实调度器在 Schema 未完成及等待 Reviewer 时不派发 Assembly、完成后正常派发，以及真实 SQLite/outbox/manifest 生命周期控制。后者验证未完成、未提交、旧 spec、manifest 改动、已验收源文件变化均拒绝，正常冻结输入可实际执行验证并通过。状态控制不是模型审查证据。
 
-包目录的 `bun run typecheck --singleThreaded` 原生退出 0、signal null，记录 `packages/opencode/.tmp/contract-stages-typecheck.json`。新隔离宿主 `D:/stodex-tests/contract-review-host-1790634825749/session-host.exe` 构建成功，SHA256 `3e6f33afee350371db2beea6137c1e2080cdf09ad894113469fd615eb30d0ff7`，构建输入哈希及无构建中源码变化检查见同目录 `build.json`。没有覆盖生产可执行文件。
+包目录的 `bun run typecheck --singleThreaded` 原生退出 0、signal null，记录 `packages/stodex/.tmp/contract-stages-typecheck.json`。新隔离宿主 `D:/stodex-tests/contract-review-host-1790634825749/session-host.exe` 构建成功，SHA256 `3e6f33afee350371db2beea6137c1e2080cdf09ad894113469fd615eb30d0ff7`，构建输入哈希及无构建中源码变化检查见同目录 `build.json`。没有覆盖生产可执行文件。
 
 两单元的真实修复 fixture 尚未实现，驱动明确拒绝 `--delivery-stages --repair`，避免旧单任务 fixture 产生假覆盖。真实缺陷返工、跨单元重新验收、配对/反向测试和规划成本仍是后续要求；未完成前不能宣称机制已验证或全目标完成。下一步冻结新宿主，先核对 A/B 零上游调用预检，再预注册真实 Luna 筛选。
 
@@ -514,9 +514,9 @@ Schema 不能生成占位 store/seed 帮后续提前过关；Assembly 将已验�
 - 手写断言只是正向控制，未注入真实模型试验、未归功于模型。前后只有这一个新增输入文件，原试验全输入哈希不变。两组输入及变异测试选择不同，两个时间不能直接当作同质量提速幅度。
 - `control-audit.json` 核对 142 项变异的实际返回、输入版本、唯一被注入的 helper、输出标记及完整日志哈希；不以一个绿色汇总替代逐项证据。
 
-相关回归 `packages/opencode/.tmp/generated-counterexamples-final.log`：**63 pass、278 条断言**，覆盖原迁移路径、实际 SQLite 的部分/充分断言、主键冲突掩盖、额外约束使变异未生效、未知 helper 拒绝、副本稳定性和既有完成门禁。小型 SQLite fixture 检查 helper 适配边界；真正 Drizzle 的完整实现验证来自上述真实产物控制，二者不混称。
+相关回归 `packages/stodex/.tmp/generated-counterexamples-final.log`：**63 pass、278 条断言**，覆盖原迁移路径、实际 SQLite 的部分/充分断言、主键冲突掩盖、额外约束使变异未生效、未知 helper 拒绝、副本稳定性和既有完成门禁。小型 SQLite fixture 检查 helper 适配边界；真正 Drizzle 的完整实现验证来自上述真实产物控制，二者不混称。
 
-首次包级类型检查发现新增测试回调的隐式类型错误。改为直接断言数组长度和文件字段后，相关文件复测 **14 pass、60 条断言**，与上述回归重叠，不相加。最终包目录 `bun run typecheck --singleThreaded` 原生退出 0、signal null，见 `packages/opencode/.tmp/generated-counterexamples-typecheck-2.json`；失败的首轮日志也保留。正向控制新增测试与真实 schema 另经控制应用自身的 scoped typecheck，退出 0，见控制目录 `positive-typecheck.json`，没有用执行成功代替编译检查。
+首次包级类型检查发现新增测试回调的隐式类型错误。改为直接断言数组长度和文件字段后，相关文件复测 **14 pass、60 条断言**，与上述回归重叠，不相加。最终包目录 `bun run typecheck --singleThreaded` 原生退出 0、signal null，见 `packages/stodex/.tmp/generated-counterexamples-typecheck-2.json`；失败的首轮日志也保留。正向控制新增测试与真实 schema 另经控制应用自身的 scoped typecheck，退出 0，见控制目录 `positive-typecheck.json`，没有用执行成功代替编译检查。
 
 进一步使用**完全相同的正向产物、全部测试和公开合同**比较每个变异的执行范围：明确回归文件 → 完整测试 → 明确回归文件复测，耗时分别为 **87.037 / 202.502 / 90.271 秒**。三次均 71/71 detected，输入清单及合同哈希相同，完整测试始终是前置基线；完整/复测计时期间没有并行测试、类型检查或构建。这个控制说明已有的显式回归文件选择也适用于新生成 SQL 边界，不能把它冒充本次新发明的优化，更不能当成模型交付提速。这里用的是手写充分断言控制，真实 Worker 能否一次写对、额外验证是否减少返工，仍需后续试验。计时顺序和限制在 `selection-control.json`，相应完整日志与输入记录保留；全部四轮共 284 项变异纳入逐项审计。
 
@@ -549,7 +549,7 @@ Schema 不能生成占位 store/seed 帮后续提前过关；Assembly 将已验�
 
 这些检查证明当前评价器能发现指定的实际漏测，也能接受补齐断言的控制；不证明所有缺陷、可空 unique 的全部 NULL 语义、交付迁移/seed/事务、跨阶段修复或真实模型质量。下一步仍需把全部提交前反馈接入同条件候选，量化额外检查成本，再用真实 Luna 验证是否减少逐轮 Reviewer 返工和总 tokens。未有该证据前，不能将“检查更强”写成“方案更快、更省且已经合格”。本轮没有新增付费模型调用。
 
-最终七文件回归 `packages/opencode/.tmp/relation-counterexamples-final.log`：**80 pass、399 条断言**；包含原 CHECK 路径、关系变异、真实 SQLite 隔离、主键掩盖、无关触发器、空套件、超时、未知语法、过大输入、输入稳定性及原完成门禁/两阶段边界。小型 helper fixture 只验证适配边界，真实 Drizzle 验证来自上述产物控制。最终包目录 `bun run typecheck --singleThreaded` 原生退出 **0**、signal null，见 `relation-counterexamples-final-typecheck.json`。此前 79 项回归及其他局部复测与最终统计重叠，不相加。全部源码与控制引用哈希保存到总证据清单 `generatedRelationCoverage`。
+最终七文件回归 `packages/stodex/.tmp/relation-counterexamples-final.log`：**80 pass、399 条断言**；包含原 CHECK 路径、关系变异、真实 SQLite 隔离、主键掩盖、无关触发器、空套件、超时、未知语法、过大输入、输入稳定性及原完成门禁/两阶段边界。小型 helper fixture 只验证适配边界，真实 Drizzle 验证来自上述产物控制。最终包目录 `bun run typecheck --singleThreaded` 原生退出 **0**、signal null，见 `relation-counterexamples-final-typecheck.json`。此前 79 项回归及其他局部复测与最终统计重叠，不相加。全部源码与控制引用哈希保存到总证据清单 `generatedRelationCoverage`。
 
 ## 34. 候选接入：完整的提交前反馈与有界收尾
 
@@ -778,7 +778,7 @@ Stock 等待首审 **326.501 秒**；Worker 开始至首审结束 **733.495 秒*
 
 **明确边界：** 这是有追溯的输入副本，不是 OS 沙箱。不能据此保证任意绝对路径读取、任意网络/环境读取均被隔离；依赖固定、代码遵守声明输入仍是实验前提。未声明的绝对路径副作用应由既有权限、独立语义审查及最终全量验证约束，不能声称文件哈希本身阻止这些行为。尚无真实双槽模型运行的证据，不能将本节等同生产并发可靠性证明。
 
-回归记录 `packages/opencode/.tmp/schema-isolation-1790655953130-*`：12 文件 **99 pass / 636 assertions**，91.33 秒；包级类型检查退出 0、signal null，148.519 秒。覆盖实际本地命令并发、兄弟模块改写、所属输入及依赖变化、跨模块相对导入、缺失/重复/逃逸/链接输入、注册范围及已接受依赖清单篡改；不是复制算法到测试。原默认整项目验收仍有相邻回归。
+回归记录 `packages/stodex/.tmp/schema-isolation-1790655953130-*`：12 文件 **99 pass / 636 assertions**，91.33 秒；包级类型检查退出 0、signal null，148.519 秒。覆盖实际本地命令并发、兄弟模块改写、所属输入及依赖变化、跨模块相对导入、缺失/重复/逃逸/链接输入、注册范围及已接受依赖清单篡改；不是复制算法到测试。原默认整项目验收仍有相邻回归。
 
 实际控制根目录 `D:/stodex-tests/schema-isolation-control-1790656222367` 使用归档实现和手写正向测试。Stock 五步开始后才创建 Commerce 的源/测试，再启动其五步验收；两个原生进程实际重叠，分别 **61.492 / 66.227 秒**通过，Stock 完整声明输入哈希不变，两个副本均不包含兄弟模块。随后接入原归档剩余产物，完整 Assembly 九步在 **251.962 秒**通过。原归档未变。
 
@@ -836,7 +836,7 @@ Stock 等待首审 **326.501 秒**；Worker 开始至首审结束 **733.495 秒*
 
 只缩短 SQL cache 定位文件名为 24 位十六进制、临时文件名为 20 位；读取仍校验完整路径、group、输入 SHA256、SQL 内容哈希。短定位键碰撞会被完整身份校验拒绝，不会接受其它输入的 SQL。没有复用测试 PASS、探针结果、数据库数据或 Reviewer 结论，也没有修改权限和证据门禁。
 
-修复前深路径真实子进程复现 `ENAMETOOLONG`，日志为 `packages/opencode/.tmp/schema-cache-depth-before.log`；实际测试为 0 pass / 1 fail。打印该日志的 PowerShell 包装最后执行 `Get-Content`，其外层退出码为 0，不能篡称外层为 1。修复后增加实际深路径生成、跨副本 SQL 传递、真实变异执行和错误完整身份拒绝的回归。最终 `schema-depth-1790660108407-*` 为 **103 pass / 0 fail / 671 assertions / 13 文件**，96.31 秒；包级类型检查原生退出 0、signal null，187.900 秒。
+修复前深路径真实子进程复现 `ENAMETOOLONG`，日志为 `packages/stodex/.tmp/schema-cache-depth-before.log`；实际测试为 0 pass / 1 fail。打印该日志的 PowerShell 包装最后执行 `Get-Content`，其外层退出码为 0，不能篡称外层为 1。修复后增加实际深路径生成、跨副本 SQL 传递、真实变异执行和错误完整身份拒绝的回归。最终 `schema-depth-1790660108407-*` 为 **103 pass / 0 fail / 671 assertions / 13 文件**，96.31 秒；包级类型检查原生退出 0、signal null，187.900 秒。
 
 控制根目录 `D:/stodex-tests/schema-depth-control-1790660658948` 使用与失败试验等长的根路径、完整真实执行层级和实际验证副本；三项串行执行，没有模型调用，也没有其它计时任务并跑。依赖准备在每项原生验收计时之外，安装日志独立保留，不能将表中原生耗时说成含准备的总耗时。
 
@@ -893,7 +893,7 @@ Stock 等待首审 **326.501 秒**；Worker 开始至首审结束 **733.495 秒*
 4. 保持原 Worker/Reviewer 分离、独立语义审查、依赖验收绑定、原全部反例与 Assembly 全量验收。新机械检查只补当前反复发生且可证明的缺口，不复用 Reviewer PASS、不以脚本通过替代审查。
 5. 先验证上述真实前后产物、正确测试、仍遮蔽测试、无效反例和相邻回归；记录新增检查墙钟成本。只有“新增检查成本低于可避免返工”有实测依据后，才注册新的同模型、同预算对照。不能将本节候选写成已经实现或有效。
 
-后续已在 benchmark fixture 中实现主键/必填列反例及选择器；相关回归为 108 pass、0 fail、732 assertions，14 个文件，完整包类型检查退出 0。日志为 `packages/opencode/.tmp/schema-key-1790663814555-{tests,typecheck}.log`。这只是领域验证组件正确性，不是新的模型交付或速度结果。已准备的三版本原生产物控制未运行；按用户最新方向不继续此项，不启动新的 SQL 专项付费筛选。
+后续已在 benchmark fixture 中实现主键/必填列反例及选择器；相关回归为 108 pass、0 fail、732 assertions，14 个文件，完整包类型检查退出 0。日志为 `packages/stodex/.tmp/schema-key-1790663814555-{tests,typecheck}.log`。这只是领域验证组件正确性，不是新的模型交付或速度结果。已准备的三版本原生产物控制未运行；按用户最新方向不继续此项，不启动新的 SQL 专项付费筛选。
 
 ## 45. 用户纠偏：以通用执行机制为优化对象
 
@@ -932,13 +932,13 @@ Stock 等待首审 **326.501 秒**；Worker 开始至首审结束 **733.495 秒*
 
 平均基线 262.514 秒 / 182,934.5 tokens，候选 347.086 秒 / 244,580.5 tokens；增加 32.22% / 33.70%。全部 855,030 tokens 已记录，没有未知用量、孤立回合或投影冲突；四次源和脚手架哈希不变、宿主哈希相同，清理后宿主均为 0。候选实际请求完整包含规格，强制契约文件读取确实消失，不能归咎于开关未生效。候选 Worker 的额外自检及修复回合抵消了局部减少读取的收益；这些回合不能从总成本扣除。
 
-此筛选不证明必然因果退化，也没有完成跨领域或 Reviewer FAIL→修复→独立复审验证，但足以否决当前“已取得整体收益”的主张。本候选不进入生产，不继续追加领域特例救援。结果及每次原始路径、哈希、角色耗时和用量见 [机器可核对的记录](./static-workflow-general-cli-results.json)。完整任务驱动为 `packages/opencode/script/workflow-general-benchmark.ts`，它是后续通用候选的测量基础，不算优化本身。
+此筛选不证明必然因果退化，也没有完成跨领域或 Reviewer FAIL→修复→独立复审验证，但足以否决当前“已取得整体收益”的主张。本候选不进入生产，不继续追加领域特例救援。结果及每次原始路径、哈希、角色耗时和用量见 [机器可核对的记录](./static-workflow-general-cli-results.json)。完整任务驱动为 `packages/stodex/script/workflow-general-benchmark.ts`，它是后续通用候选的测量基础，不算优化本身。
 
 ## 47. 实际派发 effort 策略：CLI 筛选通过，整体目标仍未完成
 
 新增默认关闭的 `STODEX_EXPERIMENTAL_ADAPTIVE_WORKER_EFFORT`，由 `RuntimeFlags` 传入真实 TaskTool 派发路径。`coordinator-effort.ts` 查询执行实例的持久 Worker job：同一任务首次 Worker 使用 medium，存在先前 Worker 时使用 high，包括返工和故障后新派发。当前 job 不计入先前次数；其他任务、其他执行实例及其他角色不触发升档。决策以 `worker_effort_selected` 事件持久化，不依赖提示词中的“重试”字样。Reviewer/Main 始终沿用 high，本轮不修改规划模型、权限、角色隔离或证据门禁。策略只在新的 Worker 派发边界选择 effort，不声称在同一 Worker 的每个失败工具调用后自动升档。
 
-真实 TaskTool 边界与相邻回归 9 pass、0 fail、87 assertions，包含开关关闭、medium→high 重派、另一任务仍 medium、新子会话隔离、提交后置检查等；日志 `packages/opencode/.tmp/adaptive-worker-regression.log`。第一次测试事件断言误把 payload 当作顶层导致一项失败，已修正并保留原日志。完整包 `bun run typecheck --singleThreaded` 退出 0，日志 `packages/opencode/.tmp/adaptive-worker-types.log`。实验宿主 `contract-review-host-1790667134880` 构建输入哈希不变；零调用预检 `general-adaptive-preflight-1790667181091` 通过，提供商请求 0、清理后宿主 0。
+真实 TaskTool 边界与相邻回归 9 pass、0 fail、87 assertions，包含开关关闭、medium→high 重派、另一任务仍 medium、新子会话隔离、提交后置检查等；日志 `packages/stodex/.tmp/adaptive-worker-regression.log`。第一次测试事件断言误把 payload 当作顶层导致一项失败，已修正并保留原日志。完整包 `bun run typecheck --singleThreaded` 退出 0，日志 `packages/stodex/.tmp/adaptive-worker-types.log`。实验宿主 `contract-review-host-1790667134880` 构建输入哈希不变；零调用预检 `general-adaptive-preflight-1790667181091` 通过，提供商请求 0、清理后宿主 0。
 
 真实试验前固定 [筛选规则](./static-workflow-adaptive-worker-plan.json)。同一宿主、任务、权限、隔离脚手架及验收器，使用实际 tiaohe/gpt-5.6-luna；仅切换 effort 策略。每次 15 分钟/60 请求，原始请求核实 Worker medium/high 和 Reviewer high，而不是仅看配置值。模型计时期间没有源码修改、构建、测试、人工修复产物或额外提示。
 
@@ -959,7 +959,7 @@ Stock 等待首审 **326.501 秒**；Worker 开始至首审结束 **733.495 秒*
 
 冻结 `static-workflow-adaptive-api-plan.json` 后使用第 47 节同一 runtime 二进制，模型仍为真实 `tiaohe/gpt-5.6-luna`，独立目录从零实现持久化 Notes HTTP 应用。包含真实 loopback HTTP、ETag 并发、串行持久化、原子写入失败回滚、软删除恢复、分页、CLI 启动及测试文档；固定图不计规划成本。两组同一完整任务、脚手架、验收器、宿主和源哈希，只有 Worker effort 策略不同。没有人工改交付物、救援提示或扩大预算；计时阶段没有并行构建、测试或源码改动。
 
-验收器负向控制和请求 effort 审计共 5 pass / 0 fail / 14 assertions，冻结日志 `packages/opencode/.tmp/adaptive-api-frozen-tests.log`；包级类型检查退出 0，日志 `adaptive-api-types-final.log`。零调用预检 `general-api-frozen-preflight-1790669846443` 通过，请求和清理后宿主均为 0。负向控制只能证明能拒绝相应错误服务，不能证明所有契约边界已被验收器覆盖。
+验收器负向控制和请求 effort 审计共 5 pass / 0 fail / 14 assertions，冻结日志 `packages/stodex/.tmp/adaptive-api-frozen-tests.log`；包级类型检查退出 0，日志 `adaptive-api-types-final.log`。零调用预检 `general-api-frozen-preflight-1790669846443` 通过，请求和清理后宿主均为 0。负向控制只能证明能拒绝相应错误服务，不能证明所有契约边界已被验收器覆盖。
 
 | 同批首对照 | 完整交付含冻结外验 | 所有提供商 Token | 请求 | 原始冻结验收 |
 | --- | ---: | ---: | ---: | --- |
@@ -1009,7 +1009,7 @@ Stock 等待首审 **326.501 秒**；Worker 开始至首审结束 **733.495 秒*
 
 实际代码在 `coordinator-context.ts`、`coordinator.ts`，试验宿主参数在 `planning-host.ts`，完整任务驱动在 `workflow-general-benchmark.ts`。不是只修改候选文档。新增 `artifact-delivery-audit.ts` 逐个原始 provider 请求核对实际模型、high effort、dispatch/job 身份、capsule 角色和开关生效。审计检查器的负向控制会拒绝错误策略、错误 effort、未知 dispatch 及缺少 Reviewer 请求。
 
-共 21 pass / 0 fail / 311 assertions，覆盖完整契约及反馈保留、默认行为、批量读取边界和轻审查回归。日志为 `packages/opencode/.tmp/reference-context-tests.log`、`reference-dispatch-tests.log`、`reference-audit-tests.log`。完整包 `bun run typecheck --singleThreaded` 原生退出 0，日志 `reference-artifacts-types.log`。冻结构建 `contract-review-host-1790672871728` 输入未变化，SHA256 `60437ba42a77120e2930052337cd17a326d07f3d91cec3f2b6144d35736ba3c1`。零调用预检 `general-reference-preflight-1790672897710` 通过，请求 0、清理后宿主 0。
+共 21 pass / 0 fail / 311 assertions，覆盖完整契约及反馈保留、默认行为、批量读取边界和轻审查回归。日志为 `packages/stodex/.tmp/reference-context-tests.log`、`reference-dispatch-tests.log`、`reference-audit-tests.log`。完整包 `bun run typecheck --singleThreaded` 原生退出 0，日志 `reference-artifacts-types.log`。冻结构建 `contract-review-host-1790672871728` 输入未变化，SHA256 `60437ba42a77120e2930052337cd17a326d07f3d91cec3f2b6144d35736ba3c1`。零调用预检 `general-reference-preflight-1790672897710` 通过，请求 0、清理后宿主 0。
 
 ### 49.2 真实 Luna 完整交付结果
 

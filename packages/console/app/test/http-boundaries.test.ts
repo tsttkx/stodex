@@ -25,7 +25,7 @@ let download: typeof import("../src/routes/download/[channel]/[platform]").GET
 let webhook: typeof import("../src/routes/honeycomb/webhook").POST
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: {
       App: { stage: "production" },
       HoneycombWebhookSecret: { value: "fixture-secret" },
@@ -126,9 +126,9 @@ test.each(["stable", "beta"])("download %s retains the asset and filename", asyn
     event(`/download/${channel}/windows-x64-nsis`, undefined, { channel, platform: "windows-x64-nsis" }),
   )
   expect(await response.text()).toBe("fixture")
-  expect(response.headers.get("content-disposition")).toBe('attachment; filename="OpenCode Desktop Installer.exe"')
+  expect(response.headers.get("content-disposition")).toBe('attachment; filename="Stodex Desktop Installer.exe"')
   expect(requests[0].url).toBe(
-    `https://github.com/anomalyco/${channel === "stable" ? "opencode" : "opencode-beta"}/releases/latest/download/opencode-desktop-win-x64.exe`,
+    `https://github.com/anomalyco/${channel === "stable" ? "stodex" : "stodex-beta"}/releases/latest/download/stodex-desktop-win-x64.exe`,
   )
 })
 test("aborted download cancels upstream fetch", async () => {

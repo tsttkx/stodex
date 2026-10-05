@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { Message, ToolCallPart, ToolResultPart } from "@opencode-ai/llm"
+import { Message, ToolCallPart, ToolResultPart } from "@stodex-ai/llm"
 import { Microcompact } from "../src/session/runner/microcompact"
 
 const settings = { enabled: true, gapThresholdMinutes: 60, keepRecent: 1 }

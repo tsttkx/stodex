@@ -25,7 +25,7 @@ export interface Interface {
   readonly stop: (sessionID: SessionSchema.ID) => Effect.Effect<void, Error>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/AgentHost") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/AgentHost") {}
 
 const unavailable = Effect.fail(new Error({ message: "This host does not provide local background sessions" }))
 export const node = makeGlobalNode({

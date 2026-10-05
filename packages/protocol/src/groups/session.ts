@@ -1,11 +1,11 @@
-import { SessionMessage } from "@opencode-ai/schema/session-message"
-import { SessionInput } from "@opencode-ai/schema/session-input"
-import { PromptInput } from "@opencode-ai/schema/prompt-input"
-import { Session } from "@opencode-ai/schema/session"
-import { SessionContext } from "@opencode-ai/schema/session-context"
-import { Project } from "@opencode-ai/schema/project"
-import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath, optional, statics } from "@opencode-ai/schema/schema"
-import { Workspace } from "@opencode-ai/schema/workspace"
+import { SessionMessage } from "@stodex-ai/schema/session-message"
+import { SessionInput } from "@stodex-ai/schema/session-input"
+import { PromptInput } from "@stodex-ai/schema/prompt-input"
+import { Session } from "@stodex-ai/schema/session"
+import { SessionContext } from "@stodex-ai/schema/session-context"
+import { Project } from "@stodex-ai/schema/project"
+import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath, optional, statics } from "@stodex-ai/schema/schema"
+import { Workspace } from "@stodex-ai/schema/workspace"
 import { Context, Effect, Encoding, Result, Schema, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import {
@@ -17,13 +17,13 @@ import {
   SessionNotFoundError,
   UnknownError,
 } from "../errors"
-import { Agent } from "@opencode-ai/schema/agent"
-import { Model } from "@opencode-ai/schema/model"
-import { Location } from "@opencode-ai/schema/location"
-import { Revert } from "@opencode-ai/schema/revert"
-import { SessionEvent } from "@opencode-ai/schema/session-event"
-import { TaskList } from "@opencode-ai/schema/task-list"
-import { SessionWorktree } from "@opencode-ai/schema/session-worktree"
+import { Agent } from "@stodex-ai/schema/agent"
+import { Model } from "@stodex-ai/schema/model"
+import { Location } from "@stodex-ai/schema/location"
+import { Revert } from "@stodex-ai/schema/revert"
+import { SessionEvent } from "@stodex-ai/schema/session-event"
+import { TaskList } from "@stodex-ai/schema/task-list"
+import { SessionWorktree } from "@stodex-ai/schema/session-worktree"
 
 const SessionsQueryFields = {
   workspace: Workspace.ID.pipe(Schema.optional),
@@ -165,7 +165,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           identifier: "v2.session.active",
           summary: "List active sessions",
           description:
-            "Retrieve foreground Session drains currently owned by this OpenCode process. Sessions absent from the result are inactive.",
+            "Retrieve foreground Session drains currently owned by this Stodex process. Sessions absent from the result are inactive.",
         }),
       ),
     )

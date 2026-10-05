@@ -37,7 +37,7 @@ export interface Interface {
   readonly run: (input: Input) => Effect.Effect<void>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionShell") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/SessionShell") {}
 
 const layer = Layer.effect(
   Service,

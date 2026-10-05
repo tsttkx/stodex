@@ -1,13 +1,13 @@
 export * as SessionRunnerModel from "./model"
 
 import { makeLocationNode } from "../../effect/app-node"
-import { clampEffort, modelSwitchEffort } from "@opencode-ai/omp/runtime"
-import { ANTHROPIC_THINKING } from "@opencode-ai/omp/thinking-budgets"
-import { mergeJsonRecords, type Model } from "@opencode-ai/llm"
-import * as AnthropicMessages from "@opencode-ai/llm/protocols/anthropic-messages"
-import * as OpenAICompatibleChat from "@opencode-ai/llm/protocols/openai-compatible-chat"
-import * as OpenAIResponses from "@opencode-ai/llm/protocols/openai-responses"
-import { Auth, type AnyRoute } from "@opencode-ai/llm/route"
+import { clampEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
+import { ANTHROPIC_THINKING } from "@stodex-ai/omp/thinking-budgets"
+import { mergeJsonRecords, type Model } from "@stodex-ai/llm"
+import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
+import * as OpenAICompatibleChat from "@stodex-ai/llm/protocols/openai-compatible-chat"
+import * as OpenAIResponses from "@stodex-ai/llm/protocols/openai-responses"
+import { Auth, type AnyRoute } from "@stodex-ai/llm/route"
 import { Context, Effect, Layer, Schema } from "effect"
 import { produce } from "immer"
 import { AgentV2 } from "../../agent"
@@ -102,7 +102,7 @@ export type UsageTokens = {
   readonly cache: { readonly read: number; readonly write: number }
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SessionRunnerModel") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/SessionRunnerModel") {}
 
 /** Test or embedding seam for supplying a model resolver directly. */
 export const layerWith = (

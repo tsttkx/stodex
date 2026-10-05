@@ -4,11 +4,11 @@ import { Context, DateTime, Effect, Layer, RcMap, Schema } from "effect"
 import { and, desc, eq, isNull, lt, sql } from "drizzle-orm"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { SessionV1 } from "@opencode-ai/schema/v1/session"
-import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import { SessionV1 } from "@stodex-ai/schema/v1/session"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 import { ClaudePermissionUpdate } from "../permission/claude-update"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
-import { AgentView } from "@opencode-ai/schema/agent-view"
+import { AgentView } from "@stodex-ai/schema/agent-view"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
 import { Git } from "../git"
@@ -47,7 +47,7 @@ export class Activity extends Context.Service<Activity, {
     connected: boolean
     descendants?: ReadonlySet<string>
   }) => Effect.Effect<Pick<Info, "status" | "preview" | "error"> | undefined, Error>
-}>()("@opencode/AgentViewActivity") {}
+}>()("@stodex/AgentViewActivity") {}
 
 export const activityNode = makeGlobalNode({
   service: Activity,
@@ -62,7 +62,7 @@ export class PromptTransport extends Context.Service<PromptTransport, {
     body: unknown
     headers?: Record<string, string>
   }
-}>()("@opencode/AgentViewPromptTransport") {}
+}>()("@stodex/AgentViewPromptTransport") {}
 
 export const promptTransportNode = makeGlobalNode({
   service: PromptTransport,
@@ -110,7 +110,7 @@ export interface Interface {
     removed?: boolean
   }) => Effect.Effect<void, Error>
 }
-export class Service extends Context.Service<Service, Interface>()("@opencode/AgentView") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/AgentView") {}
 
 const layer = Layer.effect(
   Service,

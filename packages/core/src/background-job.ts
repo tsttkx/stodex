@@ -145,7 +145,7 @@ export interface Interface {
   readonly forget: (id: string) => Effect.Effect<void>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/BackgroundJob") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/BackgroundJob") {}
 
 function snapshot(job: Active): Info {
   return {

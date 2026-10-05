@@ -1,4 +1,4 @@
-import type { OpenCodeEventEncoded } from "@opencode-ai/protocol/groups/event"
+import type { StodexEventEncoded } from "@stodex-ai/protocol/groups/event"
 
 export type JsonValue =
   | null
@@ -8655,7 +8655,7 @@ export type SkillsUpdateModeOutput = {
   }>
 }
 
-export type EventsSubscribeOutput = OpenCodeEventEncoded
+export type EventsSubscribeOutput = StodexEventEncoded
 
 export type PtysListInput = {
   readonly location?: {

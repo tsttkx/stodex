@@ -3,15 +3,15 @@ import path from "node:path"
 import { Layer, Option } from "effect"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
-import { Database } from "@opencode-ai/core/database/database"
-import { Global } from "@opencode-ai/core/global"
-import { FileSystemSearch } from "@opencode-ai/core/filesystem/search"
-import { buildLocationServiceMap } from "@opencode-ai/core/location-services"
-import { SessionExecution } from "@opencode-ai/core/session/execution"
-import { PtyTicket } from "@opencode-ai/core/pty/ticket"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { FileSystemGroup } from "@opencode-ai/protocol/groups/fs"
-import { SchemaErrorMiddleware } from "@opencode-ai/protocol/middleware/schema-error"
+import { Database } from "@stodex-ai/core/database/database"
+import { Global } from "@stodex-ai/core/global"
+import { FileSystemSearch } from "@stodex-ai/core/filesystem/search"
+import { buildLocationServiceMap } from "@stodex-ai/core/location-services"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
+import { PtyTicket } from "@stodex-ai/core/pty/ticket"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { FileSystemGroup } from "@stodex-ai/protocol/groups/fs"
+import { SchemaErrorMiddleware } from "@stodex-ai/protocol/middleware/schema-error"
 import { FileSystemHandler } from "../src/handlers/fs"
 import { schemaErrorLayer } from "../src/middleware/schema-error"
 import { authorizationLayer } from "../src/middleware/authorization"
@@ -35,7 +35,7 @@ test("file reads reject invalid URI encoding and preserve encoded filenames", as
       Layer.provide(FileSystemHandler),
       Layer.provide(layer),
       Layer.provide(authorizationLayer),
-      Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.none() })),
+      Layer.provide(ServerAuth.Config.configLayer({ username: "stodex", password: Option.none() })),
       Layer.provide(schemaErrorLayer),
       Layer.provide(services),
       Layer.provide(LayerNode.compile(PtyTicket.node)),

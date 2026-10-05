@@ -2,11 +2,11 @@ import { For, Show, onMount, Suspense, onCleanup, createMemo, createSignal, Susp
 import { DateTime } from "luxon"
 import { createStore, reconcile } from "solid-js/store"
 import { IconArrowDown } from "./icons"
-import { IconOpencode } from "./icons/custom"
+import { IconStodex } from "./icons/custom"
 import { ShareI18nProvider, formatCurrency, formatNumber, normalizeLocale } from "./share/common"
 import styles from "./share.module.css"
-import type { Session, SessionMessageResponse } from "@opencode-ai/sdk/v2"
-import type { Message } from "opencode/session/message"
+import type { Session, SessionMessageResponse } from "@stodex-ai/sdk/v2"
+import type { Message } from "stodex/session/message"
 import { Part, ProviderIcon } from "./share/part"
 import { isRecord, isShareMessage, isSharePart, isShareSession } from "./share/validation"
 
@@ -350,9 +350,9 @@ export default function Share(props: {
             <h1 data-component="header-title">{store.info?.title}</h1>
             <div data-component="header-details">
               <ul data-component="header-stats">
-                <li title={props.messages.opencode_version} data-slot="item">
-                  <div data-slot="icon" title={props.messages.opencode_name}>
-                    <IconOpencode width={16} height={16} />
+                <li title={props.messages.stodex_version} data-slot="item">
+                  <div data-slot="icon" title={props.messages.stodex_name}>
+                    <IconStodex width={16} height={16} />
                   </div>
                   <Show when={store.info?.version} fallback="v0.0.1">
                     <span>v{store.info?.version}</span>

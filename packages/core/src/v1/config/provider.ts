@@ -2,7 +2,7 @@ export * as ConfigProviderV1 from "./provider"
 
 import { Schema } from "effect"
 import { PositiveInt } from "../../schema"
-import { ModelThinking } from "@opencode-ai/schema/model-thinking"
+import { ModelThinking } from "@stodex-ai/schema/model-thinking"
 
 export const ModelStatus = Schema.Literals(["alpha", "beta", "deprecated", "active"])
 

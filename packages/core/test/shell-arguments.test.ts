@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { mkdir } from "node:fs/promises"
-import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Shell } from "@opencode-ai/core/shell"
-import { trackedCommand } from "@opencode-ai/core/session/cwd-command"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Shell } from "@stodex-ai/core/shell"
+import { trackedCommand } from "@stodex-ai/core/session/cwd-command"
 import { tmpdir } from "./fixture/tmpdir"
 
 const bash = Shell.gitbash() ?? Bun.which("bash")

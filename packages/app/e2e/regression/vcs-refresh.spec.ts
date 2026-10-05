@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { mockOpenCodeServer } from "../utils/mock-server"
+import { mockStodexServer } from "../utils/mock-server"
 import { fixture } from "../performance/timeline/session-timeline-stress.fixture"
 import { installStressSessionTabs, stressSessionHref } from "../performance/timeline/timeline-test-helpers"
 
@@ -15,7 +15,7 @@ for (const newLayoutDesigns of [false, true]) {
       const url = new URL(route.request().url())
       return url.hostname === "127.0.0.1" || url.protocol === "data:" ? route.continue() : route.abort()
     })
-    await mockOpenCodeServer(page, {
+    await mockStodexServer(page, {
       sessions: fixture.sessions,
       provider: fixture.provider,
       directory: fixture.directory,
@@ -50,9 +50,9 @@ for (const newLayoutDesigns of [false, true]) {
     })
     await page.addInitScript(
       ({ newLayoutDesigns, server }) => {
-        localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale: "en" }))
+        localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
         localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns } }))
-        for (const key of ["opencode.global.dat:layout", `opencode.global.dat:${server}\u0000layout`]) {
+        for (const key of ["stodex.global.dat:layout", `stodex.global.dat:${server}\u0000layout`]) {
           localStorage.setItem(key, JSON.stringify({ review: { diffStyle: "split", panelOpened: true } }))
         }
       },

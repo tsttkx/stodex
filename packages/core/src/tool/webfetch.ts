@@ -199,7 +199,7 @@ const layer = Layer.effectDiscard(
               if (cached) return { ...cached, url: input.url }
               const result = yield* Effect.gen(function* () {
                 const response = yield* execute(http, url, input.format).pipe(
-                  Effect.catchIf(isCloudflareChallenge, () => execute(http, url, input.format, "opencode")),
+                  Effect.catchIf(isCloudflareChallenge, () => execute(http, url, input.format, "stodex")),
                 )
                 if (response.status >= 300 && response.status < 400 && response.headers.location) {
                   const target = new URL(response.headers.location, response.request.url).toString()

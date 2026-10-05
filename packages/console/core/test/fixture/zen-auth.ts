@@ -39,10 +39,10 @@ const database = drizzle(async (query, params) => {
 let user: typeof import("../../src/user").User
 
 export async function setup() {
-  mock.module("@opencode-ai/console-resource", () => ({
+  mock.module("@stodex-ai/console-resource", () => ({
     Resource: { App: { stage: "test" }, ZEN_LITE_PRICE: {} },
   }))
-  mock.module("@opencode-ai/console-core/drizzle/index.js", () => ({
+  mock.module("@stodex-ai/console-core/drizzle/index.js", () => ({
     and,
     eq,
     inArray,
@@ -52,9 +52,9 @@ export async function setup() {
     sql,
     Database: { use: <T>(fn: (tx: typeof database) => Promise<T>) => fn(database) },
   }))
-  mock.module("@opencode-ai/console-core/billing.js", () => ({ Billing: {} }))
-  mock.module("@opencode-ai/console-core/workspace.js", () => ({ Workspace: {} }))
-  mock.module("@opencode-ai/console-core/model.js", () => ({
+  mock.module("@stodex-ai/console-core/billing.js", () => ({ Billing: {} }))
+  mock.module("@stodex-ai/console-core/workspace.js", () => ({ Workspace: {} }))
+  mock.module("@stodex-ai/console-core/model.js", () => ({
     ZenData: { list: () => ({ models: { fixture: { providers: [] } }, providers: {} }) },
   }))
   mock.module("../../../app/src/routes/zen/util/redis", () => ({

@@ -1,4 +1,4 @@
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import type { TeamInfo } from "./state"
 
 export function visibleTeamMember(member: TeamInfo["members"][number], session?: Session) {

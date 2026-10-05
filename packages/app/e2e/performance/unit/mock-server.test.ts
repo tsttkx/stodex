@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Page, Route } from "@playwright/test"
-import { mockOpenCodeServer } from "../../utils/mock-server"
+import { mockStodexServer } from "../../utils/mock-server"
 
 test("applies message latency after a list response gate is released", async () => {
   const events: string[] = []
@@ -12,9 +12,9 @@ test("applies message latency after a list response gate is released", async () 
       return Promise.resolve()
     },
   } as unknown as Page
-  await mockOpenCodeServer(page, {
+  await mockStodexServer(page, {
     provider: {},
-    directory: "C:/OpenCode",
+    directory: "C:/Stodex",
     project: {},
     sessions: [{ id: "session" }],
     messageDelay: 25,

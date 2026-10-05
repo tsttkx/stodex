@@ -4,7 +4,7 @@ import { renderSync, Text } from "@anthropic/ink"
 import React from "react"
 import { adaptSessionMessages, mergeSessionHistory, mergeSessionMessages, AppStoreContext, useAppState } from "../src-ink/state"
 import type { AppState } from "../src-ink/state"
-import type { SessionMessage } from "@opencode-ai/sdk/v2"
+import type { SessionMessage } from "@stodex-ai/sdk/v2"
 import { createStore } from "../src-ink/store"
 
 test.each([

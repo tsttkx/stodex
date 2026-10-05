@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { cortexFetch } from "@opencode-ai/core/plugin/provider/snowflake-cortex"
+import { cortexFetch } from "@stodex-ai/core/plugin/provider/snowflake-cortex"
 
 test("Cortex SSE conversion preserves every byte boundary and trailing data", async () => {
   const source =

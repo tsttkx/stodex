@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { Message, Model, ToolDefinition } from "@opencode-ai/llm"
-import * as AnthropicMessages from "@opencode-ai/llm/protocols/anthropic-messages"
-import * as OpenAIChat from "@opencode-ai/llm/protocols/openai-chat"
-import { DeferredTools } from "@opencode-ai/core/session/runner/deferred-tools"
+import { Message, Model, ToolDefinition } from "@stodex-ai/llm"
+import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
+import * as OpenAIChat from "@stodex-ai/llm/protocols/openai-chat"
+import { DeferredTools } from "@stodex-ai/core/session/runner/deferred-tools"
 
 const original = {
   ENABLE_TOOL_SEARCH: process.env.ENABLE_TOOL_SEARCH,

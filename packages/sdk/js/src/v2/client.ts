@@ -4,9 +4,9 @@ export type { FileSystemEntry as LocationFileSystemEntry } from "./gen/types.gen
 import { createClient } from "./gen/client/client.gen.js"
 import { type Config } from "./gen/client/types.gen.js"
 import { mergeHeaders } from "./gen/client/utils.gen.js"
-import { OpencodeClient } from "./gen/sdk.gen.js"
+import { StodexClient } from "./gen/sdk.gen.js"
 import { wrapClientError } from "../error-interceptor.js"
-export { type Config as OpencodeClientConfig, OpencodeClient }
+export { type Config as StodexClientConfig, StodexClient }
 
 function pick(value: string | null, fallback?: string, encode?: (value: string) => string) {
   if (!value) return
@@ -23,8 +23,8 @@ function rewrite(request: Request, values: { directory?: string; workspace?: str
   let changed = false
 
   for (const [name, key] of [
-    ["x-opencode-directory", "directory"],
-    ["x-opencode-workspace", "workspace"],
+    ["x-stodex-directory", "directory"],
+    ["x-stodex-workspace", "workspace"],
   ] as const) {
     const value = pick(
       request.headers.get(name),
@@ -43,12 +43,12 @@ function rewrite(request: Request, values: { directory?: string; workspace?: str
   if (!changed) return request
 
   const next = new Request(url, request)
-  next.headers.delete("x-opencode-directory")
-  next.headers.delete("x-opencode-workspace")
+  next.headers.delete("x-stodex-directory")
+  next.headers.delete("x-stodex-workspace")
   return next
 }
 
-export function createOpencodeClient(config?: Config & { directory?: string; experimental_workspaceID?: string }) {
+export function createStodexClient(config?: Config & { directory?: string; experimental_workspaceID?: string }) {
   if (Array.isArray(config?.headers)) {
     config = { ...config, headers: new Headers(config.headers) }
   }
@@ -68,7 +68,7 @@ export function createOpencodeClient(config?: Config & { directory?: string; exp
     config = {
       ...config,
       headers: mergeHeaders(config.headers, {
-        "x-opencode-directory": encodeURIComponent(config.directory),
+        "x-stodex-directory": encodeURIComponent(config.directory),
       }),
     }
   }
@@ -77,7 +77,7 @@ export function createOpencodeClient(config?: Config & { directory?: string; exp
     config = {
       ...config,
       headers: mergeHeaders(config.headers, {
-        "x-opencode-workspace": config.experimental_workspaceID,
+        "x-stodex-workspace": config.experimental_workspaceID,
       }),
     }
   }
@@ -92,10 +92,10 @@ export function createOpencodeClient(config?: Config & { directory?: string; exp
   client.interceptors.response.use((response) => {
     const contentType = response.headers.get("content-type")
     if (contentType?.split(";", 1)[0]?.trim().toLowerCase() === "text/html")
-      throw new Error("Request is not supported by this version of OpenCode Server (Server responded with text/html)")
+      throw new Error("Request is not supported by this version of Stodex Server (Server responded with text/html)")
 
     return response
   })
   client.interceptors.error.use(wrapClientError)
-  return new OpencodeClient({ client })
+  return new StodexClient({ client })
 }

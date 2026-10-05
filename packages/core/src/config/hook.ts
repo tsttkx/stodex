@@ -1,6 +1,6 @@
 export * as ConfigHook from "./hook"
 
-import { Hook } from "@opencode-ai/schema/hook"
+import { Hook } from "@stodex-ai/schema/hook"
 
 export const Command = Hook.Command
 export type Command = Hook.Command

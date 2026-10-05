@@ -158,8 +158,8 @@ export const discover: (input: Input) => Effect.Effect<ReadonlyArray<File> | Sys
   function* (input: Input): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
     if (
       truthy("CLAUDE_CODE_DISABLE_CLAUDE_MDS") ||
-      truthy("OPENCODE_DISABLE_CLAUDE_CODE") ||
-      truthy("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")
+      truthy("STODEX_DISABLE_CLAUDE_CODE") ||
+      truthy("STODEX_DISABLE_CLAUDE_CODE_PROMPT")
     )
       return []
     const start = yield* input.fs.resolve(input.location.directory)
@@ -195,7 +195,7 @@ export const discover: (input: Input) => Effect.Effect<ReadonlyArray<File> | Sys
     yield* addFile(join(userDirectory(input.global), "CLAUDE.md"), "User", true)
     yield* addRules(join(userDirectory(input.global), "rules"), "User", true)
 
-    if (!truthy("OPENCODE_DISABLE_PROJECT_CONFIG") && insideProject) {
+    if (!truthy("STODEX_DISABLE_PROJECT_CONFIG") && insideProject) {
       for (const directory of directories(start, stop)) {
         yield* addFile(join(directory, "CLAUDE.md"), "Project", settings.includeExternal)
         yield* addFile(join(directory, ".stodex", "CLAUDE.md"), "Project", settings.includeExternal)
@@ -226,8 +226,8 @@ export const discoverAdditional: (
   ): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
     if (
       truthy("CLAUDE_CODE_DISABLE_CLAUDE_MDS") ||
-      truthy("OPENCODE_DISABLE_CLAUDE_CODE") ||
-      truthy("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")
+      truthy("STODEX_DISABLE_CLAUDE_CODE") ||
+      truthy("STODEX_DISABLE_CLAUDE_CODE_PROMPT")
     )
       return []
     const entries = input.entries ?? (yield* input.config.entries())
@@ -281,8 +281,8 @@ export const discoverNested: (
   ): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
     if (
       truthy("CLAUDE_CODE_DISABLE_CLAUDE_MDS") ||
-      truthy("OPENCODE_DISABLE_CLAUDE_CODE") ||
-      truthy("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")
+      truthy("STODEX_DISABLE_CLAUDE_CODE") ||
+      truthy("STODEX_DISABLE_CLAUDE_CODE_PROMPT")
     )
       return []
     const cwd = yield* input.fs.resolve(input.location.directory)
@@ -317,7 +317,7 @@ export const discoverNested: (
     const managed = managedDirectory()
     yield* addConditionalRules(join(managed, ".stodex", "rules"), "Managed", cwd, false)
     yield* addConditionalRules(join(userDirectory(input.global), "rules"), "User", cwd, true)
-    if (truthy("OPENCODE_DISABLE_PROJECT_CONFIG")) return files
+    if (truthy("STODEX_DISABLE_PROJECT_CONFIG")) return files
 
     const nested = directories(dirname(target), cwd).filter((directory) => directory !== cwd)
     for (const directory of nested) {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ConfigModelAPI } from "@opencode-ai/core/config/model-api"
-import { ConfigMigrateV1 } from "@opencode-ai/core/v1/config/migrate"
+import { ConfigModelAPI } from "@stodex-ai/core/config/model-api"
+import { ConfigMigrateV1 } from "@stodex-ai/core/v1/config/migrate"
 
 test("model context settings validate token counts and preserve defaults", () => {
   const entry = { providerName: "Relay", catalogProvider: "openai", model: "test", apiFormat: "openai_chat", baseUrl: "https://relay.test/v1", apiKey: "secret" }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@opencode-ai/plugin",
+  "name": "@stodex-ai/plugin",
   "version": "1.17.15",
   "type": "module",
   "license": "MIT",
@@ -25,7 +25,7 @@
   ],
   "dependencies": {
     "@ai-sdk/provider": "3.0.8",
-    "@opencode-ai/sdk": "workspace:*",
+    "@stodex-ai/sdk": "workspace:*",
     "effect": "catalog:",
     "zod": "catalog:"
   },

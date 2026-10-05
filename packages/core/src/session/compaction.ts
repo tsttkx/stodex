@@ -15,14 +15,14 @@ import {
   type RetryObserver,
   type ToolContent,
   type ToolResultValue,
-} from "@opencode-ai/llm"
+} from "@stodex-ai/llm"
 import { Cause, DateTime, Effect, Exit, Stream } from "effect"
-import { generateSummary } from "@opencode-ai/omp/summary"
-import { escapeSummaryBoundaryTags } from "@opencode-ai/omp/summary-input"
-import { prompts } from "@opencode-ai/omp/summary-prompts"
-import { summaryTokenizer } from "@opencode-ai/omp/summary-tokenizer"
-import { MAX_SUMMARY_TOKENS, resolveBudgetReserveTokens, compactionContextTokens } from "@opencode-ai/omp/compaction"
-import { contextBudget } from "@opencode-ai/schema/context-budget"
+import { generateSummary } from "@stodex-ai/omp/summary"
+import { escapeSummaryBoundaryTags } from "@stodex-ai/omp/summary-input"
+import { prompts } from "@stodex-ai/omp/summary-prompts"
+import { summaryTokenizer } from "@stodex-ai/omp/summary-tokenizer"
+import { MAX_SUMMARY_TOKENS, resolveBudgetReserveTokens, compactionContextTokens } from "@stodex-ai/omp/compaction"
+import { contextBudget } from "@stodex-ai/schema/context-budget"
 import type { Config } from "../config"
 import type { SkillV2 } from "../skill"
 import type { EventV2 } from "../event"

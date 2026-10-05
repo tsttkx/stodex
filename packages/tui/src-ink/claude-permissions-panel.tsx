@@ -1,5 +1,5 @@
 import path from "node:path"
-import type { PermissionSavedInfo } from "@opencode-ai/sdk/v2"
+import type { PermissionSavedInfo } from "@stodex-ai/sdk/v2"
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { PermissionRuleList } from "../src-claude/components/permissions/rules/PermissionRuleList"
 import { getEmptyToolPermissionContext } from "../src-claude/Tool"

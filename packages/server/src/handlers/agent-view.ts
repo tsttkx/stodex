@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { AgentView } from "@opencode-ai/core/session/agent-view"
-import { InvalidRequestError, ServiceUnavailableError } from "@opencode-ai/protocol/errors"
+import { AgentView } from "@stodex-ai/core/session/agent-view"
+import { InvalidRequestError, ServiceUnavailableError } from "@stodex-ai/protocol/errors"
 import { Api } from "../api"
 
 export const AgentViewHandler = HttpApiBuilder.group(Api, "server.agentView", (handlers) =>

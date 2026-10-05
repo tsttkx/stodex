@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2"
 import { completeSessionMetadata } from "../src-ink/session-metadata"
 
 test("metadata edits recover omitted fork context through the real SDK", async () => {
@@ -13,7 +13,7 @@ test("metadata edits recover omitted fork context through the real SDK", async (
     },
   })
   try {
-    const client = createOpencodeClient({ baseUrl: server.url.toString() })
+    const client = createStodexClient({ baseUrl: server.url.toString() })
     expect(await completeSessionMetadata(client, "ses_probe", { permissionMode: "auto" })).toEqual({
       permissionMode: "auto", forkTranscript: transcript,
     })
@@ -36,7 +36,7 @@ test.each([{}, { forkTranscript: { querySource: "agent:builtin:explore" } }])("a
     return new Response("unavailable", { status: 503 })
   } })
   try {
-    const client = createOpencodeClient({ baseUrl: server.url.toString() })
+    const client = createStodexClient({ baseUrl: server.url.toString() })
     await expect(completeSessionMetadata(client, "ses_probe", { ...metadata, claudeTag: "new" })
       .then(complete => client.session.update({ sessionID: "ses_probe", metadata: complete }, { throwOnError: true }))).rejects.toBeDefined()
     expect(writes).toEqual([])
@@ -61,7 +61,7 @@ test.each(["present", "removed"])("lightweight querySource metadata is completed
     return Response.json({ metadata: scenario === "present" ? { forkTranscript: transcript } : {} })
   } })
   try {
-    const client = createOpencodeClient({ baseUrl: server.url.toString() })
+    const client = createStodexClient({ baseUrl: server.url.toString() })
     const partial = { forkTranscript: { querySource: "agent:builtin:explore" }, claudeTag: "new", permissionMode: "auto" }
     const complete = await completeSessionMetadata(client, "ses_probe", partial)
     await client.session.update({ sessionID: "ses_probe", metadata: complete }, { throwOnError: true })
@@ -83,7 +83,7 @@ test("a complete empty inherited transcript does not trigger another read", asyn
   } })
   try {
     const metadata = { forkTranscript: { querySource: "agent:builtin:explore", messages: [] }, claudeTag: "new" }
-    expect(await completeSessionMetadata(createOpencodeClient({ baseUrl: server.url.toString() }), "ses_probe", metadata)).toBe(metadata)
+    expect(await completeSessionMetadata(createStodexClient({ baseUrl: server.url.toString() }), "ses_probe", metadata)).toBe(metadata)
     expect(requests).toEqual([])
   } finally {
     server.stop(true)

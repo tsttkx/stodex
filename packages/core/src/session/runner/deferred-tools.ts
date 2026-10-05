@@ -1,6 +1,6 @@
 export * as DeferredTools from "./deferred-tools"
 
-import { Message, ToolDefinition, type Model, type ToolContent, type ToolResultPart } from "@opencode-ai/llm"
+import { Message, ToolDefinition, type Model, type ToolContent, type ToolResultPart } from "@stodex-ai/llm"
 
 export const TOOL_SEARCH_TOOL_NAME = "ToolSearch"
 export const TOOL_SEARCH_BETA_HEADER = "advanced-tool-use-2025-11-20"

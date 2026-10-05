@@ -2,7 +2,7 @@ export * as ConfigModelAPI from "./model-api"
 
 import { Schema } from "effect"
 import { PositiveInt } from "../schema"
-import { contextBudget } from "@opencode-ai/schema/context-budget"
+import { contextBudget } from "@stodex-ai/schema/context-budget"
 
 export const ApiFormat = Schema.Literals(["openai_chat", "openai_responses", "anthropic_messages"])
 export type ApiFormat = typeof ApiFormat.Type

@@ -18,7 +18,7 @@ import {
   type AgentRunParams,
   type AgentRunResult,
   type WorkflowPorts,
-} from '@opencode-ai/workflow-engine'
+} from '@stodex-ai/workflow-engine'
 
 const strongAdapter: AgentAdapter = {
   id: 'strong',

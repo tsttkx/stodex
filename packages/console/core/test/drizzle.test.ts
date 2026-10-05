@@ -22,7 +22,7 @@ describe.skipIf(!mysqlURL)("Database transaction boundaries", () => {
     await admin.query("CREATE DATABASE ??", [name])
     await pool.query("CREATE TABLE entries (id int PRIMARY KEY) ENGINE=InnoDB")
     // Exercise the real wrapper against MySQL; replace only the remote driver/resource boundary.
-    await mock.module("@opencode-ai/console-resource", () => ({
+    await mock.module("@stodex-ai/console-resource", () => ({
       Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" } },
     }))
     await mock.module("drizzle-orm/planetscale-serverless", () => ({ drizzle: () => database }))

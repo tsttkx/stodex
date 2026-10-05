@@ -1,0 +1,174 @@
+import { expect, test } from "bun:test"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
+import { Effect } from "effect"
+import { SessionSchema } from "@stodex-ai/core/session/schema"
+import { SessionHost } from "../../src/cli/session-host"
+import { tmpdir } from "../fixture/fixture"
+
+// This fixture owns a real HTTP server and process. No production host or database is used.
+async function start(directory: string) {
+  const sessionID = SessionSchema.ID.create()
+  const hostID = crypto.randomUUID()
+  const control = path.join(directory, "control.json")
+  const requests = path.join(directory, "requests.jsonl")
+  await Bun.write(control, JSON.stringify({ health: true, close: "success", result: true }))
+  await Bun.write(requests, "")
+  const child = spawn(process.execPath, ["-e", `
+    const { appendFile } = await import("node:fs/promises");
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const route = new URL(request.url).pathname;
+      await appendFile(process.env.STODEX_TEST_REQUESTS, JSON.stringify({ route, method: request.method }) + "\\n");
+      const initial = await Bun.file(process.env.STODEX_TEST_CONTROL).json();
+      if (route === "/api/health") return initial.health ? Response.json({healthy:true}) : new Response("busy", {status:503});
+      while ((await Bun.file(process.env.STODEX_TEST_CONTROL).json()).close === "wait") await Bun.sleep(10);
+      const latest = await Bun.file(process.env.STODEX_TEST_CONTROL).json();
+      if (latest.close === "failure") return new Response("members still settling", {status:503});
+      if (latest.close === "redirect") return Response.redirect(server.url.origin + "/redirected", 307);
+      return Response.json({data:latest.result});
+    }});
+    console.log(server.url.origin);
+  `], {
+    cwd: directory,
+    env: { ...process.env, STODEX_TEST_CONTROL: control, STODEX_TEST_REQUESTS: requests },
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  const exited = once(child, "exit")
+  const ready = await Promise.race([
+    once(child.stdout, "data").then(([chunk]) => String(chunk).trim()),
+    exited.then(() => { throw new Error("Test host exited before listening") }),
+  ])
+  const registration = path.join(directory, "agent-hosts", `${sessionID}.json`)
+  const secret = path.join(directory, "agent-hosts", `${sessionID}.secret`)
+  const record = {
+    schemaVersion: 1,
+    sessionID,
+    hostID,
+    pid: child.pid!,
+    url: ready,
+    directory,
+    version: "test",
+    background: false,
+    startedAt: Date.now(),
+  }
+  await mkdir(path.dirname(registration))
+  await SessionHost.write(registration, record)
+  await SessionHost.write(secret, { hostID, password: "test" })
+  const state = { health: true, close: "success", result: true }
+  return {
+    record,
+    registration,
+    secret,
+    exited,
+    manager: SessionHost.manager({ stateDirectory: directory }),
+    async configure(values: Partial<typeof state>) {
+      Object.assign(state, values)
+      await SessionHost.write(control, state)
+    },
+    async requests() {
+      return (await Bun.file(requests).text()).trim().split("\n").filter(Boolean)
+        .map((line) => JSON.parse(line) as { route: string; method: string })
+    },
+    async [Symbol.asyncDispose]() {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+      await exited
+    },
+  }
+}
+
+async function waitFor(input: () => Promise<boolean>) {
+  const deadline = Date.now() + 5000
+  while (!(await input())) {
+    if (Date.now() > deadline) throw new Error("Test host did not reach the expected lifecycle boundary")
+    await Bun.sleep(10)
+  }
+}
+
+test.each([false, true])("last terminal closes a busy host without a health gate, legacy result=%s", async (result) => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  await host.configure({ health: false, result })
+  await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  await host.exited
+  expect(await host.requests()).toEqual([{ route: `/api/session/${host.record.sessionID}/runtime/close`, method: "POST" }])
+  expect(await Bun.file(host.registration).exists()).toBe(false)
+  expect(await Bun.file(host.secret).exists()).toBe(false)
+}, 20_000)
+
+test.each(["shared", "background", "replaced"] as const)("unavailable host is preserved before health probing: %s", async (kind) => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  const lease = kind === "shared"
+    ? await SessionHost.attach(host.record.sessionID, { stateDirectory: temp.path }, host.record.hostID)
+    : undefined
+  try {
+    if (kind !== "shared")
+      await SessionHost.write(host.registration, {
+        ...host.record,
+        ...(kind === "background" ? { background: true } : { hostID: "replacement" }),
+      })
+    await host.configure({ health: false })
+    const before = await host.requests()
+    await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+    expect(await host.requests()).toEqual(before)
+    expect(() => process.kill(host.record.pid, 0)).not.toThrow()
+    expect((await Bun.file(host.registration).json()).closing).toBeUndefined()
+  } finally {
+    await lease?.release()
+  }
+}, 20_000)
+
+test.each(["failure", "redirect"])("actual close %s retains the owner and permits retry without signalling", async (close) => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  await host.configure({ health: false, close })
+  await expect(Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))).rejects.toThrow()
+  expect(() => process.kill(host.record.pid, 0)).not.toThrow()
+  expect((await Bun.file(host.registration).json()).closing).toBe(true)
+  expect((await host.requests()).every((item) => item.route.endsWith("/runtime/close"))).toBe(true)
+  await host.configure({ close: "success", result: false })
+  await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  await host.exited
+  expect((await host.requests()).filter((item) => item.route.endsWith("/runtime/close"))).toHaveLength(2)
+}, 20_000)
+
+test("overlapping close requests share settlement and an exited owner can be closed again", async () => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  await host.configure({ health: false, close: "wait" })
+  const first = Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  await waitFor(async () => (await host.requests()).some((item) => item.route.endsWith("/runtime/close")))
+  const second = Effect.runPromise(host.manager.stop(host.record.sessionID))
+  // Admission must remain usable while the first close request is waiting for its runtime.
+  await expect(Effect.runPromise(host.manager.ensure({ sessionID: host.record.sessionID, directory: temp.path }))).rejects.toThrow()
+  await host.configure({ close: "success" })
+  await Promise.all([first, second])
+  await host.exited
+  expect((await host.requests()).filter((item) => item.route.endsWith("/runtime/close"))).toHaveLength(1)
+  await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  await SessionHost.write(host.registration, { ...host.record, closing: true })
+  const before = await host.requests()
+  await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  expect(await host.requests()).toEqual(before)
+}, 20_000)
+
+test("independent closers cannot signal or remove a replacement owner", async () => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  await host.configure({ health: false, close: "wait" })
+  const first = Effect.runPromise(host.manager.stop(host.record.sessionID)).catch((error: unknown) => error)
+  const second = Effect.runPromise(SessionHost.manager({ stateDirectory: temp.path }).stop(host.record.sessionID))
+    .catch((error: unknown) => error)
+  await waitFor(async () => (await host.requests()).filter((item) => item.route.endsWith("/runtime/close")).length === 2)
+  await SessionHost.write(host.registration, { ...host.record, hostID: "replacement" })
+  await SessionHost.write(host.secret, { hostID: "replacement", password: "replacement" })
+  await host.configure({ close: "success" })
+  expect(await first).toMatchObject({ message: "Session host ownership changed" })
+  expect(await second).toMatchObject({ message: "Session host ownership changed" })
+  expect(() => process.kill(host.record.pid, 0)).not.toThrow()
+  expect((await Bun.file(host.registration).json()).hostID).toBe("replacement")
+  expect((await Bun.file(host.secret).json()).hostID).toBe("replacement")
+}, 20_000)

@@ -1,6 +1,6 @@
 import React, { useState } from "react"
 import { Box, Text, useTerminalSize } from "@anthropic/ink"
-import type { AgentViewAnswer, PermissionV2Request, QuestionV2Request } from "@opencode-ai/sdk/v2"
+import type { AgentViewAnswer, PermissionV2Request, QuestionV2Request } from "@stodex-ai/sdk/v2"
 import { Select, SelectMulti } from "./claude/CustomSelect"
 import type { OptionWithDescription } from "./claude/CustomSelect"
 

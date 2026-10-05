@@ -1,5 +1,5 @@
 import { SqliteClient } from "@effect/sql-sqlite-bun"
-import { EffectDrizzleSqlite } from "@opencode-ai/effect-drizzle-sqlite"
+import { EffectDrizzleSqlite } from "@stodex-ai/effect-drizzle-sqlite"
 import { expect } from "bun:test"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"

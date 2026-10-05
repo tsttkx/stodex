@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { DateTime } from "effect"
-import { ModelV2 } from "@opencode-ai/core/model"
-import { ProviderV2 } from "@opencode-ai/core/provider"
-import { SessionMessage } from "@opencode-ai/core/session/message"
-import { SessionRecovery } from "@opencode-ai/core/session/recovery"
-import { SessionV2 } from "@opencode-ai/core/session"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { ProviderV2 } from "@stodex-ai/core/provider"
+import { SessionMessage } from "@stodex-ai/core/session/message"
+import { SessionRecovery } from "@stodex-ai/core/session/recovery"
+import { SessionV2 } from "@stodex-ai/core/session"
 
 const timestamp = DateTime.makeUnsafe(0)
 const user = SessionMessage.User.make({

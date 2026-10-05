@@ -506,7 +506,7 @@ Database schema 的 Worker 占两角色执行耗时约 82.5%，记录了 33 个�
 
 ### 20.1 固定业务合同与运行边界
 
-实验实现位于 `packages/opencode/script/fixtures/workflow-benchmark/schema-*.ts`，从 `workflow-live-benchmark.ts` 的 `schema-whole`、`schema-split` 场景启动。两版共同使用 candidate-v4 冻结宿主、tiaohe/gpt-5.6-luna/high、native 角色提示词、full 审查、每任务 retry_budget=2、相同并发上限 2 和完整执行时间上限 45 分钟。个位数分钟是待测的单环节目标，不是到第九分钟就强行终止并隐藏失败。
+实验实现位于 `packages/stodex/script/fixtures/workflow-benchmark/schema-*.ts`，从 `workflow-live-benchmark.ts` 的 `schema-whole`、`schema-split` 场景启动。两版共同使用 candidate-v4 冻结宿主、tiaohe/gpt-5.6-luna/high、native 角色提示词、full 审查、每任务 retry_budget=2、相同并发上限 2 和完整执行时间上限 45 分钟。个位数分钟是待测的单环节目标，不是到第九分钟就强行终止并隐藏失败。
 
 完整合同定义 17 张表的列、类型、NOT NULL、PK、唯一键、外键及删除动作、合法状态、数量/金额约束和 seed 内容；schema 使用实际 Drizzle 定义，交付包含迁移 SQL、journal/snapshot、可重开数据库 API、事务化幂等 seed、测试与说明。不会把数据库层通过描述成前后端业务系统已交付。
 

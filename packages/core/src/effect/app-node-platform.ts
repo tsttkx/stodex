@@ -1,4 +1,4 @@
-import { LLMClient, RequestExecutor } from "@opencode-ai/llm/route"
+import { LLMClient, RequestExecutor } from "@stodex-ai/llm/route"
 import { FetchHttpClient } from "effect/unstable/http"
 import { HttpClient } from "effect/unstable/http"
 import { makeGlobalNode } from "./app-node"

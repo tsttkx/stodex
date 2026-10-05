@@ -1,6 +1,6 @@
 export * as PairToolResults from "./pair-tool-results"
 
-import { Message, ToolResultPart } from "@opencode-ai/llm"
+import { Message, ToolResultPart } from "@stodex-ai/llm"
 
 export const SYNTHETIC_TOOL_RESULT_PLACEHOLDER = "[Tool result missing due to internal error]"
 export const TOOL_USE_INTERRUPTED_PLACEHOLDER = "[Tool use interrupted]"

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@opencode-ai/cli",
+  "name": "@stodex-ai/cli",
   "version": "1.17.15",
   "type": "module",
   "license": "MIT",
@@ -17,15 +17,15 @@
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
-    "@opencode-ai/core": "workspace:*",
-    "@opencode-ai/sdk": "workspace:*",
-    "@opencode-ai/server": "workspace:*",
-    "@opencode-ai/tui": "workspace:*",
+    "@stodex-ai/core": "workspace:*",
+    "@stodex-ai/sdk": "workspace:*",
+    "@stodex-ai/server": "workspace:*",
+    "@stodex-ai/tui": "workspace:*",
     "@parcel/watcher": "2.5.1",
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@opencode-ai/script": "workspace:*",
+    "@stodex-ai/script": "workspace:*",
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native-preview": "catalog:"

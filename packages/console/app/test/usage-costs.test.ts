@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test"
 import { createPool, readMigrations } from "../../core/test/fixture/mysql"
-import type { Actor } from "@opencode-ai/console-core/actor.js"
+import type { Actor } from "@stodex-ai/console-core/actor.js"
 
 const mysqlURL = process.env.STODEX_TEST_MYSQL_URL
 describe.skipIf(!mysqlURL)("workspace cost aggregation against MySQL", () => {
@@ -16,7 +16,7 @@ describe.skipIf(!mysqlURL)("workspace cost aggregation against MySQL", () => {
   beforeAll(async () => {
     await admin.query("CREATE DATABASE ??", [name])
     for (const migration of readMigrations()) await pool.query(migration.sql.join("\n"))
-    await mock.module("@opencode-ai/console-resource", () => ({
+    await mock.module("@stodex-ai/console-resource", () => ({
       Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" } },
     }))
     await mock.module("@planetscale/database", () => ({

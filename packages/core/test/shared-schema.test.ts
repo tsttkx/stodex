@@ -1,35 +1,35 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import { AgentV2 } from "@opencode-ai/core/agent"
-import { ModelV2 } from "@opencode-ai/core/model"
-import { SessionV2 } from "@opencode-ai/core/session"
-import { Agent } from "@opencode-ai/schema/agent"
-import { Location } from "@opencode-ai/schema/location"
-import { Model } from "@opencode-ai/schema/model"
-import { AgentAttachment, FileAttachment, Prompt, Source } from "@opencode-ai/schema/prompt"
-import { Provider } from "@opencode-ai/schema/provider"
-import { Project } from "@opencode-ai/schema/project"
-import { ProjectDirectories } from "@opencode-ai/schema/project-directories"
-import { PermissionV1 } from "@opencode-ai/schema/permission-v1"
-import { Session } from "@opencode-ai/schema/session"
-import { SessionInput } from "@opencode-ai/schema/session-input"
-import { SessionMessage } from "@opencode-ai/schema/session-message"
-import { Workspace } from "@opencode-ai/schema/workspace"
-import { Command } from "@opencode-ai/schema/command"
-import { Connection } from "@opencode-ai/schema/connection"
-import { Credential } from "@opencode-ai/schema/credential"
-import { FileSystem } from "@opencode-ai/schema/filesystem"
-import { Integration } from "@opencode-ai/schema/integration"
-import { LLM } from "@opencode-ai/schema/llm"
-import { Permission } from "@opencode-ai/schema/permission"
-import { Plugin } from "@opencode-ai/schema/plugin"
-import { Pty } from "@opencode-ai/schema/pty"
-import { Reference } from "@opencode-ai/schema/reference"
-import { SessionTodo } from "@opencode-ai/schema/session-todo"
-import { Skill } from "@opencode-ai/schema/skill"
-import { AbsolutePath, DateTimeUtcFromMillis, optional, statics } from "@opencode-ai/schema/schema"
-import { ProviderV2 } from "@opencode-ai/core/provider"
-import { PluginV2 } from "@opencode-ai/core/plugin"
+import { AgentV2 } from "@stodex-ai/core/agent"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { SessionV2 } from "@stodex-ai/core/session"
+import { Agent } from "@stodex-ai/schema/agent"
+import { Location } from "@stodex-ai/schema/location"
+import { Model } from "@stodex-ai/schema/model"
+import { AgentAttachment, FileAttachment, Prompt, Source } from "@stodex-ai/schema/prompt"
+import { Provider } from "@stodex-ai/schema/provider"
+import { Project } from "@stodex-ai/schema/project"
+import { ProjectDirectories } from "@stodex-ai/schema/project-directories"
+import { PermissionV1 } from "@stodex-ai/schema/permission-v1"
+import { Session } from "@stodex-ai/schema/session"
+import { SessionInput } from "@stodex-ai/schema/session-input"
+import { SessionMessage } from "@stodex-ai/schema/session-message"
+import { Workspace } from "@stodex-ai/schema/workspace"
+import { Command } from "@stodex-ai/schema/command"
+import { Connection } from "@stodex-ai/schema/connection"
+import { Credential } from "@stodex-ai/schema/credential"
+import { FileSystem } from "@stodex-ai/schema/filesystem"
+import { Integration } from "@stodex-ai/schema/integration"
+import { LLM } from "@stodex-ai/schema/llm"
+import { Permission } from "@stodex-ai/schema/permission"
+import { Plugin } from "@stodex-ai/schema/plugin"
+import { Pty } from "@stodex-ai/schema/pty"
+import { Reference } from "@stodex-ai/schema/reference"
+import { SessionTodo } from "@stodex-ai/schema/session-todo"
+import { Skill } from "@stodex-ai/schema/skill"
+import { AbsolutePath, DateTimeUtcFromMillis, optional, statics } from "@stodex-ai/schema/schema"
+import { ProviderV2 } from "@stodex-ai/core/provider"
+import { PluginV2 } from "@stodex-ai/core/plugin"
 
 test("Core reuses the canonical shared schemas", async () => {
   const [
@@ -55,27 +55,27 @@ test("Core reuses the canonical shared schemas", async () => {
     coreSchema,
     coreWorkspace,
   ] = await Promise.all([
-    import("@opencode-ai/core/command"),
-    import("@opencode-ai/core/integration/connection"),
-    import("@opencode-ai/core/credential"),
-    import("@opencode-ai/core/filesystem"),
-    import("@opencode-ai/core/integration"),
-    import("@opencode-ai/core/location"),
-    import("@opencode-ai/llm"),
-    import("@opencode-ai/core/permission"),
-    import("@opencode-ai/core/v1/permission"),
-    import("@opencode-ai/core/project/copy"),
-    import("@opencode-ai/core/pty"),
-    import("@opencode-ai/core/project/schema"),
-    import("@opencode-ai/core/reference"),
-    import("@opencode-ai/core/session/input"),
-    import("@opencode-ai/core/session/message"),
-    import("@opencode-ai/core/session/todo"),
-    import("@opencode-ai/core/session/prompt"),
-    import("@opencode-ai/core/skill"),
-    import("@opencode-ai/core/v2-schema"),
-    import("@opencode-ai/core/schema"),
-    import("@opencode-ai/core/workspace"),
+    import("@stodex-ai/core/command"),
+    import("@stodex-ai/core/integration/connection"),
+    import("@stodex-ai/core/credential"),
+    import("@stodex-ai/core/filesystem"),
+    import("@stodex-ai/core/integration"),
+    import("@stodex-ai/core/location"),
+    import("@stodex-ai/llm"),
+    import("@stodex-ai/core/permission"),
+    import("@stodex-ai/core/v1/permission"),
+    import("@stodex-ai/core/project/copy"),
+    import("@stodex-ai/core/pty"),
+    import("@stodex-ai/core/project/schema"),
+    import("@stodex-ai/core/reference"),
+    import("@stodex-ai/core/session/input"),
+    import("@stodex-ai/core/session/message"),
+    import("@stodex-ai/core/session/todo"),
+    import("@stodex-ai/core/session/prompt"),
+    import("@stodex-ai/core/skill"),
+    import("@stodex-ai/core/v2-schema"),
+    import("@stodex-ai/core/schema"),
+    import("@stodex-ai/core/workspace"),
   ])
 
   const schemas = [

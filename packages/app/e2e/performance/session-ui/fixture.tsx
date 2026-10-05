@@ -1,27 +1,27 @@
 import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic, render } from "solid-js/web"
-import { Markdown } from "@opencode-ai/session-ui/markdown"
-import { createFileFind } from "@opencode-ai/session-ui/pierre/file-find"
-import { MarkedProvider } from "@opencode-ai/ui/context/marked"
-import { ToolErrorCard } from "@opencode-ai/session-ui/tool-error-card"
-import { SessionReview } from "@opencode-ai/session-ui/session-review"
-import { File } from "@opencode-ai/session-ui/file"
-import { FileComponentProvider } from "@opencode-ai/ui/context/file"
-import { FileIcon } from "@opencode-ai/ui/file-icon"
-import { List } from "@opencode-ai/ui/list"
-import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
-import { ProjectAvatar } from "@opencode-ai/ui/v2/project-avatar-v2"
-import { Typewriter } from "@opencode-ai/ui/typewriter"
-import { ScrollView } from "@opencode-ai/ui/scroll-view"
-import { SegmentedControlV2, SegmentedControlItemV2 } from "@opencode-ai/ui/v2/segmented-control-v2"
-import { TabsV2 } from "@opencode-ai/ui/v2/tabs-v2"
-import { RadioGroup } from "@opencode-ai/ui/radio-group"
-import { Select } from "@opencode-ai/ui/select"
-import { SelectV2 } from "@opencode-ai/ui/v2/select-v2"
-import { TextField } from "@opencode-ai/ui/text-field"
-import { DialogProvider, useDialog } from "@opencode-ai/ui/context/dialog"
-import { Dialog } from "@opencode-ai/ui/dialog"
+import { Markdown } from "@stodex-ai/session-ui/markdown"
+import { createFileFind } from "@stodex-ai/session-ui/pierre/file-find"
+import { MarkedProvider } from "@stodex-ai/ui/context/marked"
+import { ToolErrorCard } from "@stodex-ai/session-ui/tool-error-card"
+import { SessionReview } from "@stodex-ai/session-ui/session-review"
+import { File } from "@stodex-ai/session-ui/file"
+import { FileComponentProvider } from "@stodex-ai/ui/context/file"
+import { FileIcon } from "@stodex-ai/ui/file-icon"
+import { List } from "@stodex-ai/ui/list"
+import { ResizeHandle } from "@stodex-ai/ui/resize-handle"
+import { ProjectAvatar } from "@stodex-ai/ui/v2/project-avatar-v2"
+import { Typewriter } from "@stodex-ai/ui/typewriter"
+import { ScrollView } from "@stodex-ai/ui/scroll-view"
+import { SegmentedControlV2, SegmentedControlItemV2 } from "@stodex-ai/ui/v2/segmented-control-v2"
+import { TabsV2 } from "@stodex-ai/ui/v2/tabs-v2"
+import { RadioGroup } from "@stodex-ai/ui/radio-group"
+import { Select } from "@stodex-ai/ui/select"
+import { SelectV2 } from "@stodex-ai/ui/v2/select-v2"
+import { TextField } from "@stodex-ai/ui/text-field"
+import { DialogProvider, useDialog } from "@stodex-ai/ui/context/dialog"
+import { Dialog } from "@stodex-ai/ui/dialog"
 
 export function dialogChoices(kind: "select" | "select-v2") {
   const container = document.createElement("div")
@@ -82,8 +82,8 @@ export function dialogChoices(kind: "select" | "select-v2") {
 }
 
 export async function counts() {
-  const { ContextToolGroup } = await import("@opencode-ai/session-ui/message-part")
-  const { I18nProvider, useI18n } = await import("@opencode-ai/ui/context/i18n")
+  const { ContextToolGroup } = await import("@stodex-ai/session-ui/message-part")
+  const { I18nProvider, useI18n } = await import("@stodex-ai/ui/context/i18n")
   const { LanguageProvider, useLanguage } = await import("../../../src/context/language")
   const { PlatformProvider } = await import("../../../src/context/platform")
   const container = document.createElement("div")
@@ -368,7 +368,7 @@ export function controls(bound = true, cancel = false) {
 }
 
 export async function icon() {
-  const { Icon } = await import("@opencode-ai/ui/v2/icon")
+  const { Icon } = await import("@stodex-ai/ui/v2/icon")
   const container = document.createElement("div")
   container.dataset.fixture = "icon"
   document.body.appendChild(container)
@@ -414,8 +414,8 @@ export function resize() {
 
 export async function avatar(kind: "legacy" | "user" | "project" = "legacy") {
   const { Avatar } = await (kind === "legacy"
-    ? import("@opencode-ai/ui/avatar")
-    : import("@opencode-ai/ui/v2/avatar-v2"))
+    ? import("@stodex-ai/ui/avatar")
+    : import("@stodex-ai/ui/v2/avatar-v2"))
   const container = document.createElement("div")
   document.body.appendChild(container)
   const [state, setState] = createStore<{ src: string | undefined }>({ src: undefined })

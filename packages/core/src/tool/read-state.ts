@@ -36,7 +36,7 @@ export interface Interface {
   }) => Effect.Effect<void>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/ReadState") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/ReadState") {}
 
 const layer = Layer.effect(
   Service,

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import path from "node:path"
 import { Box, ScrollBox, Text, useAnimationFrame, useDoublePress, useInput, useTerminalSize } from "@anthropic/ink"
 import type { Key, ScrollBoxHandle } from "@anthropic/ink"
-import type { AgentViewInfo, AgentViewPeek } from "@opencode-ai/sdk/v2"
+import type { AgentViewInfo, AgentViewPeek } from "@stodex-ai/sdk/v2"
 import TextInput from "./claude/TextInput"
 import { selectModel, useAppActions, useAppState } from "./state"
 import { StodexLogo } from "./stodex-logo"

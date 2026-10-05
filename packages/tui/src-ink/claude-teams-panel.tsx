@@ -2,7 +2,7 @@ import { Box, Dialog, ScrollBox, Text, useInput, useTerminalSize } from "@anthro
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import { useEffect, useRef, useState } from "react"
 import type { TeamInfo } from "./state"
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import { teamMemberName, visibleTeamMember } from "./team-member"
 
 export function ClaudeTeamsPanel({

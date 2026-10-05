@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { expectSessionTitle } from "../utils/waits"
-import { mockOpenCodeServer } from "../utils/mock-server"
+import { mockStodexServer } from "../utils/mock-server"
 import { fixture, pageMessages } from "./timeline/session-timeline-stress.fixture"
 import {
   installStressSessionTabs,
@@ -120,7 +120,7 @@ for (const directory of ["C:\\work\\example", '/home/example "quoted"']) {
   test(`home search keyboard navigation supports ${directory}`, async ({ page }) => {
     const errors: string[] = []
     page.on("pageerror", (error) => errors.push(error.message))
-    await mockOpenCodeServer(page, {
+    await mockStodexServer(page, {
       directory,
       project: { ...fixture.project, worktree: directory },
       provider: fixture.provider,
@@ -131,7 +131,7 @@ for (const directory of ["C:\\work\\example", '/home/example "quoted"']) {
     await page.addInitScript(
       (directory) =>
         localStorage.setItem(
-          "opencode.global.dat:server",
+          "stodex.global.dat:server",
           JSON.stringify({
             projects: { local: [{ worktree: directory, expanded: true }] },
             lastProject: { local: directory },

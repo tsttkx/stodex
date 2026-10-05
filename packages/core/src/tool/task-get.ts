@@ -1,6 +1,6 @@
 export * as TaskGetTool from "./task-get"
 
-import { ToolFailure } from "@opencode-ai/llm"
+import { ToolFailure } from "@stodex-ai/llm"
 import { Effect, Layer, Schema } from "effect"
 import { makeLocationNode } from "../effect/app-node"
 import { TaskStore } from "../task-store"

@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
-import { CrossSession } from "@opencode-ai/schema/cross-session"
-import { Session } from "@opencode-ai/schema/session"
+import { CrossSession } from "@stodex-ai/schema/cross-session"
+import { Session } from "@stodex-ai/schema/session"
 import { InvalidRequestError } from "../errors"
 
 export const LocalMessageGroup = HttpApiGroup.make("server.localMessage")

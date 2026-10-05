@@ -107,11 +107,11 @@ export const cloud = {
 }
 
 const previous = {
-  OPENCODE_STORAGE_ADAPTER: process.env.OPENCODE_STORAGE_ADAPTER,
-  OPENCODE_STORAGE_BUCKET: process.env.OPENCODE_STORAGE_BUCKET,
+  STODEX_STORAGE_ADAPTER: process.env.STODEX_STORAGE_ADAPTER,
+  STODEX_STORAGE_BUCKET: process.env.STODEX_STORAGE_BUCKET,
 }
-process.env.OPENCODE_STORAGE_ADAPTER = "s3"
-process.env.OPENCODE_STORAGE_BUCKET = "fixture"
+process.env.STODEX_STORAGE_ADAPTER = "s3"
+process.env.STODEX_STORAGE_BUCKET = "fixture"
 mock.module("aws4fetch", () => ({
   AwsClient: class {
     fetch = cloud.fetch.bind(cloud)

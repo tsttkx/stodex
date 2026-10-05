@@ -1,9 +1,13 @@
-import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
+let sdk: typeof import("@stodex-ai/sdk/v2/client")
 
 const createdClients: string[] = []
+afterAll(() => {
+  mock.module("@stodex-ai/sdk/v2/client", () => sdk)
+})
 const createdSessions: string[] = []
 const enabledAutoAccept: Array<{ sessionID: string; directory: string }> = []
 const optimistic: Array<{
@@ -75,6 +79,7 @@ const clientFor = (directory: string) => {
 }
 
 beforeAll(async () => {
+  sdk = { ...await import("@stodex-ai/sdk/v2/client") }
   const rootClient = clientFor("/repo/main")
 
   mock.module("@solidjs/router", () => ({
@@ -84,19 +89,19 @@ beforeAll(async () => {
     useSearchParams: () => [search, () => undefined],
   }))
 
-  mock.module("@opencode-ai/sdk/v2/client", () => ({
-    createOpencodeClient: (input: { directory: string }) => {
+  mock.module("@stodex-ai/sdk/v2/client", () => ({
+    createStodexClient: (input: { directory: string }) => {
       createdClients.push(input.directory)
       return clientFor(input.directory)
     },
   }))
 
-  mock.module("@opencode-ai/ui/toast", () => ({
+  mock.module("@stodex-ai/ui/toast", () => ({
     Toast: { Region: () => null },
     showToast: () => 0,
   }))
 
-  mock.module("@opencode-ai/core/util/encode", () => ({
+  mock.module("@stodex-ai/core/util/encode", () => ({
     base64Encode: (value: string) => value,
   }))
 

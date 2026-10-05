@@ -20,7 +20,7 @@ ts-dist
 /result
 refs
 Session.vim
-/opencode.json
+/stodex.json
 a.out
 target
 .scripts
@@ -31,7 +31,7 @@ target
 .stodex/shared/
 
 # Local dev files
-opencode-dev
+stodex-dev
 UPCOMING_CHANGELOG.md
 logs/
 *.bun-build

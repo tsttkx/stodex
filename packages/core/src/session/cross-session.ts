@@ -3,7 +3,7 @@ export * as CrossSession from "./cross-session"
 import { createHash } from "node:crypto"
 import { and, asc, eq, isNull, like, sql } from "drizzle-orm"
 import { Cause, Clock, Context, DateTime, Duration, Effect, Fiber, FiberSet, Layer, Schema } from "effect"
-import { FileSystemWatcher } from "@opencode-ai/schema/filesystem-watcher"
+import { FileSystemWatcher } from "@stodex-ai/schema/filesystem-watcher"
 import { Database } from "../database/database"
 import { makeGlobalNode, type GlobalNode } from "../effect/app-node"
 import { KeyedMutex } from "../effect/keyed-mutex"
@@ -63,7 +63,7 @@ export interface TransportInterface {
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<{ readonly attached: boolean; readonly background: boolean }, Error>
 }
-export class Transport extends Context.Service<Transport, TransportInterface>()("@opencode/CrossSessionTransport") {}
+export class Transport extends Context.Service<Transport, TransportInterface>()("@stodex/CrossSessionTransport") {}
 export const transportNode = makeGlobalNode({
   service: Transport,
   layer: Layer.succeed(Transport, {
@@ -84,7 +84,7 @@ export interface Interface {
   readonly wake: TransportInterface["wake"]
   readonly reconcile: (sessionID: SessionSchema.ID) => Effect.Effect<void>
 }
-export class Service extends Context.Service<Service, Interface>()("@opencode/CrossSession") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/CrossSession") {}
 
 const Origin = Schema.Struct({
   kind: Schema.Literal("cross-session-message"),

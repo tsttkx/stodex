@@ -1,6 +1,6 @@
 import { define } from "./internal"
 import { ModelV2 } from "../model"
-import type { ModelV2Info } from "@opencode-ai/sdk/v2/types"
+import type { ModelV2Info } from "@stodex-ai/sdk/v2/types"
 import { applyModelPolicy } from "../model-policy"
 import { Effect, Stream } from "effect"
 import { EventV2 } from "../event"

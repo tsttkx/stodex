@@ -395,13 +395,13 @@ describe("HttpApiCodegen.generate", () => {
         ),
       ),
     )
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
 
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
       let request: Request | undefined
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async (input: RequestInfo | URL) => {
           request = input instanceof Request ? input : new Request(input)
@@ -428,12 +428,12 @@ describe("HttpApiCodegen.generate", () => {
         ),
       ),
     )
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
 
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async () => new Response(null, { status: 204 }),
       })
@@ -458,13 +458,13 @@ describe("HttpApiCodegen.generate", () => {
         ),
       ),
     )
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
 
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
       let request: Request | undefined
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
           request = input instanceof Request ? input : new Request(input, init)
@@ -495,12 +495,12 @@ describe("HttpApiCodegen.generate", () => {
         ),
       ),
     )
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
 
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async () => Response.json({ _tag: "Missing", message: "gone" }, { status: 404 }),
       })
@@ -526,14 +526,14 @@ describe("HttpApiCodegen.generate", () => {
         ),
       ),
     )
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
 
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
       let requests = 0
       let url: string | undefined
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async (input: RequestInfo | URL) => {
           requests++
@@ -573,14 +573,14 @@ describe("HttpApiCodegen.generate", () => {
     const output = emitPromise(compileContract(api(HttpApiEndpoint.get("subscribe", "/event", {
       success: HttpApiSchema.StreamSse({ data: Schema.String }),
     }))))
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
       const value = "x".repeat(input.size)
       const encoded = new TextEncoder().encode((`data: ${JSON.stringify(value)}` + (input.terminated ? "\n\n" : "")).repeat(input.count))
       let offset = 0
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async () => new Response(new ReadableStream({
           pull(controller) {
@@ -614,12 +614,12 @@ describe("HttpApiCodegen.generate", () => {
     const output = emitPromise(compileContract(api(HttpApiEndpoint.get("get", path, {
       params: { id: Schema.String }, success: Schema.String,
     }))))
-    const directory = await mkdtemp(join(tmpdir(), "opencode-httpapi-codegen-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-httpapi-codegen-"))
     try {
       await Promise.all(output.files.map((file) => Bun.write(join(directory, file.path), file.content)))
       const generated = await import(`${join(directory, "index.ts")}?t=${crypto.randomUUID()}`)
       const requests: string[] = []
-      const client = generated.OpenCode.make({
+      const client = generated.Stodex.make({
         baseUrl: "https://example.com",
         fetch: async (input: URL) => { requests.push(input.href); return Response.json("ok") },
       })

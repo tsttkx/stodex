@@ -1,8 +1,8 @@
 export * as ConfigAgent from "./agent"
 
 import { Schema, SchemaGetter } from "effect"
-import { Agent } from "@opencode-ai/schema/agent"
-import { Permission } from "@opencode-ai/schema/permission"
+import { Agent } from "@stodex-ai/schema/agent"
+import { Permission } from "@stodex-ai/schema/permission"
 import { ConfigProvider } from "./provider"
 import { PositiveInt } from "../schema"
 import { ConfigHook } from "./hook"

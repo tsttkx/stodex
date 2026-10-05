@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { and, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/mysql-proxy"
-import { UserTable } from "@opencode-ai/console-core/schema/user.sql.js"
+import { UserTable } from "@stodex-ai/console-core/schema/user.sql.js"
 
 const requests = new AsyncLocalStorage<{ locals: Record<string, unknown> }>()
 const session = { data: { current: "acc_one", account: { acc_one: { id: "acc_one", email: "one@example.test" } } } }
@@ -28,10 +28,10 @@ beforeAll(async () => {
     redirect: (location: string) => new Response(null, { status: 302, headers: { location } }),
   }))
   mock.module("@openauthjs/openauth/client", () => ({ createClient: () => ({}) }))
-  mock.module("@opencode-ai/console-resource", () => ({
+  mock.module("@stodex-ai/console-resource", () => ({
     Resource: { ZEN_SESSION_SECRET: { value: "local-test-session-secret" } },
   }))
-  mock.module("@opencode-ai/console-core/drizzle/index.js", () => ({
+  mock.module("@stodex-ai/console-core/drizzle/index.js", () => ({
     and,
     eq,
     inArray,

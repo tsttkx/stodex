@@ -5,7 +5,7 @@ import { sqlite, database } from "../../core/test/fixture/auth-workspace"
 const requests = new AsyncLocalStorage<{ locals: Record<string, unknown> }>()
 let getActor: typeof import("../src/context/auth").getActor
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: {
       Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
       ZEN_SESSION_SECRET: { value: "local-test-session-secret" },

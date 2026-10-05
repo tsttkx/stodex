@@ -1,4 +1,4 @@
-import type { MarketDay } from "@opencode-ai/stats-core/domain/home"
+import type { MarketDay } from "@stodex-ai/stats-core/domain/home"
 
 export function formatMarketDate(day: MarketDay | undefined, fallback: string) {
   if (!day) return fallback

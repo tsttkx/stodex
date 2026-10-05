@@ -1,5 +1,5 @@
-import type { Event, VcsInfo } from "@opencode-ai/sdk/v2/client"
-import { retry } from "@opencode-ai/core/util/retry"
+import type { Event, VcsInfo } from "@stodex-ai/sdk/v2/client"
+import { retry } from "@stodex-ai/core/util/retry"
 import { directoryKey } from "./utils"
 
 export function refreshesVcs(event: Event) {

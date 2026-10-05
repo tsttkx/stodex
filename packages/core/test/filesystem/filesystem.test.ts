@@ -1,8 +1,8 @@
 import { describe, test, expect } from "bun:test"
 import { Effect, FileSystem, Path } from "effect"
-import { LayerNodePlatform } from "@opencode-ai/core/effect/app-node-platform"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { FSUtil } from "@opencode-ai/core/fs-util"
+import { LayerNodePlatform } from "@stodex-ai/core/effect/app-node-platform"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { FSUtil } from "@stodex-ai/core/fs-util"
 import { testEffect } from "../lib/effect"
 import path from "path"
 

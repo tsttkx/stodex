@@ -8,7 +8,7 @@ const { chromium, devices } = require("../../../app/node_modules/@playwright/tes
 const startRequire = createRequire(require.resolve("@solidjs/start/config"))
 const { default: solid } = await import(pathToFileURL(startRequire.resolve("vite-plugin-solid")).href)
 const root = fileURLToPath(new URL("./fixture/marketing-ui", import.meta.url))
-const brandArchive = await readFile(new URL("../public/opencode-brand-assets.zip", import.meta.url))
+const brandArchive = await readFile(new URL("../public/stodex-brand-assets.zip", import.meta.url))
 let brandStatus = 200
 const config = {
   configFile: false,
@@ -18,7 +18,7 @@ const config = {
       name: "brand-archive-http",
       configurePreviewServer(server) {
         server.middlewares.use((request, response, next) => {
-          if (request.url !== "/opencode-brand-assets.zip") return next()
+          if (request.url !== "/stodex-brand-assets.zip") return next()
           response.statusCode = brandStatus
           response.setHeader("content-type", brandStatus === 200 ? "application/zip" : "text/html")
           response.end(brandStatus === 200 ? brandArchive : "<html>Unavailable</html>")
@@ -86,7 +86,7 @@ try {
       assert.equal(await button.getAttribute("data-copied"), null)
       assert.equal(
         await page.evaluate(() => window.reviewClipboard.writes[0]),
-        "curl -fsSL https://opencode.ai/install | bash",
+        "curl -fsSL https://raw.githubusercontent.com/tsttkx/tech/dev/install | bash",
       )
       await page.evaluate(() => window.reviewClipboard.pending.shift().resolve())
       await page.waitForFunction(() => !!document.querySelector("[data-copied]"))
@@ -159,7 +159,7 @@ try {
         .first()
         .click()
       const download = await downloading
-      assert.equal(download.suggestedFilename(), `opencode-logo-light.${extension}`)
+      assert.equal(download.suggestedFilename(), `stodex-logo-light.${extension}`)
       assert.equal(await download.failure(), null)
       const bytes = await readFile(await download.path())
       if (extension === "png") assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
@@ -172,7 +172,7 @@ try {
     const downloading = page.waitForEvent("download")
     await page.locator('[data-component="download-button"]').click()
     const download = await downloading
-    assert.equal(download.suggestedFilename(), "opencode-brand-assets.zip")
+    assert.equal(download.suggestedFilename(), "stodex-brand-assets.zip")
     assert.equal(brandArchive.equals(await readFile(await download.path())), true)
     assert.deepEqual(errors, [])
   })

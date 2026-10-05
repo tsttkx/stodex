@@ -48,7 +48,7 @@ test.each(["denied", "occupied", "explicit occupied"])("handles %s listener fail
         XDG_CONFIG_HOME: path.join(directory, "config"),
         XDG_DATA_HOME: path.join(directory, "data"),
         XDG_CACHE_HOME: path.join(directory, "cache"),
-        OPENCODE_TEST_HOME: directory,
+        STODEX_TEST_HOME: directory,
       },
       stdout: "pipe",
       stderr: "pipe",

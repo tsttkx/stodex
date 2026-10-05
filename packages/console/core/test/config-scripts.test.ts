@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url"
 import { state } from "./fixture/config-shell"
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({ Resource: {} }))
+  await mock.module("@stodex-ai/console-resource", () => ({ Resource: {} }))
 })
 afterAll(() => mock.restore())
 

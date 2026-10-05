@@ -1,5 +1,5 @@
 import { useTerminalSize } from "@anthropic/ink"
-import type { CoordinatorRunSnapshot, CoordinatorState, Message, Part } from "@opencode-ai/sdk/v2"
+import type { CoordinatorRunSnapshot, CoordinatorState, Message, Part } from "@stodex-ai/sdk/v2"
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { toolPresentation } from "../tool-message"
 import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun, MessageBundle } from "../state"

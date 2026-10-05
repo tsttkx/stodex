@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Stodex
+Exec=/opt/Stodex/ai.stodex.desktop %U
+Terminal=false
+Type=Application
+Icon=ai.stodex.desktop
+StartupWMClass=ai.stodex.desktop
+NoDisplay=true
+Comment=Open source AI coding agent
+Categories=Development;

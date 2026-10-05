@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 
-test.each(["core", "opencode"])("the %s test preload isolates database writes from inherited Stodex database settings", async (pkg) => {
+test.each(["core", "stodex"])("the %s test preload isolates database writes from inherited Stodex database settings", async (pkg) => {
   const root = path.resolve(import.meta.dir, "..")
   await fs.mkdir(path.join(root, ".tmp"), { recursive: true })
   const directory = await fs.mkdtemp(path.join(root, ".tmp", "preload-isolation-"))
@@ -24,7 +24,7 @@ test("isolated database accepts writes", async () => {
     expect(yield* database.db.all("SELECT value FROM isolation_probe")).toEqual([{ value: "private test write" }])
   }).pipe(Effect.provide(LayerNode.compile(Database.node))))
   // This subprocess verifies preload isolation, not the unrelated application
-  // shutdown graph imported by OpenCode's test-suite teardown.
+  // shutdown graph imported by Stodex's test-suite teardown.
   console.log("ISOLATED_DATABASE_WRITE_CONFIRMED")
   process.exit(0)
 })
@@ -34,16 +34,14 @@ test("isolated database accepts writes", async () => {
     env: {
       ...process.env,
       STODEX_DB: external,
-      OPENCODE_DB: external,
       HOME: directory,
       USERPROFILE: directory,
-      OPENCODE_TEST_HOME: directory,
+      STODEX_TEST_HOME: directory,
       XDG_DATA_HOME: path.join(directory, "data"),
       XDG_STATE_HOME: path.join(directory, "state"),
       XDG_CONFIG_HOME: path.join(directory, "config"),
       XDG_CACHE_HOME: path.join(directory, "cache"),
       STODEX_CONFIG_DIR: path.join(directory, "config"),
-      OPENCODE_CONFIG_DIR: path.join(directory, "config"),
       CLAUDE_CONFIG_DIR: path.join(directory, "config"),
       STODEX_AGENT_HOST_STATE: path.join(directory, "hosts"),
     },
@@ -69,7 +67,7 @@ test("isolated database accepts writes", async () => {
   }
 }, 30_000)
 
-test("the standalone HTTP API exerciser overrides both inherited database aliases", async () => {
+test("the standalone HTTP API exerciser overrides the inherited database setting", async () => {
   const root = path.resolve(import.meta.dir, "..")
   await fs.mkdir(path.join(root, ".tmp"), { recursive: true })
   const directory = await fs.mkdtemp(path.join(root, ".tmp", "exercise-isolation-"))
@@ -77,7 +75,7 @@ test("the standalone HTTP API exerciser overrides both inherited database aliase
   const configured = path.join(directory, "exercise.db")
   const sentinel = "This external database must not be opened by the exerciser"
   await Bun.write(external, sentinel)
-  const environment = path.resolve(root, "../opencode/test/server/httpapi-exercise/environment.ts").replaceAll("\\", "/")
+  const environment = path.resolve(root, "../stodex/test/server/httpapi-exercise/environment.ts").replaceAll("\\", "/")
   const database = path.join(root, "src/database/database.ts").replaceAll("\\", "/")
   const child = Bun.spawn([process.execPath, "-e", `
     const { exerciseDatabasePath } = await import(${JSON.stringify(environment)});
@@ -88,18 +86,16 @@ test("the standalone HTTP API exerciser overrides both inherited database aliase
     env: {
       ...process.env,
       STODEX_DB: external,
-      OPENCODE_DB: external,
-      OPENCODE_HTTPAPI_EXERCISE_DB: configured,
-      OPENCODE_HTTPAPI_EXERCISE_GLOBAL: directory,
+      STODEX_HTTPAPI_EXERCISE_DB: configured,
+      STODEX_HTTPAPI_EXERCISE_GLOBAL: directory,
       HOME: directory,
       USERPROFILE: directory,
-      OPENCODE_TEST_HOME: directory,
+      STODEX_TEST_HOME: directory,
       XDG_DATA_HOME: path.join(directory, "data"),
       XDG_STATE_HOME: path.join(directory, "state"),
       XDG_CONFIG_HOME: path.join(directory, "config"),
       XDG_CACHE_HOME: path.join(directory, "cache"),
       STODEX_CONFIG_DIR: path.join(directory, "config"),
-      OPENCODE_CONFIG_DIR: path.join(directory, "config"),
       CLAUDE_CONFIG_DIR: path.join(directory, "config"),
     },
     stdout: "pipe",

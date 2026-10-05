@@ -3,13 +3,13 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Layer } from "effect"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { Global } from "@opencode-ai/core/global"
-import { Git } from "@opencode-ai/core/git"
-import { Location } from "@opencode-ai/core/location"
-import { AbsolutePath, RelativePath } from "@opencode-ai/core/schema"
-import { Snapshot } from "@opencode-ai/core/snapshot"
-import { Hash } from "@opencode-ai/core/util/hash"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { Global } from "@stodex-ai/core/global"
+import { Git } from "@stodex-ai/core/git"
+import { Location } from "@stodex-ai/core/location"
+import { AbsolutePath, RelativePath } from "@stodex-ai/core/schema"
+import { Snapshot } from "@stodex-ai/core/snapshot"
+import { Hash } from "@stodex-ai/core/util/hash"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -127,7 +127,7 @@ describe("Snapshot", () => {
               await $`git init`.cwd(project).quiet()
               await $`git config core.fsmonitor false`.cwd(project).quiet()
               await $`git config commit.gpgsign false`.cwd(project).quiet()
-              await $`git config user.email test@opencode.test`.cwd(project).quiet()
+              await $`git config user.email test@stodex.test`.cwd(project).quiet()
               await $`git config user.name Test`.cwd(project).quiet()
               await $`git add .`.cwd(project).quiet()
               await $`git commit -m initial`.cwd(project).quiet()
@@ -204,7 +204,7 @@ describe("Snapshot", () => {
             await $`git init`.cwd(project).quiet()
             await $`git config core.fsmonitor false`.cwd(project).quiet()
             await $`git config commit.gpgsign false`.cwd(project).quiet()
-            await $`git config user.email test@opencode.test`.cwd(project).quiet()
+            await $`git config user.email test@stodex.test`.cwd(project).quiet()
             await $`git config user.name Test`.cwd(project).quiet()
             await $`git add .`.cwd(project).quiet()
             await $`git commit -m initial`.cwd(project).quiet()
@@ -249,7 +249,7 @@ describe("Snapshot", () => {
             await $`git init`.cwd(project).quiet()
             await $`git config core.fsmonitor false`.cwd(project).quiet()
             await $`git config commit.gpgsign false`.cwd(project).quiet()
-            await $`git config user.email test@opencode.test`.cwd(project).quiet()
+            await $`git config user.email test@stodex.test`.cwd(project).quiet()
             await $`git config user.name Test`.cwd(project).quiet()
             await $`git add .`.cwd(project).quiet()
             await $`git commit -m initial`.cwd(project).quiet()

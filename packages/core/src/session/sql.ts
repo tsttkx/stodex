@@ -13,8 +13,8 @@ import { WorkspaceV2 } from "../workspace"
 import { Timestamps } from "../database/schema.sql"
 import type { SystemContext } from "../system-context/index"
 import { AgentV2 } from "../agent"
-import type { Revert } from "@opencode-ai/schema/revert"
-import type { SessionAgentTask } from "@opencode-ai/schema/session-agent-task"
+import type { Revert } from "@stodex-ai/schema/revert"
+import type { SessionAgentTask } from "@stodex-ai/schema/session-agent-task"
 import { sql } from "drizzle-orm"
 
 type SessionMessageData = Omit<(typeof SessionMessage.Message)["Encoded"], "type" | "id">

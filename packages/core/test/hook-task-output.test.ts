@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { TaskOutput } from "@opencode-ai/core/hook"
+import { TaskOutput } from "@stodex-ai/core/hook"
 import path from "node:path"
 import { tmpdir } from "./fixture/tmpdir"
 

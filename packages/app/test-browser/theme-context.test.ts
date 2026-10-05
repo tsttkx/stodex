@@ -8,7 +8,7 @@ import { build } from "vite"
 import solid from "vite-plugin-solid"
 
 let directory: string
-let theme: typeof import("@opencode-ai/ui/theme/context")
+let theme: typeof import("@stodex-ai/ui/theme/context")
 
 beforeAll(async () => {
   directory = await mkdtemp(fileURLToPath(new URL("./.theme-", import.meta.url)))
@@ -75,7 +75,7 @@ function mount() {
 }
 
 test("cancelled lazy preview restoration cannot overwrite a newer theme selection", async () => {
-  localStorage.setItem("opencode-theme-id", "nightowl")
+  localStorage.setItem("stodex-theme-id", "nightowl")
   const state = mount()
   try {
     state.api.cancelPreview()
@@ -104,12 +104,12 @@ test.each(["constructor", "__proto__", "toString"])("prototype name %s is not an
 })
 
 test("invalid persisted color scheme falls back to system", () => {
-  localStorage.setItem("opencode-color-scheme", "invalid")
+  localStorage.setItem("stodex-color-scheme", "invalid")
   const state = mount()
   try {
     expect(state.api.colorScheme()).toBe("system")
     expect(state.api.mode()).toBe(window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-    window.dispatchEvent(new StorageEvent("storage", { key: "opencode-color-scheme", newValue: "invalid" }))
+    window.dispatchEvent(new StorageEvent("storage", { key: "stodex-color-scheme", newValue: "invalid" }))
     expect(state.api.colorScheme()).toBe("system")
   } finally {
     state.dispose()
@@ -147,9 +147,9 @@ test("registered themes and valid color schemes still preview, cancel and commit
     await Promise.resolve()
     expect(state.api.themeId()).toBe("local-theme")
     expect(state.api.colorScheme()).toBe("dark")
-    expect(localStorage.getItem("opencode-theme-id")).toBe("local-theme")
-    expect(localStorage.getItem("opencode-color-scheme")).toBe("dark")
-    window.dispatchEvent(new StorageEvent("storage", { key: "opencode-color-scheme", newValue: "light" }))
+    expect(localStorage.getItem("stodex-theme-id")).toBe("local-theme")
+    expect(localStorage.getItem("stodex-color-scheme")).toBe("dark")
+    window.dispatchEvent(new StorageEvent("storage", { key: "stodex-color-scheme", newValue: "light" }))
     expect(state.api.mode()).toBe("light")
   } finally {
     state.dispose()

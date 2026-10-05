@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { mockOpenCodeServer } from "../../utils/mock-server"
+import { mockStodexServer } from "../../utils/mock-server"
 import { expectSessionTitle } from "../../utils/waits"
 import { fixture, pageMessages } from "./session-timeline-stress.fixture"
 import { installStressSessionTabs, stressSessionHref } from "./timeline-test-helpers"
@@ -17,10 +17,10 @@ for (const value of [
   for (const kind of ["todo", "question"] as const) {
     test(`progress count ${kind} ${value.locale}-${value.count}`, async ({ page }) => {
       await page.addInitScript((locale) => {
-        localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
+        localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale }))
         localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
       }, value.locale)
-      await mockOpenCodeServer(page, {
+      await mockStodexServer(page, {
         directory: fixture.directory,
         project: fixture.project,
         provider: fixture.provider,

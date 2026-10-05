@@ -1,4 +1,4 @@
-import type { Part } from '@opencode-ai/sdk/v2'
+import type { Part } from '@stodex-ai/sdk/v2'
 
 /** Adapt local Exa/Parallel searches to Claude WebSearchTool's result groups. */
 export function normalizeWebSearchResult(part: Extract<Part, { type: 'tool' }>, parsedOutput?: unknown) {

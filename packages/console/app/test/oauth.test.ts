@@ -41,7 +41,7 @@ let status: typeof import("../src/routes/auth/status").GET
 
 beforeAll(async () => {
   await mock.module("@openauthjs/openauth/client", () => ({ createClient: () => client }))
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { ZEN_SESSION_SECRET: { value: "local-session-secret" } },
   }))
   await mock.module("solid-js/web", () => ({ getRequestEvent: () => requests.getStore() }))

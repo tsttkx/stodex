@@ -1,4 +1,4 @@
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import { useMemo } from "react"
 import { Stats } from "../src-claude/components/Stats"
 import type { StatsLoader } from "../src-claude/components/Stats"

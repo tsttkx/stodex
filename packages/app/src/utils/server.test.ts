@@ -6,8 +6,8 @@ describe("authFromToken", () => {
     expect(authFromToken(btoa("kit:secret"))).toEqual({ username: "kit", password: "secret" })
   })
 
-  test("defaults blank username to opencode", () => {
-    expect(authFromToken(btoa(":secret"))).toEqual({ username: "opencode", password: "secret" })
+  test("defaults blank username to stodex", () => {
+    expect(authFromToken(btoa(":secret"))).toEqual({ username: "stodex", password: "secret" })
   })
 
   test("ignores malformed tokens", () => {
@@ -22,14 +22,14 @@ describe("authTokenFromCredentials", () => {
     { username: "café", password: "résumé" },
     { password: "中文密码" },
   ])("encodes UTF-8 credentials compatibly with the server: %j", (credentials) => {
-    const username = credentials.username ?? "opencode"
+    const username = credentials.username ?? "stodex"
     const token = authTokenFromCredentials(credentials)
     expect(token).toBe(Buffer.from(`${username}:${credentials.password}`, "utf8").toString("base64"))
     expect(authFromToken(token)).toEqual({ username, password: credentials.password })
   })
 
   test("encodes credentials with the default username", () => {
-    expect(authTokenFromCredentials({ password: "secret" })).toBe(btoa("opencode:secret"))
+    expect(authTokenFromCredentials({ password: "secret" })).toBe(btoa("stodex:secret"))
   })
 })
 

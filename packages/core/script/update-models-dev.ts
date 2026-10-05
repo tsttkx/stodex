@@ -7,7 +7,7 @@ import { ModelsDev } from "../src/models-dev"
 
 const dataPath = path.join(import.meta.dirname, "../data/models-dev.json")
 const metadataPath = path.join(import.meta.dirname, "../data/models-dev.meta.json")
-const sourceUrl = `${process.env.OPENCODE_MODELS_URL || "https://models.dev"}/api.json`
+const sourceUrl = `${process.env.STODEX_MODELS_URL || "https://models.dev"}/api.json`
 const check = process.argv.includes("--check")
 const fromIndex = process.argv.indexOf("--from")
 const sourcePath = fromIndex === -1 ? undefined : process.argv[fromIndex + 1]

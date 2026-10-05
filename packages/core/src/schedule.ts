@@ -136,7 +136,7 @@ export interface Interface {
   readonly remove: (input: { readonly id: string }) => Effect.Effect<boolean>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/ScheduleStore") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/ScheduleStore") {}
 
 const durablePath = (root: string) => path.join(root, "scheduled-tasks.json")
 

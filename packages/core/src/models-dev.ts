@@ -2,7 +2,7 @@ import path from "path"
 import { fileURLToPath } from "url"
 import { Context, Duration, Effect, Layer, Option, Ref, Result, Schedule, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
-import { ModelsDev } from "@opencode-ai/schema/models-dev"
+import { ModelsDev } from "@stodex-ai/schema/models-dev"
 import { Global } from "./global"
 import { Flag } from "./flag/flag"
 import { Flock } from "./util/flock"
@@ -16,7 +16,7 @@ import { httpClient } from "./effect/app-node-platform"
 export const CatalogModelStatus = Schema.Literals(["alpha", "beta", "deprecated"])
 export type CatalogModelStatus = typeof CatalogModelStatus.Type
 
-const USER_AGENT = `opencode/${InstallationChannel}/${InstallationVersion}/${Flag.OPENCODE_CLIENT}`
+const USER_AGENT = `stodex/${InstallationChannel}/${InstallationVersion}/${Flag.STODEX_CLIENT}`
 
 const CostTier = Schema.Struct({
   input: Schema.Finite,
@@ -154,7 +154,7 @@ export class CatalogValidationError extends Schema.TaggedErrorClass<CatalogValid
 
 export const Event = ModelsDev.Event
 
-declare const OPENCODE_MODELS_DEV: Record<string, Provider> | undefined
+declare const STODEX_MODELS_DEV: Record<string, Provider> | undefined
 
 export interface Interface {
   readonly get: () => Effect.Effect<Catalog>
@@ -162,7 +162,7 @@ export interface Interface {
   readonly status: () => Effect.Effect<CatalogStatus>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/ModelsDev") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/ModelsDev") {}
 
 const layer = Layer.effect(
   Service,
@@ -179,7 +179,7 @@ const layer = Layer.effect(
       ),
     )
 
-    const source = Flag.OPENCODE_MODELS_URL || "https://models.dev"
+    const source = Flag.STODEX_MODELS_URL || "https://models.dev"
     const filepath = path.join(
       Global.Path.cache,
       source === "https://models.dev" ? "models.json" : `models-${Hash.fast(source)}.json`,
@@ -261,8 +261,8 @@ const layer = Layer.effect(
     })
 
     const loadSnapshot = Effect.fnUntraced(function* () {
-      if (typeof OPENCODE_MODELS_DEV !== "undefined") {
-        return yield* activate(OPENCODE_MODELS_DEV, "snapshot")
+      if (typeof STODEX_MODELS_DEV !== "undefined") {
+        return yield* activate(STODEX_MODELS_DEV, "snapshot")
       }
       return yield* attemptLoad(snapshotPath, "snapshot")
     })
@@ -281,8 +281,8 @@ const layer = Layer.effect(
     })
 
     const populate = Effect.gen(function* () {
-      if (Flag.OPENCODE_MODELS_PATH) {
-        const configured = yield* attemptLoad(Flag.OPENCODE_MODELS_PATH, "path")
+      if (Flag.STODEX_MODELS_PATH) {
+        const configured = yield* attemptLoad(Flag.STODEX_MODELS_PATH, "path")
         if (configured) return configured
       }
       const fromDisk = yield* attemptLoad(filepath, "cache")
@@ -320,14 +320,14 @@ const layer = Layer.effect(
 
     const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
       const current = yield* getStatus()
-      if (Flag.OPENCODE_MODELS_PATH) {
+      if (Flag.STODEX_MODELS_PATH) {
         return {
           status: "fetch_disabled" as const,
           source: current.source,
-          message: "OPENCODE_MODELS_PATH is set; the configured catalog is read-only",
+          message: "STODEX_MODELS_PATH is set; the configured catalog is read-only",
         }
       }
-      if (Flag.OPENCODE_DISABLE_MODELS_FETCH) {
+      if (Flag.STODEX_DISABLE_MODELS_FETCH) {
         return {
           status: "fetch_disabled" as const,
           source: current.source,
@@ -386,8 +386,8 @@ const layer = Layer.effect(
     })
 
     if (
-      !Flag.OPENCODE_MODELS_PATH &&
-      !Flag.OPENCODE_DISABLE_MODELS_FETCH &&
+      !Flag.STODEX_MODELS_PATH &&
+      !Flag.STODEX_DISABLE_MODELS_FETCH &&
       !process.argv.includes("--get-yargs-completions")
     ) {
       const refreshAndLog = refresh().pipe(

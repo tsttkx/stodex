@@ -1,5 +1,5 @@
 import { stringWidth, useKeybindings, useTerminalSize, useTheme } from "@anthropic/ink"
-import type { QuestionInfo, QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
+import type { QuestionInfo, QuestionAnswer, QuestionRequest } from "@stodex-ai/sdk/v2"
 import React, { Suspense, use, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNotifyAfterTimeout } from "../permission-notification"
 import { useAppActions, useAppState } from "../state"

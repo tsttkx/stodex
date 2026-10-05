@@ -27,7 +27,7 @@ const builtIns = Layer.effectDiscard(
       `  Stodex global config directory: ${global.config}`,
       `  Stodex project config directory: ${path.join(location.directory, ConfigDirectory.primary)}`,
       "  Stodex config filenames: stodex.json or stodex.jsonc (also supported at the project root)",
-      `  Stodex config file override: ${Flag.STODEX_CONFIG ?? Flag.OPENCODE_CONFIG ?? "none"}`,
+      `  Stodex config file override: ${Flag.STODEX_CONFIG ?? "none"}`,
       "  Project MCP configuration: .mcp.json in the working directory and its parent directories",
       "  Stodex settings and permissions: settings.json and settings.local.json in the Stodex configuration directories",
       "  Use these Stodex configuration locations when giving configuration advice. Other applications' config files are not Stodex defaults.",

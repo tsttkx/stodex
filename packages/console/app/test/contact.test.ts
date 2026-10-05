@@ -22,7 +22,7 @@ const fetch = spyOn(globalThis, "fetch").mockImplementation(
 )
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { EMAILOCTOPUS_API_KEY: { value: "fixture-key" } },
   }))
   await mock.module("@solidjs/router", () => ({
@@ -32,7 +32,7 @@ beforeAll(async () => {
     },
     useSubmission: () => ({}),
   }))
-  await mock.module("@opencode-ai/console-core/aws.js", () => ({
+  await mock.module("@stodex-ai/console-core/aws.js", () => ({
     AWS: {
       sendEmail: async (input: { body: string }) => {
         emails.push(input)

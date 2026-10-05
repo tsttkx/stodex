@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { LLM, Model, SystemPart, ToolDefinition } from "@opencode-ai/llm"
-import * as OpenAIChat from "@opencode-ai/llm/protocols/openai-chat"
+import { LLM, Model, SystemPart, ToolDefinition } from "@stodex-ai/llm"
+import * as OpenAIChat from "@stodex-ai/llm/protocols/openai-chat"
 import { PromptCacheBreak } from "../src/session/runner/prompt-cache-break"
 
 const model = Model.make({ id: "claude-sonnet-4-5", provider: "anthropic", route: OpenAIChat.route })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { isReadOnlyBashCommand } from "@opencode-ai/core/tool/bash-read-only"
+import { isReadOnlyBashCommand } from "@stodex-ai/core/tool/bash-read-only"
 
 describe("Claude Bash read-only validation", () => {
   const cwd = process.cwd()

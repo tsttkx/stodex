@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@opencode-ai/tui",
+  "name": "@stodex-ai/tui",
   "version": "1.17.15",
   "private": true,
   "type": "module",
@@ -27,9 +27,9 @@
   "dependencies": {
     "@alcalzone/ansi-tokenize": "^0.3.0",
     "@anthropic/ink": "workspace:*",
-    "@opencode-ai/sdk": "workspace:*",
-    "@opencode-ai/schema": "workspace:*",
-    "@opencode-ai/core": "workspace:*",
+    "@stodex-ai/sdk": "workspace:*",
+    "@stodex-ai/schema": "workspace:*",
+    "@stodex-ai/core": "workspace:*",
     "bidi-js": "^1.0.3",
     "auto-bind": "^5.0.1",
     "chalk": "^5.6.2",
@@ -57,7 +57,7 @@
     "type-fest": "^5.5.0",
     "usehooks-ts": "^3.1.1",
     "wrap-ansi": "^10.0.0",
-    "@opencode-ai/omp": "workspace:*"
+    "@stodex-ai/omp": "workspace:*"
   },
   "devDependencies": {
     "@tsconfig/bun": "catalog:",

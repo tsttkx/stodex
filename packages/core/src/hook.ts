@@ -837,7 +837,7 @@ export interface Interface {
   readonly removeFunction: (input: { readonly sessionID: SessionSchema.ID; readonly id: string }) => Effect.Effect<void>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Hook") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/Hook") {}
 
 const parseOutput = (stdout: string) => {
   const trimmed = stdout.trim()

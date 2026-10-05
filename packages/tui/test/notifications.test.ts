@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { TerminalNotification } from "@anthropic/ink"
-import type { Session, SessionStatus } from "@opencode-ai/sdk/v2"
+import type { Session, SessionStatus } from "@stodex-ai/sdk/v2"
 import { collectAttentionNotifications } from "../src-ink/attention-notifications"
 import { sendNotification } from "../src-ink/permission-notification"
 

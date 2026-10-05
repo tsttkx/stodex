@@ -1,18 +1,18 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { ConfigProvider, Deferred, Effect, Layer, Schedule } from "effect"
-import { Config } from "@opencode-ai/core/config"
-import { ConfigHook } from "@opencode-ai/core/config/hook"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { EventV2 } from "@opencode-ai/core/event"
-import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Watcher } from "@opencode-ai/core/filesystem/watcher"
-import { Hook } from "@opencode-ai/core/hook"
-import { Location } from "@opencode-ai/core/location"
-import { AbsolutePath } from "@opencode-ai/core/schema"
-import { SessionV2 } from "@opencode-ai/core/session"
-import { SessionEnvironment } from "@opencode-ai/core/session/environment"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { Config } from "@stodex-ai/core/config"
+import { ConfigHook } from "@stodex-ai/core/config/hook"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { EventV2 } from "@stodex-ai/core/event"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Watcher } from "@stodex-ai/core/filesystem/watcher"
+import { Hook } from "@stodex-ai/core/hook"
+import { Location } from "@stodex-ai/core/location"
+import { AbsolutePath } from "@stodex-ai/core/schema"
+import { SessionV2 } from "@stodex-ai/core/session"
+import { SessionEnvironment } from "@stodex-ai/core/session/environment"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -110,8 +110,8 @@ describeWatcher("Watcher CwdChanged", () => {
           })
           const flags = ConfigProvider.layer(
             ConfigProvider.fromUnknown({
-              OPENCODE_EXPERIMENTAL_FILEWATCHER: "false",
-              OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "false",
+              STODEX_EXPERIMENTAL_FILEWATCHER: "false",
+              STODEX_EXPERIMENTAL_DISABLE_FILEWATCHER: "false",
             }),
           )
           const layer = AppNodeBuilder.build(Watcher.node, [
@@ -232,8 +232,8 @@ describe("Watcher CwdChanged without native subscriptions", () => {
           })
           const flags = ConfigProvider.layer(
             ConfigProvider.fromUnknown({
-              OPENCODE_EXPERIMENTAL_FILEWATCHER: "false",
-              OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true",
+              STODEX_EXPERIMENTAL_FILEWATCHER: "false",
+              STODEX_EXPERIMENTAL_DISABLE_FILEWATCHER: "true",
             }),
           )
           const layer = AppNodeBuilder.build(Watcher.node, [

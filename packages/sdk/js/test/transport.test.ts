@@ -17,7 +17,7 @@ describe.each(["v1", "v2"])("%s transport", (version) => {
         { preconnect() {} },
       ),
     }
-    const client = module.createOpencodeClient(config)
+    const client = module.createStodexClient(config)
     await client.session.list()
     expect(requests[0]!.headers.get("authorization")).toBe("Bearer local-test")
     expect(requests[0]!.headers.has("0")).toBe(false)
@@ -46,24 +46,24 @@ describe.each(["v1", "v2"])("%s transport", (version) => {
         { preconnect() {} },
       ),
     }
-    const client = module.createOpencodeClient(config)
+    const client = module.createStodexClient(config)
     await client.session.list()
     expect(requests[0]!.headers.get("authorization")).toBe("Bearer local-test")
     expect(new URL(requests[0]!.url).searchParams.get("directory")).toBe(config.directory)
     if (version === "v2") expect(new URL(requests[0]!.url).searchParams.get("workspace")).toBe("wrk_test")
     expect(config.headers).toBe(headers)
-    expect(new Headers(headers).has("x-opencode-directory")).toBe(false)
+    expect(new Headers(headers).has("x-stodex-directory")).toBe(false)
     await client.session.create()
     expect(requests[1]!.headers.get("authorization")).toBe("Bearer local-test")
-    expect(requests[1]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent(config.directory))
-    if (version === "v2") expect(requests[1]!.headers.get("x-opencode-workspace")).toBe("wrk_test")
+    expect(requests[1]!.headers.get("x-stodex-directory")).toBe(encodeURIComponent(config.directory))
+    if (version === "v2") expect(requests[1]!.headers.get("x-stodex-workspace")).toBe("wrk_test")
   })
 
   if (version === "v2")
     test("workspace-only clients retain tuple authorization", async () => {
       const module = await import("../src/v2/client")
       const requests: Request[] = []
-      const client = module.createOpencodeClient({
+      const client = module.createStodexClient({
         baseUrl: "http://sdk.test",
         experimental_workspaceID: "wrk_only",
         headers: [["Authorization", "Bearer local-test"]],

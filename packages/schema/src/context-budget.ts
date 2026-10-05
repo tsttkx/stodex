@@ -1,4 +1,4 @@
-import { resolveThresholdTokens } from "@opencode-ai/omp/compaction"
+import { resolveThresholdTokens } from "@stodex-ai/omp/compaction"
 
 /** Stodex input-limit boundary around the unmodified OMP budget implementation. */
 export function contextBudget(context: number, reserved?: number, input?: number, autoCompactTokens?: number) {

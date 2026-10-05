@@ -1,6 +1,6 @@
-import { EventV2 } from "@opencode-ai/core/event"
-import { PublicEventManifest } from "@opencode-ai/core/public-event-manifest"
-import { OpenCodeEvent } from "@opencode-ai/protocol/groups/event"
+import { EventV2 } from "@stodex-ai/core/event"
+import { PublicEventManifest } from "@stodex-ai/core/public-event-manifest"
+import { StodexEvent } from "@stodex-ai/protocol/groups/event"
 import { Effect, Queue, Schema, Stream } from "effect"
 import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
@@ -12,7 +12,7 @@ function eventData(data: unknown): Sse.Event {
     _tag: "Event",
     event: "message",
     id: undefined,
-    data: JSON.stringify(Schema.encodeUnknownSync(OpenCodeEvent)(data)),
+    data: JSON.stringify(Schema.encodeUnknownSync(StodexEvent)(data)),
   }
 }
 

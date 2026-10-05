@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { sampledChecksum } from "@opencode-ai/core/util/encode"
+import { sampledChecksum } from "@stodex-ai/core/util/encode"
 import { FileRenderer } from "@pierre/diffs"
 
 test.each([0, 75000, 300000, 599999])("large file cache invalidates a same-length edit at offset %i", (offset) => {

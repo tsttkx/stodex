@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@opencode-ai/schema",
+  "name": "@stodex-ai/schema",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "effect": "catalog:",
-    "@opencode-ai/omp": "workspace:*"
+    "@stodex-ai/omp": "workspace:*"
   },
   "devDependencies": {
     "@tsconfig/bun": "catalog:",

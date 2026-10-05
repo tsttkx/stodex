@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { BaseInstructions } from "@opencode-ai/core/session/base-instructions"
+import { BaseInstructions } from "@stodex-ai/core/session/base-instructions"
 import PROMPT_ANTHROPIC from "../src/session/prompt/anthropic.txt"
 import PROMPT_BEAST from "../src/session/prompt/beast.txt"
 import PROMPT_CODEX from "../src/session/prompt/codex.txt"
@@ -14,7 +14,7 @@ describe("Session base instructions", () => {
     for (const model of ["gpt-4o", "gpt-5.6-sol", "gpt-5-codex", "gemini-2.5-pro", "claude-sonnet-4-6", "trinity", "kimi", "grok-4.6"]) {
       const prompt = BaseInstructions.select(model).join("\n")
       expect(prompt).toStartWith("You are Stodex")
-      expect(prompt).not.toMatch(/opencode\.ai|anomalyco\/opencode|you are opencode/i)
+      expect(prompt).not.toMatch(/stodex\.ai|anomalyco\/stodex|you are stodex/i)
     }
   })
   test("selects the exact provider/model prompt using the legacy provider precedence", () => {

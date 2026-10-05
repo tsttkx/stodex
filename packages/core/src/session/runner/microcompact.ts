@@ -1,6 +1,6 @@
 export * as Microcompact from "./microcompact"
 
-import { Message, type QuerySource, type ToolResultPart } from "@opencode-ai/llm"
+import { Message, type QuerySource, type ToolResultPart } from "@stodex-ai/llm"
 import type { Config } from "../../config"
 import { ToolOutputStore } from "../../tool-output-store"
 

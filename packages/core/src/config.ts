@@ -4,7 +4,7 @@ import { makeLocationNode } from "./effect/app-node"
 import path from "path"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, Layer, Option, Schema } from "effect"
-import { Permission } from "@opencode-ai/schema/permission"
+import { Permission } from "@stodex-ai/schema/permission"
 import { FSUtil } from "./fs-util"
 import { EffectFlock } from "./util/effect-flock"
 import { Global } from "./global"
@@ -227,7 +227,7 @@ export interface Interface {
   }) => Effect.Effect<PermissionSourceInfo>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Config") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/Config") {}
 
 const layer = Layer.effect(
   Service,
@@ -464,7 +464,7 @@ const layer = Layer.effect(
             Effect.map((document) => (document ? [document] : [])),
           )
         : []
-      const inline = process.env.STODEX_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT
+      const inline = process.env.STODEX_CONFIG_CONTENT
       const inlineDocument = inline ? parseDocument(inline) : undefined
       const configs = [
         ...additional,

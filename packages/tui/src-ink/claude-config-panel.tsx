@@ -1,4 +1,4 @@
-import type { ConfigOutputStyleInfo } from "@opencode-ai/sdk/v2"
+import type { ConfigOutputStyleInfo } from "@stodex-ai/sdk/v2"
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Settings } from "../src-claude/components/Settings/Settings"
 import type { OutputStyleConfig } from "../src-claude/constants/outputStyles"

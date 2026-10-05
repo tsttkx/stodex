@@ -1,8 +1,8 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
-import { AgentView } from "@opencode-ai/schema/agent-view"
-import { Session } from "@opencode-ai/schema/session"
-import { SessionMessage } from "@opencode-ai/schema/session-message"
+import { AgentView } from "@stodex-ai/schema/agent-view"
+import { Session } from "@stodex-ai/schema/session"
+import { SessionMessage } from "@stodex-ai/schema/session-message"
 import { InvalidRequestError, ServiceUnavailableError } from "../errors"
 
 export const AgentViewGroup = HttpApiGroup.make("server.agentView")

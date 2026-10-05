@@ -6,8 +6,8 @@ import { ConfigMCPV1 } from "./mcp"
 import { ConfigPermissionV1 } from "./permission"
 import { ConfigProviderV1 } from "./provider"
 import { ConfigProviderOptionsV1 } from "./provider-options"
-import { Agent } from "@opencode-ai/schema/agent"
-import { ModelThinking } from "@opencode-ai/schema/model-thinking"
+import { Agent } from "@stodex-ai/schema/agent"
+import { ModelThinking } from "@stodex-ai/schema/model-thinking"
 import { Schema } from "effect"
 
 const keys = new Set([

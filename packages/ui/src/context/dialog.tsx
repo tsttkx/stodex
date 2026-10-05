@@ -62,7 +62,7 @@ function init() {
   const close = (id?: string) => {
     if (id && !stack().some((item) => item.id === id)) return
     if (closing.current) {
-      if (id === closing.current.id) return
+      if (!id || id === closing.current.id) return
       finishClose()
     }
     const items = stack()

@@ -239,7 +239,7 @@ const STRING_ONLY_NAMED_TOOL_CHOICE_PROVIDERS: Record<string, true> = {
 	"lm-studio": true,
 };
 
-const OPENCODE_WHEN_THINKING: NonNullable<OpenAICompat["whenThinking"]> = {
+const STODEX_WHEN_THINKING: NonNullable<OpenAICompat["whenThinking"]> = {
 	requiresReasoningContentForToolCalls: true,
 	allowsSyntheticReasoningContentForToolCalls: false,
 	reasoningContentField: "reasoning_content",
@@ -327,8 +327,8 @@ interface OpenAIDetection {
 	isZai: boolean;
 	isZhipu: boolean;
 	isMoonshotNative: boolean;
-	isOpenCodeHost: boolean;
-	isOpenCodeProvider: boolean;
+	isStodexHost: boolean;
+	isStodexProvider: boolean;
 	isDirectDeepseekApi: boolean;
 	isDeepseekReasoning: boolean;
 	isDirectDeepseekReasoning: boolean;
@@ -360,8 +360,8 @@ function detectOpenAI(spec: ModelSpec<"openai-completions" | "openrouter">, fact
 		isZai,
 		isZhipu,
 		isMoonshotNative,
-		isOpenCodeHost: modelMatchesHost(hostModel, "opencode"),
-		isOpenCodeProvider: provider === "opencode-go" || provider === "opencode-zen",
+		isStodexHost: modelMatchesHost(hostModel, "stodex"),
+		isStodexProvider: provider === "stodex-go" || provider === "stodex-zen",
 		isDirectDeepseekApi,
 		isDeepseekReasoning,
 		isDirectDeepseekReasoning: isDirectDeepseekApi && isDeepseekReasoning,
@@ -427,7 +427,7 @@ function detectOpenAICompat(
 		isQwen ||
 		isXiaomiHost ||
 		d.isMoonshotNative ||
-		d.isOpenCodeHost;
+		d.isStodexHost;
 
 	const useMaxTokens =
 		isMistral ||
@@ -462,7 +462,7 @@ function detectOpenAICompat(
 			provider === "zenmux");
 
 	const streamIdleTimeoutMs =
-		facts.is("glm") && facts.revGte("5") && !facts.family("vision") && (d.isZai || d.isZhipu || d.isOpenCodeHost)
+		facts.is("glm") && facts.revGte("5") && !facts.family("vision") && (d.isZai || d.isZhipu || d.isStodexHost)
 			? GLM_CODING_PLAN_STREAM_IDLE_TIMEOUT_MS
 			: provider === "alibaba-coding-plan"
 				? ALIBABA_CODING_PLAN_STREAM_IDLE_TIMEOUT_MS
@@ -522,7 +522,7 @@ function detectOpenAICompat(
 		disableReasoningOnToolChoice: !d.isClinePass && isDeepseekFamily && Boolean(spec.reasoning) && !d.isOpenRouter,
 		supportsToolChoice: d.isClinePass || !d.isDirectDeepseekReasoning,
 		supportsForcedToolChoice:
-			!d.requiresEnabledThinking && !(d.isOpenCodeHost && d.isDeepseekReasoning) && !(d.isClinePass && isQwen),
+			!d.requiresEnabledThinking && !(d.isStodexHost && d.isDeepseekReasoning) && !(d.isClinePass && isQwen),
 		supportsNamedToolChoice: STRING_ONLY_NAMED_TOOL_CHOICE_PROVIDERS[provider] !== true,
 		maxTokensField: useMaxTokens ? "max_tokens" : "max_completion_tokens",
 		requiresToolResultName: isMistral,
@@ -542,7 +542,7 @@ function detectOpenAICompat(
 		thinkingKeep: usesMoonshotKimiPreservedThinking ? "all" : undefined,
 		reasoningContentField: d.isClinePass ? "reasoning" : "reasoning_content",
 		requiresReasoningContentForToolCalls:
-			(facts.is("kimi") && !d.isOpenCodeProvider) ||
+			(facts.is("kimi") && !d.isStodexProvider) ||
 			(isDeepseekFamily && Boolean(spec.reasoning)) ||
 			d.isXiaomiMimo ||
 			(d.isOpenRouter && Boolean(spec.reasoning)),
@@ -603,7 +603,7 @@ const DSML_HEALING_PROVIDERS: Record<string, true> = {
 	deepseek: true,
 	fireworks: true,
 	nanogpt: true,
-	"opencode-go": true,
+	"stodex-go": true,
 	openrouter: true,
 };
 
@@ -669,8 +669,8 @@ function fixupOpenAICompat(
 		axisWhenThinking ??
 		(d.isDirectDeepseekReasoning
 			? { extraBody: { ...compat.extraBody, thinking: { type: "enabled" } } }
-			: d.isOpenCodeProvider && spec.reasoning
-				? OPENCODE_WHEN_THINKING
+			: d.isStodexProvider && spec.reasoning
+				? STODEX_WHEN_THINKING
 				: undefined);
 	if (whenThinkingPolicy) {
 		const variant: ResolvedOpenAICompat = { ...compat, whenThinking: undefined };
@@ -754,7 +754,7 @@ function resolveOpenAIResponsesPolicy(
 		disableReasoningOnForcedToolChoice: facts.is("kimi"),
 		disableReasoningOnToolChoice: isDeepseekFamily && reasoningCapable && !isOpenRouter,
 		supportsToolChoice: true,
-		supportsForcedToolChoice: provider !== "opencode-go" && provider !== "opencode-zen",
+		supportsForcedToolChoice: provider !== "stodex-go" && provider !== "stodex-zen",
 		supportsNamedToolChoice: STRING_ONLY_NAMED_TOOL_CHOICE_PROVIDERS[provider] !== true,
 		reasoningContentField: "reasoning_content",
 		requiresReasoningContentForToolCalls:

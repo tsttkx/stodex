@@ -49,7 +49,7 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
     fromProject === "" || (fromProject !== ".." && !fromProject.startsWith(`..${sep}`) && !isAbsolute(fromProject))
   const discovered = new Set(
     yield* Effect.forEach(
-      Flag.OPENCODE_DISABLE_PROJECT_CONFIG || !insideProject
+      Flag.STODEX_DISABLE_PROJECT_CONFIG || !insideProject
         ? []
         : yield* input.fs.up({
             targets: ["STODEX.md", "STODEX.local.md"],
@@ -81,7 +81,7 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
           join(
             process.env.STODEX_REMOTE_MEMORY_DIR ??
               Flag.STODEX_CONFIG_DIR ??
-              Flag.OPENCODE_CONFIG_DIR ??
+              Flag.STODEX_CONFIG_DIR ??
               input.global.config,
             "projects",
             MemoryPaths.projectKey(input.location.project.directory),
@@ -246,8 +246,8 @@ const resolveConfigured = Effect.fn("InstructionContext.resolveConfigured")(func
           })
         : input.fs.globUp(
             instruction,
-            Flag.OPENCODE_DISABLE_PROJECT_CONFIG ? input.global.config : input.start,
-            Flag.OPENCODE_DISABLE_PROJECT_CONFIG ? input.global.config : input.stop,
+            Flag.STODEX_DISABLE_PROJECT_CONFIG ? input.global.config : input.start,
+            Flag.STODEX_DISABLE_PROJECT_CONFIG ? input.global.config : input.stop,
           )
     ).pipe(
       Effect.flatMap((paths) => Effect.forEach(paths, input.fs.resolve, { concurrency: "unbounded" })),

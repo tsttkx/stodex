@@ -1,6 +1,6 @@
 import { Box, Text } from "@anthropic/ink"
 import { useEffect, useRef, useState } from "react"
-import { Goal } from "@opencode-ai/schema/goal"
+import { Goal } from "@stodex-ai/schema/goal"
 import { Select } from "./claude/CustomSelect"
 import { PermissionDialog } from "../src-claude/components/permissions/PermissionDialog"
 import { useAppActions } from "./state"

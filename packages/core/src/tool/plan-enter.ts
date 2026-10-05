@@ -1,7 +1,7 @@
 export * as PlanEnterTool from "./plan-enter"
 
-import { ToolFailure } from "@opencode-ai/llm"
-import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import { ToolFailure } from "@stodex-ai/llm"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { makeLocationNode } from "../effect/app-node"
 import { Database } from "../database/database"

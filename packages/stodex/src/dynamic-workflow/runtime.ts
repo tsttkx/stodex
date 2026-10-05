@@ -1,0 +1,810 @@
+import {
+  AgentAdapterRegistry,
+  WORKFLOW_DIR_NAME,
+  WorkflowAbortedError,
+  createFileJournalStore,
+  createHostHandle,
+  containsPath,
+  listNamedWorkflows,
+  parseScript,
+  persistInlineScript,
+  requireWorkflowRunId,
+  resolveNamedWorkflow,
+  runWorkflow,
+  unwrapHostHandle,
+  validateAgainstSchema,
+  type AgentAdapter,
+  type AgentRunParams,
+  type AgentRunResult,
+  type WorkflowInput,
+  type WorkflowPorts,
+  type WorkflowRunResult,
+} from "@stodex-ai/workflow-engine"
+import { ulid } from "ulid"
+import path from "node:path"
+import { mkdir, realpath } from "node:fs/promises"
+import { Effect, Schema } from "effect"
+import type { Shape } from "@/effect/bridge"
+import type { Session } from "@/session/session"
+import { SessionID } from "@/session/schema"
+import type { TaskTool } from "@/tool/task"
+import type { Tool } from "@/tool/tool"
+import {
+  createDynamicWorkflowProgressBus,
+  createDynamicWorkflowProgressStore,
+  type DynamicWorkflowRunProgress,
+} from "./progress"
+import {
+  dynamicWorkflowRunsDirectory,
+  listPersistedDynamicWorkflowRuns,
+  persistDynamicWorkflowRuns,
+  readDynamicWorkflowRun,
+} from "./persistence"
+import { resolveDynamicWorkflowAgent } from "./agent"
+import { installDynamicWorkflowNotifications } from "./notifications"
+import { createWorkflowControls } from "./controls"
+import { workflowSaveDirectory } from "./save"
+
+type TaskDefinition = Tool.InferDef<typeof TaskTool>
+type WorkflowTask = {
+  execute: (
+    params: Parameters<TaskDefinition["execute"]>[0],
+    context: Tool.Context,
+  ) => Effect.Effect<{
+    title: string
+    metadata: Record<string, unknown>
+    output: string
+    error?: string
+    errorReason?: "worktree-failed" | "runagent-threw"
+    usage?: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string }
+  }>
+}
+
+export type DynamicWorkflowHost = {
+  task: WorkflowTask
+  bridge: Shape
+  context: Tool.Context
+  sessions: Session.Interface
+  interactive: boolean
+  publishUpdated: (runId: string) => void
+  notifyFinished: (run: DynamicWorkflowRunProgress, message: string) => void
+}
+
+type RunBinding = {
+  host: DynamicWorkflowHost
+  started: boolean
+  controller: AbortController
+  agentControllers: Map<number, AbortController>
+  controls: ReturnType<typeof createWorkflowControls>
+}
+
+export type DynamicWorkflowControl =
+  | { action: "kill"; runId: string }
+  | { action: "kill_agent"; runId: string; agentId: number }
+  | { action: "restart_agent"; runId: string; agentId: number }
+  | { action: "pause" | "resume"; runId: string }
+
+export type DynamicWorkflowRuntime = {
+  prepare(input: WorkflowInput): Promise<PreparedDynamicWorkflow>
+  launch(input: PreparedDynamicWorkflow, host: DynamicWorkflowHost): Promise<{ runId: string; scriptPath?: string }>
+  relaunch(
+    input: { runId: string; sessionID: string; mode: "resume" | "rerun" },
+    execute: (input: WorkflowInput) => Promise<{ runId: string }>,
+  ): Promise<{ runId: string }>
+  listRuns(): Promise<DynamicWorkflowRunProgress[]>
+  getRun(runId: string): Promise<DynamicWorkflowRunProgress | undefined>
+  listNamed(): Promise<string[]>
+  control(input: DynamicWorkflowControl, sessionID?: string): { ok: boolean; reason?: string }
+  subscribe(listener: () => void): () => void
+}
+
+export type PreparedDynamicWorkflow = {
+  input: WorkflowInput
+  script: string
+  workflowName: string
+  description?: string
+  workflowID: string
+  workflowFile?: string
+  sourceHash: string
+  capabilityHash: string
+  grantKey: string
+}
+
+const DYNAMIC_WORKFLOW_TOKEN_BUDGET = 1_000_000
+
+const runtimes = new Map<string, DynamicWorkflowRuntime>()
+
+export function getDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
+  const root = path.resolve(directory)
+  const existing = runtimes.get(root)
+  if (existing) return existing
+  const created = makeDynamicWorkflowRuntime(root)
+  runtimes.set(root, created)
+  return created
+}
+
+function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
+  const bus = createDynamicWorkflowProgressBus()
+  const store = createDynamicWorkflowProgressStore(bus)
+  const bindings = new Map<string, RunBinding>()
+  const relaunching = new Set<string>()
+  const adapters = new AgentAdapterRegistry().register(controlledAdapter(bindings, bus)).default("stodex-task")
+  const loaded = listPersistedDynamicWorkflowRuns(directory)
+    .then((runs) => runs.forEach((run) => store.hydrate(
+      run.status === "running"
+        ? {
+            ...run,
+            status: "killed",
+            paused: false,
+            agents: run.agents.map((agent) =>
+              agent.status === "running" ? { ...agent, status: "done", resultKind: "stopped" } : agent,
+            ),
+          }
+        : run,
+    )))
+    .catch(() => undefined)
+
+  bus.subscribe((event) => {
+    const run = store.get(event.runId)
+    const hostSessionID = bindings.get(event.runId)?.host.context.sessionID
+    if (run && hostSessionID) run.hostSessionID = hostSessionID
+  })
+  persistDynamicWorkflowRuns(directory, bus, store, (runId) => bindings.has(runId))
+  bus.subscribe((event) => bindings.get(event.runId)?.host.publishUpdated(event.runId))
+  installDynamicWorkflowNotifications(store, (run, message) =>
+    bindings.get(run.runId)?.host.notifyFinished(run, message),
+  )
+
+  const finish = (runId: string) => {
+    const binding = bindings.get(runId)
+    if (!binding) return
+    binding.controller.abort()
+    binding.agentControllers.forEach((controller) => controller.abort())
+    binding.agentControllers.clear()
+    bindings.delete(runId)
+  }
+
+  const ports: WorkflowPorts = {
+    agentAdapterRegistry: adapters,
+    agentRunner: {
+      runAgentToResult: () => Promise.reject(new Error("Dynamic workflow adapter is not configured")),
+    },
+    progressEmitter: {
+      emit(event) {
+        const binding = bindings.get(event.runId)
+        if (event.type === "run_started" && binding) binding.started = true
+        bus.emit(event)
+        // Resume may read its journal after launch returns. Preserve a pause requested during that startup.
+        if (event.type === "run_started" && bindings.get(event.runId)?.controls.paused)
+          bus.emit({ type: "run_paused", runId: event.runId, paused: true })
+      },
+    },
+    taskRegistrar: {
+      register(options, handle) {
+        const host = readHost(handle)
+        const runId = options.runId ?? `wfr_${ulid().toLowerCase()}`
+        if (bindings.has(runId)) throw new Error(`Dynamic workflow ${runId} is already running`)
+        const controller = new AbortController()
+        bindings.set(runId, {
+          host,
+          started: false,
+          controller,
+          agentControllers: new Map(),
+          controls: createWorkflowControls(),
+        })
+        return { runId, signal: controller.signal }
+      },
+      complete(runId) {
+        finish(runId)
+      },
+      fail(runId) {
+        finish(runId)
+      },
+      kill(runId) {
+        finish(runId)
+      },
+      registerAgentAbort(runId, agentId, controller) {
+        bindings.get(runId)?.agentControllers.set(agentId, controller)
+      },
+      unregisterAgentAbort(runId, agentId) {
+        bindings.get(runId)?.agentControllers.delete(agentId)
+      },
+      killAgent(runId, agentId) {
+        const controller = bindings.get(runId)?.agentControllers.get(agentId)
+        if (!controller) return false
+        bindings.get(runId)?.controls.actions.set(agentId, "stop")
+        controller.abort()
+        return true
+      },
+      pendingAction: () => null,
+      waitUntilResumed: async (runId, signal) => {
+        await bindings.get(runId)?.controls.wait(signal)
+      },
+    },
+    journalStore: createFileJournalStore(dynamicWorkflowRunsDirectory(directory)),
+    permissionGate: { isAborted: () => false },
+    logger: { debug() {}, warn() {}, event() {} },
+    hostFactory: () => {
+      throw new Error("Dynamic workflows construct their host at the Stodex tool boundary")
+    },
+  }
+
+  async function prepare(input: WorkflowInput): Promise<PreparedDynamicWorkflow> {
+    const source = await resolveSource(directory, input)
+    const parsed = parseScript(source.script)
+    const sourceHash = hash(source.script)
+    const workflowID = input.name ?? input.scriptPath ?? `inline:${sourceHash.slice(0, 16)}`
+    const capabilityHash = hash(
+      JSON.stringify({
+        requiredCapabilities: parsed.meta?.requiredCapabilities ?? null,
+        maxConcurrency: input.maxConcurrency ?? 3,
+      }),
+    )
+    return {
+      input,
+      script: source.script,
+      workflowName: parsed.meta?.name ?? input.name ?? input.title ?? source.workflowName,
+      description: input.description ?? parsed.meta?.description,
+      workflowID,
+      ...(source.workflowFile ? { workflowFile: source.workflowFile } : {}),
+      sourceHash,
+      capabilityHash,
+      grantKey: `dynamic:${hash(JSON.stringify({ kind: "dynamic", workflowID, sourceHash, capabilityHash }))}`,
+    }
+  }
+
+  async function launch(prepared: PreparedDynamicWorkflow, host: DynamicWorkflowHost) {
+    // Tool signals are provider-turn scoped and are aborted when that stream closes. A registered
+    // workflow is background-owned, so sample cancellation before launch without subscribing the run to it.
+    if (host.context.abort.aborted) throw new WorkflowAbortedError()
+    const input = prepared.input
+    if (input.resumeFromRunId) requireWorkflowRunId(input.resumeFromRunId)
+    const handle = createHostHandle(host)
+    const registered = ports.taskRegistrar.register(
+      {
+        workflowName: prepared.workflowName,
+        workflowFile: prepared.workflowFile,
+        summary: prepared.description,
+        toolUseId: host.context.callID,
+        runId: input.resumeFromRunId,
+      },
+      handle,
+    )
+    try {
+      if (input.resumeFromRunId) {
+        await loaded
+        const previous = store.get(input.resumeFromRunId) ?? await readDynamicWorkflowRun(directory, input.resumeFromRunId)
+        if (!previous) throw new Error("Workflow was not found in this session")
+        if (previous.hostSessionID !== host.context.sessionID)
+          throw new Error("Workflow belongs to another session")
+      }
+      const previousSourceHash = input.resumeFromRunId ? await readSourceHash(directory, registered.runId) : undefined
+      const scriptPath = await persistInlineScript(prepared.script, registered.runId, directory)
+      await writeSourceHash(directory, registered.runId, prepared.sourceHash)
+      await Bun.write(path.join(dynamicWorkflowRunsDirectory(directory), registered.runId, "launch.json"), JSON.stringify({
+        args: input.args,
+        maxConcurrency: input.maxConcurrency,
+        description: prepared.description,
+        title: prepared.workflowName,
+      }))
+      void runWorkflow({
+        script: prepared.script,
+        args: normalizeArgs(input.args),
+        runId: registered.runId,
+        workflowName: prepared.workflowName,
+        description: prepared.description,
+        ports,
+        host: handle,
+        signal: registered.signal,
+        cwd: directory,
+        budgetTotal: DYNAMIC_WORKFLOW_TOKEN_BUDGET,
+        maxConcurrency: input.maxConcurrency,
+        resume: input.resumeFromRunId !== undefined,
+        scriptChanged: input.resumeFromRunId !== undefined && previousSourceHash !== prepared.sourceHash,
+      })
+        .then((result) => completeRun(ports, registered.runId, result))
+        .catch((error) => {
+          const message = error instanceof Error ? error.message : String(error)
+          const run = store.get(registered.runId)
+          if (!run)
+            bus.emit({
+              type: "run_started",
+              runId: registered.runId,
+              workflowName: prepared.workflowName,
+              meta: prepared.description
+                ? { name: prepared.workflowName, description: prepared.description }
+                : null,
+            })
+          if (!run || run.status === "running")
+            bus.emit({ type: "run_done", runId: registered.runId, status: "failed", error: message })
+          ports.taskRegistrar.fail(registered.runId, message)
+        })
+      return { runId: registered.runId, scriptPath }
+    } catch (error) {
+      finish(registered.runId)
+      throw error
+    }
+  }
+
+  return {
+    prepare,
+    launch,
+    async relaunch(input, execute) {
+      requireWorkflowRunId(input.runId)
+      if (relaunching.has(input.runId)) throw new Error("Workflow launch is already pending")
+      relaunching.add(input.runId)
+      try {
+        await loaded
+        const run = store.get(input.runId) ?? await readDynamicWorkflowRun(directory, input.runId)
+        if (!run || run.hostSessionID !== input.sessionID) throw new Error("Workflow was not found in this session")
+        if (bindings.has(input.runId) || run.status === "running") throw new Error("Workflow is still running")
+        const launchFile = Bun.file(path.join(dynamicWorkflowRunsDirectory(directory), input.runId, "launch.json"))
+        const options = await launchFile.exists()
+          ? Schema.decodeUnknownSync(Schema.Struct({
+              args: Schema.optional(Schema.Unknown),
+              maxConcurrency: Schema.optional(Schema.Number),
+              description: Schema.optional(Schema.String),
+              title: Schema.optional(Schema.String),
+            }))(await launchFile.json())
+          : { title: run.workflowName, description: run.description }
+        return await execute({
+          ...options,
+          scriptPath: path.join(dynamicWorkflowRunsDirectory(directory), input.runId, "script.js"),
+          ...(input.mode === "resume" ? { resumeFromRunId: input.runId } : {}),
+        })
+      } finally {
+        relaunching.delete(input.runId)
+      }
+    },
+    async listRuns() {
+      await loaded
+      return store.list()
+    },
+    async getRun(runId) {
+      await loaded
+      return store.get(runId) ?? (await readDynamicWorkflowRun(directory, runId))
+    },
+    async listNamed() {
+      const names = await Promise.all(
+        ["project", "personal"].map((scope) =>
+          listNamedWorkflows(workflowSaveDirectory(directory, scope as "project" | "personal", "dynamic")),
+        ),
+      )
+      return [...new Set(names.flat())].sort()
+    },
+    control(input, sessionID) {
+      const binding = bindings.get(input.runId)
+      if (!binding) return { ok: false, reason: "Dynamic workflow is not running" }
+      if (sessionID !== undefined && binding.host.context.sessionID !== sessionID)
+        return { ok: false, reason: "Workflow belongs to another session" }
+      if (binding.controller.signal.aborted) return { ok: false, reason: "Dynamic workflow is stopping" }
+      if (input.action === "pause" || input.action === "resume") {
+        const paused = input.action === "pause"
+        binding.controls.setPaused(paused)
+        // Startup controls must not create or mutate the old progress record before ownership validation.
+        // run_started publishes the retained pause once the verified run actually starts.
+        if (binding.started) bus.emit({ type: "run_paused", runId: input.runId, paused })
+        return { ok: true }
+      }
+      if (input.action === "restart_agent") {
+        const controller = binding.agentControllers.get(input.agentId)
+        if (!controller || controller.signal.aborted) return { ok: false, reason: "Agent is no longer running" }
+        binding.controls.actions.set(input.agentId, "restart")
+        controller.abort()
+        return { ok: true }
+      }
+      if (input.action === "kill_agent") {
+        const ok = ports.taskRegistrar.killAgent?.(input.runId, input.agentId) ?? false
+        return ok ? { ok } : { ok, reason: "Agent is no longer running" }
+      }
+      binding.controller.abort()
+      binding.agentControllers.forEach((controller) => controller.abort())
+      return { ok: true }
+    },
+    subscribe: store.subscribe,
+  }
+}
+
+function controlledAdapter(
+  bindings: Map<string, RunBinding>,
+  bus: ReturnType<typeof createDynamicWorkflowProgressBus>,
+): AgentAdapter {
+  const adapter = makeStodexAdapter()
+  return {
+    ...adapter,
+    async run(params, context) {
+      const binding = bindings.get(context.runId)
+      const usage = { outputTokens: 0, tokenCount: 0, toolCount: 0 }
+      while (true) {
+        // A restarted Agent can be waiting behind pause with no provider call. Keep it individually stoppable.
+        const waiting = new AbortController()
+        const abortWait = () => waiting.abort()
+        context.signal.addEventListener("abort", abortWait, { once: true })
+        if (context.signal.aborted) waiting.abort()
+        context.registerAgentAbort?.(context.agentId, waiting)
+        try {
+          await binding?.controls.wait(waiting.signal)
+          if (waiting.signal.aborted) throw new WorkflowAbortedError()
+        } catch (error) {
+          if (context.signal.aborted) throw new WorkflowAbortedError()
+          const action = binding?.controls.actions.get(context.agentId)
+          binding?.controls.actions.delete(context.agentId)
+          if (action === "restart") continue
+          if (action === "stop")
+            return {
+              kind: "dead",
+              reason: "stopped",
+              detail: "Stopped by user",
+              usage: { outputTokens: usage.outputTokens },
+            }
+          throw error
+        } finally {
+          context.signal.removeEventListener("abort", abortWait)
+          context.unregisterAgentAbort?.(context.agentId)
+        }
+        if (context.signal.aborted) throw new WorkflowAbortedError()
+        const remaining = params.maxTokens === undefined ? undefined : params.maxTokens - usage.outputTokens
+        if (remaining !== undefined && remaining <= 0) {
+          return {
+            kind: "dead",
+            reason: "runagent-threw",
+            detail: "Agent restart exhausted its token allowance",
+            usage: { outputTokens: usage.outputTokens },
+          }
+        }
+        const latest = { tokenCount: 0, toolCount: 0 }
+        const result = await adapter.run(
+          { ...params, maxTokens: remaining },
+          {
+            ...context,
+            onProgress: (progress) => {
+              latest.tokenCount = progress.tokenCount
+              latest.toolCount = progress.toolCount
+              context.onProgress?.({
+                ...progress,
+                tokenCount: usage.tokenCount + progress.tokenCount,
+                toolCount: usage.toolCount + progress.toolCount,
+              })
+            },
+          },
+        )
+        usage.outputTokens += result.kind === "skipped" ? 0 : (result.usage?.outputTokens ?? 0)
+        usage.tokenCount += latest.tokenCount
+        usage.toolCount += latest.toolCount
+        const action = binding?.controls.actions.get(context.agentId)
+        binding?.controls.actions.delete(context.agentId)
+        if (context.signal.aborted) throw new WorkflowAbortedError()
+        if (action === "restart") {
+          // The old adapter invocation has settled and unregistered its controller before replacement.
+          bus.emit({
+            type: "agent_started",
+            runId: context.runId,
+            agentId: context.agentId,
+            label: params.label,
+            phase: params.phase,
+            agentType: params.agentType,
+          })
+          continue
+        }
+        if (action === "stop")
+          return {
+            kind: "dead",
+            reason: "stopped",
+            detail: "Stopped by user",
+            usage: { outputTokens: usage.outputTokens },
+          }
+        return result.kind === "skipped"
+          ? result
+          : {
+              ...result,
+              usage: { outputTokens: usage.outputTokens },
+              ...(result.kind === "ok"
+                ? { tokenCount: usage.tokenCount || result.tokenCount, toolCount: usage.toolCount || result.toolCount }
+                : {}),
+            }
+      }
+    },
+  }
+}
+
+function makeStodexAdapter(): AgentAdapter {
+  return {
+    id: "stodex-task",
+    capabilities: { structuredOutput: true, tools: true },
+    async run(params, context) {
+      const host = readHost(context.host)
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      if (context.signal.aborted) controller.abort()
+      context.signal.addEventListener("abort", abort, { once: true })
+      context.registerAgentAbort?.(context.agentId, controller)
+      const prompt = params.schema
+        ? [
+            params.prompt,
+            "",
+            "Return exactly one JSON object and no surrounding prose. It must satisfy this JSON Schema:",
+            JSON.stringify(params.schema),
+          ].join("\n")
+        : params.prompt
+      const result = await host.bridge
+        .promise(
+          host.task.execute(
+            {
+              description: params.label ?? `Workflow agent ${context.agentId + 1}`,
+              prompt,
+              subagent_type: resolveDynamicWorkflowAgent(params.agentType),
+              background: false,
+            },
+            {
+              ...host.context,
+              abort: controller.signal,
+              metadata: () => Effect.void,
+              extra: {
+                ...host.context.extra,
+                bypassAgentCheck: true,
+                dynamicWorkflow: true,
+                dynamicWorkflowID: context.runId,
+                dynamicWorkflowAgentID: context.agentId,
+                dynamicWorkflowAttemptID: ulid(),
+                dynamicWorkflowHostSessionID: host.context.sessionID,
+                dynamicWorkflowInteractive: host.interactive,
+                dynamicWorkflowModel: params.model,
+                dynamicWorkflowIsolation: params.isolation,
+                dynamicWorkflowMaxTokens: params.maxTokens,
+                dynamicWorkflowAllowedTools: normalizeAllowedTools(params.allowedTools),
+              },
+            },
+          ),
+        )
+        .then(
+          async (taskResult) => {
+            if (taskResult.usage) {
+              context.onProgress?.(taskResult.usage)
+              if (taskResult.error)
+                return {
+                  kind: "dead" as const,
+                  reason: taskResult.errorReason ?? "runagent-threw" as const,
+                  detail: taskResult.error,
+                  usage: { outputTokens: taskResult.usage.outputTokens },
+                }
+              return agentResult(params, taskText(taskResult.output), taskResult.usage)
+            }
+            const sessionId =
+              typeof taskResult.metadata.sessionId === "string" ? taskResult.metadata.sessionId : undefined
+            const messages = sessionId
+              ? await host.bridge.promise(host.sessions.messages({ sessionID: SessionID.make(sessionId) }))
+              : []
+            const assistants = messages.filter((message) => {
+              if (message.info.role !== "assistant") return false
+              const known = "usageKnown" in message.info ? message.info.usageKnown : undefined
+              if (known === true) return true
+              if (known === false) return false
+              return message.info.tokens.input + message.info.tokens.output + message.info.tokens.reasoning +
+                message.info.tokens.cache.read + message.info.tokens.cache.write > 0
+            })
+            const tools = messages.flatMap((message) => message.parts).filter((part) => part.type === "tool")
+            const session = sessionId
+              ? await host.bridge.promise(host.sessions.get(SessionID.make(sessionId)))
+              : undefined
+            const tokens = session?.tokens
+            const outputTokens = tokens ? tokens.output + tokens.reasoning : 0
+            const last = assistants.at(-1)
+            const tokenCount = last?.info.role === "assistant"
+              ? last.info.tokens.input + last.info.tokens.output + last.info.tokens.reasoning +
+                last.info.tokens.cache.read + last.info.tokens.cache.write
+              : 0
+            const model = last?.info.role === "assistant" ? `${last.info.providerID}/${last.info.modelID}` : undefined
+            context.onProgress?.({ tokenCount, toolCount: tools.length })
+            return agentResult(params, taskText(taskResult.output), {
+              outputTokens,
+              tokenCount,
+              toolCount: tools.length,
+              model,
+              sessionId,
+            })
+          },
+          (error): AgentRunResult => {
+            if (context.signal.aborted) throw new WorkflowAbortedError()
+            if (controller.signal.aborted)
+              return { kind: "dead", reason: "stopped", detail: "Agent interrupted by user" }
+            return {
+              kind: "dead",
+              reason: "runagent-threw",
+              detail: error instanceof Error ? error.message : String(error),
+            }
+          },
+        )
+        .finally(() => {
+          context.unregisterAgentAbort?.(context.agentId)
+          context.signal.removeEventListener("abort", abort)
+        })
+      return result
+    },
+  }
+}
+
+function agentResult(
+  params: AgentRunParams,
+  text: string,
+  usage: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string },
+): AgentRunResult {
+  if (text.trim().length === 0) {
+    return {
+      kind: "dead",
+      reason: "no-structured-output",
+      detail: "Agent completed without output",
+      usage: { outputTokens: usage.outputTokens },
+    }
+  }
+  if (!params.schema) {
+    return {
+      kind: "ok",
+      output: text,
+      usage: { outputTokens: usage.outputTokens },
+      tokenCount: usage.tokenCount,
+      toolCount: usage.toolCount,
+      model: usage.model,
+      sessionId: usage.sessionId,
+    }
+  }
+  const output = findJsonObject(text)
+  if (!output) {
+    return {
+      kind: "dead",
+      reason: "no-structured-output",
+      detail: text.slice(0, 200),
+      usage: { outputTokens: usage.outputTokens },
+    }
+  }
+  const validation = validateAgainstSchema(output, params.schema)
+  if (!validation.valid) {
+    return {
+      kind: "dead",
+      reason: "no-structured-output",
+      detail: validation.errors.join(", ").slice(0, 200),
+      usage: { outputTokens: usage.outputTokens },
+    }
+  }
+  return {
+    kind: "ok",
+    output,
+    usage: { outputTokens: usage.outputTokens },
+    tokenCount: usage.tokenCount,
+    toolCount: usage.toolCount,
+    model: usage.model,
+    sessionId: usage.sessionId,
+  }
+}
+
+async function resolveSource(directory: string, input: WorkflowInput) {
+  const workflowName = input.name ?? input.title ?? "workflow"
+  if (input.script) return { script: input.script, workflowName }
+  if (input.scriptPath) {
+    const resolved = path.resolve(directory, input.scriptPath)
+    if (!containsPath(directory, resolved)) throw new Error(`Workflow script is outside the project: ${input.scriptPath}`)
+    const [canonicalDirectory, canonicalScript] = await Promise.all([realpath(directory), realpath(resolved)])
+    if (!containsPath(canonicalDirectory, canonicalScript))
+      throw new Error(`Workflow script is outside the project: ${input.scriptPath}`)
+    return { script: await Bun.file(canonicalScript).text(), workflowFile: resolved, workflowName }
+  }
+  if (input.name) {
+    const found =
+      (await resolveNamedWorkflow(path.join(directory, WORKFLOW_DIR_NAME), input.name)) ??
+      (await resolveNamedWorkflow(workflowSaveDirectory(directory, "personal", "dynamic"), input.name))
+    if (!found) throw new Error(`Named workflow "${input.name}" was not found in ${WORKFLOW_DIR_NAME}`)
+    return { script: found.content, workflowFile: found.path, workflowName: input.name }
+  }
+  throw new Error("One of script, name, or scriptPath must be provided")
+}
+
+function completeRun(ports: WorkflowPorts, runId: string, result: WorkflowRunResult) {
+  if (result.status === "completed") return ports.taskRegistrar.complete(runId, formatReturnValue(result.returnValue))
+  if (result.status === "failed") return ports.taskRegistrar.fail(runId, result.error ?? "Dynamic workflow failed")
+  return ports.taskRegistrar.kill(runId)
+}
+
+function normalizeArgs(value: unknown) {
+  if (typeof value !== "string") return value
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return parsed && typeof parsed === "object" ? parsed : value
+  } catch {
+    return value
+  }
+}
+
+function normalizeAllowedTools(tools: string[] | undefined) {
+  const names: Record<string, string> = {
+    Agent: "task",
+    Bash: "bash",
+    Edit: "edit",
+    Glob: "glob",
+    Grep: "grep",
+    Read: "read",
+    WebFetch: "webfetch",
+    WebSearch: "websearch",
+    Write: "write",
+  }
+  return tools?.map((tool) => Object.hasOwn(names, tool) ? names[tool] : tool)
+}
+
+function hash(value: string) {
+  return new Bun.CryptoHasher("sha256").update(value).digest("hex")
+}
+
+async function readSourceHash(directory: string, runId: string) {
+  const file = Bun.file(path.join(dynamicWorkflowRunsDirectory(directory), runId, "source.sha256"))
+  if (!(await file.exists())) return
+  return (await file.text()).trim() || undefined
+}
+
+async function writeSourceHash(directory: string, runId: string, sourceHash: string) {
+  const target = path.join(dynamicWorkflowRunsDirectory(directory), runId, "source.sha256")
+  await mkdir(path.dirname(target), { recursive: true })
+  await Bun.write(target, sourceHash)
+}
+
+function taskText(output: string) {
+  return output.match(/<task_result>\r?\n?([\s\S]*?)\r?\n?<\/task_result>/)?.[1]?.trim() ?? output
+}
+
+function findJsonObject(text: string): Record<string, unknown> | undefined {
+  const candidates = [
+    ...[...text.matchAll(/```[\t ]*[a-zA-Z0-9_-]*\s*\n([\s\S]*?)\n?```/g)].map((match) => match[1] ?? ""),
+    ...balancedObjects(text),
+  ]
+  return candidates
+    .map((candidate) => {
+      try {
+        const value: unknown = JSON.parse(candidate.trim())
+        return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined
+      } catch {
+        return
+      }
+    })
+    .find((value): value is Record<string, unknown> => value !== undefined)
+}
+
+function balancedObjects(text: string) {
+  return [...text.matchAll(/{/g)].flatMap((match) => {
+    const start = match.index ?? 0
+    const end = matchingBrace(text, start)
+    return end < 0 ? [] : [text.slice(start, end + 1)]
+  })
+}
+
+function matchingBrace(text: string, start: number) {
+  let depth = 0
+  let quoted = false
+  for (let index = start; index < text.length; index++) {
+    const character = text[index]
+    if (quoted && character === "\\") {
+      index++
+      continue
+    }
+    if (character === '"') quoted = !quoted
+    if (quoted) continue
+    if (character === "{") depth++
+    if (character === "}" && --depth === 0) return index
+  }
+  return -1
+}
+
+function formatReturnValue(value: unknown) {
+  if (typeof value === "string") return value.slice(0, 500)
+  try {
+    return JSON.stringify(value)?.slice(0, 500) ?? "(no return value)"
+  } catch {
+    return String(value).slice(0, 500)
+  }
+}
+
+function readHost(handle: Parameters<typeof unwrapHostHandle>[0]) {
+  const value = unwrapHostHandle(handle)
+  if (!isDynamicWorkflowHost(value)) throw new Error("Invalid Stodex dynamic workflow host")
+  return value
+}
+
+function isDynamicWorkflowHost(value: unknown): value is DynamicWorkflowHost {
+  return typeof value === "object" && value !== null && "task" in value && "bridge" in value && "context" in value
+}

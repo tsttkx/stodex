@@ -3,7 +3,7 @@ export * as ConfigProvider from "./provider"
 import { Schema } from "effect"
 import { ProviderV2 } from "../provider"
 import { ModelV2 } from "../model"
-import { ModelThinking } from "@opencode-ai/schema/model-thinking"
+import { ModelThinking } from "@stodex-ai/schema/model-thinking"
 
 export class Request extends Schema.Class<Request>("ConfigV2.Provider.Request")({
   headers: Schema.Record(Schema.String, Schema.String).pipe(Schema.optional),

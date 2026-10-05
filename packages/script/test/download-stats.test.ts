@@ -36,7 +36,7 @@ for (const scenario of [
         events.push(JSON.parse(String(init?.body)))
         return Response.json({})
       }
-      const match = url.pathname.match(/^\/downloads\/range\/(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})\/opencode-ai$/)
+      const match = url.pathname.match(/^\/downloads\/range\/(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})\/stodex-ai$/)
       if (url.hostname !== "api.npmjs.org" || !match) throw new Error(`Unexpected request: ${input}`)
       const start = match[1]!
       const end = match[2]!
@@ -46,7 +46,7 @@ for (const scenario of [
       if (scenario === "http-error" || (scenario === "late-error" && ranges.length === 2))
         return new Response("fixture API failure", { status: 503 })
       if (scenario === "network-error") throw new Error("fixture disconnected")
-      if (scenario === "missing-downloads") return Response.json({ start, end, package: "opencode-ai" })
+      if (scenario === "missing-downloads") return Response.json({ start, end, package: "stodex-ai" })
       const downloads =
         scenario === "overflow"
           ? Number.MAX_SAFE_INTEGER
@@ -57,7 +57,7 @@ for (const scenario of [
               : scenario === "string"
                 ? "100"
                 : 100
-      return Response.json({ start, end, package: "opencode-ai", downloads: [{ downloads, day: end }] })
+      return Response.json({ start, end, package: "stodex-ai", downloads: [{ downloads, day: end }] })
     }
     // Execute the whole real script with local data and inert I/O. Never write the
     // workspace STATS.md, launch a formatter, call GitHub/npm, or send analytics.

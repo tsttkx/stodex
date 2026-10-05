@@ -94,7 +94,7 @@ export const prepare = Effect.fn("NestedMemory.prepare")(function* (input: {
   for (const trigger of pending) {
     const target = yield* input.fs.resolve(resolve(root, trigger.path))
     if (!contains(root, target)) continue
-    if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
+    if (!Flag.STODEX_DISABLE_PROJECT_CONFIG) {
       const directories: string[] = []
       let current = dirname(target)
       while (current !== root && contains(root, current)) {

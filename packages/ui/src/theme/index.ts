@@ -63,7 +63,7 @@ export {
   nordTheme,
   oneDarkTheme,
   oneDarkProTheme,
-  opencodeTheme,
+  stodexTheme,
   orngTheme,
   osakaJadeTheme,
   palenightTheme,

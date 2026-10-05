@@ -1,8 +1,8 @@
-import { buildModel } from "@opencode-ai/omp/catalog/build"
-import { catalogApi } from "@opencode-ai/omp/runtime"
-import { ANTHROPIC_THINKING } from "@opencode-ai/omp/thinking-budgets"
-import type { ThinkingConfig, CompatConfigOf } from "@opencode-ai/omp/catalog/types"
-import type { ModelV2Info, ProviderV2Info } from "@opencode-ai/sdk/v2/types"
+import { buildModel } from "@stodex-ai/omp/catalog/build"
+import { catalogApi } from "@stodex-ai/omp/runtime"
+import { ANTHROPIC_THINKING } from "@stodex-ai/omp/thinking-budgets"
+import type { ThinkingConfig, CompatConfigOf } from "@stodex-ai/omp/catalog/types"
+import type { ModelV2Info, ProviderV2Info } from "@stodex-ai/sdk/v2/types"
 import { ModelV2 } from "./model"
 import { ProviderV2 } from "./provider"
 

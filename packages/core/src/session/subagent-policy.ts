@@ -1,6 +1,6 @@
 export * as SubagentPolicy from "./subagent-policy"
 
-import { ToolDefinition } from "@opencode-ai/llm"
+import { ToolDefinition } from "@stodex-ai/llm"
 import { ToolRegistry } from "../tool/registry"
 
 export type Info = {

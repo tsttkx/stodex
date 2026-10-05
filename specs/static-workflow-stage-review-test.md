@@ -39,7 +39,7 @@
 
 评分检查 JSON 报告、PASS/FAIL、缺陷所属文件、有效实际工具结果；负例还必须在工具结果中复现零数量被接受或库存被扣为负。已逐条核对缺陷说明与契约及执行记录，不只依赖模型自报 PASS/FAIL。
 
-三个夹具版本先运行独立预检，33 个断言符合预期，覆盖零值、有效值、小数、不安全整数、金额计算/溢出、重复库存、失败回滚、成功扣减和缺货。`bun typecheck` 从 `packages/opencode` 运行通过。重复使用测试目录的负向检查按预期返回 EEXIST，且在模型请求前拒绝执行，防止覆盖已有结果。
+三个夹具版本先运行独立预检，33 个断言符合预期，覆盖零值、有效值、小数、不安全整数、金额计算/溢出、重复库存、失败回滚、成功扣减和缺货。`bun typecheck` 从 `packages/stodex` 运行通过。重复使用测试目录的负向检查按预期返回 EEXIST，且在模型请求前拒绝执行，防止覆盖已有结果。
 
 ## 耗时与 Token
 
@@ -94,6 +94,6 @@
 ## 可复核材料
 
 - [机器可读汇总与逐次结果](./static-workflow-stage-review-results.json)：实际 Token、时间、模型标识、报告、真实探测计数、输入及夹具 SHA256。
-- [实验脚本](../packages/opencode/script/stage-review-screen.ts)、[评分脚本](../packages/opencode/script/stage-review-screen-report.ts)、[夹具与方法](../packages/opencode/script/fixtures/workflow-benchmark/STAGE-REVIEW.md)。
+- [实验脚本](../packages/stodex/script/stage-review-screen.ts)、[评分脚本](../packages/stodex/script/stage-review-screen-report.ts)、[夹具与方法](../packages/stodex/script/fixtures/workflow-benchmark/STAGE-REVIEW.md)。
 - 原始目录：`D:/stodex-tests/stage-review-screen-20260924`。保留全部输入、产物、工具输入/输出、逐模型轮次使用量、独立预检和 `summary.json`；无配置密钥。
 - [候选设计](./static-workflow-stage-review.md)。

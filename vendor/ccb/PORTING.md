@@ -5,7 +5,7 @@
 **目标**：Stodex 的终端界面全量采用 ccb 的 UI —— 包括消息渲染、提示输入、权限对话框、
 各类选择器、设置向导、快捷键与 vim 模式在内的**所有交互界面**。
 
-**边界（不动的部分）**：Stodex 的业务一行不改。`packages/opencode`、`packages/core`、
+**边界（不动的部分）**：Stodex 的业务一行不改。`packages/stodex`、`packages/core`、
 `packages/server` 的流水线、coordinator、工具实现、session 逻辑保持原样。
 改动只发生在 `packages/tui`（必要时 `packages/ink`）。
 

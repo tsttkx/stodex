@@ -1,4 +1,4 @@
-import type { GlobalEvent, Session } from "@opencode-ai/sdk/v2"
+import type { GlobalEvent, Session } from "@stodex-ai/sdk/v2"
 import type { TuiConfig } from "./config"
 import type { ThemeSetting } from "@anthropic/ink"
 

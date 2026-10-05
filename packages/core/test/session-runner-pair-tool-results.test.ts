@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { Message, ToolCallPart, ToolResultPart } from "@opencode-ai/llm"
+import { Message, ToolCallPart, ToolResultPart } from "@stodex-ai/llm"
 import { PairToolResults } from "../src/session/runner/pair-tool-results"
 
 describe("SessionRunner tool-result pairing", () => {

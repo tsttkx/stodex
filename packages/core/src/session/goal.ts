@@ -2,8 +2,8 @@ export * as SessionGoal from "./goal"
 
 import path from "node:path"
 import { Context, Effect, Layer, Schema } from "effect"
-import { Goal } from "@opencode-ai/schema/goal"
-import { buildBudgetLimitPrompt, buildContinuationPrompt } from "@opencode-ai/schema/goal-prompts"
+import { Goal } from "@stodex-ai/schema/goal"
+import { buildBudgetLimitPrompt, buildContinuationPrompt } from "@stodex-ai/schema/goal-prompts"
 import { makeGlobalNode } from "../effect/app-node"
 import { FSUtil } from "../fs-util"
 import { Global } from "../global"
@@ -18,7 +18,7 @@ export interface Interface {
   readonly continuation: (sessionID: SessionSchema.ID) => Effect.Effect<string | undefined>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/SessionGoal") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/SessionGoal") {}
 
 // CCB goal state/storage boundary, persisted per Session instead of REPL JSONL.
 const layer = Layer.effect(Service, Effect.gen(function* () {

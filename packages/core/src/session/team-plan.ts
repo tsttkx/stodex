@@ -2,8 +2,8 @@ export * as TeamPlan from "./team-plan"
 
 import { Option, Schema } from "effect"
 import { createHash } from "node:crypto"
-import type { Permission } from "@opencode-ai/schema/permission"
-import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import type { Permission } from "@stodex-ai/schema/permission"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 
 export const Request = Schema.Struct({
   type: Schema.Literal("plan_approval_request"),

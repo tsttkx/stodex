@@ -4,10 +4,10 @@ export * from "./session/schema"
 
 import { DateTime, Effect, Layer, Schema, Context, Stream } from "effect"
 import { HttpClient } from "effect/unstable/http"
-import { ListAnchor } from "@opencode-ai/schema/session"
-import { SessionContext } from "@opencode-ai/schema/session-context"
-import { Permission } from "@opencode-ai/schema/permission"
-import type { QuerySource } from "@opencode-ai/llm"
+import { ListAnchor } from "@stodex-ai/schema/session"
+import { SessionContext } from "@stodex-ai/schema/session-context"
+import { Permission } from "@stodex-ai/schema/permission"
+import type { QuerySource } from "@stodex-ai/llm"
 import { and, asc, desc, eq, gt, like, lt, or, type SQL } from "drizzle-orm"
 import { ProjectV2 } from "./project"
 import { WorkspaceV2 } from "./workspace"
@@ -15,9 +15,9 @@ import { ModelV2 } from "./model"
 import { Location } from "./location"
 import { SessionMessage } from "./session/message"
 import { TaskStore } from "./task-store"
-import { TaskList } from "@opencode-ai/schema/task-list"
+import { TaskList } from "@stodex-ai/schema/task-list"
 import { Prompt } from "./session/prompt"
-import { PromptInput } from "@opencode-ai/schema/prompt-input"
+import { PromptInput } from "@stodex-ai/schema/prompt-input"
 import { EventV2 } from "./event"
 import { Database } from "./database/database"
 import { SessionProjector } from "./session/projector"
@@ -43,9 +43,9 @@ import { SessionEvent } from "./session/event"
 import { SessionInput } from "./session/input"
 import { Snapshot } from "./snapshot"
 import { SessionRevert } from "./session/revert"
-import { Revert } from "@opencode-ai/schema/revert"
+import { Revert } from "@stodex-ai/schema/revert"
 import { FSUtil } from "./fs-util"
-import { SessionDurable } from "@opencode-ai/schema/durable-event-manifest"
+import { SessionDurable } from "@stodex-ai/schema/durable-event-manifest"
 import { EventTable } from "./event/sql"
 import { KeyedMutex } from "./effect/keyed-mutex"
 import { PromptExpansion } from "./session/prompt-expansion"
@@ -281,7 +281,7 @@ export interface Interface {
   }
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Session") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/Session") {}
 
 const layer = Layer.effect(
   Service,

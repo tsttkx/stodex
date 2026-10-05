@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { Catalog } from "@opencode-ai/core/catalog"
-import { Config } from "@opencode-ai/core/config"
-import { ConfigProviderPlugin } from "@opencode-ai/core/config/plugin/provider"
-import { Integration } from "@opencode-ai/core/integration"
-import { ModelV2 } from "@opencode-ai/core/model"
-import { PluginV2 } from "@opencode-ai/core/plugin"
-import { PluginHost } from "@opencode-ai/core/plugin/host"
-import { ProviderV2 } from "@opencode-ai/core/provider"
+import { Catalog } from "@stodex-ai/core/catalog"
+import { Config } from "@stodex-ai/core/config"
+import { ConfigProviderPlugin } from "@stodex-ai/core/config/plugin/provider"
+import { Integration } from "@stodex-ai/core/integration"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { PluginV2 } from "@stodex-ai/core/plugin"
+import { PluginHost } from "@stodex-ai/core/plugin/host"
+import { ProviderV2 } from "@stodex-ai/core/provider"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 
@@ -108,12 +108,12 @@ describe("ConfigProviderPlugin.Plugin", () => {
           }),
         })]),
       }))
-      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* catalog.provider.get(ProviderV2.ID.stodex)).toBeUndefined()
       expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
       expect((yield* catalog.model.default())?.providerID).toBe(ProviderV2.ID.make("custom"))
       yield* catalog.reload()
       yield* integrations.reload()
-      expect(yield* catalog.provider.get(ProviderV2.ID.opencode)).toBeUndefined()
+      expect(yield* catalog.provider.get(ProviderV2.ID.stodex)).toBeUndefined()
       expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
     }),
   )

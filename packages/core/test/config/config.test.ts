@@ -3,17 +3,17 @@ import fs from "fs/promises"
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { FastCheck } from "effect/testing"
-import { Config } from "@opencode-ai/core/config"
-import { ConfigProvider } from "@opencode-ai/core/config/provider"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { ConfigMigrateV1 } from "@opencode-ai/core/v1/config/migrate"
-import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
-import { Global } from "@opencode-ai/core/global"
-import { Location } from "@opencode-ai/core/location"
-import { Policy } from "@opencode-ai/core/policy"
-import { Project } from "@opencode-ai/core/project"
-import { AbsolutePath } from "@opencode-ai/core/schema"
+import { Config } from "@stodex-ai/core/config"
+import { ConfigProvider } from "@stodex-ai/core/config/provider"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { ConfigMigrateV1 } from "@stodex-ai/core/v1/config/migrate"
+import { ConfigV1 } from "@stodex-ai/core/v1/config/config"
+import { Global } from "@stodex-ai/core/global"
+import { Location } from "@stodex-ai/core/location"
+import { Policy } from "@stodex-ai/core/policy"
+import { Project } from "@stodex-ai/core/project"
+import { AbsolutePath } from "@stodex-ai/core/schema"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -128,7 +128,7 @@ describe("Config", () => {
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ).pipe(Effect.flatMap((tmp) => Effect.acquireUseRelease(
       Effect.sync(() => Object.fromEntries(
-        ["STODEX_CONFIG_CONTENT", "OPENCODE_CONFIG_CONTENT", "STODEX_CLAUDE_FLAG_SETTINGS"]
+        ["STODEX_CONFIG_CONTENT", "STODEX_CONFIG_CONTENT", "STODEX_CLAUDE_FLAG_SETTINGS"]
           .map((key) => [key, process.env[key]]),
       )),
       () => Effect.gen(function* () {
@@ -140,9 +140,9 @@ describe("Config", () => {
           { native: '{"model":', expected: "file/model" },
         ]) {
           delete process.env.STODEX_CONFIG_CONTENT
-          delete process.env.OPENCODE_CONFIG_CONTENT
+          delete process.env.STODEX_CONFIG_CONTENT
           delete process.env.STODEX_CLAUDE_FLAG_SETTINGS
-          if (entry.legacy !== undefined) process.env.OPENCODE_CONFIG_CONTENT = entry.legacy
+          if (entry.legacy !== undefined) process.env.STODEX_CONFIG_CONTENT = entry.legacy
           if (entry.native !== undefined) process.env.STODEX_CONFIG_CONTENT = entry.native
           if (entry.settings) {
             const file = path.join(tmp.path, "settings.json")
@@ -596,7 +596,7 @@ describe("Config", () => {
                   shorthand: "github.com/example/docs",
                 },
                 plugins: [
-                  "opencode-helicone-session",
+                  "stodex-helicone-session",
                   { package: "@my-org/audit-plugin", options: { endpoint: "https://audit.example.com" } },
                 ],
               }),
@@ -690,7 +690,7 @@ describe("Config", () => {
               shorthand: "github.com/example/docs",
             })
             expect(documents[0]?.info.plugins).toEqual([
-              "opencode-helicone-session",
+              "stodex-helicone-session",
               { package: "@my-org/audit-plugin", options: { endpoint: "https://audit.example.com" } },
             ])
           }).pipe(Effect.provide(testLayer(tmp.path)))
@@ -764,7 +764,7 @@ describe("Config", () => {
                   },
                 },
                 plugin: [
-                  "opencode-helicone-session",
+                  "stodex-helicone-session",
                   ["@my-org/audit-plugin", { endpoint: "https://audit.example.com" }],
                 ],
                 skills: { paths: ["./skills"], urls: ["https://example.com/.well-known/skills/"] },
@@ -843,7 +843,7 @@ describe("Config", () => {
               permissions: [{ action: "read", resource: "*", effect: "allow" }],
             })
             expect(documents[0]?.info.plugins).toEqual([
-              "opencode-helicone-session",
+              "stodex-helicone-session",
               { package: "@my-org/audit-plugin", options: { endpoint: "https://audit.example.com" } },
             ])
             expect(documents[0]?.info.skills).toEqual(["./skills", "https://example.com/.well-known/skills/"])

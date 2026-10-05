@@ -1,4 +1,4 @@
-import type { ConfigOutputStyleInfo } from "@opencode-ai/sdk/v2"
+import type { ConfigOutputStyleInfo } from "@stodex-ai/sdk/v2"
 import React, { useLayoutEffect, useMemo, useState } from "react"
 import { Settings } from "../src-claude/components/Settings/Settings"
 import type { LocalJSXCommandContext } from "../src-claude/types/command"

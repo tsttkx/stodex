@@ -1,6 +1,6 @@
 export * as NotebookEditTool from "./notebook-edit"
 
-import { ToolFailure } from "@opencode-ai/llm"
+import { ToolFailure } from "@stodex-ai/llm"
 import { Effect, Layer, Schema } from "effect"
 import { FileMutation } from "../file-mutation"
 import { LocationMutation } from "../location-mutation"

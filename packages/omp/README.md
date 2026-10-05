@@ -26,7 +26,7 @@ The compaction settings adapter uses Stodex's existing auto/buffer/keep configur
 
 ## Verification
 
-Run tests from package directories. Relevant suites include omp/test/runtime.test.ts, core/test/omp-model-runtime.test.ts, core/test/config/provider.test.ts, core/test/plugin/models-dev.test.ts, core/test/session-compaction.test.ts, the compaction/overflow cases in core/test/session-runner.test.ts, opencode/test/server/omp-model-catalog.test.ts, and the effort/model/context tests in tui/test.
+Run tests from package directories. Relevant suites include omp/test/runtime.test.ts, core/test/omp-model-runtime.test.ts, core/test/config/provider.test.ts, core/test/plugin/models-dev.test.ts, core/test/session-compaction.test.ts, the compaction/overflow cases in core/test/session-runner.test.ts, stodex/test/server/omp-model-catalog.test.ts, and the effort/model/context tests in tui/test.
 
 The explicit sync command overwrites vendored sources. Retain the local summary-budget corrections and own-property validation in catalog/compat/apply.ts when updating the snapshot; runtime.test.ts and compat.test.ts cover those regressions. Upstream fingerprints identify the imported source, not a claim that locally corrected files remain byte-identical.
 
@@ -48,6 +48,6 @@ Validated locally with Bun 1.3.14:
 
 Package typechecks passed for omp, schema, llm and core. Both legacy SDK and Client generation completed. Thirty upstream source fingerprints were verified; unadapted catalog files match the original bytes.
 
-The TUI full typecheck remains blocked by pre-existing errors in the copied UI/Ink code; its log has no diagnostics for the changed effort/model-state modules. The opencode full typecheck did not complete during the memory-limited run. The focused HTTP test initially exhausted memory while that check was running and passed when rerun after it ended. Two unrelated doctor/config-update HTTP cases timed out in that same resource-constrained run. These are not reported as passing whole-project checks.
+The TUI full typecheck remains blocked by pre-existing errors in the copied UI/Ink code; its log has no diagnostics for the changed effort/model-state modules. The stodex full typecheck did not complete during the memory-limited run. The focused HTTP test initially exhausted memory while that check was running and passed when rerun after it ended. Two unrelated doctor/config-update HTTP cases timed out in that same resource-constrained run. These are not reported as passing whole-project checks.
 
 No live paid provider requests were made. Start a new Stodex process to load the source changes.

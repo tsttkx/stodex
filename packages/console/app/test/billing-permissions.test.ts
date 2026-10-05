@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import { sqlite, database } from "../../core/test/fixture/billing-actions"
-import type { Actor } from "@opencode-ai/console-core/actor.js"
+import type { Actor } from "@stodex-ai/console-core/actor.js"
 
 const actions = new Map<string, ((...args: unknown[]) => Promise<unknown>)[]>()
 const calls: string[] = []
 let role: "admin" | "member" = "member"
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" }, ZEN_LITE_PRICE: {} },
   }))
   await mock.module("drizzle-orm/planetscale-serverless", () => ({ drizzle: () => database }))
@@ -17,7 +17,7 @@ beforeAll(async () => {
       properties: { workspaceID, userID: "usr_fixture", accountID: "acc_fixture", role },
     }),
   }))
-  await mock.module("@opencode-ai/console-core/billing.js", () => ({
+  await mock.module("@stodex-ai/console-core/billing.js", () => ({
     Billing: Object.fromEntries(
       [
         "generateCheckoutUrl",
@@ -36,7 +36,7 @@ beforeAll(async () => {
       ]),
     ),
   }))
-  await mock.module("@opencode-ai/console-core/user.js", () => ({
+  await mock.module("@stodex-ai/console-core/user.js", () => ({
     User: { getAuthEmail: async () => "fixture@example.test" },
   }))
   const capture = (callback: (...args: unknown[]) => Promise<unknown>, name: string) => {

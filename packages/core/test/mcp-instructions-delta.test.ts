@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { Message } from "@opencode-ai/llm"
-import { MCPInstructionsDelta } from "@opencode-ai/core/session/runner/mcp-instructions-delta"
+import { Message } from "@stodex-ai/llm"
+import { MCPInstructionsDelta } from "@stodex-ai/core/session/runner/mcp-instructions-delta"
 
 const original = {
   CLAUDE_CODE_MCP_INSTR_DELTA: process.env.CLAUDE_CODE_MCP_INSTR_DELTA,

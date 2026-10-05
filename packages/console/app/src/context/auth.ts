@@ -1,9 +1,9 @@
 import { getRequestEvent } from "solid-js/web"
-import { and, Database, eq, inArray, isNull, sql } from "@opencode-ai/console-core/drizzle/index.js"
-import { UserTable } from "@opencode-ai/console-core/schema/user.sql.js"
-import { WorkspaceTable } from "@opencode-ai/console-core/schema/workspace.sql.js"
+import { and, Database, eq, inArray, isNull, sql } from "@stodex-ai/console-core/drizzle/index.js"
+import { UserTable } from "@stodex-ai/console-core/schema/user.sql.js"
+import { WorkspaceTable } from "@stodex-ai/console-core/schema/workspace.sql.js"
 import { redirect } from "@solidjs/router"
-import { Actor } from "@opencode-ai/console-core/actor.js"
+import { Actor } from "@stodex-ai/console-core/actor.js"
 
 import { createClient } from "@openauthjs/openauth/client"
 
@@ -13,7 +13,7 @@ export const AuthClient = createClient({
 })
 
 import { useSession } from "@solidjs/start/http"
-import { Resource } from "@opencode-ai/console-resource"
+import { Resource } from "@stodex-ai/console-resource"
 
 export interface AuthSession {
   account?: Record<

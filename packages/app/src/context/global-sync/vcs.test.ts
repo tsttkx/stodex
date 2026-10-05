@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createServer } from "node:http"
-import { createOpencodeClient, type Event, type VcsInfo } from "@opencode-ai/sdk/v2/client"
+import { createStodexClient, type Event, type VcsInfo } from "@stodex-ai/sdk/v2/client"
 import { createVcsRefresh, refreshesVcs } from "./vcs"
 
 const info = (default_branch: string): VcsInfo => ({ branch: "feature", default_branch })
@@ -49,7 +49,7 @@ async function harness() {
   })
   const address = server.address()
   if (!address || typeof address === "string") throw new Error("missing loopback address")
-  const client = createOpencodeClient({ baseUrl: `http://127.0.0.1:${address.port}`, throwOnError: true })
+  const client = createStodexClient({ baseUrl: `http://127.0.0.1:${address.port}`, throwOnError: true })
   const refresh = createVcsRefresh({
     read: (directory, signal) => client.vcs.get({ directory }, { signal }).then((result) => result.data),
     apply: (directory, value) => writes.push({ directory, value }),

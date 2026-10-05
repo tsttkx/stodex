@@ -1,7 +1,7 @@
 /// <reference types="bun" />
 import { expect, mock, test } from "bun:test"
 
-mock.module("@opencode-ai/console-resource", () => ({ Resource: {} }))
+mock.module("@stodex-ai/console-resource", () => ({ Resource: {} }))
 const { parseMetric } = await import("../src/log-processor")
 
 test.each(

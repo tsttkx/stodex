@@ -1,5 +1,5 @@
-import type { Todo } from "@opencode-ai/sdk/v2"
-import type { TaskList } from "@opencode-ai/schema/task-list"
+import type { Todo } from "@stodex-ai/sdk/v2"
+import type { TaskList } from "@stodex-ai/schema/task-list"
 import React, { useEffect, useMemo, useRef } from "react"
 import { TaskListV2 } from "../src-claude/components/TaskListV2"
 import { useAppState, useSetAppState } from "../src-claude/state/AppState"

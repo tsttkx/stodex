@@ -15,7 +15,7 @@ export interface Interface {
   readonly enabled: () => boolean
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRecovery") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/SessionRecovery") {}
 
 const layer = Layer.succeed(
   Service,

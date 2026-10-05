@@ -1,7 +1,7 @@
 export * as GoalTool from "./goal"
 
 import { Effect, Layer, Schema } from "effect"
-import { Goal } from "@opencode-ai/schema/goal"
+import { Goal } from "@stodex-ai/schema/goal"
 import { makeLocationNode } from "../effect/app-node"
 import { SessionGoal } from "../session/goal"
 import { ToolRegistry } from "./registry"

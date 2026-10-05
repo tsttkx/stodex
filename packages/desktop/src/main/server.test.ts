@@ -70,7 +70,7 @@ test("accepts a healthy local sidecar and stops it after readiness", async () =>
   try {
     const started = await spawnLocalServer("127.0.0.1", server.port!, "test-password", { userDataPath: "unused" })
     await started.health.wait
-    expect(requests).toEqual([`Basic ${Buffer.from("opencode:test-password").toString("base64")}`])
+    expect(requests).toEqual([`Basic ${Buffer.from("stodex:test-password").toString("base64")}`])
     await started.listener.stop()
   } finally {
     server.stop(true)

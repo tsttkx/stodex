@@ -4,7 +4,7 @@ let json = ""
 let ZenData: typeof import("../src/model").ZenData
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: Object.fromEntries(
       Array.from({ length: 30 }, (_, index) => [
         `ZEN_MODELS${index + 1}`,

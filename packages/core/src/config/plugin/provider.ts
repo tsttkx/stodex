@@ -70,7 +70,7 @@ export const Plugin = define({
             }).pipe(Effect.as(undefined))
           }
           const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
-          if (providerID === ProviderV2.ID.opencode) {
+          if (providerID === ProviderV2.ID.stodex) {
             return Effect.logWarning(
               "Skipping model API because OpenCode Zen has been removed from Stodex",
               {
@@ -259,7 +259,7 @@ export const Plugin = define({
         ])
         for (const record of catalog.provider.list()) {
           const providerID = ProviderV2.ID.make(record.provider.id)
-          if (providerID === ProviderV2.ID.opencode || !available.has(providerID)) {
+          if (providerID === ProviderV2.ID.stodex || !available.has(providerID)) {
             catalog.provider.remove(providerID)
             continue
           }

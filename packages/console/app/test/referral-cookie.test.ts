@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { Actor } from "@opencode-ai/console-core/actor.js"
+import { Actor } from "@stodex-ai/console-core/actor.js"
 
 const requests = new AsyncLocalStorage<{ request: Request; response: { headers: Headers } }>()
-let Referral: typeof import("@opencode-ai/console-core/referral.js").Referral
+let Referral: typeof import("@stodex-ai/console-core/referral.js").Referral
 let cookie: typeof import("../src/lib/referral-invite")
 beforeAll(async () => {
-  mock.module("@opencode-ai/console-resource", () => ({ Resource: { ZEN_LITE_PRICE: {} } }))
+  mock.module("@stodex-ai/console-resource", () => ({ Resource: { ZEN_LITE_PRICE: {} } }))
   mock.module("solid-js/web", () => ({ getRequestEvent: () => requests.getStore() }))
-  Referral = (await import("@opencode-ai/console-core/referral.js")).Referral
+  Referral = (await import("@stodex-ai/console-core/referral.js")).Referral
   cookie = await import("../src/lib/referral-invite")
 })
 beforeEach(() => mock.restore())

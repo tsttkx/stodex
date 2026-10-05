@@ -13,7 +13,7 @@ export interface Interface {
   readonly list: (sessionID?: SessionSchema.ID) => Effect.Effect<readonly Server[]>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/MCPInstructions") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/MCPInstructions") {}
 
 export const emptyLayer = Layer.succeed(Service, Service.of({ list: () => Effect.succeed([]) }))
 

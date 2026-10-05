@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { CommandV2 } from "@opencode-ai/core/command"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { CommandPlugin } from "@opencode-ai/core/plugin/command"
+import { CommandV2 } from "@stodex-ai/core/command"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { CommandPlugin } from "@stodex-ai/core/plugin/command"
 import { testEffect } from "../lib/effect"
 import { host } from "./host"
 

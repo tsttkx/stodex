@@ -21,7 +21,7 @@ describe("assertAttachmentBudget", () => {
   })
 
   test("reads an approved file through a bounded buffer", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-attachment-"))
     const file = join(directory, "example.txt")
     try {
       await writeFile(file, "lorem ipsum")
@@ -32,7 +32,7 @@ describe("assertAttachmentBudget", () => {
   })
 
   test("rejects an oversized file before allocating its contents", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-attachment-"))
     const file = join(directory, "oversized.txt")
     try {
       await writeFile(file, "")
@@ -86,7 +86,7 @@ describe("picked file authorizations", () => {
   })
 
   test("concurrent reads share one budget and recover after an oversized file", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-budget-"))
+    const directory = await mkdtemp(join(tmpdir(), "stodex-attachment-budget-"))
     const files = ["first.txt", "second.txt", "small.txt"].map((name) => join(directory, name))
     try {
       await Promise.all(files.map((file, index) => writeFile(file, index === 2 ? "ok" : "123456")))

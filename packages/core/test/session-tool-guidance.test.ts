@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { ToolGuidance } from "@opencode-ai/core/session/runner/tool-guidance"
-import { DeferredTools } from "@opencode-ai/core/session/runner/deferred-tools"
-import { ToolDefinition, Model } from "@opencode-ai/llm"
-import { route } from "@opencode-ai/llm/protocols/openai-chat"
+import { ToolGuidance } from "@stodex-ai/core/session/runner/tool-guidance"
+import { DeferredTools } from "@stodex-ai/core/session/runner/deferred-tools"
+import { ToolDefinition, Model } from "@stodex-ai/llm"
+import { route } from "@stodex-ai/llm/protocols/openai-chat"
 
 test("todo reminder preserves saved states and requires verified tool updates", () => {
   const todos = [

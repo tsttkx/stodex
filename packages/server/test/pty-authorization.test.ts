@@ -1,21 +1,21 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { Context, Effect, Layer, Option } from "effect"
-import type { LocationError, LocationServices } from "@opencode-ai/core/location-services"
+import type { LocationError, LocationServices } from "@stodex-ai/core/location-services"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
-import { PtyTicket } from "@opencode-ai/core/pty/ticket"
-import { PtyID } from "@opencode-ai/core/pty/schema"
-import { Database } from "@opencode-ai/core/database/database"
-import { Global } from "@opencode-ai/core/global"
-import { buildLocationServiceMap } from "@opencode-ai/core/location-services"
-import { SessionExecution } from "@opencode-ai/core/session/execution"
-import { FileSystemSearch } from "@opencode-ai/core/filesystem/search"
-import { WorkspaceV2 } from "@opencode-ai/core/workspace"
-import { PtyGroup } from "@opencode-ai/protocol/groups/pty"
-import { SchemaErrorMiddleware } from "@opencode-ai/protocol/middleware/schema-error"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { PtyTicket } from "@stodex-ai/core/pty/ticket"
+import { PtyID } from "@stodex-ai/core/pty/schema"
+import { Database } from "@stodex-ai/core/database/database"
+import { Global } from "@stodex-ai/core/global"
+import { buildLocationServiceMap } from "@stodex-ai/core/location-services"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
+import { FileSystemSearch } from "@stodex-ai/core/filesystem/search"
+import { WorkspaceV2 } from "@stodex-ai/core/workspace"
+import { PtyGroup } from "@stodex-ai/protocol/groups/pty"
+import { SchemaErrorMiddleware } from "@stodex-ai/protocol/middleware/schema-error"
 import { ServerAuth } from "../src/auth"
 import { PtyHandler } from "../src/handlers/pty"
 import { layer } from "../src/location"
@@ -42,7 +42,7 @@ test("invalid PTY tickets are rejected before initializing request directories",
       Layer.provide(layer),
       Layer.provide(authorizationLayer),
       Layer.provide(schemaErrorLayer),
-      Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.some("test-password") })),
+      Layer.provide(ServerAuth.Config.configLayer({ username: "stodex", password: Option.some("test-password") })),
       Layer.provide(services),
       Layer.provide(LayerNode.compile(LayerNode.group([PtyTicket.node, PtyEnvironment.node]))),
       Layer.provide(HttpServer.layerServices),
@@ -80,7 +80,7 @@ test("PTY ticket checks retain directory decoding, workspace scope and single-us
       Layer.provide(layer),
       Layer.provide(authorizationLayer),
       Layer.provide(schemaErrorLayer),
-      Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.some("test-password") })),
+      Layer.provide(ServerAuth.Config.configLayer({ username: "stodex", password: Option.some("test-password") })),
       Layer.provide(services),
       Layer.provide(Layer.succeed(PtyTicket.Service, tickets)),
       Layer.provide(LayerNode.compile(PtyEnvironment.node)),
@@ -110,8 +110,8 @@ test("PTY ticket checks retain directory decoding, workspace scope and single-us
           { ticket: issued.ticket },
           {
             headers: {
-              "x-opencode-directory": encodeURIComponent(project),
-              "x-opencode-workspace": workspaceID,
+              "x-stodex-directory": encodeURIComponent(project),
+              "x-stodex-workspace": workspaceID,
             },
           },
         )
@@ -125,7 +125,7 @@ test("PTY ticket checks retain directory decoding, workspace scope and single-us
           { "location[directory]": project },
           {
             headers: {
-              authorization: ServerAuth.header({ username: "opencode", password: "test-password" })!,
+              authorization: ServerAuth.header({ username: "stodex", password: "test-password" })!,
             },
           },
         )

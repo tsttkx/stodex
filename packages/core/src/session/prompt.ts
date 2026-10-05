@@ -6,4 +6,4 @@ export {
   OutputFormatText,
   Prompt,
   Source,
-} from "@opencode-ai/schema/prompt"
+} from "@stodex-ai/schema/prompt"

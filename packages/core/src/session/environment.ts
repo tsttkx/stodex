@@ -20,7 +20,7 @@ export interface Interface {
   readonly script: (sessionID: SessionSchema.ID) => Effect.Effect<string | null>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/SessionEnvironment") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/SessionEnvironment") {}
 
 const HOOK_ENV_PRIORITY: Record<string, number> = {
   setup: 0,

@@ -10,7 +10,7 @@ const context = { init: (): unknown => undefined, directory: "" }
 let terminals: typeof import("../src/context/terminal")
 
 beforeAll(async () => {
-  mock.module("@opencode-ai/ui/context", () => ({
+  mock.module("@stodex-ai/ui/context", () => ({
     createSimpleContext: (input: { name: string; init: () => unknown }) => {
       if (input.name === "Terminal") context.init = input.init
       return { use: () => undefined, provider: () => undefined }

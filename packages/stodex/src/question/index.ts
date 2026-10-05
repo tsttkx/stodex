@@ -1,0 +1,197 @@
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { Deferred, Effect, Layer, Schema, Context } from "effect"
+import { InstanceState } from "@/effect/instance-state"
+import { SessionID } from "@/session/schema"
+import { QuestionID } from "./schema"
+import { EventV2Bridge } from "@/event-v2-bridge"
+import { QuestionV1 } from "@stodex-ai/schema/question-v1"
+
+export const Option = QuestionV1.Option
+export type Option = typeof Option.Type
+export const Info = QuestionV1.Info
+export type Info = typeof Info.Type
+export const Prompt = QuestionV1.Prompt
+export type Prompt = typeof Prompt.Type
+export const Tool = QuestionV1.Tool
+export type Tool = typeof Tool.Type
+export const Request = QuestionV1.Request
+export type Request = typeof Request.Type
+export const Answer = QuestionV1.Answer
+export type Answer = typeof Answer.Type
+export const Annotation = QuestionV1.Annotation
+export type Annotation = typeof Annotation.Type
+export const Attachment = QuestionV1.Attachment
+export type Attachment = typeof Attachment.Type
+export const Reply = QuestionV1.Reply
+export type Reply = typeof Reply.Type
+export const Replied = QuestionV1.Replied
+export const Rejected = QuestionV1.Rejected
+export const Event = QuestionV1.Event
+
+export class RejectedError extends Schema.TaggedErrorClass<RejectedError>()("QuestionRejectedError", {}) {
+  override get message() {
+    return "The user dismissed this question"
+  }
+}
+
+export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Question.NotFoundError", {
+  requestID: QuestionID,
+}) {}
+
+interface PendingEntry {
+  info: Request
+  deferred: Deferred.Deferred<Reply, RejectedError>
+}
+
+interface State {
+  pending: Map<QuestionID, PendingEntry>
+}
+
+// Service
+
+export interface Interface {
+  readonly ask: (input: {
+    sessionID: SessionID
+    questions: ReadonlyArray<Info>
+    tool?: Tool
+  }) => Effect.Effect<ReadonlyArray<Answer>, RejectedError>
+  readonly askDetailed: (input: {
+    sessionID: SessionID
+    questions: ReadonlyArray<Info>
+    tool?: Tool
+    onAsked?: (request: Request) => Effect.Effect<void>
+  }) => Effect.Effect<Reply, RejectedError>
+  readonly reply: (input: {
+    requestID: QuestionID
+    answers: ReadonlyArray<Answer>
+    annotations?: Readonly<Record<string, Annotation>>
+    attachments?: ReadonlyArray<Attachment>
+    feedback?: string
+  }) => Effect.Effect<void, NotFoundError>
+  readonly reject: (requestID: QuestionID) => Effect.Effect<void, NotFoundError>
+  readonly list: () => Effect.Effect<ReadonlyArray<Request>>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@stodex/Question") {}
+
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const events = yield* EventV2Bridge.Service
+    const state = yield* InstanceState.make<State>(
+      Effect.fn("Question.state")(function* () {
+        const state = {
+          pending: new Map<QuestionID, PendingEntry>(),
+        }
+
+        yield* Effect.addFinalizer(() =>
+          Effect.gen(function* () {
+            for (const item of state.pending.values()) {
+              yield* Deferred.fail(item.deferred, new RejectedError())
+            }
+            state.pending.clear()
+          }),
+        )
+
+        return state
+      }),
+    )
+
+    const askDetailed = Effect.fn("Question.askDetailed")(function* (input: {
+      sessionID: SessionID
+      questions: ReadonlyArray<Info>
+      tool?: Tool
+      onAsked?: (request: Request) => Effect.Effect<void>
+    }) {
+      const pending = (yield* InstanceState.get(state)).pending
+      const id = QuestionID.ascending()
+      yield* Effect.logInfo("asking", { id, questions: input.questions.length })
+
+      const deferred = yield* Deferred.make<Reply, RejectedError>()
+      const info: Request = {
+        id,
+        sessionID: input.sessionID,
+        questions: input.questions,
+        tool: input.tool,
+      }
+      pending.set(id, { info, deferred })
+      return yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* events.publish(Event.Asked, info)
+          if (input.onAsked) yield* input.onAsked(info)
+          return yield* Deferred.await(deferred)
+        }),
+        Effect.gen(function* () {
+          // Reply/reject remove the entry themselves. An interrupted waiting task must
+          // also tell the UI to dismiss its now-unanswerable request, exactly once.
+          if (!pending.delete(id)) return
+          yield* events.publish(Event.Rejected, { sessionID: info.sessionID, requestID: id })
+        }),
+      )
+    })
+
+    const ask = Effect.fn("Question.ask")((input: {
+      sessionID: SessionID
+      questions: ReadonlyArray<Info>
+      tool?: Tool
+    }) => askDetailed(input).pipe(Effect.map((response) => response.answers)))
+
+    const reply = Effect.fn("Question.reply")(function* (input: {
+      requestID: QuestionID
+      answers: ReadonlyArray<Answer>
+      annotations?: Readonly<Record<string, Annotation>>
+      attachments?: ReadonlyArray<Attachment>
+      feedback?: string
+    }) {
+      const pending = (yield* InstanceState.get(state)).pending
+      const existing = pending.get(input.requestID)
+      if (!existing) {
+        yield* Effect.logWarning("reply for unknown request", { requestID: input.requestID })
+        return yield* new NotFoundError({ requestID: input.requestID })
+      }
+      pending.delete(input.requestID)
+      yield* Effect.logInfo("replied", { requestID: input.requestID, answers: input.answers })
+      yield* events.publish(Event.Replied, {
+        sessionID: existing.info.sessionID,
+        requestID: existing.info.id,
+        answers: input.answers.map((a) => [...a]),
+        annotations: input.annotations,
+        attachments: input.attachments ? [...input.attachments] : undefined,
+        feedback: input.feedback,
+      })
+      yield* Deferred.succeed(existing.deferred, {
+        answers: input.answers.map((answer) => [...answer]),
+        annotations: input.annotations,
+        attachments: input.attachments ? [...input.attachments] : undefined,
+        feedback: input.feedback,
+      })
+    })
+
+    const reject = Effect.fn("Question.reject")(function* (requestID: QuestionID) {
+      const pending = (yield* InstanceState.get(state)).pending
+      const existing = pending.get(requestID)
+      if (!existing) {
+        yield* Effect.logWarning("reject for unknown request", { requestID })
+        return yield* new NotFoundError({ requestID })
+      }
+      pending.delete(requestID)
+      yield* Effect.logInfo("rejected", { requestID })
+      yield* events.publish(Event.Rejected, {
+        sessionID: existing.info.sessionID,
+        requestID: existing.info.id,
+      })
+      yield* Deferred.fail(existing.deferred, new RejectedError())
+    })
+
+    const list = Effect.fn("Question.list")(function* () {
+      const pending = (yield* InstanceState.get(state)).pending
+      return Array.from(pending.values(), (x) => x.info)
+    })
+
+    return Service.of({ ask, askDetailed, reply, reject, list })
+  }),
+)
+
+export const node = LayerNode.make({ service: Service, layer: layer, deps: [EventV2Bridge.node] })
+
+export * as Question from "."

@@ -1,10 +1,10 @@
-import { createOpencodeClient } from "@opencode-ai/sdk/v2/client"
+import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import type { ServerConnection } from "@/context/server"
 import { decode64 } from "@/utils/base64"
 
 export function authTokenFromCredentials(input: { username?: string; password: string }) {
   return btoa(
-    Array.from(new TextEncoder().encode(`${input.username ?? "opencode"}:${input.password}`), (byte) =>
+    Array.from(new TextEncoder().encode(`${input.username ?? "stodex"}:${input.password}`), (byte) =>
       String.fromCharCode(byte),
     ).join(""),
   )
@@ -16,7 +16,7 @@ export function authFromToken(token: string | null) {
   const separator = decoded.indexOf(":")
   if (separator === -1) return
   return {
-    username: decoded.slice(0, separator) || "opencode",
+    username: decoded.slice(0, separator) || "stodex",
     password: decoded.slice(separator + 1),
   }
 }
@@ -24,7 +24,7 @@ export function authFromToken(token: string | null) {
 export function createSdkForServer({
   server,
   ...config
-}: Omit<NonNullable<Parameters<typeof createOpencodeClient>[0]>, "baseUrl"> & {
+}: Omit<NonNullable<Parameters<typeof createStodexClient>[0]>, "baseUrl"> & {
   server: ServerConnection.HttpBase
 }) {
   const auth = (() => {
@@ -34,7 +34,7 @@ export function createSdkForServer({
     }
   })()
 
-  return createOpencodeClient({
+  return createStodexClient({
     ...config,
     headers: {
       ...(config.headers instanceof Headers || Array.isArray(config.headers)

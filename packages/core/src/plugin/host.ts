@@ -1,8 +1,8 @@
 export * as PluginHost from "./host"
 
-import type { PluginContext as Interface } from "@opencode-ai/plugin/v2/effect"
-import type { Definition } from "@opencode-ai/plugin/v2/effect/tool"
-import type { SkillV2Source } from "@opencode-ai/sdk/v2/types"
+import type { PluginContext as Interface } from "@stodex-ai/plugin/v2/effect"
+import type { Definition } from "@stodex-ai/plugin/v2/effect/tool"
+import type { SkillV2Source } from "@stodex-ai/sdk/v2/types"
 import { Effect, Exit, Option, Schema, Scope } from "effect"
 import { AgentV2 } from "../agent"
 import { AISDK } from "../aisdk"

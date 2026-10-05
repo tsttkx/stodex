@@ -1,30 +1,30 @@
-import { Message, Model, Part, Session, SessionStatus, SnapshotFileDiff, UserMessage } from "@opencode-ai/sdk/v2"
-import { SessionTurn } from "@opencode-ai/session-ui/session-turn"
-import { SessionReview } from "@opencode-ai/session-ui/session-review"
-import { DataProvider } from "@opencode-ai/session-ui/context"
-import { FileComponentProvider } from "@opencode-ai/ui/context/file"
-import { WorkerPoolProvider } from "@opencode-ai/ui/context/worker-pool"
+import { Message, Model, Part, Session, SessionStatus, SnapshotFileDiff, UserMessage } from "@stodex-ai/sdk/v2"
+import { SessionTurn } from "@stodex-ai/session-ui/session-turn"
+import { SessionReview } from "@stodex-ai/session-ui/session-review"
+import { DataProvider } from "@stodex-ai/session-ui/context"
+import { FileComponentProvider } from "@stodex-ai/ui/context/file"
+import { WorkerPoolProvider } from "@stodex-ai/ui/context/worker-pool"
 import { createAsync, query, useParams } from "@solidjs/router"
 import { createMemo, createSignal, ErrorBoundary, For, Match, Show, Switch } from "solid-js"
 import { Share } from "~/core/share"
-import { Logo, Mark } from "@opencode-ai/ui/logo"
-import { IconButton } from "@opencode-ai/ui/icon-button"
-import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
-import { iife } from "@opencode-ai/core/util/iife"
-import { Binary } from "@opencode-ai/core/util/binary"
+import { Logo, Mark } from "@stodex-ai/ui/logo"
+import { IconButton } from "@stodex-ai/ui/icon-button"
+import { ProviderIcon } from "@stodex-ai/ui/provider-icon"
+import { iife } from "@stodex-ai/core/util/iife"
+import { Binary } from "@stodex-ai/core/util/binary"
 import { DateTime } from "luxon"
 import { createStore } from "solid-js/store"
 import NotFound from "../[...404]"
-import { Tabs } from "@opencode-ai/ui/tabs"
-import { MessageNav } from "@opencode-ai/session-ui/message-nav"
-import { FileSSR } from "@opencode-ai/session-ui/file-ssr"
+import { Tabs } from "@stodex-ai/ui/tabs"
+import { MessageNav } from "@stodex-ai/session-ui/message-nav"
+import { FileSSR } from "@stodex-ai/session-ui/file-ssr"
 import { clientOnly } from "@solidjs/start"
 import { Meta, Title } from "@solidjs/meta"
 import { Base64 } from "js-base64"
 import { getRequestEvent } from "solid-js/web"
 
 const ClientOnlyWorkerPoolProvider = clientOnly(() =>
-  import("@opencode-ai/session-ui/pierre/worker").then((m) => ({
+  import("@stodex-ai/session-ui/pierre/worker").then((m) => ({
     default: (props: { children: any }) => (
       <WorkerPoolProvider pools={m.getWorkerPools()}>{props.children}</WorkerPoolProvider>
     ),
@@ -158,15 +158,15 @@ export default function () {
               modelParam = "unknown"
             }
             const version = encodeURIComponent(`v${info().version}`)
-            return `https://social-cards.sst.dev/opencode-share/${encodedTitle}.png?model=${modelParam}&version=${version}&id=${encodeURIComponent(data().shareID)}`
+            return `https://social-cards.sst.dev/stodex-share/${encodedTitle}.png?model=${modelParam}&version=${version}&id=${encodeURIComponent(data().shareID)}`
           })
 
           return (
             <>
               <Show when={info().title}>
-                <Title>{info().title} | OpenCode</Title>
+                <Title>{info().title} | Stodex</Title>
               </Show>
-              <Meta name="description" content="opencode - The AI coding agent built for the terminal." />
+              <Meta name="description" content="stodex - The AI coding agent built for the terminal." />
               <Meta property="og:image" content={ogImage()} />
               <Meta name="twitter:image" content={ogImage()} />
               <ClientOnlyWorkerPoolProvider>
@@ -262,7 +262,7 @@ export default function () {
                             <div class="flex gap-3 items-center">
                               <IconButton
                                 as={"a"}
-                                href="https://github.com/anomalyco/opencode"
+                                href="https://github.com/tsttkx/tech"
                                 target="_blank"
                                 icon="github"
                                 variant="ghost"

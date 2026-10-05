@@ -6,7 +6,7 @@ import { permissionModeRules } from "../src-ink/permission-mode"
 import { AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
 import { TuiConfig } from "../src-ink/config"
 import type { TuiInput } from "../src-ink/types"
-import type { GlobalEvent, PermissionRequest, Session, SessionMessage } from "@opencode-ai/sdk/v2"
+import type { GlobalEvent, PermissionRequest, Session, SessionMessage } from "@stodex-ai/sdk/v2"
 
 test("initial provider loading precedes permission persistence", async () => {
   const requested = Promise.withResolvers<void>()

@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { Goal } from "@opencode-ai/schema/goal"
+import { Goal } from "@stodex-ai/schema/goal"
 import { createHash, type UUID } from 'node:crypto'
 import type {
   ContentBlockParam,
@@ -8,7 +8,7 @@ import type {
   ToolResultBlockParam,
   ToolUseBlockParam,
 } from '@anthropic-ai/sdk/resources/index.mjs'
-import type { Part } from '@opencode-ai/sdk/v2'
+import type { Part } from '@stodex-ai/sdk/v2'
 import { parsePatch } from 'diff'
 import type { MessageBundle, SessionHookActivity } from '../../src-ink/state.js'
 import type {

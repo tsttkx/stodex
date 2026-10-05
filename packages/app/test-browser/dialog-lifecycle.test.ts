@@ -6,7 +6,7 @@ import { render } from "solid-js/web"
 import solid from "vite-plugin-solid"
 
 const compiled = new URL(`./.dialog-${crypto.randomUUID()}.ts`, import.meta.url)
-let dialog: typeof import("@opencode-ai/ui/context/dialog")
+let dialog: typeof import("@stodex-ai/ui/context/dialog")
 
 beforeAll(async () => {
   // Compile the real Solid component with the app's compiler; Bun's JSX transform cannot render it.

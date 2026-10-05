@@ -1,7 +1,7 @@
-import type { OpencodeClient } from "@opencode-ai/sdk/v2"
+import type { StodexClient } from "@stodex-ai/sdk/v2"
 
 /** Switching views keeps sessions alive; only a confirmed TUI exit closes them. */
-export function createSessionRuntime(client: OpencodeClient, closeSession?: (sessionID: string) => Promise<void>) {
+export function createSessionRuntime(client: StodexClient, closeSession?: (sessionID: string) => Promise<void>) {
   const opened = new Map<string, Promise<void>>()
   let closing: Promise<void> | undefined
   return {

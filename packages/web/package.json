@@ -1,5 +1,5 @@
 {
-  "name": "@opencode-ai/web",
+  "name": "@stodex-ai/web",
   "type": "module",
   "license": "MIT",
   "version": "1.17.15",
@@ -39,10 +39,10 @@
     "vscode-languageserver-types": "3.17.5"
   },
   "devDependencies": {
-    "@opencode-ai/sdk": "workspace:*",
+    "@stodex-ai/sdk": "workspace:*",
     "@playwright/test": "catalog:",
     "@types/bun": "catalog:",
-    "opencode": "workspace:*",
+    "stodex": "workspace:*",
     "@types/node": "catalog:",
     "@astrojs/check": "0.9.6",
     "typescript": "catalog:"

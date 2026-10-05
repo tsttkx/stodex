@@ -4,7 +4,7 @@ import { createPatch } from "diff"
 import { mkdir } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import type { LLMRequest, QuerySource, SystemPart, ToolDefinition } from "@opencode-ai/llm"
+import type { LLMRequest, QuerySource, SystemPart, ToolDefinition } from "@stodex-ai/llm"
 
 const MAX_TRACKED_SOURCES = 10
 const MIN_CACHE_MISS_TOKENS = 2_000

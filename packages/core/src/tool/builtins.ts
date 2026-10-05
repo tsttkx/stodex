@@ -46,7 +46,7 @@ import { WorktreeTool } from "./worktree"
  *
  * Remaining Claude source leaves are conditional or depend on services outside
  * this Core boundary (worktree session switching and swarm coordination).
- * The opencode host registers the Claude LSPTool against its existing LSP
+ * The stodex host registers the Claude LSPTool against its existing LSP
  * service at the Location boundary; unrelated repository-specific tools are
  * not Claude tools.
  */

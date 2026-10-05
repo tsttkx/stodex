@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { convertToOpenAIResponsesInput } from "@opencode-ai/core/github-copilot/responses/convert-to-openai-responses-input"
-import { convertToOpenAICompatibleChatMessages } from "@opencode-ai/core/github-copilot/chat/convert-to-openai-compatible-chat-messages"
+import { convertToOpenAIResponsesInput } from "@stodex-ai/core/github-copilot/responses/convert-to-openai-responses-input"
+import { convertToOpenAICompatibleChatMessages } from "@stodex-ai/core/github-copilot/chat/convert-to-openai-compatible-chat-messages"
 
 for (const store of [false, true]) {
   test.each(["__proto__", "constructor", "toString"])(`replays reasoning ID %s with store=${store}`, async (id) => {

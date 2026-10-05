@@ -1,6 +1,6 @@
 # Agent 协作移植 Review
 
-日期：2026-09-17。审查对象：当前工作区本任务的生产代码 diff，包括未跟踪的 `packages/opencode/src/dynamic-workflow/relaunch.ts`；结合相邻调用链及回归测试。分屏 Teams、远程／云端通信仍不在本次范围。
+日期：2026-09-17。审查对象：当前工作区本任务的生产代码 diff，包括未跟踪的 `packages/stodex/src/dynamic-workflow/relaunch.ts`；结合相邻调用链及回归测试。分屏 Teams、远程／云端通信仍不在本次范围。
 
 修复状态：R1–R6 已修复。用户要求先完成文档后，已补齐最后一项 R6 Dynamic Workflow Agent Worktree 隔离。下列失败记录保留为修复前证据；全仓 review 仍进行中。
 
@@ -22,11 +22,11 @@
 
 ### R1 · P1：恢复校验前的暂停事件可改写运行归属（已修复）
 
-- 位置：`packages/opencode/src/dynamic-workflow/runtime.ts` 的 `launch` 注册／归属校验，以及进度总线写入 `hostSessionID` 的回调。
+- 位置：`packages/stodex/src/dynamic-workflow/runtime.ts` 的 `launch` 注册／归属校验，以及进度总线写入 `hostSessionID` 的回调。
 - 原因：先将新宿主放入 `bindings`，再 `await loaded` 检查旧归属。此时控制入口已经可用；早到的 pause/resume 事件会把旧运行的 `hostSessionID` 更新成新宿主，后续比较因而通过。
 - 复现：种入归属 `ses_owner` 的已完成运行，用 `ses_other` 调用 `launch(...resumeFromRunId...)`，在返回的 Promise 完成前同步调用 `control(pause)`。实际启动成功，归属变成 `ses_other`；预期应拒绝并保留原归属。后续脚本／启动数据写入也会使用同一 run 目录。
 - 验证层级：实际 runtime、文件状态和隔离脚本；通过运行时接口构造确定性的早期控制时序，未将其宣称为远程 HTTP 攻击验收。
-- 复现文件：`packages/opencode/.tmp/collaboration-review.test.ts`。包目录命令：`bun test ./.tmp/collaboration-review.test.ts`；**0 pass / 1 fail**，预期拒绝的断言失败。
+- 复现文件：`packages/stodex/.tmp/collaboration-review.test.ts`。包目录命令：`bun test ./.tmp/collaboration-review.test.ts`；**0 pass / 1 fail**，预期拒绝的断言失败。
 - 日志：`%TEMP%\stodex-collaboration-review-owner.log`。输出包含 `pause.ok=true`、`result.ok=true`、`owner=ses_other`。
 - 修复要求：归属验证必须使用不可被启动期控制事件覆盖的旧记录，并在验证完成前禁止改变持久化归属；同时保留合法恢复后的立即暂停／停止行为。
 
@@ -49,7 +49,7 @@
 - R2：沿用文件 journal，截断时以原子替换写入保留结果及已丢弃结果的累计消费；追加和截断按 run 串行，避免覆盖并发完成的重试结果。`readOutputTokens` 返回包括不可复用结果在内的实际记账总数，参数分歧和脚本变更均不能重置预算。旧 journal 无需迁移即可读取；损坏的记账信息明确失败，不退回零预算。
 - 正式引擎回归覆盖连续分歧、有／无缓存前缀、每次重新创建文件存储、脚本变更、达到预算后重放成功结果及拒绝新派发、并发重试／截断、重复截断和损坏记账的失败事件。完整 **224 pass / 0 fail、604 断言／21 文件**，日志 `%TEMP%\stodex-collaboration-review-fix-engine-final.log`。
 - 两个原始复现文件均单独转绿，日志 `stodex-collaboration-review-owner-fixed.log`、`stodex-collaboration-review-budget-fixed.log`；前者拒绝其他宿主并保留 `ses_owner`，后者实际消耗由 `[4,4,4]` 修正为 `[4,4,2]`，累计 10。
-- 最终宿主七文件 **58 pass / 0 fail、248 断言**（`stodex-collaboration-review-fix-host-final.log`）；Workflow Engine 与 OpenCode 的包内 `bun typecheck` 均通过（`stodex-collaboration-review-fix-engine-types-final.log`、`stodex-collaboration-review-fix-opencode-types.log`）。最终 worker 构建日志为 `stodex-collaboration-review-fix-worker-final.log`。
+- 最终宿主七文件 **58 pass / 0 fail、248 断言**（`stodex-collaboration-review-fix-host-final.log`）；Workflow Engine 与 Stodex 的包内 `bun typecheck` 均通过（`stodex-collaboration-review-fix-engine-types-final.log`、`stodex-collaboration-review-fix-stodex-types.log`）。最终 worker 构建日志为 `stodex-collaboration-review-fix-worker-final.log`。
 - 验证限制：旧版本已删除且没有保存的消费无法凭空还原；新版本从现存 journal 继续记账，并保留此后每次截断的消费。这里只修复本次 review 的两个缺陷，不宣称任意崩溃窗口或全仓库所有行为都已穷尽验证。
 
 ## 用户要求启用本机 Team
@@ -104,11 +104,11 @@
 - 原共享目录入口 **2 pass／25 断言**、Static Coordinator **2 pass／10 断言**；Workflow 宿主七文件 **58 pass／248 断言**。对应日志 `stodex-workflow-worktree-adjacent-http.log`、`stodex-workflow-worktree-static.log`、`stodex-workflow-worktree-host.log`。
 - 调试期间的服务捕获、配置继承、类型错误和夹具失败保留在 `after*.log` 等日志中。取消夹具增加宿主 idle 同步，避免把用于子 Agent 的挂起回复误交给主会话；提前取消另有独立场景，没有以等待 provider 启动掩盖取消边界。权限拒绝时工具从列表移除，断言改为实际的 `Unknown tool: write`，没有放宽权限。
 - Core 相邻 7 文件首轮 **115 pass / 4 fail／1054 断言**（`stodex-workflow-worktree-core-tests.log`）。4 项均为普通调度夹具受本机 Teams 已启用影响，实际走了 teammate 路由；在独立测试进程设置 `STODEX_EXPERIMENTAL_AGENT_TEAMS=0` 后，普通调度整文件 **41 pass / 0 fail／321 断言**（`stodex-workflow-worktree-ordinary.log`）。其余 6 文件共 78 项首次即通过，覆盖 Session Worktree、Agent View、Team 子 Agent、Hook 生命周期、Fork 与 Config。保留首轮失败，不将两轮断言重复累加，也不修改用户开关。
-- 最终包内 `bun typecheck`：Core、OpenCode 通过（`stodex-workflow-worktree-core-types-final.log`、`stodex-workflow-worktree-opencode-types-final.log`）；worker 构建 **3693 verified files**（`stodex-workflow-worktree-worker.log`），`git diff --check` 通过。本轮没有修改公共 Protocol／HttpApi，也没有修改 TUI；没有重复宣称运行过 TUI 全套。以上日志均在 `%TEMP%`。
+- 最终包内 `bun typecheck`：Core、Stodex 通过（`stodex-workflow-worktree-core-types-final.log`、`stodex-workflow-worktree-stodex-types-final.log`）；worker 构建 **3693 verified files**（`stodex-workflow-worktree-worker.log`），`git diff --check` 通过。本轮没有修改公共 Protocol／HttpApi，也没有修改 TUI；没有重复宣称运行过 TUI 全套。以上日志均在 `%TEMP%`。
 
 ### 最终验证状态
 
 - 最新 TUI 全套 **1627 pass / 0 fail、8766 断言／140 文件**（768.06 秒）：`stodex-collaboration-review-tui-final2.log`。包括续跑成功／拒绝、历史成员过滤、按键中断及延迟错误回归。
-- TUI、Workflow Engine、OpenCode 包内 `bun typecheck` 均通过：`stodex-collaboration-review-tui-types-final2.log`、`stodex-collaboration-review-engine-types-final.log`、`stodex-collaboration-review-opencode-types-final.log`。worker 构建通过 **3693 verified files**：`stodex-collaboration-review-worker-final.log`。`git diff --check` 通过。
+- TUI、Workflow Engine、Stodex 包内 `bun typecheck` 均通过：`stodex-collaboration-review-tui-types-final2.log`、`stodex-collaboration-review-engine-types-final.log`、`stodex-collaboration-review-stodex-types-final.log`。worker 构建通过 **3693 verified files**：`stodex-collaboration-review-worker-final.log`。`git diff --check` 通过。
 - 指定的 `C:\Users\PC\Downloads\workflow-ui-design-v2-permissions.md` 当前缺失，未声称本轮重新读过它；Workflow 复核依据现有 AGENTS.md 的已批准边界和实际实现。
 - 本文档对应的 8 组审查已收尾；后续按用户要求补齐 R6，当前约定实施范围不再有已知未接入项。全仓 Stodex review 仍进行中。改动留在工作区，未提交、推送或重启用户应用。

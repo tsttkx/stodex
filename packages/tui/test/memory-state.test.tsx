@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { GlobalEvent } from "@opencode-ai/sdk/v2"
+import type { GlobalEvent } from "@stodex-ai/sdk/v2"
 import { renderSync, ThemeProvider } from "@anthropic/ink"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"

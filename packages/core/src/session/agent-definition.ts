@@ -1,8 +1,8 @@
 export * as AgentDefinition from "./agent-definition"
 
 import { AgentV2 } from "../agent"
-import type { Permission } from "@opencode-ai/schema/permission"
-import { PermissionModeRules } from "@opencode-ai/schema/permission-mode"
+import type { Permission } from "@stodex-ai/schema/permission"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 import { ClaudePermissionUpdate } from "../permission/claude-update"
 import { ToolRegistry } from "../tool/registry"
 import { Wildcard } from "../util/wildcard"

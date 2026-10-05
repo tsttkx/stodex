@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
-import { Database } from "@opencode-ai/core/database/database"
+import { Database } from "@stodex-ai/core/database/database"
 
 describe("database path", () => {
   test("new installations use the Stodex database name", async () => {

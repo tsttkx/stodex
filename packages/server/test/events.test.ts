@@ -3,13 +3,13 @@ import path from "node:path"
 import { Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { Database } from "@opencode-ai/core/database/database"
-import { EventV2 } from "@opencode-ai/core/event"
-import { Global } from "@opencode-ai/core/global"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { Database } from "@stodex-ai/core/database/database"
+import { EventV2 } from "@stodex-ai/core/event"
+import { Global } from "@stodex-ai/core/global"
 import { SessionStatusEvent } from "../../schema/src/session-status-event"
 import { SessionID } from "../../schema/src/session-id"
-import { EventGroup } from "@opencode-ai/protocol/groups/event"
+import { EventGroup } from "@stodex-ai/protocol/groups/event"
 import { EventHandler } from "../src/handlers/event"
 import { authorizationLayer } from "../src/middleware/authorization"
 import { schemaErrorLayer } from "../src/middleware/schema-error"
@@ -29,7 +29,7 @@ test("the public event stream survives internal events and delivers the next pub
         Layer.provide(EventHandler),
         Layer.provide(authorizationLayer),
         Layer.provide(schemaErrorLayer),
-        Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.none() })),
+        Layer.provide(ServerAuth.Config.configLayer({ username: "stodex", password: Option.none() })),
         Layer.provide(Layer.succeed(EventV2.Service, events)),
         Layer.provide(HttpServer.layerServices),
       ),

@@ -8,7 +8,7 @@ import {
   type Model,
   type ProviderMetadata,
   type ToolContent,
-} from "@opencode-ai/llm"
+} from "@stodex-ai/llm"
 import { Schema } from "effect"
 import { quote } from "shell-quote"
 import { SessionMessage } from "../message"

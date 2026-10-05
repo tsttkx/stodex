@@ -1,4 +1,4 @@
-import { ZenData } from "@opencode-ai/console-core/model.js"
+import { ZenData } from "@stodex-ai/console-core/model.js"
 import { createStreamConverter } from "./stream"
 import { fromAnthropicRequest, fromAnthropicResponse, toAnthropicRequest, toAnthropicResponse } from "./anthropic"
 import { fromOpenaiRequest, fromOpenaiResponse, toOpenaiRequest, toOpenaiResponse } from "./openai"

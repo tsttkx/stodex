@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Effect, Layer, Schema, type Scope } from "effect"
-import { Project } from "@opencode-ai/schema/project"
+import { Project } from "@stodex-ai/schema/project"
 import { AgentV2 } from "../src/agent"
 import { Database } from "../src/database/database"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"

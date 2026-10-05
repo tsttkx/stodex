@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { parseArguments, substituteArguments } from "@opencode-ai/core/hook/arguments"
+import { parseArguments, substituteArguments } from "@stodex-ai/core/hook/arguments"
 
 test("hook arguments preserve dollar sequences without repeated substitution", () => {
   expect(substituteArguments("Review $ARGUMENTS", "$&")).toBe("Review $&")

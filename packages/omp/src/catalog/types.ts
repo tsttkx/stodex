@@ -429,7 +429,7 @@ export interface OpenAICompat {
 	 * (reasoning requested and not disabled, model reasoning-capable, and not
 	 * suppressed by a forced tool choice). `buildModel` materializes the full
 	 * alternate view as `compat.whenThinking`; handlers pointer-swap, never
-	 * spread. Default: auto-detected (OpenCode gateways, #1071/#1484).
+	 * spread. Default: auto-detected (Stodex gateways, #1071/#1484).
 	 */
 	whenThinking?: Partial<Omit<OpenAICompat, "whenThinking">>;
 	/** Kimi K3 drives reasoning through native `reasoning_effort` on Moonshot-native hosts. */

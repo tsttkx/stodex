@@ -1,7 +1,7 @@
 export * as ListMcpResourcesTool from "./mcp-resources"
 export * as ReadMcpResourceTool from "./mcp-resources"
 
-import { ToolFailure } from "@opencode-ai/llm"
+import { ToolFailure } from "@stodex-ai/llm"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { Effect, Layer, Schema } from "effect"

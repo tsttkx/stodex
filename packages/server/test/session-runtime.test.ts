@@ -3,24 +3,24 @@ import path from "node:path"
 import { Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { Database } from "@opencode-ai/core/database/database"
-import { Global } from "@opencode-ai/core/global"
-import { FSUtil } from "@opencode-ai/core/fs-util"
-import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
-import { AbsolutePath } from "@opencode-ai/core/schema"
-import { SessionV2 } from "@opencode-ai/core/session"
-import { SessionExecution } from "@opencode-ai/core/session/execution"
-import { TeamStore } from "@opencode-ai/core/team-store"
-import { makeSessionGroup } from "@opencode-ai/protocol/groups/session"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { Database } from "@stodex-ai/core/database/database"
+import { Global } from "@stodex-ai/core/global"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { AbsolutePath } from "@stodex-ai/core/schema"
+import { SessionV2 } from "@stodex-ai/core/session"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
+import { TeamStore } from "@stodex-ai/core/team-store"
+import { makeSessionGroup } from "@stodex-ai/protocol/groups/session"
 import { SessionHandler } from "../src/handlers/session"
 import { SessionLocationMiddleware, sessionLocationLayer } from "../src/middleware/session-location"
 import { authorizationLayer } from "../src/middleware/authorization"
 import { schemaErrorLayer } from "../src/middleware/schema-error"
 import { ServerAuth } from "../src/auth"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
-import { createOpencodeClient } from "../../sdk/js/src/v2/client"
+import { createStodexClient } from "../../sdk/js/src/v2/client"
 
 test("runtime HTTP endpoints open and close the existing Session without resuming input", async () => {
   await using directory = await tmpdir()
@@ -47,7 +47,7 @@ test("runtime HTTP endpoints open and close the existing Session without resumin
       Layer.provide(sessionLocationLayer),
       Layer.provide(authorizationLayer),
       Layer.provide(schemaErrorLayer),
-      Layer.provide(ServerAuth.Config.configLayer({ username: "opencode", password: Option.none() })),
+      Layer.provide(ServerAuth.Config.configLayer({ username: "stodex", password: Option.none() })),
       HttpRouter.provideRequest(Layer.effect(FSUtil.Service, FSUtil.Service)),
       Layer.provide(services),
       Layer.provide(HttpServer.layerServices),
@@ -83,7 +83,7 @@ test("runtime HTTP endpoints open and close the existing Session without resumin
         new Request("http://localhost/api/session/ses_runtime_missing/runtime/open", { method: "POST" }),
       )
       expect(missing.status).toBe(404)
-      const client = createOpencodeClient({
+      const client = createStodexClient({
         baseUrl: "http://localhost",
         fetch: Object.assign((request: RequestInfo | URL, init?: RequestInit) => server.handler(new Request(request, init)), {
           preconnect: fetch.preconnect,

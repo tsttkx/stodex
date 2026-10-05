@@ -20,7 +20,7 @@ for (const scenario of [
   {
     name: "leaves pull requests open",
     issues: [
-      { ...issue(1), pull_request: { url: "https://api.github.com/repos/anomalyco/opencode/pulls/1" } },
+      { ...issue(1), pull_request: { url: "https://api.github.com/repos/tsttkx/tech/pulls/1" } },
       issue(2),
     ],
     expected: [2],
@@ -31,7 +31,7 @@ for (const scenario of [
       ...Array.from({ length: 100 }, (_, index) => ({ ...issue(index + 1), author_association: "MEMBER" })),
       { ...issue(101), author_association: "OWNER" },
       { ...issue(102), user: { login: "Fixture-Maintainer" } },
-      { ...issue(103), user: { login: "opencode-agent[bot]" } },
+      { ...issue(103), user: { login: "stodex-agent[bot]" } },
       { ...issue(104), user: null },
       issue(105),
       { ...issue(106), updated_at: "2999-01-01T00:00:00Z" },
@@ -59,12 +59,12 @@ globalThis.fetch = async (input, options = {}) => {
   const url = new URL(String(input))
   if (url.origin !== "https://api.github.com") throw new Error("Unexpected network origin")
   const method = options.method ?? "GET"
-  if (method === "GET" && url.pathname === "/repos/anomalyco/opencode/issues") {
+  if (method === "GET" && url.pathname === "/repos/tsttkx/tech/issues") {
     const page = Number(url.searchParams.get("page"))
     const size = Number(url.searchParams.get("per_page"))
     return Response.json(issues.filter(issue => !closed.has(issue.number)).slice((page - 1) * size, page * size))
   }
-  const match = url.pathname.match(/^\\/repos\\/anomalyco\\/opencode\\/issues\\/(\\d+)(\\/comments)?$/)
+  const match = url.pathname.match(/^\\/repos\\/anomalyco\\/stodex\\/issues\\/(\\d+)(\\/comments)?$/)
   if (!match || !["POST", "PATCH"].includes(method)) throw new Error("Unexpected GitHub request")
   const number = Number(match[1])
   const body = JSON.parse(options.body)

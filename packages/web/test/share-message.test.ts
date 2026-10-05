@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { Message } from "opencode/session/message"
+import type { Message } from "stodex/session/message"
 import { fromV1 } from "../src/components/Share"
 
 type AssistantMetadata = NonNullable<Message.Info["metadata"]["assistant"]>

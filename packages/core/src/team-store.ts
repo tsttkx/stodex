@@ -3,7 +3,7 @@ export * as TeamStore from "./team-store"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { Context, Effect, Layer, Option, Schedule, Schema } from "effect"
-import { TaskList } from "@opencode-ai/schema/task-list"
+import { TaskList } from "@stodex-ai/schema/task-list"
 import { eq } from "drizzle-orm"
 import { Database } from "./database/database"
 import { EventV2 } from "./event"
@@ -150,7 +150,7 @@ export interface Interface {
   }) => Effect.Effect<ReadonlyArray<Message>>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/TeamStore") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/TeamStore") {}
 
 const layer = Layer.effect(
   Service,

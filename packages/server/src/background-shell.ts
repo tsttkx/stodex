@@ -1,9 +1,9 @@
-import { BackgroundJob } from "@opencode-ai/core/background-job"
-import { BackgroundShellRegistry } from "@opencode-ai/core/background-shell-registry"
-import { FSUtil } from "@opencode-ai/core/fs-util"
-import { decodeProcessOutput } from "@opencode-ai/core/util/process-output"
-import { InvalidRequestError, UnknownError } from "@opencode-ai/protocol/errors"
-import { SessionV2 } from "@opencode-ai/core/session"
+import { BackgroundJob } from "@stodex-ai/core/background-job"
+import { BackgroundShellRegistry } from "@stodex-ai/core/background-shell-registry"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { decodeProcessOutput } from "@stodex-ai/core/util/process-output"
+import { InvalidRequestError, UnknownError } from "@stodex-ai/protocol/errors"
+import { SessionV2 } from "@stodex-ai/core/session"
 import { Effect, Option } from "effect"
 
 // Claude Code LocalShellTask and ShellDetailDialog, adapted to the V2 registry.

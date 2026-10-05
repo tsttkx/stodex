@@ -32,7 +32,7 @@ export default defineConfig({
     configSchema(),
     solidJs(),
     starlight({
-      title: "OpenCode",
+      title: "Stodex",
       defaultLocale: "root",
       locales: {
         root: {
@@ -322,7 +322,7 @@ function configSchema() {
         const result = spawnSync(
           "bun",
           [
-            fileURLToPath(new URL("../opencode/script/schema.ts", import.meta.url)),
+            fileURLToPath(new URL("../stodex/script/schema.ts", import.meta.url)),
             fileURLToPath(new URL("config.json", dir)),
             fileURLToPath(new URL("tui.json", dir)),
           ],

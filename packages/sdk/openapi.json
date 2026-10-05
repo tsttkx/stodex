@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "opencode",
+    "title": "stodex",
     "version": "1.0.0",
-    "description": "opencode api"
+    "description": "stodex api"
   },
   "paths": {
     "/auth/{providerID}": {
@@ -72,7 +72,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.auth.set({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.auth.set({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -124,7 +124,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.auth.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.auth.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -215,7 +215,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.app.log({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.app.log({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -278,7 +278,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.controlPlane.moveSession({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.controlPlane.moveSession({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -322,12 +322,12 @@
             }
           }
         },
-        "description": "Get health information about the OpenCode server.",
+        "description": "Get health information about the Stodex server.",
         "summary": "Get health",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.global.health({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.global.health({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -359,12 +359,12 @@
             }
           }
         },
-        "description": "Subscribe to global events from the OpenCode system using server-sent events.",
+        "description": "Subscribe to global events from the Stodex system using server-sent events.",
         "summary": "Get global events",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.global.event({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.global.event({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -396,12 +396,12 @@
             }
           }
         },
-        "description": "Retrieve the current global OpenCode configuration settings and preferences.",
+        "description": "Retrieve the current global Stodex configuration settings and preferences.",
         "summary": "Get global configuration",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.global.config.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.global.config.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -438,7 +438,7 @@
             }
           }
         },
-        "description": "Update global OpenCode configuration settings and preferences.",
+        "description": "Update global Stodex configuration settings and preferences.",
         "summary": "Update global configuration",
         "requestBody": {
           "content": {
@@ -452,7 +452,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.global.config.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.global.config.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -485,12 +485,12 @@
             }
           }
         },
-        "description": "Clean up and dispose all OpenCode instances, releasing all resources.",
+        "description": "Clean up and dispose all Stodex instances, releasing all resources.",
         "summary": "Dispose instance",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.global.dispose({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.global.dispose({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -559,8 +559,8 @@
             }
           }
         },
-        "description": "Upgrade opencode to the specified version or latest if not specified.",
-        "summary": "Upgrade opencode",
+        "description": "Upgrade stodex to the specified version or latest if not specified.",
+        "summary": "Upgrade stodex",
         "requestBody": {
           "content": {
             "application/json": {
@@ -579,7 +579,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.global.upgrade({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.global.upgrade({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -623,7 +623,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.event.subscribe({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.event.subscribe({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -672,12 +672,12 @@
             }
           }
         },
-        "description": "Retrieve the current OpenCode configuration settings and preferences.",
+        "description": "Retrieve the current Stodex configuration settings and preferences.",
         "summary": "Get configuration",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -731,7 +731,7 @@
             }
           }
         },
-        "description": "Update OpenCode configuration settings and preferences.",
+        "description": "Update Stodex configuration settings and preferences.",
         "summary": "Update configuration",
         "requestBody": {
           "content": {
@@ -745,7 +745,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -820,7 +820,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.permissionSource.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.permissionSource.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -920,7 +920,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.permissionSource.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.permissionSource.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -991,7 +991,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.providers({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.providers({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1049,7 +1049,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.outputStyles({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.outputStyles({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1153,7 +1153,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.statusLine({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.statusLine({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1340,7 +1340,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.doctor({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.doctor({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1387,7 +1387,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.config.reloadPlugins({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.config.reloadPlugins({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1449,7 +1449,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.coordinator.save({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.coordinator.save({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1528,7 +1528,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.coordinator.state({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.coordinator.state({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1591,7 +1591,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.coordinator.control({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.coordinator.control({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1653,7 +1653,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.dynamicWorkflow.relaunch({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.dynamicWorkflow.relaunch({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1715,7 +1715,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.dynamicWorkflow.save({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.dynamicWorkflow.save({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1769,7 +1769,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.dynamicWorkflow.state({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.dynamicWorkflow.state({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1825,7 +1825,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.dynamicWorkflow.named({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.dynamicWorkflow.named({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1888,7 +1888,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.dynamicWorkflow.control({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.dynamicWorkflow.control({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -1937,12 +1937,12 @@
             }
           }
         },
-        "description": "Get experimental features enabled on the OpenCode server.",
+        "description": "Get experimental features enabled on the Stodex server.",
         "summary": "Get experimental capabilities",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.capabilities.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.capabilities.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2006,7 +2006,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.console.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.console.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2103,7 +2103,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.console.listOrgs({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.console.listOrgs({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2143,7 +2143,7 @@
             }
           }
         },
-        "description": "Persist a new active Console account/org selection for the current local OpenCode state.",
+        "description": "Persist a new active Console account/org selection for the current local Stodex state.",
         "summary": "Switch active Console org",
         "requestBody": {
           "content": {
@@ -2167,7 +2167,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.console.switchOrg({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.console.switchOrg({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2244,7 +2244,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tool.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tool.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2305,7 +2305,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tool.ids({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tool.ids({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2370,7 +2370,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.worktree.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.worktree.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -2438,7 +2438,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.worktree.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.worktree.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -2507,7 +2507,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.worktree.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.worktree.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2581,7 +2581,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.worktree.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.worktree.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2652,7 +2652,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.worktree.reset({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.worktree.reset({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2769,12 +2769,12 @@
             }
           }
         },
-        "description": "Get a list of all OpenCode sessions across projects, sorted by most recently updated. Archived sessions are excluded by default.",
+        "description": "Get a list of all Stodex sessions across projects, sorted by most recently updated. Archived sessions are excluded by default.",
         "summary": "List sessions",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.session.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.session.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2845,7 +2845,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.session.background({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.session.background({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -2903,7 +2903,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.resource.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.resource.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3029,7 +3029,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.find.text({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.find.text({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3123,7 +3123,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.find.files({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.find.files({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3189,7 +3189,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.find.symbols({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.find.symbols({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3255,7 +3255,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.file.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.file.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3317,7 +3317,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.file.read({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.file.read({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3375,7 +3375,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.file.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.file.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3425,12 +3425,12 @@
             }
           }
         },
-        "description": "Clean up and dispose the current OpenCode instance, releasing all resources.",
+        "description": "Clean up and dispose the current Stodex instance, releasing all resources.",
         "summary": "Dispose instance",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.instance.dispose({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.instance.dispose({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3479,12 +3479,12 @@
             }
           }
         },
-        "description": "Retrieve the current working directory and related path information for the OpenCode instance.",
+        "description": "Retrieve the current working directory and related path information for the Stodex instance.",
         "summary": "Get paths",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.path.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.path.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3538,7 +3538,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.vcs.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.vcs.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3596,7 +3596,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.vcs.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.vcs.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3672,7 +3672,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.vcs.diff({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.vcs.diff({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3726,7 +3726,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.vcs.diff.raw({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.vcs.diff.raw({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3811,7 +3811,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.vcs.apply({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.vcs.apply({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3864,12 +3864,12 @@
             }
           }
         },
-        "description": "Get a list of all available commands in the OpenCode system.",
+        "description": "Get a list of all available commands in the Stodex system.",
         "summary": "List commands",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.command.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.command.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -3922,12 +3922,12 @@
             }
           }
         },
-        "description": "Get a list of all available AI agents in the OpenCode system.",
+        "description": "Get a list of all available AI agents in the Stodex system.",
         "summary": "List agents",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.app.agents({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.app.agents({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4005,12 +4005,12 @@
             }
           }
         },
-        "description": "Get a list of all available skills in the OpenCode system.",
+        "description": "Get a list of all available skills in the Stodex system.",
         "summary": "List skills",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.app.skills({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.app.skills({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4068,7 +4068,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.lsp.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.lsp.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4126,7 +4126,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.formatter.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.formatter.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4215,7 +4215,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.project({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.project({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -4296,7 +4296,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.approveProject({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.approveProject({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4352,7 +4352,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.inspect({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.inspect({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4439,7 +4439,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.setEnabled({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.setEnabled({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4497,7 +4497,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -4589,7 +4589,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.add({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.add({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4695,7 +4695,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.session.configure({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.session.configure({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -4757,7 +4757,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.session.release({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.session.release({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4854,7 +4854,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.session.tool.call({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.session.tool.call({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -4944,7 +4944,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.auth.start({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.auth.start({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -5023,7 +5023,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.auth.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.auth.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5118,7 +5118,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.auth.callback({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.auth.callback({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5197,7 +5197,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.auth.authenticate({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.auth.authenticate({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5269,7 +5269,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.connect({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.connect({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5341,7 +5341,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.mcp.disconnect({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.mcp.disconnect({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5394,12 +5394,12 @@
             }
           }
         },
-        "description": "Get a list of projects that have been opened with OpenCode.",
+        "description": "Get a list of projects that have been opened with Stodex.",
         "summary": "List all projects",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.project.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.project.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5448,12 +5448,12 @@
             }
           }
         },
-        "description": "Retrieve the currently active project that OpenCode is working with.",
+        "description": "Retrieve the currently active project that Stodex is working with.",
         "summary": "Get current project",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.project.current({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.project.current({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5507,7 +5507,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.project.initGit({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.project.initGit({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5607,7 +5607,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.project.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.project.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5669,7 +5669,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.project.directories({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.project.directories({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5753,7 +5753,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.projectCopy.generateName({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.projectCopy.generateName({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5824,7 +5824,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.shells({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.shells({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -5877,12 +5877,12 @@
             }
           }
         },
-        "description": "Get a list of all active pseudo-terminal (PTY) sessions managed by OpenCode.",
+        "description": "Get a list of all active pseudo-terminal (PTY) sessions managed by Stodex.",
         "summary": "List PTY sessions",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -5974,7 +5974,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6047,7 +6047,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -6155,7 +6155,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -6227,7 +6227,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6310,7 +6310,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.connectToken({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.connectToken({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6368,7 +6368,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.question.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.question.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6469,7 +6469,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.question.reply({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.question.reply({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6550,7 +6550,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.question.reject({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.question.reject({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6608,7 +6608,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.permission.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.permission.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6709,7 +6709,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.permission.reply({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.permission.reply({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6786,7 +6786,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.provider.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.provider.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6847,7 +6847,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.provider.auth({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.provider.auth({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -6939,7 +6939,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.provider.oauth.authorize({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.provider.oauth.authorize({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7029,7 +7029,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.provider.oauth.callback({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.provider.oauth.callback({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7188,7 +7188,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.goal({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.goal({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -7380,7 +7380,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.goalCommand({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.goalCommand({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7499,12 +7499,12 @@
             }
           }
         },
-        "description": "Get a list of all OpenCode sessions, sorted by most recently updated.",
+        "description": "Get a list of all Stodex sessions, sorted by most recently updated.",
         "summary": "List sessions",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -7558,7 +7558,7 @@
             }
           }
         },
-        "description": "Create a new OpenCode session for interacting with AI assistants and managing conversations.",
+        "description": "Create a new Stodex session for interacting with AI assistants and managing conversations.",
         "summary": "Create session",
         "requestBody": {
           "content": {
@@ -7615,7 +7615,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7682,7 +7682,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.recentActivity({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.recentActivity({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7747,7 +7747,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7838,7 +7838,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.usage({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.usage({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -7913,12 +7913,12 @@
             }
           }
         },
-        "description": "Retrieve detailed information about a specific OpenCode session.",
+        "description": "Retrieve detailed information about a specific Stodex session.",
         "summary": "Get session",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -7997,7 +7997,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.delete({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.delete({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -8105,7 +8105,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -8198,7 +8198,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.children({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.children({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -8282,7 +8282,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.todo({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.todo({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -8358,7 +8358,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.diff({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.diff({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -8473,7 +8473,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.messages({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.messages({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -8633,7 +8633,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.prompt({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.prompt({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -8736,7 +8736,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.message({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.message({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -8834,7 +8834,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.deleteMessage({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.deleteMessage({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -8934,7 +8934,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.fork({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.fork({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9005,7 +9005,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.abort({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.abort({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9109,7 +9109,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.init({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.init({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9192,7 +9192,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.share({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.share({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -9273,7 +9273,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.unshare({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.unshare({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9376,7 +9376,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.summarize({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.summarize({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9519,7 +9519,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.prompt_async({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.prompt_async({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9677,7 +9677,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.command({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.command({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9785,7 +9785,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.side_question({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.side_question({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -9925,7 +9925,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.shell({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.shell({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10046,7 +10046,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.revert({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.revert({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10146,7 +10146,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.session.unrevert({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.session.unrevert({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10261,7 +10261,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.permission.respond({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.permission.respond({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10359,7 +10359,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.part.delete({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.part.delete({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -10463,7 +10463,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.part.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.part.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10518,7 +10518,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.sync.start({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.sync.start({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10631,7 +10631,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.sync.replay({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.sync.replay({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10718,7 +10718,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.sync.steal({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.sync.steal({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10817,7 +10817,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.sync.history.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.sync.history.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10895,7 +10895,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.appendPrompt({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.appendPrompt({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -10950,7 +10950,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.openHelp({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.openHelp({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11005,7 +11005,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.openSessions({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.openSessions({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11060,7 +11060,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.openThemes({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.openThemes({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11115,7 +11115,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.openModels({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.openModels({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11170,7 +11170,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.submitPrompt({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.submitPrompt({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11225,7 +11225,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.clearPrompt({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.clearPrompt({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11303,7 +11303,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.executeCommand({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.executeCommand({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11385,7 +11385,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.showToast({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.showToast({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11469,7 +11469,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.publish({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.publish({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11559,7 +11559,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.selectSession({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.selectSession({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11622,7 +11622,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.control.next({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.control.next({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11684,7 +11684,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.tui.control.response({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.tui.control.response({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11836,7 +11836,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.team.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.team.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11907,7 +11907,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.adapter.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.adapter.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -11965,7 +11965,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -12065,7 +12065,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -12112,7 +12112,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.syncList({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.syncList({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -12170,7 +12170,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -12240,7 +12240,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -12338,14 +12338,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.experimental.workspace.warp({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.experimental.workspace.warp({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/health": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.health.get",
         "parameters": [],
         "security": [],
@@ -12394,14 +12394,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.health.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.health.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.list",
         "parameters": [],
         "security": [],
@@ -12461,12 +12461,12 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.dispatch",
         "parameters": [],
         "security": [],
@@ -12540,14 +12540,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.dispatch({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.dispatch({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/background": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.background",
         "parameters": [
           {
@@ -12621,14 +12621,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.background({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.background({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/fork": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.fork",
         "parameters": [
           {
@@ -12712,14 +12712,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.fork({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.fork({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/status": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.status",
         "parameters": [
           {
@@ -12783,14 +12783,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/peek": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.peek",
         "parameters": [
           {
@@ -12864,14 +12864,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.peek({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.peek({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/requests": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.requests",
         "parameters": [
           {
@@ -12935,14 +12935,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.requests({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.requests({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/answer": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.answer",
         "parameters": [
           {
@@ -13019,14 +13019,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.answer({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.answer({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/reply": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.reply",
         "parameters": [
           {
@@ -13107,14 +13107,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.reply({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.reply({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}/stop": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.stop",
         "parameters": [
           {
@@ -13174,14 +13174,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.stop({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.stop({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent-view/{sessionID}": {
       "patch": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agentView.update",
         "parameters": [
           {
@@ -13253,14 +13253,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agentView.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agentView.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/local-message/roots": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.localMessage.roots",
         "parameters": [],
         "security": [],
@@ -13311,14 +13311,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.localMessage.roots({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.localMessage.roots({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/local-message/receive": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.localMessage.receive",
         "parameters": [],
         "security": [],
@@ -13382,14 +13382,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.localMessage.receive({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.localMessage.receive({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/local-message/wake": {
       "post": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.localMessage.wake",
         "parameters": [],
         "security": [],
@@ -13439,14 +13439,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.localMessage.wake({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.localMessage.wake({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/location": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.location.get",
         "parameters": [
           {
@@ -13507,14 +13507,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.location.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.location.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/agent": {
       "get": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.agent.list",
         "parameters": [
           {
@@ -13588,7 +13588,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.agent.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.agent.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -13714,7 +13714,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -13793,7 +13793,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -13848,12 +13848,12 @@
             }
           }
         },
-        "description": "Retrieve foreground Session drains currently owned by this OpenCode process. Sessions absent from the result are inactive.",
+        "description": "Retrieve foreground Session drains currently owned by this Stodex process. Sessions absent from the result are inactive.",
         "summary": "List active sessions",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.active({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.active({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -13935,7 +13935,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14020,7 +14020,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.switchAgent({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.switchAgent({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14105,7 +14105,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.switchModel({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.switchModel({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14225,7 +14225,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.prompt({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.prompt({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14311,7 +14311,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.compact({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.compact({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14389,7 +14389,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.resume({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.resume({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14512,7 +14512,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.enterWorktree({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.enterWorktree({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14632,7 +14632,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.exitWorktree({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.exitWorktree({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14724,7 +14724,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.openRuntime({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.openRuntime({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14825,7 +14825,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.closeRuntime({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.closeRuntime({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -14903,7 +14903,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.wait({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.wait({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15019,7 +15019,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.revert.stage({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.revert.stage({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15096,7 +15096,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.revert.clear({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.revert.clear({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15163,7 +15163,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.revert.commit({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.revert.commit({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15258,7 +15258,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.context({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.context({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15342,7 +15342,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.backgroundTasks({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.backgroundTasks({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15426,7 +15426,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.shells({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.shells({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15536,7 +15536,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.shellOutput({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.shellOutput({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15632,7 +15632,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.stopShell({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.stopShell({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15706,7 +15706,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.tasks({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.tasks({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15797,7 +15797,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.clearCompletedTasks({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.clearCompletedTasks({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15886,7 +15886,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.contextRequest({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.contextRequest({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -15977,7 +15977,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.history({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.history({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16141,7 +16141,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.events({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.events({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16246,7 +16246,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.interrupt({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.interrupt({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16340,7 +16340,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.message({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.message({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16458,7 +16458,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.messages({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.messages({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16549,7 +16549,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.model.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.model.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16640,7 +16640,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.provider.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.provider.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16746,7 +16746,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.provider.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.provider.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16827,7 +16827,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -16920,7 +16920,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17016,7 +17016,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.connect.key({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.connect.key({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17135,7 +17135,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.connect.oauth({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.connect.oauth({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17221,7 +17221,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.attempt.status({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.attempt.status({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -17288,7 +17288,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.attempt.cancel({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.attempt.cancel({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17380,14 +17380,14 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.integration.attempt.complete({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.integration.attempt.complete({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
     },
     "/api/credential/{credentialID}": {
       "patch": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.credential.update",
         "parameters": [
           {
@@ -17466,12 +17466,12 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.credential.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.credential.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
       "delete": {
-        "tags": ["opencode HttpApi"],
+        "tags": ["stodex HttpApi"],
         "operationId": "v2.credential.remove",
         "parameters": [
           {
@@ -17533,7 +17533,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.credential.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.credential.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17614,7 +17614,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.permission.request.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.permission.request.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17681,7 +17681,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.permission.saved.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.permission.saved.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17731,7 +17731,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.permission.saved.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.permission.saved.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -17866,7 +17866,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.permission.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.permission.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -17949,7 +17949,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.permission.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.permission.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18043,7 +18043,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.permission.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.permission.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18146,7 +18146,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.permission.reply({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.permission.reply({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18215,7 +18215,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.fs.read({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.fs.read({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18304,7 +18304,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.fs.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.fs.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18410,7 +18410,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.fs.find({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.fs.find({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18491,7 +18491,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.command.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.command.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18572,7 +18572,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.skill.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.skill.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18690,7 +18690,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.skill.updateMode({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.skill.updateMode({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18738,7 +18738,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.event.subscribe({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.event.subscribe({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -18819,7 +18819,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -18929,7 +18929,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19026,7 +19026,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.get({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.get({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -19152,7 +19152,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.update({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.update({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -19230,7 +19230,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19337,7 +19337,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.connectToken({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.connectToken({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19444,7 +19444,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.pty.connect({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.pty.connect({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19525,7 +19525,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.question.request.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.question.request.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19610,7 +19610,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.question.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.question.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19700,7 +19700,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.question.reply({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.question.reply({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19780,7 +19780,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.session.question.reject({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.session.question.reject({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19861,7 +19861,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.reference.list({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.reference.list({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -19953,7 +19953,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.projectCopy.create({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.projectCopy.create({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       },
@@ -20033,7 +20033,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.projectCopy.remove({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.projectCopy.remove({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -20096,7 +20096,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.v2.projectCopy.refresh({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.v2.projectCopy.refresh({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -20182,7 +20182,7 @@
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\"\n\nconst client = createOpencodeClient()\nawait client.pty.connect({\n  // Supply the parameters for this operation.\n})"
+            "source": "import { createStodexClient } from \"@stodex-ai/sdk\"\n\nconst client = createStodexClient()\nawait client.pty.connect({\n  // Supply the parameters for this operation.\n})"
           }
         ]
       }
@@ -26983,7 +26983,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Server configuration for opencode serve and web commands"
+        "description": "Server configuration for stodex serve and web commands"
       },
       "Hooks": {
         "type": "object",
@@ -51404,23 +51404,23 @@
       "description": "Experimental HttpApi workspace routes."
     },
     {
-      "name": "opencode HttpApi",
+      "name": "stodex HttpApi",
       "description": "Experimental HttpApi surface for selected instance routes."
     },
     {
-      "name": "opencode HttpApi",
+      "name": "stodex HttpApi",
       "description": "Experimental HttpApi surface for selected instance routes."
     },
     {
-      "name": "opencode HttpApi",
+      "name": "stodex HttpApi",
       "description": "Experimental HttpApi surface for selected instance routes."
     },
     {
-      "name": "opencode HttpApi",
+      "name": "stodex HttpApi",
       "description": "Experimental HttpApi surface for selected instance routes."
     },
     {
-      "name": "opencode HttpApi",
+      "name": "stodex HttpApi",
       "description": "Experimental HttpApi surface for selected instance routes."
     },
     {
@@ -51444,7 +51444,7 @@
       "description": "Integration discovery and authentication routes."
     },
     {
-      "name": "opencode HttpApi",
+      "name": "stodex HttpApi",
       "description": "Experimental HttpApi surface for selected instance routes."
     },
     {

@@ -7,7 +7,7 @@ const [directory, setDirectory] = createSignal("/file-state")
 let files: typeof import("../src/context/file")
 
 beforeAll(async () => {
-  mock.module("@opencode-ai/ui/context", () => ({
+  mock.module("@stodex-ai/ui/context", () => ({
     createSimpleContext: (input: { name: string; init: () => unknown }) => {
       if (input.name === "File") context.init = input.init
       return { use: () => undefined, provider: () => undefined }

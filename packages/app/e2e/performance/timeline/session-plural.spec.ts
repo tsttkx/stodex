@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test"
-import type { SnapshotFileDiff } from "@opencode-ai/sdk/v2"
-import { mockOpenCodeServer } from "../../utils/mock-server"
+import type { SnapshotFileDiff } from "@stodex-ai/sdk/v2"
+import { mockStodexServer } from "../../utils/mock-server"
 import { fixture } from "./session-timeline-stress.fixture"
 import { installStressSessionTabs, stressSessionHref } from "./timeline-test-helpers"
 
@@ -100,7 +100,7 @@ const cases = [
 for (const value of cases) {
   test(`session count labels use ${value.locale} plural forms for ${value.count}`, async ({ page }) => {
     await page.addInitScript((locale) => {
-      localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
+      localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale }))
     }, value.locale)
     const original = fixture.messages[fixture.sourceID]
     const user = original.find((message) => message.info.role === "user")!
@@ -169,7 +169,7 @@ for (const value of cases) {
         ],
       },
     ]
-    await mockOpenCodeServer(page, {
+    await mockStodexServer(page, {
       sessions: fixture.sessions,
       provider: fixture.provider,
       directory: fixture.directory,

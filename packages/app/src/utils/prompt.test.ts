@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { Part } from "@opencode-ai/sdk/v2"
+import type { Part } from "@stodex-ai/sdk/v2"
 import { extractPromptFromParts } from "./prompt"
 import { buildRequestParts } from "@/components/prompt-input/build-request-parts"
 

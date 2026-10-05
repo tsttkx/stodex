@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import { drizzle } from "../../core/node_modules/drizzle-orm/mysql2"
 import { createPool, readMigrations, type RowDataPacket } from "../../core/test/fixture/mysql"
-import type { Actor } from "@opencode-ai/console-core/actor.js"
+import type { Actor } from "@stodex-ai/console-core/actor.js"
 
 const mysqlURL = process.env.STODEX_TEST_MYSQL_URL
 describe.skipIf(!mysqlURL)("Black subscription admission", () => {
@@ -30,7 +30,7 @@ describe.skipIf(!mysqlURL)("Black subscription admission", () => {
   beforeAll(async () => {
     await admin.query("CREATE DATABASE ??", [name])
     for (const migration of readMigrations()) for (const statement of migration.sql) await pool.query(statement)
-    mock.module("@opencode-ai/console-resource", () => ({
+    mock.module("@stodex-ai/console-resource", () => ({
       Resource: {
         App: app,
         Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
@@ -53,7 +53,7 @@ describe.skipIf(!mysqlURL)("Black subscription admission", () => {
         data: { current: "acc_first", account: { acc_first: { email: "first@example.test" } } },
       }),
     }))
-    mock.module("@opencode-ai/console-core/billing.js", () => ({
+    mock.module("@stodex-ai/console-core/billing.js", () => ({
       Billing: {
         stripe: () => ({
           customers: {

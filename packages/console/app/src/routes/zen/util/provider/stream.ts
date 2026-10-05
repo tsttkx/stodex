@@ -1,4 +1,4 @@
-import type { ZenData } from "@opencode-ai/console-core/model.js"
+import type { ZenData } from "@stodex-ai/console-core/model.js"
 import type { CommonChunk } from "./provider"
 import { readEvent } from "./sse"
 

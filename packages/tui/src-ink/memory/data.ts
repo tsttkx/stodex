@@ -1,6 +1,6 @@
 import { access, stat } from "node:fs/promises"
 import path from "node:path"
-import { MemoryPaths } from "@opencode-ai/core/memory/paths"
+import { MemoryPaths } from "@stodex-ai/core/memory/paths"
 import type { MemoryFileInfo, MemoryPanelData, MemoryPanelSource } from "./types"
 
 const ENTRYPOINT = "MEMORY.md"

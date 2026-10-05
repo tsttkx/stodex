@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { define } from "@opencode-ai/plugin/v2/effect/plugin"
+import { define } from "@stodex-ai/plugin/v2/effect/plugin"
 import { ProviderV2 } from "../../provider"
 import { transformSnowflakeResponse } from "./snowflake-cortex-response"
 

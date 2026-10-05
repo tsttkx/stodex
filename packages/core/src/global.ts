@@ -17,7 +17,7 @@ const tmp = path.join(os.tmpdir(), app)
 
 const paths = {
   get home() {
-    return process.env.OPENCODE_TEST_HOME ?? os.homedir()
+    return process.env.STODEX_TEST_HOME ?? os.homedir()
   },
   data,
   bin: path.join(cache, "bin"),
@@ -51,7 +51,7 @@ async function mkdir(directory: string) {
   })
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/Global") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/Global") {}
 
 export interface Interface {
   readonly home: string
@@ -67,7 +67,7 @@ export interface Interface {
 }
 
 export function make(input: Partial<Interface> = {}): Interface {
-  const config = input.config ?? Flag.STODEX_CONFIG_DIR ?? Flag.OPENCODE_CONFIG_DIR ?? Path.config
+  const config = input.config ?? Flag.STODEX_CONFIG_DIR ?? Path.config
   return {
     home: Path.home,
     data: Path.data,

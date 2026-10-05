@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { CrossSession } from "@opencode-ai/core/session/cross-session"
-import { InvalidRequestError } from "@opencode-ai/protocol/errors"
+import { CrossSession } from "@stodex-ai/core/session/cross-session"
+import { InvalidRequestError } from "@stodex-ai/protocol/errors"
 import { Api } from "../api"
 
 export const LocalMessageHandler = HttpApiBuilder.group(Api, "server.localMessage", (handlers) =>

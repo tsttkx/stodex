@@ -1,4 +1,4 @@
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { Session } from "@stodex-ai/sdk/v2"
 import type { AppState, MessageBundle, TeamInfo } from "../state"
 import { toolPresentation } from "../tool-message"
 import { teamMemberName, visibleTeamMember } from "../team-member"

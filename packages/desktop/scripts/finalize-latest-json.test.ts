@@ -19,7 +19,7 @@ test.each([
     import { tmpdir } from "node:os"
     import { join } from "node:path"
     const root = await mkdtemp(join(tmpdir(), "stodex-release-version-"))
-    Object.assign(process.env, { GH_REPO: "example/stodex", OPENCODE_RELEASE: "123", OPENCODE_VERSION: "1.2.3", GH_TOKEN: "fixture-token", GITHUB_TOKEN: "fixture-token", LATEST_YML_DIR: root, RUNNER_TEMP: root })
+    Object.assign(process.env, { GH_REPO: "example/stodex", STODEX_RELEASE: "123", STODEX_VERSION: "1.2.3", GH_TOKEN: "fixture-token", GITHUB_TOKEN: "fixture-token", LATEST_YML_DIR: root, RUNNER_TEMP: root })
     mock.module("bun", () => ({ $() { throw new Error("Unexpected signing or upload") } }))
     const requests = []
     spyOn(globalThis, "fetch").mockImplementation(async (url) => {

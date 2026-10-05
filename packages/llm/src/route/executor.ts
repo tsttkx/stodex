@@ -63,7 +63,7 @@ export interface RetryState {
   firstByteFailures?: number
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/LLM/RequestExecutor") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/LLM/RequestExecutor") {}
 
 const BODY_LIMIT = 16_384
 const DEFAULT_MAX_RETRIES = 10
@@ -462,7 +462,7 @@ export const getDefaultMaxRetries = () =>
     ),
   )
 
-export const RetryLimit = Context.Reference<number>("@opencode/LLM/RetryLimit", {
+export const RetryLimit = Context.Reference<number>("@stodex/LLM/RetryLimit", {
   defaultValue: getDefaultMaxRetries,
 })
 

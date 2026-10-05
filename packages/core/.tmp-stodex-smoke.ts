@@ -14,7 +14,7 @@ const child = spawn("C:\\Users\\PC\\.bun\\bin\\bun.exe", [
   name: "xterm-256color",
   cols: 120,
   rows: 40,
-  cwd: "D:\\techCode\\packages\\opencode",
+  cwd: "D:\\techCode\\packages\\stodex",
   env: { ...process.env, STODEX_PROJECT: "D:\\techCode", TERM: "xterm-256color" } as Record<string, string>,
 })
 

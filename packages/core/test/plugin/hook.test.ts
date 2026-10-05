@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
-import { Hook } from "@opencode-ai/core/hook"
-import { PluginV2 } from "@opencode-ai/core/plugin"
-import { SessionV2 } from "@opencode-ai/core/session"
+import { Hook } from "@stodex-ai/core/hook"
+import { PluginV2 } from "@stodex-ai/core/plugin"
+import { SessionV2 } from "@stodex-ai/core/session"
 import { Effect } from "effect"
-import type { HookCallback } from "@opencode-ai/plugin/v2/effect"
+import type { HookCallback } from "@stodex-ai/plugin/v2/effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 

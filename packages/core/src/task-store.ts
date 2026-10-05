@@ -8,7 +8,7 @@ import { Global } from "./global"
 import { FSUtil } from "./fs-util"
 import { makeGlobalNode } from "./effect/app-node"
 import { EffectFlock } from "./util/effect-flock"
-import { TaskList } from "@opencode-ai/schema/task-list"
+import { TaskList } from "@stodex-ai/schema/task-list"
 import { EventV2 } from "./event"
 import { TeamStore } from "./team-store"
 import { SessionSchema } from "./session/schema"
@@ -60,7 +60,7 @@ export interface Interface {
   readonly block: (input: { readonly listID: string; readonly from: string; readonly to: string }) => Effect.Effect<boolean>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/TaskStore") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/TaskStore") {}
 
 const sanitize = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, "-")
 const taskDirectory = (root: string, listID: string) => path.join(root, "tasks", sanitize(listID))

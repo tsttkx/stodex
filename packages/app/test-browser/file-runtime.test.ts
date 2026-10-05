@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { clearReadyWatcher, createReadyWatcher, notifyShadowReady } from "@opencode-ai/session-ui/pierre/file-runtime"
+import { clearReadyWatcher, createReadyWatcher, notifyShadowReady } from "@stodex-ai/session-ui/pierre/file-runtime"
 
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 const mutations = () => new Promise<void>((resolve) => setTimeout(resolve, 0))

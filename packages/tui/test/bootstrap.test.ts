@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { bootstrap, loadBootstrapCore } from "../src-ink/bootstrap"
-import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2"
 
 test("targeted bootstrap reads child ownership before status without requesting the full list", async () => {
   const children = Promise.withResolvers<void>()
@@ -23,7 +23,7 @@ test("targeted bootstrap reads child ownership before status without requesting 
     return Response.json([])
   } })
   try {
-    const core = loadBootstrapCore(createOpencodeClient({ baseUrl: server.url.toString() }), undefined, undefined, target)
+    const core = loadBootstrapCore(createStodexClient({ baseUrl: server.url.toString() }), undefined, undefined, target)
     await requested.promise
     expect(requests).not.toContain("/session/status")
     children.resolve()
@@ -67,7 +67,7 @@ test("bootstrap prioritizes core data and loads skills independently of slow MCP
     },
   })
   try {
-    const load = bootstrap(createOpencodeClient({ baseUrl: server.url.toString() }))
+    const load = bootstrap(createStodexClient({ baseUrl: server.url.toString() }))
     await requested.promise
     expect(requests.some((url) => ["/command", "/api/skill", "/session/recent-activity"].includes(url.pathname))).toBe(false)
     providers.resolve()

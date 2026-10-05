@@ -63,7 +63,7 @@
 
 已确认仓库、Stars、固定提交、DB/OS 任务配置和评分源码。Windows 上存在 Docker CLI、Python 和 WSL，但 `docker info` 返回 Linux Engine 管道不存在；当前不能宣称官方容器任务可运行，也没有启动服务、安装整个基准或运行付费模型。
 
-任务清单现已由 `packages/opencode/script/workflow-agentbench-manifest.ts` 实际生成：固定种子 `stodex-review-dev-1`，DB 开发集 60 项中选 10 项，OS 开发集 26 项中选 10 项。先按类型/标签组覆盖，再按固定哈希顺序补足；选择过程不读取模型分数。清单记录源文件 SHA256、原始数组索引和任务记录 SHA256，提示字段使用白名单，不包含 label、evaluation、example 或 sql。再次生成若内容改变会失败，不能静默覆盖原清单。
+任务清单现已由 `packages/stodex/script/workflow-agentbench-manifest.ts` 实际生成：固定种子 `stodex-review-dev-1`，DB 开发集 60 项中选 10 项，OS 开发集 26 项中选 10 项。先按类型/标签组覆盖，再按固定哈希顺序补足；选择过程不读取模型分数。清单记录源文件 SHA256、原始数组索引和任务记录 SHA256，提示字段使用白名单，不包含 label、evaluation、example 或 sql。再次生成若内容改变会失败，不能静默覆盖原清单。
 
 证据为 `D:/stodex-tests/agentbench-reference-d1e4a10/selection.json`，SHA256 `abf4e6f88ad312d6f2ca08cc36f869947967553448963f07240550ad30364888`。这只是固定抽样，既不是评分结果，也不证明模型读取边界已经隔离；清单明确记录 `isolationVerified: false`。
 
@@ -85,7 +85,7 @@
 
 ## 8. OS 评分控制与宿主隔离接入
 
-新增 `packages/opencode/script/fixtures/workflow-benchmark/agentbench-os-control.py`。它从固定 Git blob 提取官方 `_load_configs`、`_evaluate_by_match`、`_evaluate_by_check_scripts` 的原 AST，保留比较和脚本串联逻辑，只移除无关的 AgentRL 服务构造依赖。记录源 SHA、方法 AST SHA、实际镜像 ID、包版本和执行结果。它不运行官方模型交互循环，不可称为完整 AgentBench 或模型得分。
+新增 `packages/stodex/script/fixtures/workflow-benchmark/agentbench-os-control.py`。它从固定 Git blob 提取官方 `_load_configs`、`_evaluate_by_match`、`_evaluate_by_check_scripts` 的原 AST，保留比较和脚本串联逻辑，只移除无关的 AgentRL 服务构造依赖。记录源 SHA、方法 AST SHA、实际镜像 ID、包版本和执行结果。它不运行官方模型交互循环，不可称为完整 AgentBench 或模型得分。
 
 已实际加载全部 26 条 OS 开发题配置。Windows Git checkout 自动转换了 CRLF，导致最初按工作树字节比对 GitHub 原始 SHA 被正确拒绝；现在从固定 commit 的 Git blob 核对原 SHA，另外记录工作树 SHA，并且仅允许换行符差异。任务记录仍核对原冻结的 JSON 哈希，引用的判分脚本也逐个与 Git blob 对比，不因工作树 clean 就略过内容核对。
 
@@ -109,7 +109,7 @@
 
 真实模型连通性也已通过：`D:/stodex-tests/linux-provider-probe-1790599263897/report.json` 显示官方镜像内的真实 Session 使用 `tiaohe/gpt-5.6-luna`、`high`，回复精确为 `BENCHMARK_READY`，正常结束且容器清理成功。控制侧记录两次供应商调用，均 HTTP 200 且完整结束；`provider/usage-audit.json` 核对实际 Responses 结束事件：输入 11,323、输出 17，总计 11,340 tokens。主回复对应 10,705 tokens，另一次辅助调用 635 tokens；不能只取可见主回复用量。缓存输入和 reasoning 输出是各自总量的子集，不重复累加。用量解析的 11 个合成断言覆盖重复结束、缺失结束、损坏内容、错误响应、负数、不一致总量及子集超界，日志 `.tmp/provider-response-usage-controls.log`。
 
-该次调用仅用于连通性和记账，不计工作流速度：运行时仍有包类型检查执行，不能将其耗时用于候选性能比较。最终 `packages/opencode` 的 `bun typecheck` 已退出 0，日志 `.tmp/provider-bridge-typecheck-final.log`。尚未执行任何已冻结的 AgentBench 模型任务，也尚未完成 OS 工具动作预算和 Static Workflow 任务边界接入；无外部质量/速度优化结论。
+该次调用仅用于连通性和记账，不计工作流速度：运行时仍有包类型检查执行，不能将其耗时用于候选性能比较。最终 `packages/stodex` 的 `bun typecheck` 已退出 0，日志 `.tmp/provider-bridge-typecheck-final.log`。尚未执行任何已冻结的 AgentBench 模型任务，也尚未完成 OS 工具动作预算和 Static Workflow 任务边界接入；无外部质量/速度优化结论。
 
 固定抽样中有多道短查询题，它们可测工具协议正确性及调度开销，但不能单独证明中大型开发交付优化。仍保留所有选定题并分别报告任务类型；不会挑掉慢题或将这些简单题通过率替代完整项目、独立审查和真实返工验收。
 

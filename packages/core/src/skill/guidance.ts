@@ -77,7 +77,7 @@ export interface Interface {
   ) => Effect.Effect<SystemContext.SystemContext>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/SkillGuidance") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/SkillGuidance") {}
 
 const layer = Layer.effect(
   Service,

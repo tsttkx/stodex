@@ -6,14 +6,14 @@ let finish: (() => void) | undefined
 let wait: Promise<void> = Promise.resolve()
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" }, ZEN_LITE_PRICE: {} },
   }))
   await mock.module("../src/context/auth.withActor", () => ({
     withActor: (fn: () => unknown) => fn(),
     withAdmin: (fn: () => unknown) => fn(),
   }))
-  await mock.module("@opencode-ai/console-core/model.js", () => ({
+  await mock.module("@stodex-ai/console-core/model.js", () => ({
     ZenData: { list: () => ({ models: {} }) },
     Model: {
       enable: async () => {

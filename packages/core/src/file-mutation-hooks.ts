@@ -22,7 +22,7 @@ export interface Interface {
   }) => Effect.Effect<ReadonlyArray<Diagnostic>>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/FileMutationHooks") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/FileMutationHooks") {}
 
 export const noopLayer = Layer.succeed(
   Service,

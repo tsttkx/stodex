@@ -6,7 +6,7 @@ import {
   type ToolContent,
   type ToolResultPart,
   type ToolResultValue,
-} from "@opencode-ai/llm"
+} from "@stodex-ai/llm"
 import { Effect } from "effect"
 import { ToolOutputStore } from "../../tool-output-store"
 import type { SessionSchema } from "../schema"

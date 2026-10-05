@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Message, ToolCallPart, ToolResultPart } from "@opencode-ai/llm"
-import { SessionMemoryCompaction } from "@opencode-ai/core/session/runner/session-memory-compaction"
+import { Message, ToolCallPart, ToolResultPart } from "@stodex-ai/llm"
+import { SessionMemoryCompaction } from "@stodex-ai/core/session/runner/session-memory-compaction"
 
 describe("Claude Session Memory compaction", () => {
   test("does not discard history without a verified coverage cursor", () => {

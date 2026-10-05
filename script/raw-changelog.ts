@@ -23,8 +23,8 @@ type Diff = {
   message: string
 }
 
-const repo = process.env.GH_REPO ?? "anomalyco/opencode"
-const bot = ["actions-user", "github-actions[bot]", "opencode", "opencode-agent[bot]"]
+const repo = process.env.GH_REPO ?? "tsttkx/tech"
+const bot = ["actions-user", "github-actions[bot]", "stodex", "stodex-agent[bot]"]
 const team = [
   ...(await Bun.file(new URL("../.github/TEAM_MEMBERS", import.meta.url))
     .text()
@@ -121,8 +121,8 @@ async function commits(from: string, to: string) {
     const areas = new Set<string>()
 
     for (const file of diff.split("\n").filter(Boolean)) {
-      if (file.startsWith("packages/opencode/src/cli/cmd/")) areas.add("tui")
-      else if (file.startsWith("packages/opencode/")) areas.add("core")
+      if (file.startsWith("packages/stodex/src/cli/cmd/")) areas.add("tui")
+      else if (file.startsWith("packages/stodex/")) areas.add("core")
       else if (
         /^packages\/(core|schema|protocol|server|llm|codemode|workflow-engine|effect-sqlite-node|effect-drizzle-sqlite|omp)\//.test(
           file,

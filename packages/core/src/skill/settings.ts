@@ -2,7 +2,7 @@ export * as SkillSettings from "./settings"
 
 import path from "node:path"
 import { Context, Effect, Layer, Schema } from "effect"
-import { Skill } from "@opencode-ai/schema/skill"
+import { Skill } from "@stodex-ai/schema/skill"
 import { makeLocationNode } from "../effect/app-node"
 import { FSUtil } from "../fs-util"
 import { Location } from "../location"
@@ -66,7 +66,7 @@ export interface Interface {
   readonly update: (name: string, mode: Skill.Mode) => Effect.Effect<void, SettingsError>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/SkillSettings") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/SkillSettings") {}
 
 const layer = Layer.effect(Service, Effect.gen(function* () {
   const fs = yield* FSUtil.Service

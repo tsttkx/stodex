@@ -1,6 +1,6 @@
 import { Platform, usePlatform } from "@/context/platform"
 import { makePersisted, type AsyncStorage, type SyncStorage } from "@solid-primitives/storage"
-import { checksum } from "@opencode-ai/core/util/encode"
+import { checksum } from "@stodex-ai/core/util/encode"
 import { createResource, type Accessor } from "solid-js"
 import type { SetStoreFunction, Store } from "solid-js/store"
 import { pathKey } from "@/utils/path-key"
@@ -24,9 +24,9 @@ type PersistTarget = {
 }
 
 const LEGACY_STORAGE = "default.dat"
-const GLOBAL_STORAGE = "opencode.global.dat"
-const WINDOW_STORAGE = "opencode.window"
-const LOCAL_PREFIX = "opencode."
+const GLOBAL_STORAGE = "stodex.global.dat"
+const WINDOW_STORAGE = "stodex.window"
+const LOCAL_PREFIX = "stodex."
 const fallback = new Map<string, boolean>()
 const storagePrefixes = new WeakMap<SyncStorage, string>()
 const migratingKeys = new Set<string>()
@@ -354,13 +354,13 @@ async function migrateLegacyAsync(input: {
 function workspaceStorage(dir: string) {
   const head = (dir.slice(0, 12) || "workspace").replace(/[^a-zA-Z0-9._-]/g, "-")
   const sum = checksum(dir) ?? "0"
-  return `opencode.workspace.${head}.${sum}.dat`
+  return `stodex.workspace.${head}.${sum}.dat`
 }
 
 function draftStorage(draftID: string) {
   const head = (draftID.slice(0, 12) || "draft").replace(/[^a-zA-Z0-9._-]/g, "-")
   const sum = checksum(draftID) ?? "0"
-  return `opencode.draft.${head}.${sum}.dat`
+  return `stodex.draft.${head}.${sum}.dat`
 }
 
 function windowStorage(windowID: string) {
@@ -551,6 +551,14 @@ function resolveTarget(target: PersistTarget, platform: Platform): PersistTarget
   }
 }
 
+function legacyStorageNames(target: { storage?: string; legacyStorageNames?: string[] }) {
+  const names = target.legacyStorageNames ?? []
+  return [...new Set([
+    ...names,
+    ...[target.storage, ...names].flatMap(name => name?.startsWith("stodex.") ? [name.replace(/^stodex\./, "opencode.")] : []),
+  ])]
+}
+
 export function removePersisted(
   target: { storage?: string; legacyStorageNames?: string[]; key: string },
   platform?: Platform,
@@ -559,7 +567,7 @@ export function removePersisted(
 
   if (isDesktop) {
     void platform.storage?.(target.storage)?.removeItem(target.key)
-    for (const storage of target.legacyStorageNames ?? []) {
+    for (const storage of legacyStorageNames(target)) {
       void platform.storage?.(storage)?.removeItem(target.key)
     }
     return
@@ -571,7 +579,7 @@ export function removePersisted(
   }
 
   localStorageWithPrefix(target.storage).removeItem(target.key)
-  for (const storage of target.legacyStorageNames ?? []) {
+  for (const storage of legacyStorageNames(target)) {
     localStorageWithPrefix(storage).removeItem(target.key)
   }
 }
@@ -600,13 +608,13 @@ export function persisted<T>(
     return platform.storage?.(LEGACY_STORAGE)
   })()
 
-  const legacyStorageNames = config.legacyStorageNames ?? []
+  const names = legacyStorageNames(config)
 
   const storage = (() => {
     if (!isDesktop) {
       const current = currentStorage as SyncStorage
       const legacyStore = legacyStorage as SyncStorage
-      const legacyStores = legacyStorageNames.map(localStorageWithPrefix)
+      const legacyStores = names.map(localStorageWithPrefix)
 
       const api: SyncStorage = {
         getItem: (key) => {
@@ -635,7 +643,7 @@ export function persisted<T>(
 
     const current = currentStorage as AsyncStorage
     const legacyStore = legacyStorage as AsyncStorage | undefined
-    const legacyStores = legacyStorageNames
+    const legacyStores = names
       .map((name) => platform.storage?.(name) as AsyncStorage | undefined)
       .filter((x) => !!x)
 

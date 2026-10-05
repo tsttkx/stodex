@@ -1,6 +1,6 @@
 export * as MCPInstructionsDelta from "./mcp-instructions-delta"
 
-import { Message } from "@opencode-ai/llm"
+import { Message } from "@stodex-ai/llm"
 import type { MCPInstructions } from "../../mcp-instructions"
 
 export type Delta = {

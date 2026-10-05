@@ -10,7 +10,7 @@ import { FSUtil } from "./fs-util"
 import { Global } from "./global"
 import { makeGlobalNode, makeLocationNode } from "./effect/app-node"
 import { SessionSchema } from "./session/schema"
-import type { ToolOutput } from "@opencode-ai/llm"
+import type { ToolOutput } from "@stodex-ai/llm"
 import { decodeProcessOutput } from "./util/process-output"
 
 export const MAX_LINES = 2_000
@@ -79,7 +79,7 @@ export interface Interface {
   readonly cleanup: () => Effect.Effect<void>
 }
 
-export class Service extends Context.Service<Service, Interface>()("@opencode/v2/ToolOutputStore") {}
+export class Service extends Context.Service<Service, Interface>()("@stodex/v2/ToolOutputStore") {}
 
 const lineCount = (text: string) => {
   let count = 1

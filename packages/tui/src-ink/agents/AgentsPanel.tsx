@@ -1,6 +1,6 @@
 import { Box, Dialog, ScrollBox, Text, useInput, useTerminalSize } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
-import type { Agent } from "@opencode-ai/sdk/v2"
+import type { Agent } from "@stodex-ai/sdk/v2"
 import React, { use, useEffect, useMemo, useRef, useState } from "react"
 import TextInput from "../claude/TextInput"
 import { Picker } from "../picker"

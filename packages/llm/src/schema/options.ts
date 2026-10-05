@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { JsonSchema, ModelID, ProviderID } from "./ids"
 import type { AnyRoute } from "../route/client"
 import { isRecord } from "../utils/record"
-import { ModelThinking } from "@opencode-ai/schema/model-thinking"
+import { ModelThinking } from "@stodex-ai/schema/model-thinking"
 
 export const QUERY_SOURCES = [
   // Claude Code's extracted source imports constants/querySource.js, but that

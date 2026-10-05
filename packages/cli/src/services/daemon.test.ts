@@ -17,7 +17,7 @@ test.each(["status", "stop"])(
         const { Effect } = await import("effect")
         const { NodeServices } = await import("@effect/platform-node")
         const { Daemon } = await import("./src/services/daemon")
-        const { Global } = await import("@opencode-ai/core/global")
+        const { Global } = await import("@stodex-ai/core/global")
         const file = Global.Path.state + "/server.json"
         const replacement = { id: "replacement", version: "test", url: "http://127.0.0.1:1", pid: process.pid }
         let replace = true
@@ -60,7 +60,7 @@ test.each(["status", "stop"])(
           XDG_CONFIG_HOME: path.join(directory, "config"),
           XDG_DATA_HOME: path.join(directory, "data"),
           XDG_CACHE_HOME: path.join(directory, "cache"),
-          OPENCODE_TEST_HOME: directory,
+          STODEX_TEST_HOME: directory,
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -91,7 +91,7 @@ test("concurrent first password reads share the committed credential", async () 
         const { Effect } = await import("effect")
         const { NodeServices } = await import("@effect/platform-node")
         const { Daemon } = await import("./src/services/daemon")
-        const { Global } = await import("@opencode-ai/core/global")
+        const { Global } = await import("@stodex-ai/core/global")
         await Effect.runPromise(Effect.gen(function* () {
           const daemon = yield* Daemon.Service
           const passwords = yield* Effect.all(Array.from({ length: 20 }, () => daemon.password()), { concurrency: "unbounded" })
@@ -110,7 +110,7 @@ test("concurrent first password reads share the committed credential", async () 
         XDG_CONFIG_HOME: path.join(directory, "config"),
         XDG_DATA_HOME: path.join(directory, "data"),
         XDG_CACHE_HOME: path.join(directory, "cache"),
-        OPENCODE_TEST_HOME: directory,
+        STODEX_TEST_HOME: directory,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -156,7 +156,7 @@ test("separate processes agree on the first daemon password", async () => {
             XDG_CONFIG_HOME: path.join(directory, "config"),
             XDG_DATA_HOME: path.join(directory, "data"),
             XDG_CACHE_HOME: path.join(directory, "cache"),
-            OPENCODE_TEST_HOME: directory,
+            STODEX_TEST_HOME: directory,
           },
           stdout: "pipe",
           stderr: "pipe",

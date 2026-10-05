@@ -1,7 +1,7 @@
 import figures from "figures"
 import React, { useMemo } from "react"
 import { Box, stringWidth, Text, useTerminalSize } from "@anthropic/ink"
-import type { QuestionInfo } from "@opencode-ai/sdk/v2"
+import type { QuestionInfo } from "@stodex-ai/sdk/v2"
 import { truncateToWidth } from "../claude/truncate"
 import { useModalOrTerminalSize } from "../../src-claude/context/modalContext"
 

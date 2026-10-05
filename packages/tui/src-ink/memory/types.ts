@@ -1,4 +1,4 @@
-import type { Agent, Config, Path } from "@opencode-ai/sdk/v2"
+import type { Agent, Config, Path } from "@stodex-ai/sdk/v2"
 
 export type MemoryFileType = "User" | "Project" | "Local" | "AutoMem"
 

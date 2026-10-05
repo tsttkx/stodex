@@ -471,7 +471,7 @@ export function getResponseContentType(headers: AxiosResponse['headers']): strin
 export async function decodeWebFetchText(rawBuffer: Buffer, contentType: string) {
   const content = rawBuffer.toString('utf-8')
   if (contentType.includes('text/html')) {
-    const { convertHTMLToMarkdown } = await import('@opencode-ai/core/tool/webfetch')
+    const { convertHTMLToMarkdown } = await import('@stodex-ai/core/tool/webfetch')
     const markdown = convertHTMLToMarkdown(content)
     return { content: markdown, bytes: Buffer.byteLength(markdown) }
   }

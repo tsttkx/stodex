@@ -25,8 +25,8 @@ import { AnimatedTerminalTitle } from "./terminal-title"
 import { ClaudeSpinner } from "./claude-spinner"
 import { SessionScreen } from "./session-screen"
 import { GoalCommand, GoalStatus } from "./goal"
-import { buildPrompt, USAGE_MESSAGE } from "@opencode-ai/schema/loop"
-import { buildContinuationPrompt } from "@opencode-ai/schema/goal-prompts"
+import { buildPrompt, USAGE_MESSAGE } from "@stodex-ai/schema/loop"
+import { buildContinuationPrompt } from "@stodex-ai/schema/goal-prompts"
 import { TodoList, useExpandedTaskView, useTaskListLifecycle } from "./TaskListV2"
 import { ContextProgress, contextUsageMessage } from "./context-progress"
 import { estimateContextMessages } from "./context/data"
@@ -484,7 +484,7 @@ function TuiAppView({
   const [hooksConfig, setHooksConfig] = useState<ConfigData>()
   const [permissionData, setPermissionData] = useState<ClaudePermissionData>()
   const [settingsConfig, setSettingsConfig] = useState<{ project: Record<string, unknown>; global: Record<string, unknown> }>()
-  const [outputStyles, setOutputStyles] = useState<import("@opencode-ai/sdk/v2").ConfigOutputStyleInfo[]>([])
+  const [outputStyles, setOutputStyles] = useState<import("@stodex-ai/sdk/v2").ConfigOutputStyleInfo[]>([])
   const [mcpStatus, setMcpStatus] = useState<Record<string, { status: string; error?: string }>>()
   const [mcpArgs, setMcpArgs] = useState<string>()
   const [mcpConfigDirectory, setMcpConfigDirectory] = useState<string>()
@@ -513,7 +513,7 @@ function TuiAppView({
       clearInterval(timer)
     }
   }, [actions.getTeams, sessionID])
-  const [sessionDiff, setSessionDiff] = useState<import("@opencode-ai/sdk/v2").SnapshotFileDiff[]>()
+  const [sessionDiff, setSessionDiff] = useState<import("@stodex-ai/sdk/v2").SnapshotFileDiff[]>()
   const [workflowReturnTo, setWorkflowReturnTo] = useState<"main" | "backgroundTasks">("main")
   const [selectedWorkflow, setSelectedWorkflow] = useState(0)
   const [screen, setScreen] = useState<Screen>("prompt")
@@ -3296,7 +3296,7 @@ function OverlayView({
   hooksConfig: ConfigData | undefined
   permissionData: ClaudePermissionData | undefined
   settingsConfig: { project: Record<string, unknown>; global: Record<string, unknown> } | undefined
-  outputStyles: readonly import("@opencode-ai/sdk/v2").ConfigOutputStyleInfo[]
+  outputStyles: readonly import("@stodex-ai/sdk/v2").ConfigOutputStyleInfo[]
   mcpStatus: Record<string, { status: string; error?: string }> | undefined
   mcpArgs: string | undefined
   mcpStartup: boolean
@@ -3304,7 +3304,7 @@ function OverlayView({
   ideMode: "connect" | "open"
   keybindingWarnings: KeybindingWarning[]
   teams: import("./state").TeamInfo[] | undefined
-  sessionDiff: import("@opencode-ai/sdk/v2").SnapshotFileDiff[] | undefined
+  sessionDiff: import("@stodex-ai/sdk/v2").SnapshotFileDiff[] | undefined
   exportData: { content: string; defaultFilename: string } | undefined
   copyData: { text: string; age: number } | undefined
   btwQuestion: string | undefined

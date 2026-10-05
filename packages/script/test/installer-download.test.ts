@@ -28,9 +28,9 @@ for (const scenario of [
         const archive = path.join(root, "fixture.tar.gz")
         await mkdir(temporary)
         await mkdir(installed)
-        await Bun.write(path.join(installed, "opencode"), "existing binary")
+        await Bun.write(path.join(installed, "stodex"), "existing binary")
         await Bun.write(
-          path.join(root, "archive", scenario === "missing-binary" ? "unexpected" : "opencode"),
+          path.join(root, "archive", scenario === "missing-binary" ? "unexpected" : "stodex"),
           "new fixture binary",
         )
         const packed = Bun.spawn(["tar", "-czf", archive, "-C", path.join(root, "archive"), "."], {
@@ -74,7 +74,7 @@ for (const scenario of [
               "MUTED= NC=",
               "print_message() { :; }",
               scenario === "existing-temp"
-                ? 'mkdir -p "$TMPDIR/opencode_install_$$"; printf sentinel > "$TMPDIR/opencode_install_$$/sentinel"'
+                ? 'mkdir -p "$TMPDIR/stodex_install_$$"; printf sentinel > "$TMPDIR/stodex_install_$$/sentinel"'
                 : "",
               source.slice(start, end),
               "download_and_install",
@@ -119,7 +119,7 @@ for (const scenario of [
           )
           if (["http-error", "invalid-archive", "missing-binary", "progress-http-error"].includes(scenario)) {
             expect(code, stdout + stderr).not.toBe(0)
-            expect(await Bun.file(path.join(installed, "opencode")).text()).toBe("existing binary")
+            expect(await Bun.file(path.join(installed, "stodex")).text()).toBe("existing binary")
           }
           if (
             [
@@ -132,7 +132,7 @@ for (const scenario of [
             ].includes(scenario)
           ) {
             expect(code, stdout + stderr).toBe(0)
-            expect(await Bun.file(path.join(installed, "opencode")).text()).toBe("new fixture binary")
+            expect(await Bun.file(path.join(installed, "stodex")).text()).toBe("new fixture binary")
           }
           const remaining = await readdir(temporary)
           if (scenario === "existing-temp") {

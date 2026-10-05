@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { BackgroundJob } from "@opencode-ai/core/background-job"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { BackgroundJob } from "@stodex-ai/core/background-job"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect"
 
 const jobsLayer = LayerNode.compile(BackgroundJob.node)

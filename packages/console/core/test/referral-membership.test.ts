@@ -20,7 +20,7 @@ describe.skipIf(!mysqlURL)("Referral and invitation transaction boundaries", () 
     await admin.query("CREATE DATABASE ??", [name])
     for (const migration of readMigrations()) for (const statement of migration.sql) await pool.query(statement)
     // Only the hosted DB transport/resource is replaced. All model methods and SQL are real.
-    mock.module("@opencode-ai/console-resource", () => ({
+    mock.module("@stodex-ai/console-resource", () => ({
       Resource: {
         Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
         ZEN_LITE_PRICE: {},

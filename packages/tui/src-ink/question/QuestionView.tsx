@@ -3,7 +3,7 @@ import React, { useCallback, useState } from "react"
 import { Box, Text, type KeyboardEvent, useIsInsideModal, useTerminalSize, Divider } from "@anthropic/ink"
 import { useModalOrTerminalSize } from "../../src-claude/context/modalContext"
 import { useAppState } from "../state"
-import type { QuestionInfo } from "@opencode-ai/sdk/v2"
+import type { QuestionInfo } from "@stodex-ai/sdk/v2"
 import type { PastedContent, ImageDimensions } from "../claude/types"
 import { editPromptInEditor, getExternalEditor, toIDEDisplayName } from "../memory/external"
 

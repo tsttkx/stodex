@@ -1,7 +1,7 @@
 export * as TaskTool from "./task"
 
 import { Effect, Layer, Option, Schema } from "effect"
-import { ToolFailure } from "@opencode-ai/llm"
+import { ToolFailure } from "@stodex-ai/llm"
 import { AgentV2 } from "../agent"
 import { makeLocationNode } from "../effect/app-node"
 import { PermissionV2 } from "../permission"

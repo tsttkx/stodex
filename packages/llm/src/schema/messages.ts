@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { ToolContent, ToolFileContent, ToolReferenceContent, ToolTextContent } from "@opencode-ai/schema/llm"
+import { ToolContent, ToolFileContent, ToolReferenceContent, ToolTextContent } from "@stodex-ai/schema/llm"
 import { JsonSchema, MessageRole, ProviderMetadata } from "./ids"
 import {
   CacheHint,

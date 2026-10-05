@@ -1,7 +1,7 @@
 export * as TaskOutputTool from "./task-output"
 
 import { Effect, Layer, Schema } from "effect"
-import { ToolFailure } from "@opencode-ai/llm"
+import { ToolFailure } from "@stodex-ai/llm"
 import { BackgroundJob } from "../background-job"
 import { Database } from "../database/database"
 import { makeLocationNode } from "../effect/app-node"

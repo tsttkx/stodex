@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { createFileFind } from "@opencode-ai/session-ui/pierre/file-find"
+import { createFileFind } from "@stodex-ai/session-ui/pierre/file-find"
 
 test.each([
   ["İneedle", "needle", ["needle"]],

@@ -1,5 +1,5 @@
-import { responsesEffort, outputTokenParam } from "@opencode-ai/omp/protocol"
-import { wireEffort, wireModelId } from "@opencode-ai/omp/runtime"
+import { responsesEffort, outputTokenParam } from "@stodex-ai/omp/protocol"
+import { wireEffort, wireModelId } from "@stodex-ai/omp/runtime"
 import { Effect, Schema } from "effect"
 import { Route } from "../route/client"
 import { Auth } from "../route/auth"

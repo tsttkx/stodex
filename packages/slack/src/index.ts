@@ -1,5 +1,5 @@
 import { App } from "@slack/bolt"
-import { createOpencode, type ToolPart } from "@opencode-ai/sdk"
+import { createStodex, type ToolPart } from "@stodex-ai/sdk"
 
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
@@ -13,16 +13,16 @@ console.log("- Bot token present:", !!process.env.SLACK_BOT_TOKEN)
 console.log("- Signing secret present:", !!process.env.SLACK_SIGNING_SECRET)
 console.log("- App token present:", !!process.env.SLACK_APP_TOKEN)
 
-console.log("🚀 Starting opencode server...")
-const opencode = await createOpencode({
+console.log("🚀 Starting stodex server...")
+const stodex = await createStodex({
   port: 0,
 })
-console.log("✅ Opencode server ready")
+console.log("✅ Stodex server ready")
 
 const sessions = new Map<string, { client: any; server: any; sessionId: string; channel: string; thread: string }>()
 const creating = new Map<string, Promise<ReturnType<typeof sessions.get>>>()
 void (async () => {
-  const events = await opencode.client.event.subscribe()
+  const events = await stodex.client.event.subscribe()
   for await (const event of events.stream) {
     if (event.type === "message.part.updated") {
       const part = event.properties.part
@@ -74,8 +74,8 @@ app.message(async ({ message, say }) => {
 
   if (!session) {
     const pending = creating.get(sessionKey) ?? (async () => {
-      console.log("🆕 Creating new opencode session...")
-      const { client, server } = opencode
+      console.log("🆕 Creating new stodex session...")
+      const { client, server } = stodex
 
       const createResult = await client.session.create({
         body: { title: `Slack thread ${thread}` },
@@ -90,7 +90,7 @@ app.message(async ({ message, say }) => {
         return
       }
 
-      console.log("✅ Created opencode session:", createResult.data.id)
+      console.log("✅ Created stodex session:", createResult.data.id)
       const created = { client, server, sessionId: createResult.data.id, channel, thread }
       sessions.set(sessionKey, created)
 
@@ -109,13 +109,13 @@ app.message(async ({ message, say }) => {
     if (!session) return
   }
 
-  console.log("📝 Sending to opencode:", message.text)
+  console.log("📝 Sending to stodex:", message.text)
   const result = await session.client.session.prompt({
     path: { id: session.sessionId },
     body: { parts: [{ type: "text", text: message.text }] },
   })
 
-  console.log("📤 Opencode response:", JSON.stringify(result, null, 2))
+  console.log("📤 Stodex response:", JSON.stringify(result, null, 2))
 
   if (result.error) {
     console.error("❌ Failed to send message:", result.error)

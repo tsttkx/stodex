@@ -25,7 +25,7 @@ const result = {
 }
 
 beforeAll(async () => {
-  await mock.module("@opencode-ai/console-resource", () => ({
+  await mock.module("@stodex-ai/console-resource", () => ({
     Resource: { Database: { host: "unused.invalid", username: "fixture", password: "fixture" } },
   }))
   await mock.module("drizzle-orm/planetscale-serverless", () => ({ drizzle: () => database }))

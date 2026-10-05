@@ -26,7 +26,7 @@ describe.skipIf(!mysqlURL)("Subscription cancellation ordering", () => {
         [table],
       )
     }
-    mock.module("@opencode-ai/console-resource", () => ({
+    mock.module("@stodex-ai/console-resource", () => ({
       Resource: {
         Database: { host: "unused.invalid", username: "fixture", password: "fixture" },
         ZEN_LITE_PRICE: {},

@@ -48,8 +48,8 @@ const messages = {
   error_id_not_found: tx("share.error_id_not_found"),
   error_api_url_not_found: tx("share.error_api_url_not_found"),
   error_connection_failed: tx("share.error_connection_failed"),
-  opencode_version: tx("share.opencode_version"),
-  opencode_name: tx("share.opencode_name"),
+  stodex_version: tx("share.stodex_version"),
+  stodex_name: tx("share.stodex_name"),
   models: tx("share.models"),
   cost: tx("share.cost"),
   input_tokens: tx("share.input_tokens"),
@@ -120,7 +120,7 @@ const modelParam =
       ? `${modelsArray[0]} & ${modelsArray[1]}`
       : `${modelsArray[0]} & ${modelsArray.length - 1} others`
 
-const ogImage = `${config.socialCard}/opencode-share/${encodedTitle}.png?${new URLSearchParams({ model: modelParam, version, id })}`
+const ogImage = `${config.socialCard}/stodex-share/${encodedTitle}.png?${new URLSearchParams({ model: modelParam, version, id })}`
 ---
 <StarlightPage
   hasSidebar={false}

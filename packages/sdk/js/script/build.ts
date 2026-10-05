@@ -10,9 +10,9 @@ import path from "path"
 import { createClient } from "@hey-api/openapi-ts"
 import { patchSse } from "./patch-sse"
 
-const opencode = path.resolve(dir, "../../opencode")
+const stodex = path.resolve(dir, "../../stodex")
 
-await $`bun dev generate > ${dir}/openapi.json`.cwd(opencode)
+await $`bun dev generate > ${dir}/openapi.json`.cwd(stodex)
 
 const document = (await Bun.file("./openapi.json").json()) as {
   components?: { schemas?: Record<string, unknown> }
@@ -59,7 +59,7 @@ await createClient({
     },
     {
       name: "@hey-api/sdk",
-      instance: "OpencodeClient",
+      instance: "StodexClient",
       exportFromIndex: false,
       auth: false,
       paramsStructure: "flat",

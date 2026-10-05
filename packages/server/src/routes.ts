@@ -1,19 +1,19 @@
-import { Database } from "@opencode-ai/core/database/database"
-import { FSUtil } from "@opencode-ai/core/fs-util"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
-import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
-import { EventV2 } from "@opencode-ai/core/event"
-import { Credential } from "@opencode-ai/core/credential"
-import { PermissionSaved } from "@opencode-ai/core/permission/saved"
-import { PtyTicket } from "@opencode-ai/core/pty/ticket"
-import { SessionV2 } from "@opencode-ai/core/session"
-import { AgentView } from "@opencode-ai/core/session/agent-view"
-import { CrossSession } from "@opencode-ai/core/session/cross-session"
-import { SessionExecution } from "@opencode-ai/core/session/execution"
-import { LocationServiceMap } from "@opencode-ai/core/location-service-map"
-import { SessionExecutionLocal } from "@opencode-ai/core/session/execution/local"
-import { ToolOutputStore } from "@opencode-ai/core/tool-output-store"
+import { Database } from "@stodex-ai/core/database/database"
+import { FSUtil } from "@stodex-ai/core/fs-util"
+import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { httpClient } from "@stodex-ai/core/effect/app-node-platform"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { EventV2 } from "@stodex-ai/core/event"
+import { Credential } from "@stodex-ai/core/credential"
+import { PermissionSaved } from "@stodex-ai/core/permission/saved"
+import { PtyTicket } from "@stodex-ai/core/pty/ticket"
+import { SessionV2 } from "@stodex-ai/core/session"
+import { AgentView } from "@stodex-ai/core/session/agent-view"
+import { CrossSession } from "@stodex-ai/core/session/cross-session"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { SessionExecutionLocal } from "@stodex-ai/core/session/execution/local"
+import { ToolOutputStore } from "@stodex-ai/core/tool-output-store"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Layer, Option } from "effect"
@@ -45,13 +45,13 @@ const applicationServices = LayerNode.group([
 export function createRoutes(password?: string) {
   return makeRoutes(
     password
-      ? ServerAuth.Config.configLayer({ username: "opencode", password: Option.some(password) })
+      ? ServerAuth.Config.configLayer({ username: "stodex", password: Option.some(password) })
       : ServerAuth.Config.layer,
   )
 }
 
 export function createEmbeddedRoutes() {
-  return makeRoutes(ServerAuth.Config.configLayer({ username: "opencode", password: Option.none() }))
+  return makeRoutes(ServerAuth.Config.configLayer({ username: "stodex", password: Option.none() }))
 }
 
 function makeRoutes<AuthError, AuthServices>(auth: Layer.Layer<ServerAuth.Config, AuthError, AuthServices>) {

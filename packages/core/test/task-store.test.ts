@@ -6,7 +6,7 @@ import { FSUtil } from "../src/fs-util"
 import { Global } from "../src/global"
 import { TaskStore } from "../src/task-store"
 import { EventV2 } from "../src/event"
-import { TaskList } from "@opencode-ai/schema/task-list"
+import { TaskList } from "@stodex-ai/schema/task-list"
 import { testEffect } from "./lib/effect"
 import { tmpdir } from "./fixture/tmpdir"
 

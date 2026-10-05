@@ -1,7 +1,7 @@
 export * as TaskPermission from "./task"
 
 import { Schema } from "effect"
-import { Permission } from "@opencode-ai/schema/permission"
+import { Permission } from "@stodex-ai/schema/permission"
 import { SessionSchema } from "../session/schema"
 import { Wildcard } from "../util/wildcard"
 

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { OpenAICompatibleChatLanguageModel } from "@opencode-ai/core/github-copilot/chat/openai-compatible-chat-language-model"
-import { OpenAIResponsesLanguageModel } from "@opencode-ai/core/github-copilot/responses/openai-responses-language-model"
-import { prepareResponsesTools } from "@opencode-ai/core/github-copilot/responses/openai-responses-prepare-tools"
+import { OpenAICompatibleChatLanguageModel } from "@stodex-ai/core/github-copilot/chat/openai-compatible-chat-language-model"
+import { OpenAIResponsesLanguageModel } from "@stodex-ai/core/github-copilot/responses/openai-responses-language-model"
+import { prepareResponsesTools } from "@stodex-ai/core/github-copilot/responses/openai-responses-prepare-tools"
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
 const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "Hello" }] }]

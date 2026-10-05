@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { Effect, Layer } from "effect"
-import { TaskList } from "@opencode-ai/schema/task-list"
+import { TaskList } from "@stodex-ai/schema/task-list"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { LayerNode } from "../src/effect/layer-node"
 import { Database } from "../src/database/database"

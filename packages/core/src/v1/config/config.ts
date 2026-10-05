@@ -46,7 +46,7 @@ export const Info = Schema.Struct({
     description: "Whether /terminal-setup installed the terminal Shift+Enter binding",
   }),
   server: Schema.optional(ConfigServerV1.Server).annotate({
-    description: "Server configuration for opencode serve and web commands",
+    description: "Server configuration for stodex serve and web commands",
   }),
   command: Schema.optional(Schema.Record(Schema.String, ConfigCommandV1.Info)).annotate({
     description: "Command configuration, see https://opencode.ai/docs/commands",

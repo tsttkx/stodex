@@ -4,7 +4,7 @@ import type { DataValue, Diagnostic } from "../codemode.js"
 import { ToolError } from "../tool-error.js"
 import { isBlockedMember, ToolRuntimeError, type ToolRuntime } from "../tool-runtime.js"
 
-declare const OPENCODE_CODEMODE_WORKER_PATH: string | undefined
+declare const STODEX_CODEMODE_WORKER_PATH: string | undefined
 
 // Reuse one idle interpreter to avoid reloading TypeScript for every MCP program.
 const idle: Array<Worker> = []
@@ -57,8 +57,8 @@ export const executeIsolated = <R>(
         }
         return {
           worker: new Worker(
-            typeof OPENCODE_CODEMODE_WORKER_PATH === "string"
-              ? OPENCODE_CODEMODE_WORKER_PATH
+            typeof STODEX_CODEMODE_WORKER_PATH === "string"
+              ? STODEX_CODEMODE_WORKER_PATH
               : new URL(
                   import.meta.url.endsWith(".ts") ? "./program-worker.ts" : "./program-worker.js",
                   import.meta.url,

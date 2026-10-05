@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { useFilteredList } from "@opencode-ai/ui/hooks"
+import { useFilteredList } from "@stodex-ai/ui/hooks"
 
 test.each([false, true])("filtered list retains the current item after loading (async=%j)", async (async) => {
   const selected: string[] = []
