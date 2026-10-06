@@ -19,7 +19,8 @@ export const dict = {
   "web.permissions.originalDirectory": "Original working directory",
   "web.permissions.empty": "No matching rules.",
   "web.permissions.rule": "Permission rule",
-  "web.permissions.syntax": "Enter a tool name, optionally followed by a specifier in parentheses, for example WebFetch or Bash(git:*). Escape parentheses within the specifier as \\( and \\).",
+  "web.permissions.syntax":
+    "Enter a tool name, optionally followed by a specifier in parentheses, for example WebFetch or Bash(git:*). Escape parentheses within the specifier as \\( and \\).",
   "web.permissions.invalid": "Enter a tool name with an optional complete parenthesized specifier.",
   "web.permissions.continue": "Continue",
   "web.permissions.saveWhere": "Where should this rule be saved?",
@@ -1280,5 +1281,11 @@ export const dict = {
   "web.status.notSelected": "Not selected",
   "web.status.configured": "Configured",
   "web.status.installation": "Installation",
-  "web.status.accountUnavailable": "Account and subscription details are not provided by this server. Configured providers have not been verified by an inference request.",
+  "web.status.accountUnavailable":
+    "Account and subscription details are not provided by this server. Configured providers have not been verified by an inference request.",
+  "web.serverRoute.register":
+    "Add this server to continue opening the linked conversation. Its address is shown below; enter credentials if required.",
+  "web.serverRoute.invalid":
+    "This link does not identify an available server. Add an HTTP or HTTPS server from Settings, or open a valid conversation link.",
+  "web.serverRoute.home": "Go to home",
 }

@@ -28,7 +28,7 @@ export const ServerRowMenu: Component<{
         aria-label={language.t("common.moreOptions")}
       />
       <MenuV2.Portal>
-        <MenuV2.Content>
+        <MenuV2.Content data-kb-top-layer="">
           <MenuV2.Group>
             <MenuV2.GroupLabel>{language.t("settings.section.server")}</MenuV2.GroupLabel>
             <MenuV2.Item

@@ -24,6 +24,7 @@ const DEFAULT_USERNAME = "stodex"
 
 interface ServerFormProps {
   value: string
+  lockedURL?: boolean
   name: string
   username: string
   password: string
@@ -132,6 +133,7 @@ function ServerForm(props: ServerFormProps) {
             label={language.t("dialog.server.add.url")}
             placeholder={props.placeholder}
             value={props.value}
+            readOnly={props.lockedURL}
             autofocus
             validationState={props.error ? "invalid" : "valid"}
             error={props.error}
@@ -663,13 +665,18 @@ export function ServerConnectionList(props: { controller: ReturnType<typeof useS
   )
 }
 
-export function ServerConnectionForm(props: { controller: ReturnType<typeof useServerManagementController> }) {
+export function ServerConnectionForm(props: {
+  controller: ReturnType<typeof useServerManagementController>
+  lockedURL?: boolean
+  onBack?: () => void
+}) {
   const language = useLanguage()
 
   return (
     <div class="flex flex-1 min-h-0 flex-col gap-4">
       <ServerForm
         value={props.controller.formValue()}
+        lockedURL={props.lockedURL}
         name={props.controller.formName()}
         username={props.controller.formUsername()}
         password={props.controller.formPassword()}
@@ -682,7 +689,7 @@ export function ServerConnectionForm(props: { controller: ReturnType<typeof useS
         onUsernameChange={props.controller.handleFormUsernameChange()}
         onPasswordChange={props.controller.handleFormPasswordChange()}
         onSubmit={props.controller.submitForm}
-        onBack={props.controller.resetForm}
+        onBack={props.onBack ?? props.controller.resetForm}
       />
       <div class="shrink-0 pb-5">
         <Button

@@ -16,12 +16,12 @@ import { SettingsRowV2 } from "./parts/row"
 import { SettingsListV2 } from "./parts/list"
 import { SettingsSkills } from "./skills"
 
-export type WebSkillScope = { directory: string; client: StodexClient; sync: ServerSync }
+export type WebCapabilityScope = { directory: string; client: StodexClient; sync: ServerSync }
 
 export function SettingsCapabilities(props: {
   kind: "skills" | "mcp"
   sessionID?: string
-  skillScope?: WebSkillScope
+  capabilityScope?: WebCapabilityScope
 }) {
   const sdk = useServerSDK()
   const sync = useServerSync()
@@ -35,26 +35,26 @@ export function SettingsCapabilities(props: {
     lifetime.alive = false
   })
   const directory = createMemo(() => {
-    if (props.kind === "skills" && props.skillScope) return props.skillScope.directory
+    if (props.capabilityScope) return props.capabilityScope.directory
     if (props.sessionID) return sync().session.get(props.sessionID)?.directory
     const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === search.draftId)
     return draft?.type === "draft" ? draft.directory : undefined
   })
   const client = createMemo(() =>
-    props.kind === "skills" && props.skillScope
-      ? props.skillScope.client
+    props.capabilityScope
+      ? props.capabilityScope.client
       : sdk().createClient({ directory: directory(), throwOnError: true }),
   )
   createEffect(() => {
     client()
     setState("pending", [])
   })
-  const skillScope = createMemo(() => {
+  const capabilityScope = createMemo(() => {
     const current = directory()
     if (props.kind !== "skills" || !current) return
-    return props.skillScope ?? { client: client(), directory: current, sync: sync() }
+    return props.capabilityScope ?? { client: client(), directory: current, sync: sync() }
   })
-  const [skills, skillActions] = createResource(skillScope, async (current) => {
+  const [skills, skillActions] = createResource(capabilityScope, async (current) => {
     const [skills, paths] = await Promise.all([
       current.client.v2.skill.list({ location: { directory: current.directory } }),
       current.client.path.get(),
@@ -63,13 +63,13 @@ export function SettingsCapabilities(props: {
     return { items: skills.data?.data ?? [], paths: paths.data }
   })
   const setSkillMode = async (name: string, mode: SkillMode) => {
-    const owner = skillScope()
+    const owner = capabilityScope()
     if (!owner) throw new Error(language.t("web.skills.chooseDirectory"))
     const response = await owner.client.v2.skill.updateMode({ location: { directory: owner.directory }, name, mode })
     const confirmed = response.data
     if (!confirmed) throw new Error(language.t("common.requestFailed"))
     // The backend returns effective modes, including skill-frontmatter restrictions.
-    if (lifetime.alive && skillScope() === owner)
+    if (lifetime.alive && capabilityScope() === owner)
       skillActions.mutate((current) => current && { ...current, items: confirmed.data })
     const commands = await owner.client.command.list()
     owner.sync.child(owner.directory)[1]("command", commands.data ?? [])
@@ -141,7 +141,7 @@ export function SettingsCapabilities(props: {
         <ButtonV2
           size="small"
           variant="ghost"
-          disabled={resource().loading || (props.kind === "skills" && !skillScope())}
+          disabled={resource().loading || (props.kind === "skills" && !capabilityScope())}
           onClick={() => void refresh()}
         >
           {language.t("common.refresh")}
@@ -192,7 +192,7 @@ export function SettingsCapabilities(props: {
                 </Show>
               }
             >
-              <Show when={skillScope()} keyed fallback={<div>{language.t("web.skills.chooseDirectory")}</div>}>
+              <Show when={capabilityScope()} keyed fallback={<div>{language.t("web.skills.chooseDirectory")}</div>}>
                 {(owner) => (
                   <SettingsSkills
                     skills={skills()?.items ?? []}

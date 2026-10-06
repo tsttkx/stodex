@@ -40,7 +40,7 @@ export function useWebManagementCommands() {
             onSelect: () => {
               const sessionID = params.id
               const directory = sdk().directory
-              const skillScope = {
+              const capabilityScope = {
                 directory,
                 client: serverSDK().createClient({ directory, throwOnError: true }),
                 sync: serverSync(),
@@ -49,7 +49,7 @@ export function useWebManagementCommands() {
                 () => import("@/components/settings-v2/dialog-settings-v2"),
                 (mod) =>
                   dialog.show(() => (
-                    <mod.DialogSettings sessionID={sessionID} defaultValue="skills" skillScope={skillScope} />
+                    <mod.DialogSettings sessionID={sessionID} defaultValue="skills" capabilityScope={capabilityScope} />
                   )),
               )
             },

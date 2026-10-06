@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { ServerConnection } from "@/context/server"
-import { legacySessionHref, legacySessionServer, requireServerKey, rootSession, sessionHref } from "./session-route"
+import { base64Encode } from "@stodex-ai/core/util/encode"
+import {
+  isHttpServerKey,
+  legacySessionHref,
+  legacySessionServer,
+  parseServerKey,
+  requireServerKey,
+  rootSession,
+  sessionHref,
+} from "./session-route"
 
 describe("session routes", () => {
   test("uses the unique persisted server for a legacy session route", () => {
@@ -36,6 +45,39 @@ describe("session routes", () => {
 
   test("rejects malformed server keys", () => {
     expect(() => requireServerKey("not-base64")).toThrow("Invalid server route")
+  })
+
+  test("shell parsing tolerates missing and malformed server route keys", () => {
+    for (const value of [undefined, "", "not-base64", "%", base64Encode("http://localhost:4096") + "="]) {
+      expect(parseServerKey(value)).toBeUndefined()
+    }
+    for (const value of ["http://localhost:4096", "https://example.com/stodex", "ssh:host", "sidecar", "wsl:Ubuntu"]) {
+      expect(parseServerKey(base64Encode(value))).toBe(ServerConnection.Key.make(value))
+    }
+  })
+
+  test("recovery accepts only explicit canonical HTTP targets without embedded credentials", () => {
+    for (const value of ["http://127.0.0.1:4096", "https://example.com/stodex", "http://[::1]:4096"]) {
+      expect(isHttpServerKey(value)).toBe(true)
+    }
+    for (const value of [
+      undefined,
+      "",
+      "ssh:host",
+      "sidecar",
+      "wsl:Ubuntu",
+      "file:///tmp",
+      "javascript:alert(1)",
+      "http:example.com",
+      " http://example.com",
+      "http://example.com/",
+      "https://user:secret@example.com",
+      "http://example.com?token=x",
+      "http://example.com#fragment",
+      "http://",
+    ]) {
+      expect(isHttpServerKey(value)).toBe(false)
+    }
   })
 
   test("builds the legacy directory-keyed route", () => {

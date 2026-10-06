@@ -43,9 +43,7 @@ export const SettingsProvidersV2: Component<{ onBack?: () => void }> = (props) =
   }
 
   const connected = createMemo(() => {
-    return providers
-      .connected()
-      .filter((p) => p.id !== "stodex" || Object.values(p.models).find((m) => m.cost?.input))
+    return providers.connected().filter((p) => p.id !== "stodex" || Object.values(p.models).find((m) => m.cost?.input))
   })
 
   const popular = createMemo(() => {
@@ -239,7 +237,7 @@ export const SettingsProvidersV2: Component<{ onBack?: () => void }> = (props) =
                 variant="neutral"
                 icon="plus"
                 onClick={() => {
-                  dialog.show(() => <DialogCustomProvider onBack={dialog.close} />)
+                  dialog.show(() => <DialogCustomProvider onBack={props.onBack ?? dialog.close} />)
                 }}
               >
                 {language.t("common.connect")}

@@ -53,13 +53,20 @@ import LegacyLayout from "@/pages/layout"
 import NewLayout from "@/pages/layout-new"
 import { ErrorPage } from "./pages/error"
 import { useCheckServerHealth } from "./utils/server-health"
-import { legacySessionHref, legacySessionServer, requireServerKey, sessionHref } from "./utils/session-route"
+import {
+  legacySessionHref,
+  legacySessionServer,
+  parseServerKey,
+  requireServerKey,
+  sessionHref,
+} from "./utils/session-route"
 import { createSessionLineage } from "@/pages/session/session-lineage"
 
 import { SessionPage, SessionRouteErrorBoundary, TargetSessionRouteContent } from "@/pages/session"
 import { NewHome, LegacyHome } from "@/pages/home"
 
 const NewSession = lazy(() => import("@/pages/new-session"))
+const MissingServerRoute = lazy(() => import("@/components/missing-server-route"))
 
 const SessionRoute = () => {
   const settings = useSettings()
@@ -101,7 +108,7 @@ function TargetServerRoute(props: ParentProps) {
   const params = useParams<{ serverKey: string; id: string }>()
   const global = useGlobal()
   const conn = createMemo(() => {
-    const key = requireServerKey(params.serverKey)
+    const key = parseServerKey(params.serverKey)
     return global.servers.list().find((item) => ServerConnection.key(item) === key)
   })
 
@@ -109,10 +116,14 @@ function TargetServerRoute(props: ParentProps) {
     // Owns the server-identity remount. Session changes must NOT remount this
     // subtree (SessionRouteErrorBoundary resets and createSessionLineage
     // re-resolves reactively instead); both rely on this key for server changes.
-    <Show when={requireServerKey(params.serverKey)} keyed>
-      <ServerSDKProvider server={conn}>
-        <ServerSyncProvider server={conn}>{props.children}</ServerSyncProvider>
-      </ServerSDKProvider>
+    <Show when={params.serverKey} keyed>
+      <Show when={conn()} fallback={<MissingServerRoute serverKey={parseServerKey(params.serverKey)} />}>
+        {(connection) => (
+          <ServerSDKProvider server={connection}>
+            <ServerSyncProvider server={connection}>{props.children}</ServerSyncProvider>
+          </ServerSDKProvider>
+        )}
+      </Show>
     </Show>
   )
 }
@@ -205,19 +216,23 @@ function ResolvedDraftRoute(props: { draft: DraftTab }) {
 
   return (
     <Show when={`${props.draft.server}\0${props.draft.directory}`} keyed>
-      <ServerSDKProvider server={conn}>
-        <ServerSyncProvider server={conn}>
-          <DraftServerScopedProviders directory={directory}>
-            <SDKProvider directory={directory}>
-              <DirectoryDataProvider directory={directory} server={serverKey}>
-                <DraftProviders>
-                  <NewSession />
-                </DraftProviders>
-              </DirectoryDataProvider>
-            </SDKProvider>
-          </DraftServerScopedProviders>
-        </ServerSyncProvider>
-      </ServerSDKProvider>
+      <Show when={conn()} fallback={<MissingServerRoute serverKey={props.draft.server} />}>
+        {(connection) => (
+          <ServerSDKProvider server={connection}>
+            <ServerSyncProvider server={connection}>
+              <DraftServerScopedProviders directory={directory}>
+                <SDKProvider directory={directory}>
+                  <DirectoryDataProvider directory={directory} server={serverKey}>
+                    <DraftProviders>
+                      <NewSession />
+                    </DraftProviders>
+                  </DirectoryDataProvider>
+                </SDKProvider>
+              </DraftServerScopedProviders>
+            </ServerSyncProvider>
+          </ServerSDKProvider>
+        )}
+      </Show>
     </Show>
   )
 }

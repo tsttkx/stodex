@@ -15,7 +15,7 @@ import { playSoundById } from "@/utils/sound"
 import { useGlobal } from "./global"
 import { ServerConnection, useServer } from "./server"
 import { type DraftTab, useTabs } from "./tabs"
-import { requireServerKey } from "@/utils/session-route"
+import { parseServerKey } from "@/utils/session-route"
 import type { ServerScope } from "@/utils/server-scope"
 
 type NotificationBase = {
@@ -125,7 +125,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
     const states = new Map<ServerScope, { dispose: () => void; state: NotificationState }>()
 
     const activeServer = createMemo(() => {
-      if (params.serverKey) return requireServerKey(params.serverKey)
+      if (params.serverKey) return parseServerKey(params.serverKey)
       if (search.draftId) {
         const draft = tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId)
         if (draft) return draft.server
@@ -135,9 +135,20 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
     const activeDirectory = createMemo(() => decode64(params.dir))
     const activeSession = createMemo(() => params.id)
 
-    const ensure = (key: ServerConnection.Key) => {
+    const empty: Notification[] = []
+    const unavailableIndex = {
+      all: (_key: string) => empty,
+      unseen: (_key: string) => empty,
+      unseenCount: (_key: string) => 0,
+      unseenHasError: (_key: string) => false,
+      markViewed: (_key: string) => {},
+    }
+    const unavailable = { ready: () => false, session: unavailableIndex, project: unavailableIndex }
+
+    const ensure = (key: ServerConnection.Key | undefined) => {
       const conn = global.servers.list().find((item) => ServerConnection.key(item) === key)
-      if (!conn) throw new Error(`Notification server not found: ${key}`)
+      // A deep link or a retained tab may refer to a server that is not registered yet.
+      if (!conn) return unavailable
       const ctx = global.ensureServerCtx(conn)
       const existing = states.get(ctx.sdk.scope)
       if (existing) return existing.state
@@ -147,7 +158,7 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
           state: createServerNotificationState({
             sdk: ctx.sdk,
             sync: ctx.sync,
-            active: () => server.scope(activeServer()) === ctx.sdk.scope,
+            active: () => activeServer() !== undefined && server.scope(activeServer()) === ctx.sdk.scope,
             directory: activeDirectory,
             sessionID: activeSession,
             platform,

@@ -8,6 +8,7 @@ import { getCursorPosition, setCursorPosition } from "@/components/prompt-input/
 import { useSessionLayout } from "./session-layout"
 import { createSessionOwnership } from "./session-ownership"
 import { useWebManagementCommands } from "./use-web-management-commands"
+import { useTargetSettingsCommand } from "./use-target-settings-command"
 
 const withCategory = (category: string) => {
   return (option: Omit<CommandOption, "category">): CommandOption => ({
@@ -18,6 +19,7 @@ const withCategory = (category: string) => {
 
 export const useComposerCommands = () => {
   useWebManagementCommands()
+  useTargetSettingsCommand()
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()

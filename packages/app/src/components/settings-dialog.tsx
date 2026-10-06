@@ -4,8 +4,18 @@ import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
+import type { ServerSDK } from "@/context/server-sdk"
+import type { ServerSync } from "@/context/server-sync"
 
-export function useSettingsDialog(defaultValue?: string) {
+export type SettingsDialogTarget = {
+  sessionID?: string
+  directory: string
+  sdk: ServerSDK
+  sync: ServerSync
+  current: () => boolean
+}
+
+export function useSettingsDialog(defaultValue?: string, target?: () => SettingsDialogTarget) {
   const dialog = useDialog()
   const params = useParams<{ id?: string }>()
   let run = 0
@@ -17,21 +27,29 @@ export function useSettingsDialog(defaultValue?: string) {
 
   return () => {
     const current = ++run
-    const sessionID = params.id
+    const captured = target?.()
+    const sessionID = captured?.sessionID ?? params.id
+    const capabilityScope = captured && {
+      directory: captured.directory,
+      client: captured.sdk.createClient({ directory: captured.directory, throwOnError: true }),
+      sync: captured.sync,
+    }
     void import("@/components/settings-v2").then((module) => {
-      if (dead || run !== current) return
-      void dialog.show(() => <module.DialogSettings sessionID={sessionID} defaultValue={defaultValue} />)
+      if (dead || run !== current || (captured && !captured.current())) return
+      void dialog.show(() => (
+        <module.DialogSettings sessionID={sessionID} defaultValue={defaultValue} capabilityScope={capabilityScope} />
+      ))
     })
   }
 }
 
-export function useSettingsCommand() {
+export function useSettingsCommand(options?: { key: string; target: () => SettingsDialogTarget }) {
   const command = useCommand()
   const language = useLanguage()
   const platform = usePlatform()
-  const show = useSettingsDialog()
+  const show = useSettingsDialog(undefined, options?.target)
 
-  command.register("settings", () => [
+  command.register(options?.key ?? "settings", () => [
     {
       id: "settings.open",
       title: language.t("command.settings.open"),

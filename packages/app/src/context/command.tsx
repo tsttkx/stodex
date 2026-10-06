@@ -420,7 +420,8 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
       }
       setStore("registrations", (arr) => upsertCommandRegistration(arr, entry))
       onCleanup(() => {
-        setStore("registrations", (arr) => arr.filter((x) => x !== entry))
+        // Transition commits can overwrite synchronous store writes made while disposing owners.
+        queueMicrotask(() => setStore("registrations", (arr) => arr.filter((x) => x !== entry)))
       })
     }
 

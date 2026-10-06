@@ -121,20 +121,11 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
     createEffect(() => {
       if (!ready() || !recentReady()) return
-      const servers = new Set(server.list.map(ServerConnection.key))
-      const next = store.filter((tab) => servers.has(tab.server))
-      if (next.length !== store.length) {
-        for (const tab of store) {
-          if (!servers.has(tab.server)) {
-            const key = tabKey(tab)
-            memory.remove(key)
-            removeInfo(key)
-          }
-        }
-        setStore(() => next)
-      }
-      if (recent.key && !next.some((tab) => tabKey(tab) === recent.key)) setRecentKey(undefined)
-      const keys = new Set(next.map(tabKey))
+      // Keep retained tabs until their server can be registered again. In particular,
+      // a draft's tab is its only route identity; pruning it would discard recovery.
+      // Explicit server removal still owns tab and draft cleanup via removeServer.
+      if (recent.key && !store.some((tab) => tabKey(tab) === recent.key)) setRecentKey(undefined)
+      const keys = new Set(store.map(tabKey))
       for (const key of Object.keys(info)) {
         if (!keys.has(key)) removeInfo(key)
       }

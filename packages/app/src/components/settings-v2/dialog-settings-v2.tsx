@@ -11,7 +11,7 @@ import { SettingsModelsV2 } from "./models"
 import "./settings-v2.css"
 import { SettingsServersV2 } from "./servers"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { SettingsCapabilities, type WebSkillScope } from "./capabilities"
+import { SettingsCapabilities, type WebCapabilityScope } from "./capabilities"
 import { useGlobal } from "@/context/global"
 import { useServerSDK } from "@/context/server-sdk"
 import { ServerConnection } from "@/context/server"
@@ -19,7 +19,7 @@ import { ServerConnection } from "@/context/server"
 export const DialogSettings: Component<{
   sessionID?: string
   defaultValue?: string
-  skillScope?: WebSkillScope
+  capabilityScope?: WebCapabilityScope
 }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
@@ -31,7 +31,9 @@ export const DialogSettings: Component<{
   const [tab, setTab] = createSignal(props.defaultValue ?? "general")
 
   const showProviders = () => {
-    void dialog.show(() => <DialogSettings sessionID={props.sessionID} defaultValue="providers" />)
+    void dialog.show(() => (
+      <DialogSettings sessionID={props.sessionID} defaultValue="providers" capabilityScope={props.capabilityScope} />
+    ))
   }
 
   return (
@@ -113,10 +115,10 @@ export const DialogSettings: Component<{
         </TabsV2.Content>
         <Show when={platform.platform === "web"}>
           <TabsV2.Content value="skills" class="settings-v2-panel">
-            <SettingsCapabilities kind="skills" sessionID={props.sessionID} skillScope={props.skillScope} />
+            <SettingsCapabilities kind="skills" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />
           </TabsV2.Content>
           <TabsV2.Content value="mcp" class="settings-v2-panel">
-            <SettingsCapabilities kind="mcp" sessionID={props.sessionID} />
+            <SettingsCapabilities kind="mcp" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />
           </TabsV2.Content>
         </Show>
       </TabsV2>

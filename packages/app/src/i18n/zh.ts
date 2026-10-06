@@ -23,7 +23,8 @@ export const dict = {
   "web.permissions.originalDirectory": "原始工作目录",
   "web.permissions.empty": "没有匹配的规则。",
   "web.permissions.rule": "权限规则",
-  "web.permissions.syntax": "输入工具名称，可在括号内添加匹配规则，例如 WebFetch 或 Bash(git:*)。规则内的括号请写为 \\( 和 \\)。",
+  "web.permissions.syntax":
+    "输入工具名称，可在括号内添加匹配规则，例如 WebFetch 或 Bash(git:*)。规则内的括号请写为 \\( 和 \\)。",
   "web.permissions.invalid": "请输入工具名称，并确保可选的括号匹配规则完整。",
   "web.permissions.continue": "继续",
   "web.permissions.saveWhere": "此规则应保存到哪里？",
@@ -1259,4 +1260,7 @@ export const dict = {
   "web.status.configured": "已配置",
   "web.status.installation": "安装位置",
   "web.status.accountUnavailable": "当前服务器未提供账号及订阅信息。已配置供应商不表示已通过模型调用验证。",
+  "web.serverRoute.register": "添加下方地址的服务器后，将继续打开链接中的对话。如果服务器需要认证，请填写凭据。",
+  "web.serverRoute.invalid": "此链接未指向可用的服务器。请在设置中添加 HTTP 或 HTTPS 服务器，或打开有效的对话链接。",
+  "web.serverRoute.home": "返回首页",
 } satisfies Partial<Record<Keys, string>>

@@ -6,7 +6,7 @@ import { ProviderIcon } from "@stodex-ai/ui/provider-icon"
 import { useMutation } from "@tanstack/solid-query"
 import { TextField } from "@stodex-ai/ui/text-field"
 import { showToast } from "@/utils/toast"
-import { batch, For } from "solid-js"
+import { batch, For, onCleanup } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { Link } from "@/components/link"
 import { useServerSDK } from "@/context/server-sdk"
@@ -45,6 +45,10 @@ export function CustomProviderForm() {
   const serverSync = useServerSync()
   const serverSDK = useServerSDK()
   const language = useLanguage()
+  const lifetime = { alive: true }
+  onCleanup(() => {
+    lifetime.alive = false
+  })
 
   const [form, setForm] = createStore<FormState>({
     providerID: "",
@@ -131,11 +135,13 @@ export function CustomProviderForm() {
 
   const saveMutation = useMutation(() => ({
     mutationFn: async (result: NonNullable<ReturnType<typeof validate>>) => {
-      const disabledProviders = serverSync().data.config.disabled_providers ?? []
+      const sdk = serverSDK()
+      const sync = serverSync()
+      const disabledProviders = sync.data.config.disabled_providers ?? []
       const nextDisabled = disabledProviders.filter((id) => id !== result.providerID)
 
       if (result.key) {
-        await serverSDK().client.auth.set({
+        await sdk.client.auth.set({
           providerID: result.providerID,
           auth: {
             type: "api",
@@ -144,13 +150,14 @@ export function CustomProviderForm() {
         })
       }
 
-      await serverSync().updateConfig({
+      await sync.updateConfig({
         provider: { [result.providerID]: result.config },
         disabled_providers: nextDisabled,
       })
       return result
     },
     onSuccess: (result) => {
+      if (!lifetime.alive) return
       dialog.close()
       showToast({
         variant: "success",
@@ -160,6 +167,7 @@ export function CustomProviderForm() {
       })
     },
     onError: (err) => {
+      if (!lifetime.alive) return
       const message = err instanceof Error ? err.message : String(err)
       showToast({ title: language.t("common.requestFailed"), description: message })
     },

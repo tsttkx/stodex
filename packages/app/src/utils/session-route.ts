@@ -1,5 +1,5 @@
 import { base64Encode } from "@stodex-ai/core/util/encode"
-import { ServerConnection } from "@/context/server"
+import { normalizeServerUrl, ServerConnection } from "@/context/server"
 import { decode64 } from "@/utils/base64"
 
 export function sessionHref(server: ServerConnection.Key, sessionID: string) {
@@ -10,10 +10,28 @@ export function legacySessionHref(directory: string, sessionID: string) {
   return `/${base64Encode(directory)}/session/${sessionID}`
 }
 
-export function requireServerKey(segment: string | undefined) {
+export function parseServerKey(segment: string | undefined) {
   const key = decode64(segment)
-  if (!key || base64Encode(key) !== segment) throw new Error("Invalid server route")
+  if (!key || base64Encode(key) !== segment) return
   return ServerConnection.Key.make(key)
+}
+
+export function requireServerKey(segment: string | undefined) {
+  const key = parseServerKey(segment)
+  if (!key) throw new Error("Invalid server route")
+  return key
+}
+
+export function isHttpServerKey(key: string | undefined) {
+  if (!key || !/^https?:\/\//.test(key) || normalizeServerUrl(key) !== key || !URL.canParse(key)) return false
+  const url = new URL(key)
+  return (
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash
+  )
 }
 
 export function legacySessionServer(
