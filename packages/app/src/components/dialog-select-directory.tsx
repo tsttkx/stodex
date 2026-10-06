@@ -8,7 +8,15 @@ import { createMemo, createResource, createSignal } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { ServerConnection } from "@/context/server"
 import { useGlobal } from "@/context/global"
-import { cleanPickerInput, createDirectorySearch, displayPickerPath } from "./directory-picker-domain"
+import {
+  cleanPickerInput,
+  createDirectorySearch,
+  displayPickerPath,
+  nativePickerPath,
+  normalizePickerPath,
+  pickerAbsoluteInput,
+  pickerRelativePath,
+} from "./directory-picker-domain"
 
 interface DialogSelectDirectoryProps {
   title?: string
@@ -26,14 +34,19 @@ type Row = {
 function toRow(absolute: string, home: string, group: Row["group"]): Row {
   const full = displayPickerPath(absolute, "", "")
   const tilde = displayPickerPath(full, "~", home)
-  const withSlash = (value: string) => {
+  const withSeparator = (value: string) => {
     if (!value) return ""
-    if (value.endsWith("/")) return value
-    return value + "/"
+    const separator = value.includes("\\") ? "\\" : "/"
+    if (value.endsWith(separator)) return value
+    return value + separator
   }
 
   const search = Array.from(
-    new Set([full, withSlash(full), tilde, withSlash(tilde), getFilename(full)].filter(Boolean)),
+    new Set(
+      [full, normalizePickerPath(full), nativePickerPath(full), tilde, getFilename(full)]
+        .filter(Boolean)
+        .flatMap((value) => [value, withSeparator(value)]),
+    ),
   ).join("\n")
   return { absolute: full, search, group }
 }
@@ -79,6 +92,9 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
     base: start,
   })
 
+  const target = createMemo(() => pickerAbsoluteInput(filter(), home(), start() ?? ""))
+  const exact = (row: Row) => !!filter() && pickerRelativePath(row.absolute, target()) === ""
+
   const recentProjects = createMemo(() => {
     const projects = serverCtx.projects.list()
     const byProject = new Map<string, number>()
@@ -114,7 +130,10 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   const items = async (value: string) => {
     const results = await directories(value)
     const directoryRows = results.map((absolute) => toRow(absolute, home(), "folders"))
-    return uniqueRows([...recentProjects(), ...directoryRows])
+    return uniqueRows([...recentProjects(), ...directoryRows]).map((row) => ({
+      ...row,
+      query: cleanPickerInput(value),
+    }))
   }
 
   function resolve(absolute: string) {
@@ -133,7 +152,10 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
         key={(x) => x.absolute}
         filterKeys={["search"]}
         groupBy={(item) => item.group}
+        sortBy={(a, b) => Number(exact(b)) - Number(exact(a))}
         sortGroupsBy={(a, b) => {
+          const match = Number(b.items.some(exact)) - Number(a.items.some(exact))
+          if (match) return match
           if (a.category === b.category) return 0
           return a.category === "recent" ? -1 : 1
         }}
@@ -143,6 +165,10 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
         ref={(r) => (list = r)}
         onFilter={(value) => setFilter(cleanPickerInput(value))}
         onKeyEvent={(e, item) => {
+          if (item && item.query !== filter() && (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey))) {
+            e.preventDefault()
+            return
+          }
           if (e.key !== "Tab") return
           if (e.shiftKey) return
           if (!item) return
@@ -154,7 +180,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
           list?.setFilter(value.endsWith("/") ? value : value + "/")
         }}
         onSelect={(path) => {
-          if (!path) return
+          if (!path || path.query !== filter()) return
           resolve(path.absolute)
         }}
       >

@@ -56,6 +56,8 @@ async function mockServer(page: Page) {
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url())
     if (url.origin !== server) return route.fallback()
+    if (["document", "script", "stylesheet", "font", "image", "manifest"].includes(route.request().resourceType()))
+      return route.fallback()
     if (url.pathname === "/global/event" || url.pathname === "/event") return sse(route)
     if (url.pathname === "/global/health") return json(route, { healthy: true })
     if (url.pathname === "/session") return json(route, sessions)

@@ -80,6 +80,8 @@ async function mockServers(page: Page, requests: string[]) {
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url())
     if (url.origin !== serverA && url.origin !== serverB) return route.fallback()
+    if (["document", "script", "stylesheet", "font", "image", "manifest"].includes(route.request().resourceType()))
+      return route.fallback()
     requests.push(url.toString())
     const current = url.origin === serverA ? sessionA : sessionB
     const directory = url.searchParams.get("directory")

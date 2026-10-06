@@ -186,6 +186,7 @@ export const Terminal = (props: TerminalProps) => {
       : undefined
   const scrollY = typeof local.pty.scrollY === "number" ? local.pty.scrollY : undefined
   let ws: WebSocket | undefined
+  const pendingInput: string[] = []
   let term: Term | undefined
   let _ghostty: Ghostty
   let serializeAddon: SerializeAddon
@@ -419,7 +420,13 @@ export const Terminal = (props: TerminalProps) => {
       })
       cleanups.push(() => disposeIfDisposable(onResize))
       const onData = t.onData((data) => {
-        if (ws?.readyState === WebSocket.OPEN) ws.send(data)
+        if (disposed) return
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(data)
+          return
+        }
+        // The textarea is usable before the ticket and reconnect handshake finish.
+        pendingInput.push(data)
       })
       cleanups.push(() => disposeIfDisposable(onData))
       const onKey = t.onKey((key) => {
@@ -551,6 +558,7 @@ export const Terminal = (props: TerminalProps) => {
         const handleOpen = () => {
           if (disposed) return
           tries = 0
+          if (pendingInput.length) socket.send(pendingInput.splice(0).join(""))
           local.onConnect?.()
           scheduleSize(t.cols, t.rows)
         }
@@ -631,6 +639,7 @@ export const Terminal = (props: TerminalProps) => {
 
   onCleanup(() => {
     disposed = true
+    pendingInput.length = 0
     if (fitFrame !== undefined) cancelAnimationFrame(fitFrame)
     if (sizeTimer !== undefined) clearTimeout(sizeTimer)
     if (reconn !== undefined) clearTimeout(reconn)
