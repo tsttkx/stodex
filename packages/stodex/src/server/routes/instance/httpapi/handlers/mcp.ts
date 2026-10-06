@@ -1,4 +1,5 @@
 import { MCP } from "@/mcp"
+import { Config } from "@/config/config"
 import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
@@ -18,6 +19,7 @@ import type { SessionID } from "@/session/schema"
 export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handlers) =>
   Effect.gen(function* () {
     const mcp = yield* MCP.Service
+    const config = yield* Config.Service
 
     const status = Effect.fn("McpHttpApi.status")(function* () {
       return yield* mcp.status()
@@ -154,6 +156,8 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
       ))
       .handle("inspect", () => mcp.inspect())
       .handle("setEnabled", (ctx) => mcp.setEnabled(ctx.params.name, ctx.payload.enabled).pipe(
+        // Refresh configuration readers without disposing active sessions or other MCP clients.
+        Effect.andThen(config.invalidate("project")),
         Effect.as(true),
         Effect.catchTag("MCP.NotFoundError", (error) => Effect.fail(new McpServerNotFoundError({
           name: error.name, message: `MCP server not found: ${error.name}`,

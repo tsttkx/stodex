@@ -2,10 +2,12 @@ import { useCommand, type CommandOption } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { useLocal } from "@/context/local"
 import { useSettings } from "@/context/settings"
+import { usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { getCursorPosition, setCursorPosition } from "@/components/prompt-input/editor-dom"
 import { useSessionLayout } from "./session-layout"
 import { createSessionOwnership } from "./session-ownership"
+import { useWebManagementCommands } from "./use-web-management-commands"
 
 const withCategory = (category: string) => {
   return (option: Omit<CommandOption, "category">): CommandOption => ({
@@ -15,11 +17,13 @@ const withCategory = (category: string) => {
 }
 
 export const useComposerCommands = () => {
+  useWebManagementCommands()
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
   const local = useLocal()
   const settings = useSettings()
+  const platform = usePlatform()
   const { sessionKey } = useSessionLayout()
   const sessionOwnership = createSessionOwnership(sessionKey)
   const modelCommand = withCategory(language.t("command.category.model"))
@@ -56,6 +60,17 @@ export const useComposerCommands = () => {
       slash: "model",
       onSelect: chooseModel,
     }),
+    ...(platform.platform === "web"
+      ? [
+          modelCommand({
+            id: "model.choose.alias",
+            title: language.t("command.model.choose"),
+            description: language.t("command.model.choose.description"),
+            slash: "models",
+            onSelect: chooseModel,
+          }),
+        ]
+      : []),
     modelCommand({
       id: "model.variant.cycle",
       title: language.t("command.model.variant.cycle"),

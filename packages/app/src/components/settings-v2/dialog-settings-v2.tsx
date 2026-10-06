@@ -11,7 +11,7 @@ import { SettingsModelsV2 } from "./models"
 import "./settings-v2.css"
 import { SettingsServersV2 } from "./servers"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
-import { SettingsCapabilities } from "./capabilities"
+import { SettingsCapabilities, type WebSkillScope } from "./capabilities"
 import { useGlobal } from "@/context/global"
 import { useServerSDK } from "@/context/server-sdk"
 import { ServerConnection } from "@/context/server"
@@ -19,6 +19,7 @@ import { ServerConnection } from "@/context/server"
 export const DialogSettings: Component<{
   sessionID?: string
   defaultValue?: string
+  skillScope?: WebSkillScope
 }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
@@ -112,7 +113,7 @@ export const DialogSettings: Component<{
         </TabsV2.Content>
         <Show when={platform.platform === "web"}>
           <TabsV2.Content value="skills" class="settings-v2-panel">
-            <SettingsCapabilities kind="skills" sessionID={props.sessionID} />
+            <SettingsCapabilities kind="skills" sessionID={props.sessionID} skillScope={props.skillScope} />
           </TabsV2.Content>
           <TabsV2.Content value="mcp" class="settings-v2-panel">
             <SettingsCapabilities kind="mcp" sessionID={props.sessionID} />

@@ -7,6 +7,7 @@ import { SkillV2 } from "@stodex-ai/core/skill"
 import { Global } from "@stodex-ai/core/global"
 import { Location } from "@stodex-ai/core/location"
 import { formatSkills } from "@stodex-ai/schema/skill-command"
+import { formatSessionCost } from "@stodex-ai/schema/session-cost"
 import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Command } from "@/command"
@@ -28,7 +29,7 @@ import { SessionSummary } from "@/session/summary"
 import { Todo } from "@/session/todo"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { NamedError } from "@stodex-ai/core/util/error"
-import { Cause, Effect, Layer, Option, Schema, Scope } from "effect"
+import { Cause, DateTime, Effect, Layer, Option, Schema, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { InstanceState } from "@/effect/instance-state"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
@@ -400,6 +401,37 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (ctx.payload.runtime === "v2" && local && local.name !== "goal") {
         const current = yield* sessionV2.get(SessionV2.ID.make(ctx.params.sessionID)).pipe(Effect.orDie)
         const output = yield* Effect.gen(function* () {
+          if (local.name === "cost") {
+            if (local.arguments) return "Usage: /cost"
+            const legacy = yield* LegacySessionHistory.load(database.db, current.id).pipe(Effect.orDie)
+            const native = yield* sessionV2.messages({ sessionID: current.id, order: "asc" }).pipe(Effect.orDie)
+            return formatSessionCost([
+              ...legacy.flatMap((message) => {
+                if (message.info.role !== "assistant") return []
+                if (message.parts.some((part) => part.type === "text" &&
+                  (part.metadata?.localCommandOutput === true || part.metadata?.memoryCommandOutput === true))) return []
+                return [{
+                  providerID: message.info.providerID,
+                  modelID: message.info.modelID,
+                  cost: message.info.cost,
+                  tokens: message.info.tokens,
+                  time: message.info.time,
+                }]
+              }),
+              ...native.flatMap((message) => message.type === "assistant" ? [{
+                providerID: message.model.providerID,
+                modelID: message.model.id,
+                cost: message.cost,
+                costKnown: message.costKnown,
+                usageKnown: message.usageKnown,
+                tokens: message.tokens,
+                time: {
+                  created: DateTime.toEpochMillis(message.time.created),
+                  completed: message.time.completed ? DateTime.toEpochMillis(message.time.completed) : undefined,
+                },
+              }] : []),
+            ], yield* session.get(ctx.params.sessionID).pipe(Effect.orDie))
+          }
           if (local.name === "doctor") {
             const data = yield* runDoctor()
             return [

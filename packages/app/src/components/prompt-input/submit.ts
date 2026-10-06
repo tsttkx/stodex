@@ -269,7 +269,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     return language.t("common.requestFailed")
   }
 
+  let interruption = 0
   const abort = async () => {
+    interruption++
     const sessionID = params.id
     if (!sessionID) return Promise.resolve()
 
@@ -341,6 +343,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     event.preventDefault()
 
     const target = prompt.capture()
+    const submittedBeforeInterruption = interruption
     const currentSDK = sdk()
     const currentSync = sync()
     const currentServerSync = serverSync()
@@ -357,7 +360,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const images = input.imageAttachments().slice()
     const mode = input.mode()
     const localCommand = platform.platform === "web" && mode === "normal" ? parseWebLocalCommand(text) : undefined
-    const localOutput = localCommand && ["skills", "skill", "doctor", "reload-plugins"].includes(localCommand.name)
+    const localOutput = localCommand && ["skills", "skill", "doctor", "reload-plugins", "cost"].includes(localCommand.name)
     const sessionCopy = platform.platform === "web" && mode === "normal" ? parseWebSessionCopy(text) : undefined
     if (sessionCopy && !initialSession) {
       showToast({
@@ -372,6 +375,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
+    const pendingModel = platform.platform === "web" && initialSession && !localOutput
+      ? webSessionRuntime(currentSDK.client, currentSDK.scope).waitForModel(initialSession.id)
+      : undefined
+    if (pendingModel) {
+      const selected = await pendingModel.then(() => true, (err: unknown) => {
+        showToast({ title: language.t("common.requestFailed"), description: errorMessage(err), variant: "error" })
+        return false
+      })
+      if (!selected || disposed || interruption !== submittedBeforeInterruption || !submission.current(prompt.capture())) return
+    }
     const currentModel = local.model.current()
     const currentAgent = local.agent.current()
     const variant = local.model.variant.current()

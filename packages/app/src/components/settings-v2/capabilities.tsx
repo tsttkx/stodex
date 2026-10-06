@@ -2,11 +2,12 @@ import { createEffect, createMemo, createResource, For, onCleanup, Show } from "
 import { createStore } from "solid-js/store"
 import { useSearchParams } from "@solidjs/router"
 import type { SkillMode } from "@stodex-ai/sdk/v2"
+import type { StodexClient } from "@stodex-ai/sdk/v2/client"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { Switch } from "@stodex-ai/ui/v2/switch-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useServerSDK } from "@/context/server-sdk"
-import { useServerSync } from "@/context/server-sync"
+import { useServerSync, type ServerSync } from "@/context/server-sync"
 import { useTabs } from "@/context/tabs"
 import { useLanguage } from "@/context/language"
 import { runWebMcpAction, type WebMcpAction } from "@/utils/web-mcp-command"
@@ -15,7 +16,13 @@ import { SettingsRowV2 } from "./parts/row"
 import { SettingsListV2 } from "./parts/list"
 import { SettingsSkills } from "./skills"
 
-export function SettingsCapabilities(props: { kind: "skills" | "mcp"; sessionID?: string }) {
+export type WebSkillScope = { directory: string; client: StodexClient; sync: ServerSync }
+
+export function SettingsCapabilities(props: {
+  kind: "skills" | "mcp"
+  sessionID?: string
+  skillScope?: WebSkillScope
+}) {
   const sdk = useServerSDK()
   const sync = useServerSync()
   const tabs = useTabs()
@@ -28,11 +35,16 @@ export function SettingsCapabilities(props: { kind: "skills" | "mcp"; sessionID?
     lifetime.alive = false
   })
   const directory = createMemo(() => {
+    if (props.kind === "skills" && props.skillScope) return props.skillScope.directory
     if (props.sessionID) return sync().session.get(props.sessionID)?.directory
     const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === search.draftId)
     return draft?.type === "draft" ? draft.directory : undefined
   })
-  const client = createMemo(() => sdk().createClient({ directory: directory(), throwOnError: true }))
+  const client = createMemo(() =>
+    props.kind === "skills" && props.skillScope
+      ? props.skillScope.client
+      : sdk().createClient({ directory: directory(), throwOnError: true }),
+  )
   createEffect(() => {
     client()
     setState("pending", [])
@@ -40,7 +52,7 @@ export function SettingsCapabilities(props: { kind: "skills" | "mcp"; sessionID?
   const skillScope = createMemo(() => {
     const current = directory()
     if (props.kind !== "skills" || !current) return
-    return { client: client(), directory: current, sync: sync() }
+    return props.skillScope ?? { client: client(), directory: current, sync: sync() }
   })
   const [skills, skillActions] = createResource(skillScope, async (current) => {
     const [skills, paths] = await Promise.all([

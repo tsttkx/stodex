@@ -18,6 +18,7 @@ type Runtime = {
   opened?: Promise<void>
   serial: Promise<unknown>
   interruption?: Promise<void>
+  selection?: Promise<void>
   shell?: Promise<unknown>
   inputs: Map<string, Input>
 }
@@ -89,6 +90,21 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
 
   return {
     open,
+    waitForModel(sessionID: string) {
+      return session(scope, sessionID).selection
+    },
+    switchModel(input: { sessionID: string; model: { providerID: string; id: string; variant?: string } }, confirmed: () => Promise<void>) {
+      const runtime = session(scope, input.sessionID)
+      const pending = serial(input.sessionID, async () => {
+        await open(input.sessionID)
+        await client.v2.session.switchModel(input, { throwOnError: true })
+        await confirmed()
+      }).finally(() => {
+        if (runtime.selection === pending) runtime.selection = undefined
+      })
+      runtime.selection = pending
+      return pending
+    },
     async shell(input: Selection & { id: string; command: string }) {
       const runtime = session(scope, input.sessionID)
       const request: Input = { cancelled: false, observed: Promise.withResolvers<void>() }

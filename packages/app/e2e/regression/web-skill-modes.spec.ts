@@ -7,15 +7,23 @@ import { installSseTransport } from "../utils/sse-transport"
 
 async function setup(
   page: Page,
-  options: { fail?: boolean; delayed?: boolean; restricted?: boolean; many?: boolean } = {},
+  options: {
+    fail?: boolean
+    delayed?: boolean
+    restricted?: boolean
+    many?: boolean
+    noModel?: boolean
+    busy?: boolean
+  } = {},
 ) {
   await installSseTransport(page, { server: fixture.serverKey })
   await mockStodexServer(page, {
     directory: fixture.directory,
     project: fixture.project,
-    provider: fixture.provider,
+    provider: options.noModel ? { all: [], default: {}, connected: [] } : fixture.provider,
     sessions: fixture.sessions,
     pageMessages: () => ({ items: [] }),
+    sessionStatus: { [fixture.sourceID]: { type: options.busy ? "busy" : "idle" } },
   })
   const skills: SkillV2Info[] = (
     options.many
@@ -33,7 +41,14 @@ async function setup(
     fail: options.fail ?? false,
     reads: 0,
     patches: [] as { name: string; mode: SkillMode; directory?: string }[],
+    directories: [] as (string | null)[],
+    admissions: [] as string[],
   }
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === "POST" && (path === "/session" || /\/(prompt|prompt_async|command|input)$/.test(path)))
+      state.admissions.push(path)
+  })
   const gate = Promise.withResolvers<void>()
   await page.route(
     (url) => url.pathname === "/path",
@@ -50,7 +65,10 @@ async function setup(
   )
   await page.route(
     (url) => url.pathname === "/api/skill",
-    (route) => route.fulfill({ json: { data: skills } }),
+    (route) => {
+      state.directories.push(new URL(route.request().url()).searchParams.get("location[directory]"))
+      return route.fulfill({ json: { data: skills } })
+    },
   )
   await page.route(
     (url) => url.pathname === "/api/skill/mode",
@@ -211,3 +229,38 @@ test("Closing Skills cancels queued mode writes without retargeting the active w
   await expect(row).toHaveAttribute("data-mode", "name-only")
   expect(state.patches).toEqual([{ name: "mode-audit", mode: "name-only", directory: fixture.directory }])
 })
+
+for (const action of ["Enter", "Send"] as const) {
+  for (const draft of [false, true]) {
+    test(`/skills through ${action} opens the existing manager without a model or message${draft ? " in a fresh draft" : " in a busy session"}`, async ({
+      page,
+    }) => {
+      const { state } = await setup(page, { noModel: true, busy: !draft })
+      const editor = page.locator('[data-component="prompt-input"]')
+      if (draft) {
+        await editor.fill("/clear")
+        await editor.press("Enter")
+        await expect(page).toHaveURL(/\/new-session\?draftId=/)
+      }
+      await editor.fill("/skills")
+      await expect(page.locator('[data-slash-id="web.skills"]')).toHaveCount(1)
+      await expect(page.locator('[data-slash-id="custom.skills"]')).toHaveCount(0)
+      if (action === "Enter") await editor.press("Enter")
+      if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
+      const panel = page.locator('[data-component="web-skills-manager"]')
+      await expect(panel).toBeVisible()
+      await expect(panel).toContainText(fixture.directory)
+      const row = panel.locator('[data-skill-name="mode-audit"]')
+      await row.click()
+      await expect(row).toHaveAttribute("data-mode", "name-only")
+      await expect(row).toHaveAttribute("aria-busy", "false")
+      expect(state.patches).toEqual([{ name: "mode-audit", mode: "name-only", directory: fixture.directory }])
+      expect(state.directories).toEqual([fixture.directory])
+      expect(state.admissions).toEqual([])
+      await page.keyboard.press("Escape")
+      await expect(panel).toHaveCount(0)
+      await expect(editor).toHaveText("")
+      if (draft) await expect(page).toHaveURL(/\/new-session\?draftId=/)
+    })
+  }
+}

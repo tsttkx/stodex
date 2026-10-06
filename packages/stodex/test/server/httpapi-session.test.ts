@@ -130,6 +130,81 @@ function createTextMessage(sessionID: SessionIDType, text: string) {
   })
 }
 
+it.live("records full mixed-history Web cost without provider work or duplicate projection", () =>
+  Effect.gen(function* () {
+    const llm = yield* TestLLMServer
+    const directory = yield* tmpdirScoped({ git: true })
+    yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+    const session = yield* createSession({ title: "Full cost audit", agent: "general", model: {
+      providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model"),
+    } }).pipe(provideInstanceEffect(directory))
+    const other = yield* createSession({ title: "Unrelated cost" }).pipe(provideInstanceEffect(directory))
+    const legacy = (sessionID: SessionIDType, cost: number, local = false) => Effect.gen(function* () {
+      const svc = yield* Session.Service
+      const parent = yield* createTextMessage(sessionID, "Cost fixture")
+      const message = yield* svc.updateMessage({
+        id: MessageID.ascending(), sessionID, role: "assistant", parentID: parent.info.id,
+        agent: "general", mode: "general", providerID: ProviderV2.ID.make("legacy"), modelID: ModelV2.ID.make("shared"),
+        path: { cwd: directory, root: directory }, cost,
+        tokens: { input: 3, output: 4, reasoning: 0, cache: { read: 5, write: 6 } },
+        time: { created: 1_000, completed: 2_000 }, finish: "stop",
+      })
+      yield* svc.updatePart({ id: PartID.ascending(), messageID: message.id, sessionID, type: "text", text: "Recorded",
+        ...(local ? { metadata: { localCommandOutput: true } } : {}),
+      })
+      return message.id
+    }).pipe(provideInstanceEffect(directory))
+    yield* legacy(session.id, 0.75)
+    const duplicate = yield* legacy(session.id, 9.99)
+    yield* legacy(session.id, 100, true)
+    yield* legacy(other.id, 999)
+    const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+    const call = (argumentsText = "") => requestJson<{ parts: { text: string }[] }>(`/session/${session.id}/command`, {
+      method: "POST", headers, body: JSON.stringify({ command: "cost", arguments: argumentsText, runtime: "v2" }),
+    })
+    expect((yield* call()).parts[0]!.text).toContain("Total cost:            $10.7400")
+    const database = yield* Database.Service
+    const eventService = yield* EventV2.Service
+    yield* Effect.forEach(Array.from({ length: 62 }, (_, index) => index), (index) => Effect.gen(function* () {
+      const assistantMessageID = index === 0 ? SessionMessage.ID.make(duplicate) : SessionMessage.ID.create()
+      yield* eventService.publish(SessionEvent.Step.Started, {
+        sessionID: SessionID.make(session.id), assistantMessageID, timestamp: DateTime.makeUnsafe(3_000 + index),
+        agent: "general", model: { providerID: ProviderV2.ID.make("native"), id: ModelV2.ID.make("shared") },
+      })
+      yield* eventService.publish(SessionEvent.Step.Ended, {
+        sessionID: SessionID.make(session.id), assistantMessageID, timestamp: DateTime.makeUnsafe(4_000 + index), finish: "stop",
+        cost: index === 0 ? 0.25 : index === 61 ? 99 : 0.1,
+        ...(index === 61 ? { costKnown: false, usageKnown: false } : {}),
+        tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 3, write: 4 } },
+      })
+    }), { discard: true })
+    const output = (yield* call()).parts[0]!.text
+    expect(output).toContain("Total cost:            $7.0000 recorded (1 unrecorded turn)")
+    expect(output).toContain("legacy/shared:")
+    expect(output).toContain("native/shared:")
+    expect(output).toContain("61 recorded (1 unrecorded turn) input")
+    expect(output).not.toContain("9.9900")
+    expect(output).not.toContain("999")
+    expect((yield* call()).parts[0]!.text.split("\n")[0]).toBe(output.split("\n")[0])
+    expect((yield* call("unexpected")).parts[0]!.text).toBe("Usage: /cost")
+    const restored = yield* requestJson<{ data: SessionMessage.Message[] }>(
+      `/api/session/${session.id}/message?order=asc&limit=200`, { headers },
+    )
+    const local = restored.data.filter((message) => message.type === "synthetic" && message.metadata?.localCommandOutput)
+    expect(local).toHaveLength(8)
+    expect(local.every((message) => message.metadata?.modelVisible === false)).toBe(true)
+    expect(local.filter((message) => message.type === "synthetic" && message.text.includes("Total cost:"))).toHaveLength(3)
+    expect((yield* requestJson<{ data: SessionMessage.Message[] }>(
+      `/api/session/${session.id}/message?order=asc&limit=200`, { headers },
+    )).data).toEqual(restored.data)
+    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, session.id)).all().pipe(Effect.orDie)).toHaveLength(0)
+    expect(yield* llm.calls).toBe(0)
+  }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(LayerNode.group([
+    CrossSpawnSpawner.node, EventV2.node, SessionProjector.node,
+  ])))),
+  { timeout: 45_000 },
+)
+
 const localAdapter = (directory: string): WorkspaceAdapter => ({
   name: "Local Test",
   description: "Create a local test workspace",
@@ -1591,6 +1666,7 @@ describe("session HttpApi", () => {
     "doctor",
     "reload-plugins",
     "btw",
+    "cost",
   ] as const)
     it.instance(
       `restores local ${command} command output without a provider turn`,
@@ -1654,7 +1730,11 @@ describe("session HttpApi", () => {
             })
             expect(current.data.find((item) => item.name === "web-reload-check")?.template).toBe("WEB_RELOAD_CHECK")
           }
-          if (command === "btw") expect(output.parts[0]?.text).toBe("Usage: /btw <your question>")
+        if (command === "btw") expect(output.parts[0]?.text).toBe("Usage: /btw <your question>")
+        if (command === "cost") {
+          expect(output.parts[0]?.text).toContain("No model usage recorded")
+          expect(output.parts[0]?.text).toContain("Total cost:            $0.0000")
+        }
           if (command === "skills" || command === "skill") {
             expect(output.parts[0]?.text).toContain("**Skills**")
             expect(output.parts[0]?.text).toContain("`ultracode`")

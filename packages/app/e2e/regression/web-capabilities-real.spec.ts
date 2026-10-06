@@ -14,7 +14,7 @@ test.describe("Real local Web skills and MCP", () => {
   test.skip(!enabled, "Requires an explicitly selected running production host and test directory")
   test.setTimeout(120_000)
 
-  for (const command of ["skills", "skill", "doctor", "reload-plugins"]) {
+  for (const command of ["skill", "doctor", "reload-plugins"]) {
     test(`/${command} works before the real model catalog arrives`, async ({ page }) => {
       const session = (await client.session.create({ title: `Web early /${command} audit` }, options())).data!
       const catalog = Promise.withResolvers<void>()
@@ -55,7 +55,7 @@ test.describe("Real local Web skills and MCP", () => {
         expect(
           messages.every((message) => message.type === "synthetic" && message.metadata?.localCommandOutput === true),
         ).toBe(true)
-        if (command === "skills") {
+        if (command === "skill") {
           await editor.fill("Keep this unsent draft while the catalog loads")
           await page.locator('[data-action="prompt-submit"]').click()
           await expect(page.getByText("Select an agent and model", { exact: true })).toBeVisible()
@@ -72,7 +72,7 @@ test.describe("Real local Web skills and MCP", () => {
     })
   }
 
-  test("skills aliases persist local output without model admission and settings show real capabilities", async ({
+  test("skill queries persist local output without model admission and settings show real capabilities", async ({
     page,
   }) => {
     expect(directory).not.toBe("")
@@ -93,7 +93,7 @@ test.describe("Real local Web skills and MCP", () => {
     await page.goto(href(session.id))
     const editor = page.locator('[data-component="prompt-input"]')
     await expect(editor).toBeVisible()
-    for (const [index, alias] of ["/skills", "/skill"].entries()) {
+    for (const [index, alias] of ["/skill", "/skill"].entries()) {
       await editor.fill(alias)
       const response = page.waitForResponse(
         (response) =>

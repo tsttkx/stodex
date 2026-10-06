@@ -82,6 +82,40 @@ const prompt = (id: string, modelID = "luna") => ({
 })
 
 describe("Web V2 runtime", () => {
+  test("model commands serialize confirmation and the next prompt sees the confirmed choice", async () => {
+    const first = Promise.withResolvers<Response>()
+    const confirmed: string[] = []
+    using server = await fixture((request) => request.path.endsWith("/model") && confirmed.length === 0 ? first.promise : undefined)
+    const change = server.runtime.switchModel({ sessionID: "ses_cli_existing", model: { providerID: "test", id: "new" } }, async () => {
+      confirmed.push("new")
+    })
+    await until(() => server.requests.some((request) => request.path.endsWith("/model")))
+    expect(server.reconnect().waitForModel("ses_cli_existing")).toBe(change)
+    expect(confirmed).toEqual([])
+    expect(server.requests.some((request) => /\/(prompt|interrupt)$/.test(request.path))).toBe(false)
+    first.resolve(Response.json({}))
+    await server.reconnect().waitForModel("ses_cli_existing")
+    await server.runtime.prompt(prompt("msg_after_switch", confirmed[0]))
+    expect(server.requests.filter((request) => request.path.endsWith("/model")).map((request) => request.body.model)).toEqual([
+      { providerID: "test", id: "new" }, { providerID: "test", id: "new", variant: "high" },
+    ])
+    expect(server.runtime.waitForModel("ses_cli_existing")).toBeUndefined()
+  })
+
+  test("failed model writes do not confirm UI state and do not block another session", async () => {
+    using server = await fixture((request) => request.path === "/api/session/ses_fail/model"
+      ? Response.json({ message: "Model unavailable" }, { status: 409 }) : undefined)
+    const confirmed: string[] = []
+    await expect(server.runtime.switchModel({ sessionID: "ses_fail", model: { providerID: "test", id: "bad" } }, async () => {
+      confirmed.push("bad")
+    })).rejects.toBeDefined()
+    await server.runtime.switchModel({ sessionID: "ses_other", model: { providerID: "test", id: "good" } }, async () => {
+      confirmed.push("good")
+    })
+    expect(confirmed).toEqual(["good"])
+    expect(server.requests.some((request) => /\/(prompt|interrupt|config)$/.test(request.path))).toBe(false)
+  })
+
   test("continues the existing CLI Session and keeps runtime open across client recreation", async () => {
     using server = await fixture()
     expect(await server.runtime.prompt(prompt("msg_first"))).toBe(true)

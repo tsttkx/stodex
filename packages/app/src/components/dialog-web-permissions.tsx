@@ -1,0 +1,397 @@
+import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
+import type { ConfigPermissionSourceGetResponse, PermissionActionConfig, PermissionSavedInfo } from "@stodex-ai/sdk/v2"
+import { Dialog } from "@stodex-ai/ui/dialog"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
+import type { DirectorySDK } from "@/context/sdk"
+import type { ServerSDK } from "@/context/server-sdk"
+import { useLanguage } from "@/context/language"
+import { formatServerError } from "@/utils/server-errors"
+import { localWebDirectoryPicker, pickNativeWebDirectory } from "./directory-picker-native"
+import {
+  editWebPermission,
+  parseWebPermission,
+  permissionSources,
+  webPermissionRules,
+  webPermissionText,
+  webSavedPermissionRules,
+  workspacePermissionPattern,
+  type WebPermissionRule,
+  type WebPermissionSource,
+} from "@/utils/web-permission-rules"
+import "./dialog-web-permissions.css"
+
+type Tab = PermissionActionConfig | "workspace"
+type Data = {
+  sources: Record<WebPermissionSource, ConfigPermissionSourceGetResponse>
+  saved: PermissionSavedInfo[]
+  projectID: string
+}
+
+// CCB PermissionRuleList/PermissionRuleInput/AddPermissionRules navigation, with exact Stodex source APIs.
+export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerSDK }) {
+  const sdk = props.sdk
+  const server = props.server
+  const language = useLanguage()
+  const dialog = useDialog()
+  const lifetime = { alive: true }
+  onCleanup(() => {
+    lifetime.alive = false
+  })
+  const [state, setState] = createStore({
+    data: undefined as Data | undefined,
+    loading: true,
+    saving: false,
+    picking: false,
+    error: "",
+    tab: "allow" as Tab,
+    page: "list" as "list" | "input" | "source" | "detail",
+    query: "",
+    input: "",
+    selected: undefined as WebPermissionRule | undefined,
+    draft: undefined as Pick<WebPermissionRule, "tool" | "pattern" | "action"> | undefined,
+  })
+  let content: HTMLDivElement | undefined
+  createEffect(() => {
+    state.page
+    state.loading
+    queueMicrotask(() => {
+      if (!lifetime.alive) return
+      const target = content?.querySelector<HTMLElement>("[autofocus], input, button:not(:disabled):not([role=tab])")
+      ;(target ?? content)?.focus()
+    })
+  })
+  const sourceLabel = (source: WebPermissionRule["source"]) => language.t(`web.permissions.source.${source}`)
+  const read = async () => {
+    const [local, project, user, current] = await Promise.all([
+      sdk.client.config.permissionSource.get({ source: "localSettings" }, { throwOnError: true }),
+      sdk.client.config.permissionSource.get({ source: "projectSettings" }, { throwOnError: true }),
+      sdk.client.config.permissionSource.get({ source: "userSettings" }, { throwOnError: true }),
+      sdk.client.project.current({}, { throwOnError: true }),
+    ])
+    const saved = await sdk.client.v2.permission.saved.list({ projectID: current.data.id }, { throwOnError: true })
+    if (lifetime.alive)
+      setState(
+        "data",
+        reconcile({
+          sources: { localSettings: local.data, projectSettings: project.data, userSettings: user.data },
+          saved: saved.data.data,
+          projectID: current.data.id,
+        }),
+      )
+  }
+  const reload = async () => {
+    if (state.saving) return
+    setState({ loading: true, error: "" })
+    await read()
+      .catch((error: unknown) => {
+        if (lifetime.alive) setState("error", formatServerError(error))
+      })
+      .finally(() => {
+        if (lifetime.alive) setState("loading", false)
+      })
+  }
+  onMount(() => void reload())
+  const rules = createMemo(() => {
+    const data = state.data
+    if (!data) return []
+    return [
+      ...permissionSources.flatMap((source) => webPermissionRules(data.sources[source].permission, source)),
+      ...webSavedPermissionRules(data.saved, data.projectID),
+    ]
+  })
+  const displayed = createMemo(() =>
+    rules()
+      .filter((rule) =>
+        state.tab === "workspace"
+          ? rule.tool === "external_directory" && rule.action === "allow"
+          : rule.action === state.tab && !(rule.tool === "external_directory" && rule.action === "allow"),
+      )
+      .filter((rule) =>
+        `${webPermissionText(rule)} ${sourceLabel(rule.source)}`
+          .toLocaleLowerCase()
+          .includes(state.query.trim().toLocaleLowerCase()),
+      )
+      .toSorted((a, b) => webPermissionText(a).localeCompare(webPermissionText(b)) || a.source.localeCompare(b.source)),
+  )
+  const go = (page: typeof state.page) => setState({ page, error: "" })
+  const back = () => {
+    if (state.saving || state.picking) return
+    if (state.page === "list") return dialog.close()
+    if (state.page === "source" && state.tab !== "workspace") return go("input")
+    go("list")
+  }
+  const save = async (source: WebPermissionSource, remove?: WebPermissionRule) => {
+    const rule = remove ?? state.draft
+    if (!rule || state.saving || !state.data) return
+    setState({ saving: true, error: "" })
+    await (async () => {
+      // Re-read only the chosen source immediately before applying the delta. Preserve its current mode.
+      const current = await sdk.client.config.permissionSource.get({ source }, { throwOnError: true })
+      await sdk.client.config.permissionSource.update(
+        {
+          source,
+          permission: editWebPermission(current.data.permission, rule, !!remove),
+          ...(current.data.permissionMode ? { permissionMode: current.data.permissionMode } : {}),
+        },
+        { throwOnError: true },
+      )
+      await read()
+      if (lifetime.alive) go("list")
+    })()
+      .catch((error: unknown) => {
+        if (lifetime.alive) setState("error", formatServerError(error))
+      })
+      .finally(() => {
+        if (lifetime.alive) setState("saving", false)
+      })
+  }
+  const remove = async () => {
+    const rule = state.selected
+    if (!rule || state.saving) return
+    if (rule.source !== "saved") return save(rule.source, rule)
+    if (!rule.id || !state.data?.saved.some((item) => item.id === rule.id && item.projectID === state.data?.projectID))
+      return
+    setState({ saving: true, error: "" })
+    await sdk.client.v2.permission.saved
+      .remove({ id: rule.id }, { throwOnError: true })
+      .then(read)
+      .then(() => {
+        if (lifetime.alive) go("list")
+      })
+      .catch((error: unknown) => {
+        if (lifetime.alive) setState("error", formatServerError(error))
+      })
+      .finally(() => {
+        if (lifetime.alive) setState("saving", false)
+      })
+  }
+  const acceptDirectory = (value: string | string[] | null) => {
+    if (!lifetime.alive || typeof value !== "string" || !value) return
+    setState("draft", { tool: "external_directory", pattern: workspacePermissionPattern(value), action: "allow" })
+    go("source")
+  }
+  const chooseDirectory = async () => {
+    if (state.picking || state.saving) return
+    setState({ picking: true, error: "" })
+    await (async () => {
+      const selected = localWebDirectoryPicker(server.server, window.location.href)
+        ? await pickNativeWebDirectory(server.client, {
+            title: language.t("web.permissions.addDirectory"),
+            start: sdk.directory,
+          })
+        : undefined
+      if (!lifetime.alive) return
+      if (selected !== undefined) {
+        acceptDirectory(selected?.[0] ?? null)
+        return
+      }
+      const { DialogSelectDirectoryV2 } = await import("@/components/dialog-select-directory-v2")
+      if (lifetime.alive)
+        dialog.push(() => (
+          <DialogSelectDirectoryV2
+            title={language.t("web.permissions.addDirectory")}
+            server={server.server}
+            start={sdk.directory}
+            onSelect={acceptDirectory}
+          />
+        ))
+    })()
+      .catch((error: unknown) => {
+        if (lifetime.alive) setState("error", formatServerError(error))
+      })
+      .finally(() => {
+        if (lifetime.alive) setState("picking", false)
+      })
+  }
+  const submitRule = () => {
+    const rule = parseWebPermission(state.input)
+    if (!rule || state.tab === "workspace") return setState("error", language.t("web.permissions.invalid"))
+    setState("draft", { ...rule, action: state.tab })
+    go("source")
+  }
+  return (
+    <Dialog title={language.t("web.permissions.title")}>
+      <div
+        ref={content}
+        tabindex={-1}
+        class="web-permissions"
+        data-component="web-permissions"
+        data-kb-top-layer
+        onKeyDown={(event) => {
+          if (event.isComposing) return
+          if (event.key === "Escape") {
+            event.preventDefault()
+            event.stopPropagation()
+            back()
+            return
+          }
+          if (event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return
+          if (event.key === "/" && state.page === "list") {
+            event.preventDefault()
+            content?.querySelector<HTMLInputElement>("input")?.focus()
+            return
+          }
+          if ((event.key === "ArrowUp" || event.key === "ArrowDown") && event.target instanceof HTMLButtonElement) {
+            const buttons = Array.from(
+              content?.querySelectorAll<HTMLButtonElement>("button:not(:disabled):not([role=tab])") ?? [],
+            )
+            const index = buttons.indexOf(event.target)
+            if (index < 0 || !buttons.length) return
+            event.preventDefault()
+            buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus()
+          }
+          if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && state.page === "list") {
+            event.preventDefault()
+            const tabs = ["allow", "ask", "deny", "workspace"] as const
+            setState(
+              "tab",
+              tabs[(tabs.indexOf(state.tab) + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length]!,
+            )
+          }
+        }}
+      >
+        <p class="web-permissions-directory">{sdk.directory}</p>
+        <Show when={state.error}>
+          <p role="alert">{state.error}</p>
+        </Show>
+        <Show when={state.loading}>
+          <p role="status">{language.t("common.loading")}</p>
+        </Show>
+        <Show when={!state.loading && !state.data}>
+          <button onClick={() => void reload()}>{language.t("common.refresh")}</button>
+        </Show>
+        <Show when={state.data && !state.loading}>
+          <Show when={state.page === "list"}>
+            <div class="web-permissions-tabs" role="tablist">
+              <For each={["allow", "ask", "deny", "workspace"] as const}>
+                {(tab) => (
+                  <button
+                    role="tab"
+                    aria-selected={state.tab === tab}
+                    onClick={() => setState({ tab, query: "", error: "" })}
+                  >
+                    {language.t(`web.permissions.${tab}`)}
+                  </button>
+                )}
+              </For>
+            </div>
+            <p>{language.t(`web.permissions.description.${state.tab}`)}</p>
+            <input
+              aria-label={language.t("web.permissions.search")}
+              placeholder={language.t("web.permissions.search")}
+              value={state.query}
+              onInput={(event) => setState("query", event.currentTarget.value)}
+            />
+            <div class="web-permissions-list" role="tabpanel">
+              <Show
+                when={state.tab !== "workspace"}
+                fallback={
+                  <p>
+                    {sdk.directory} · {language.t("web.permissions.originalDirectory")}
+                  </p>
+                }
+              >
+                <button
+                  data-action="permission-add"
+                  onClick={() => {
+                    setState("input", "")
+                    go("input")
+                  }}
+                >
+                  {language.t("web.permissions.add")}
+                </button>
+              </Show>
+              <For each={displayed()}>
+                {(rule) => (
+                  <button
+                    data-permission-source={rule.source}
+                    data-permission-tool={rule.tool}
+                    data-permission-pattern={rule.pattern}
+                    onClick={() => {
+                      setState("selected", rule)
+                      go("detail")
+                    }}
+                  >
+                    <span>
+                      {state.tab === "workspace" ? rule.pattern.replace(/([\\/])\*$/, "$1") : webPermissionText(rule)}
+                    </span>
+                    <span class="web-permissions-source">{sourceLabel(rule.source)}</span>
+                  </button>
+                )}
+              </For>
+              <Show when={!displayed().length}>
+                <p>{language.t("web.permissions.empty")}</p>
+              </Show>
+              <Show when={state.tab === "workspace"}>
+                <button disabled={state.picking} onClick={() => void chooseDirectory()}>
+                  {language.t("web.permissions.addDirectory")}
+                </button>
+              </Show>
+            </div>
+          </Show>
+          <Show when={state.page === "input"}>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                submitRule()
+              }}
+            >
+              <label for="web-permission-input">{language.t("web.permissions.rule")}</label>
+              <p>{language.t("web.permissions.syntax")}</p>
+              <input
+                id="web-permission-input"
+                value={state.input}
+                onInput={(event) => setState("input", event.currentTarget.value)}
+                placeholder="Bash(git:*)"
+              />
+              <button type="submit">{language.t("web.permissions.continue")}</button>
+            </form>
+          </Show>
+          <Show when={state.page === "source" && state.draft}>
+            {(draft) => (
+              <>
+                <p>
+                  <strong>{webPermissionText(draft())}</strong> · {draft().action}
+                </p>
+                <p>{language.t("web.permissions.saveWhere")}</p>
+                <For each={permissionSources}>
+                  {(source) => (
+                    <button data-save-source={source} disabled={state.saving} onClick={() => void save(source)}>
+                      {sourceLabel(source)}
+                    </button>
+                  )}
+                </For>
+              </>
+            )}
+          </Show>
+          <Show when={state.page === "detail" && state.selected}>
+            {(rule) => (
+              <>
+                <p>
+                  <strong>{webPermissionText(rule())}</strong> · {rule().action}
+                </p>
+                <p>{sourceLabel(rule().source)}</p>
+                <p>{language.t("web.permissions.confirmDelete")}</p>
+                <button data-action="permission-delete-confirm" disabled={state.saving} onClick={() => void remove()}>
+                  {language.t("web.permissions.yes")}
+                </button>
+                <button disabled={state.saving} onClick={() => go("list")}>
+                  {language.t("web.permissions.no")}
+                </button>
+              </>
+            )}
+          </Show>
+        </Show>
+        <Show when={state.saving}>
+          <p role="status">{language.t("web.permissions.saving")}</p>
+        </Show>
+        <Show when={state.page !== "list"}>
+          <button disabled={state.saving || state.picking} onClick={back}>
+            {language.t("web.permissions.back")}
+          </button>
+        </Show>
+      </div>
+    </Dialog>
+  )
+}

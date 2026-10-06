@@ -229,19 +229,19 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
     }
 
-    const current = () => {
+    const resolve = (selection: ModelKey | undefined) => {
       const item = firstModel(
-        () => scope()?.model,
+        () => selection,
         () => agent.current()?.model,
         fallback,
       )
       if (!item) return
       return models.find(item)
     }
+    const current = () => resolve(scope()?.model)
 
-    const configured = () => {
+    const configured = (model = current()) => {
       const item = agent.current()
-      const model = current()
       if (!item || !model) return
       return getConfiguredAgentVariant({
         agent: { model: item.model, variant: item.variant },
@@ -250,6 +250,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     }
 
     const selected = () => scope()?.variant
+    const variantFor = (model: ReturnType<typeof current>) => {
+      if (!model) return
+      const variants = Object.keys(model.variants ?? {})
+      const resolved = resolveModelVariant({ variants, selected: selected(), configured: configured(model) })
+      if (resolved) return resolved
+      const saved = models.variant.get({ providerID: model.provider.id, modelID: model.id })
+      if (saved && variants.includes(saved)) return saved
+    }
 
     const snapshot = () => {
       const model = current()
@@ -279,6 +287,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const model = {
       ready: models.ready,
       current,
+      preview(selection: ModelKey | undefined) {
+        const model = resolve(selection)
+        if (!model) return
+        return { model, variant: variantFor(model) }
+      },
       recent,
       list: models.list,
       cycle(direction: 1 | -1) {
@@ -298,7 +311,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         model.set({ providerID: entry.provider.id, modelID: entry.id })
       },
       set(item: ModelKey | undefined, options?: { recent?: boolean }) {
-        startTransition(() =>
+        return startTransition(() =>
           batch(() => {
             setStore("last", {
               type: "model",
@@ -324,16 +337,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         configured,
         selected,
         current() {
-          const resolved = resolveModelVariant({
-            variants: this.list(),
-            selected: this.selected(),
-            configured: this.configured(),
-          })
-          if (resolved) return resolved
-          const model = current()
-          if (!model) return
-          const saved = models.variant.get({ providerID: model.provider.id, modelID: model.id })
-          if (saved && this.list().includes(saved)) return saved
+          return variantFor(current())
         },
         list() {
           const item = current()

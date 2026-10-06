@@ -72,6 +72,10 @@ import { showToast } from "@/utils/toast"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { ComposerPermissionControl } from "./prompt-input/composer-permission-control"
 import { SessionContextUsage } from "@/components/session-context-usage"
+import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command"
+import { webSessionRuntime } from "@/utils/web-session-runtime"
+import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
+import { formatServerError } from "@/utils/server-errors"
 
 export type PromptInputState = ReturnType<typeof usePrompt>
 
@@ -539,6 +543,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             slash: "help",
             onSelect: () => openCommands(true),
           },
+          {
+            id: "prompt.stop",
+            title: language.t("prompt.action.stop"),
+            description: "Stop the current session",
+            category: language.t("command.category.session"),
+            slash: "stop",
+            onSelect: () => void abort(),
+          },
         ]
       : []),
     {
@@ -704,7 +716,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         type: "builtin" as const,
       }))
 
-    const custom = sync().data.command.map((cmd) => ({
+    const custom = sync().data.command.filter((cmd) => cmd.name !== "skills" || !builtin.some((item) => item.trigger === "skills")).map((cmd) => ({
       id: `custom.${cmd.name}`,
       trigger: cmd.name,
       title: cmd.name,
@@ -715,20 +727,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     return [
       ...custom,
-      ...(platform.platform === "web" && !custom.some((item) => item.trigger === "skills")
-        ? [
-            {
-              id: "web.skills",
-              trigger: "skills",
-              title: "Skills",
-              description: language.t("command.skills.description"),
-              type: "custom" as const,
-              source: "command" as const,
-            },
-          ]
-        : []),
       ...(platform.platform === "web"
         ? [
+            { trigger: "skill", description: "List the skills available in this directory" },
+            { trigger: "cost", description: "Show recorded cost, duration, code changes, and per-model usage for this session" },
             { trigger: "doctor", description: "Diagnose and verify your Stodex installation and settings" },
             { trigger: "goal", description: "Set, view, pause, resume, or clear the session goal" },
             { trigger: "btw", description: "Ask a side question without interrupting the main conversation" },
@@ -1291,6 +1293,52 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       .map((part) => ("content" in part ? part.content : ""))
       .join("")
       .trim()
+    const modelCommand = platform.platform === "web" && store.mode === "normal" ? parseWebModelCommand(text) : undefined
+    if (modelCommand) {
+      event.preventDefault()
+      if (!modelCommand.arguments) {
+        handleSlashSelect(slashCommands().find((item) => item.id === "model.choose"))
+        return
+      }
+      const selection = props.controls.model.selection
+      const resolved = resolveWebModel(selection.list(), modelCommand.arguments)
+      if (resolved.error) {
+        showToast({ title: language.t("common.requestFailed"), description: resolved.error, variant: "error" })
+        return
+      }
+      const preview = selection.preview(resolved.selection)
+      if (!preview) {
+        showToast({ title: language.t("common.requestFailed"), description: "No configured model is available", variant: "error" })
+        return
+      }
+      const owner = prompt.capture()
+      const sessionID = props.controls.session.id
+      const client = sdk()
+      const images = imageAttachments()
+      closePopover()
+      clearEditor()
+      prompt.set([...DEFAULT_PROMPT, ...images], 0)
+      const confirmed = async () => {
+        if (prompt.capture() !== owner) return
+        await selection.set(resolved.selection, { recent: true })
+        if (prompt.capture() !== owner) return
+        showToast({ title: modelCommand.arguments === "default" ? "Using the configured default model" : `Set model to ${preview.model.name}` })
+      }
+      const request = sessionID
+        ? webSessionRuntime(client.client, client.scope).switchModel({
+            sessionID,
+            model: { providerID: preview.model.provider.id, id: preview.model.id, variant: preview.variant },
+          }, confirmed)
+        : confirmed()
+      return request.catch((error: unknown) => {
+        showToast({ title: language.t("common.requestFailed"), description: formatServerError(error, language.t, language.t("common.requestFailed")), variant: "error" })
+      })
+    }
+    if (platform.platform === "web" && store.mode === "normal" && /^\/stop\s+\S/i.test(text)) {
+      event.preventDefault()
+      showToast({ title: language.t("common.requestFailed"), description: "/stop does not accept arguments", variant: "error" })
+      return
+    }
     if (platform.platform === "web" && store.mode === "normal" && /^\/mcp(?:\s|$)/i.test(text)) {
       event.preventDefault()
       const owner = prompt.capture()
@@ -1396,6 +1444,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
 
     const ctrl = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+
+    if (platform.platform === "web" && store.mode === "normal" && store.popover === "slash" && !store.slashMenu && event.key === "Enter") {
+      const text = prompt.current().map((part) => ("content" in part ? part.content : "")).join("").trim()
+      if (parseWebLocalCommand(text) || slashCommands().some((item) => item.type === "builtin" && text === `/${item.trigger}`)) {
+        event.preventDefault()
+        if (!event.repeat) void handleSubmit(event)
+        return
+      }
+    }
 
     if (store.popover) {
       if (event.key === "Tab") {
