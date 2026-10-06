@@ -12,9 +12,18 @@
     "./performance/unit/visual-stability.test.ts",
     "./performance/timeline/session-timeline-stress.fixture.ts",
     "./performance/timeline/timeline-test-helpers.ts",
+    "./performance/timeline/first-navigation-benchmark.spec.ts",
+    "./performance/timeline/first-navigation-probe.ts",
+    "./performance/timeline/first-navigation-metrics.ts",
+    "./performance/timeline/session-tab-switch-probe.ts",
+    "./performance/timeline/session-tab-switch-metrics.ts",
+    "./performance/benchmark.ts",
+    "./performance/chrome-trace.ts",
     "./regression/new-session-panel-corner.spec.ts",
     "./regression/vcs-refresh.spec.ts",
     "./regression/session-timeline-context-resize.spec.ts",
+    "./regression/web-*.ts",
+    "./smoke/session-timeline.fixture.ts",
     "./utils/**/*.ts"
   ]
 }

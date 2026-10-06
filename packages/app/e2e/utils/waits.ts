@@ -7,5 +7,10 @@ export async function expectAppVisible(locator: Locator) {
 }
 
 export async function expectSessionTitle(page: Page, title: string) {
-  await expectAppVisible(page.getByRole("heading", { name: title }))
+  const heading = page
+    .getByRole("heading", { name: title, exact: true })
+    .or(page.locator(".web-conversation-heading > span").filter({ hasText: title }))
+    .first()
+  await expectAppVisible(heading)
+  await expect(heading).toHaveText(title)
 }

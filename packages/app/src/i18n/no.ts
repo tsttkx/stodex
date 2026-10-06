@@ -2,6 +2,15 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.tool.copyParameters": "Copy parameters",
+  "web.tool.copyResult": "Copy result",
+  "web.thinking.note": "Progress note",
+  "web.thinking.active": "Thinking",
+  "web.thinking.done": "Thought",
+  "web.thinking.failed": "Failed",
+  "web.thinking.seconds": "{{count}} s",
+  "web.thinking.steps": "{{count}} steps",
+  "web.thinking.label": "Thinking",
   "command.category.suggested": "Foreslått",
   "command.category.view": "Visning",
   "command.category.project": "Prosjekt",
@@ -1136,4 +1145,30 @@ export const dict = {
   "settings.general.row.pinchZoom.description": "Tillat knipebevegelser på styreflaten og Ctrl-rulling for å zoome",
   "settings.updates.action.downloading": "Laster ned...",
   "settings.updates.action.installing": "Installerer...",
+  "permission.mode.default": "Default",
+  "permission.mode.default.description": "Ask before edits, commands, external access, and workflow launches.",
+  "permission.mode.acceptEdits": "Accept edits",
+  "permission.mode.acceptEdits.description":
+    "Automatically allow file edits in this session; confirm other restricted operations.",
+  "permission.mode.plan": "Plan mode",
+  "permission.mode.plan.description": "Analyze and plan without changing project files or running commands.",
+  "permission.mode.auto": "Auto",
+  "permission.mode.auto.description":
+    "The server classifier reviews operations; unavailable classification falls back to approval or denial.",
+  "permission.mode.dontAsk": "Don't ask",
+  "permission.mode.dontAsk.description": "Deny operations that are not explicitly allowed by session permissions.",
+  "permission.mode.bypassPermissions": "Bypass permissions",
+  "permission.mode.bypassPermissions.description":
+    "Skip ordinary approval prompts; explicit denials and security checks still apply.",
+  "permission.mode.fullAccess": "Full access",
+  "permission.mode.delegate": "Delegate",
+  "permission.mode.unavailable": "Unavailable — this Stodex server has no corresponding capability.",
+  "permission.mode.managedDescription": "Permission mode for the current session, saved on the Stodex server.",
+  "permission.mode.managed": "Workflow permissions are managed by the workflow.",
+  "permission.mode.saveFailed": "Could not save permission mode",
+  "session.workbench.title": "Workbench",
+  "session.workbench.add": "Add to workbench",
+  "session.workbench.expand": "Expand workbench",
+  "session.workbench.restore": "Restore workbench",
+  "session.workbench.close": "Collapse workbench",
 } satisfies Partial<Record<Keys, string>>

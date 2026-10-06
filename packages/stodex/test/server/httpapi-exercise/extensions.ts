@@ -7,6 +7,22 @@ import type { Scenario } from "./types"
 const missing = "ses_httpapi_missing"
 
 export const extendedScenarios: Scenario[] = [
+  // The unattended exerciser must verify native routes without opening an OS window.
+  http.protected
+    .get("/native/directory-picker", "native.directoryPicker.available.requiresLocalBrowser")
+    .global()
+    .json(403, (body) => {
+      object(body)
+      check(typeof body.message === "string", "native selection must reject requests without a local browser origin")
+    }),
+  http.protected
+    .post("/native/directory-picker", "native.directoryPicker.open.requiresLocalBrowser")
+    .global()
+    .at(() => ({ path: "/native/directory-picker", body: {} }))
+    .json(403, (body) => {
+      object(body)
+      check(typeof body.message === "string", "unattended native selection must not launch a system dialog")
+    }),
   http.protected.get("/config/doctor", "config.doctor").json(200, (body) => {
     object(body)
     check(typeof body.version === "string", "doctor should report the running version")

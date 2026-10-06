@@ -14,6 +14,7 @@ export function createTimelineProjection(input: {
   parts: (messageID: string) => Part[]
   status: Accessor<SessionStatus>
   showReasoningSummaries: Accessor<boolean>
+  groupProcess?: Accessor<boolean>
 }) {
   const messageByID = createMemo(() => new Map(input.messages().map((message) => [message.id, message] as const)))
   const assistantMessagesByParent = createMemo(() => {
@@ -59,6 +60,7 @@ export function createTimelineProjection(input: {
             input.showReasoningSummaries(),
             input.status().type,
             activeMessageID() === userMessage.id,
+            input.groupProcess?.(),
           ),
         ),
       ),
@@ -90,6 +92,14 @@ export function createTimelineProjection(input: {
     const result = new Map<string, string>()
     rows().forEach((row) => {
       if (row._tag === "AssistantPart") result.set(row.userMessageID, row.group.key)
+      if (row._tag === "Process") result.set(row.userMessageID, row.groups.at(-1)!.key)
+    })
+    return result
+  })
+  const lastProcessKey = createMemo(() => {
+    const result = new Map<string, string>()
+    rows().forEach((row) => {
+      if (row._tag === "Process") result.set(row.userMessageID, TimelineRow.key(row))
     })
     return result
   })
@@ -98,6 +108,7 @@ export function createTimelineProjection(input: {
     activeMessageID,
     assistantMessagesByParent,
     lastAssistantGroupKey,
+    lastProcessKey,
     messageByID,
     messageRowIndex,
     messageLastRowIndex,

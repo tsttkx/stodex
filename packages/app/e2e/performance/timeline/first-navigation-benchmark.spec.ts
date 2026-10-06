@@ -43,8 +43,9 @@ benchmark.describe("performance: first navigation paint", () => {
       sourceSelector: messageSelector(fixture.expected.sourceMessageIDs.at(-1)!),
       destinationSelector: '[data-component="prompt-input"]',
       contentSelector,
+      clickSelector: '.web-rail button[aria-label="New session"]',
       navigate: async () => {
-        await page.locator(`[data-slot="titlebar-tabs"] a[href="${href}"]`).first().click()
+        await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
         await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
       },
     })
@@ -55,6 +56,9 @@ benchmark.describe("performance: first navigation paint", () => {
 
   benchmark("opens a child session without a blank frame", async ({ page, report }) => {
     await setup(page)
+    for (const header of await page.locator('.assistant-process-header[aria-expanded="false"]').all()) {
+      await header.click()
+    }
     const href = stressSessionHref(fixture.childID)
     const result = await measureFirstNavigation(page, {
       href,

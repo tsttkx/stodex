@@ -73,6 +73,7 @@ export const createDirSyncContext = (
       if (match.found) return serverSync.data.project[match.index]
     },
     session: {
+      parts: serverSync.session.parts,
       remember(session: Session) {
         serverSync.session.remember(session)
         index(session.id)

@@ -125,7 +125,7 @@ export default function NewSessionPage() {
       <div class="flex-1 min-h-0 flex flex-col gap-2 p-2">
         <div class="@container relative flex flex-col min-h-0 h-full flex-1">
           <div data-component="session-panel" class="flex-1 min-h-0 overflow-hidden rounded-[10px]">
-            <NewSessionDesignView web={platform.platform === "web"}>
+            <NewSessionDesignView web={platform.platform === "web"} directory={sdk().directory}>
               <div class={NEW_SESSION_CONTENT_WIDTH}>
                 <Show
                   when={prompt.ready() || promptReady()}

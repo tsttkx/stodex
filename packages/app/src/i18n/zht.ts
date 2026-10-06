@@ -3,6 +3,15 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.tool.copyParameters": "複製參數",
+  "web.tool.copyResult": "複製結果",
+  "web.thinking.note": "阶段说明",
+  "web.thinking.active": "思考中",
+  "web.thinking.done": "已思考",
+  "web.thinking.failed": "失败",
+  "web.thinking.seconds": "{{count}} 秒",
+  "web.thinking.steps": "{{count}} 个步骤",
+  "web.thinking.label": "思考",
   "command.category.suggested": "建議",
   "command.category.view": "檢視",
   "command.category.project": "專案",
@@ -154,8 +163,7 @@ export const dict = {
   "provider.connect.oauth.code.invalid": "授權碼無效",
   "provider.connect.oauth.auto.visit.prefix": "造訪 ",
   "provider.connect.oauth.auto.visit.link": "此連結",
-  "provider.connect.oauth.auto.visit.suffix":
-    " 並輸入以下程式碼，以連線你的帳戶並在 Stodex 中使用 {{provider}} 模型。",
+  "provider.connect.oauth.auto.visit.suffix": " 並輸入以下程式碼，以連線你的帳戶並在 Stodex 中使用 {{provider}} 模型。",
   "provider.connect.oauth.auto.confirmationCode": "確認碼",
   "provider.connect.toast.connected.title": "{{provider}} 已連線",
   "provider.connect.toast.connected.description": "現在可以使用 {{provider}} 模型了。",
@@ -1099,4 +1107,30 @@ export const dict = {
   "error.childStore.persistedProjectIconCreateFailed": "建立持續性專案圖示失敗",
   "error.childStore.storeCreateFailed": "建立儲存區失敗",
   "terminal.connectionLost.abnormalClose": "WebSocket 異常關閉：{{code}}",
+  "permission.mode.default": "Default",
+  "permission.mode.default.description": "Ask before edits, commands, external access, and workflow launches.",
+  "permission.mode.acceptEdits": "Accept edits",
+  "permission.mode.acceptEdits.description":
+    "Automatically allow file edits in this session; confirm other restricted operations.",
+  "permission.mode.plan": "Plan mode",
+  "permission.mode.plan.description": "Analyze and plan without changing project files or running commands.",
+  "permission.mode.auto": "Auto",
+  "permission.mode.auto.description":
+    "The server classifier reviews operations; unavailable classification falls back to approval or denial.",
+  "permission.mode.dontAsk": "Don't ask",
+  "permission.mode.dontAsk.description": "Deny operations that are not explicitly allowed by session permissions.",
+  "permission.mode.bypassPermissions": "Bypass permissions",
+  "permission.mode.bypassPermissions.description":
+    "Skip ordinary approval prompts; explicit denials and security checks still apply.",
+  "permission.mode.fullAccess": "Full access",
+  "permission.mode.delegate": "Delegate",
+  "permission.mode.unavailable": "Unavailable — this Stodex server has no corresponding capability.",
+  "permission.mode.managedDescription": "Permission mode for the current session, saved on the Stodex server.",
+  "permission.mode.managed": "Workflow permissions are managed by the workflow.",
+  "permission.mode.saveFailed": "Could not save permission mode",
+  "session.workbench.title": "工作台",
+  "session.workbench.add": "添加工作区内容",
+  "session.workbench.expand": "展开工作台",
+  "session.workbench.restore": "还原工作台",
+  "session.workbench.close": "收起工作台",
 } satisfies Partial<Record<Keys, string>>

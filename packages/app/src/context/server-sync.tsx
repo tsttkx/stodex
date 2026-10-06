@@ -1,11 +1,4 @@
-import type {
-  Config,
-  McpResource,
-  StodexClient,
-  Path,
-  Project,
-  ProviderAuthResponse,
-} from "@stodex-ai/sdk/v2/client"
+import type { Config, McpResource, StodexClient, Path, Project, ProviderAuthResponse } from "@stodex-ai/sdk/v2/client"
 import { showToast } from "@/utils/toast"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { type Accessor, batch, createMemo, getOwner, onCleanup, onMount, untrack } from "solid-js"
@@ -47,6 +40,8 @@ import type { ServerScope } from "@/utils/server-scope"
 import { persisted } from "@/utils/persist"
 import { toggleMcp } from "./global-sync/mcp"
 import { createServerSession } from "./server-session"
+import { usePlatform } from "./platform"
+import { observeWebSessionInput } from "@/utils/web-session-runtime"
 
 type GlobalStore = {
   ready: boolean
@@ -102,6 +97,7 @@ export type QueryOptionsApi = ReturnType<typeof makeQueryOptionsApi>
 
 export function createServerSyncContextInner(serverSDK: ServerSDK) {
   const language = useLanguage()
+  const platform = usePlatform()
   const owner = getOwner()
   if (!owner) throw new Error("ServerSync must be created within owner")
 
@@ -211,7 +207,19 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     bootstrapInstance,
   })
 
-  const session = createServerSession(serverSDK.client)
+  const session = createServerSession(serverSDK.client, {
+    v2: platform.platform === "web",
+    observe: (sessionID, messageID, decided) => observeWebSessionInput(serverSDK.scope, sessionID, messageID, decided),
+    onSession: (info) => {
+      const child = children.children[directoryKey(info.directory)]
+      if (!child) return
+      child[1]("session", (items) => {
+        const index = items.findIndex((item) => item.id === info.id)
+        if (index < 0) return [...items, info].sort((a, b) => a.id.localeCompare(b.id))
+        return items.map((item) => (item.id === info.id ? info : item))
+      })
+    },
+  })
 
   const children = createChildStoreManager({
     owner,
@@ -412,6 +420,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         for (const directory of Object.keys(children.children)) {
           queue.push(directory)
         }
+        if (platform.platform === "web") session.reconnect()
       }
       return
     }

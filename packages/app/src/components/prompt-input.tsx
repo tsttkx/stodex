@@ -70,6 +70,8 @@ import { promptPlaceholder } from "./prompt-input/placeholder"
 import { createPromptInputTransientState } from "./prompt-input/transient-state"
 import { showToast } from "@/utils/toast"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
+import { ComposerPermissionControl } from "./prompt-input/composer-permission-control"
+import { SessionContextUsage } from "@/components/session-context-usage"
 
 export type PromptInputState = ReturnType<typeof usePrompt>
 
@@ -664,6 +666,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       const pinned: AtOption[] = open.map((path) => ({ type: "file", path, display: path, recent: true }))
       const paths = await files.searchFilesAndDirectories(query)
       const fileOptions: AtOption[] = paths
+        .map((path) => (platform.platform === "web" ? path.replace(/\\/g, "/") : path))
         .filter((path) => !seen.has(path))
         .map((path) => ({ type: "file", path, display: path }))
       return [...pinned, ...fileOptions]
@@ -1432,6 +1435,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const designPlaceholder = () => {
     if (store.mode === "shell") return placeholder()
+    if (platform.platform === "web") return language.t("prompt.placeholder.simple")
     return "Ask anything, / for commands, @ for context..."
   }
 
@@ -1511,6 +1515,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 [props.class ?? ""]: !!props.class,
               }}
             >
+              <Show when={platform.platform === "web" && !newSession()}>
+                <div class="web-composer-context">
+                  <span class="web-composer-project" title={sdk().directory}>
+                    <Icon name="folder" size="small" />
+                    <span>{sdk().directory.split(/[\\/]/).filter(Boolean).at(-1)}</span>
+                  </span>
+                  <Show
+                    when={showAgentControl()}
+                    fallback={<span class="web-composer-agent">{props.controls.agents.current}</span>}
+                  >
+                    <ComposerAgentControl state={agentControlState()} />
+                  </Show>
+                </div>
+              </Show>
               <PromptDragOverlay
                 type={store.draggingType}
                 label={language.t(
@@ -1585,7 +1603,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   </div>
                 </div>
               </div>
-              <div class="flex h-11 items-center px-2">
+              <div class="flex h-11 items-center px-2" data-slot="composer-toolbar">
                 <div class="flex min-w-0 flex-1 items-center gap-1">
                   {fileAttachmentInput()}
                   <TooltipV2
@@ -1643,7 +1661,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </MenuV2.Portal>
                     </MenuV2>
                   </TooltipV2>
-                  <Show when={showAgentControl()}>
+                  <Show when={platform.platform === "web"}>
+                    <ComposerPermissionControl sessionID={props.controls.session.id} />
+                  </Show>
+                  <Show when={showAgentControl() && (platform.platform !== "web" || newSession())}>
                     <ComposerAgentControl state={agentControlState()} />
                   </Show>
                   {props.toolbar}
@@ -1711,6 +1732,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </div>
                   </Show>
                 </div>
+                <Show when={platform.platform === "web" && !!props.controls.session.id}>
+                  <SessionContextUsage placement="top" buttonAppearance="v2" />
+                </Show>
                 <TooltipV2 placement="top" inactive={!working() && blank()} value={tip()}>
                   <IconButton
                     data-action="prompt-submit"

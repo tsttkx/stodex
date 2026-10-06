@@ -28,6 +28,11 @@ export namespace TimelineRow {
     userMessageID: string
     reasoningHeading?: string
   }> {}
+  export class Process extends Data.TaggedClass("Process")<{
+    userMessageID: string
+    groups: PartGroup[]
+    previousAssistantPart: boolean
+  }> {}
   export class DiffSummary extends Data.TaggedClass("DiffSummary")<{
     userMessageID: string
     diffs: SummaryDiff[]
@@ -47,6 +52,7 @@ export namespace TimelineRow {
     | TurnDivider
     | AssistantPart
     | Thinking
+    | Process
     | DiffSummary
     | Error
     | Retry
@@ -65,6 +71,8 @@ export namespace TimelineRow {
         return `assistant-part:${row.userMessageID}:${row.group.key}`
       case "Thinking":
         return `thinking:${row.userMessageID}`
+      case "Process":
+        return `process:${row.userMessageID}:${row.groups[0].key}`
       case "DiffSummary":
         return `diff-summary:${row.userMessageID}`
       case "Error":

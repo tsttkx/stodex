@@ -1,3 +1,8 @@
+[data-component="dialog-v2"]:has(.directory-picker-v2) [data-slot="dialog-container"] {
+  width: min(640px, calc(100vw - 24px));
+  height: min(480px, calc(100dvh - 24px));
+}
+
 .directory-picker-v2-body {
   display: flex;
   min-height: 0;
@@ -12,6 +17,21 @@
   z-index: 10;
   display: flex;
   gap: 8px;
+}
+
+.directory-picker-v2-path > [data-component="text-input-v2"] {
+  min-width: 0;
+  flex: 1;
+}
+
+@media (max-width: 480px) {
+  .directory-picker-v2-path {
+    flex-wrap: wrap;
+  }
+
+  .directory-picker-v2-path > [data-component="text-input-v2"] {
+    flex-basis: 100%;
+  }
 }
 
 .directory-picker-v2-actions {

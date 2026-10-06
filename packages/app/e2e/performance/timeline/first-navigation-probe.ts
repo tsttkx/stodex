@@ -14,11 +14,12 @@ export async function measureFirstNavigation(
     sourceSelector: string
     destinationSelector: string
     contentSelector: string
+    clickSelector?: string
     navigate: () => Promise<void>
   },
 ) {
   await page.evaluate(
-    ({ href, destinationPath, sourceSelector, destinationSelector, contentSelector }) => {
+    ({ href, destinationPath, sourceSelector, destinationSelector, contentSelector, clickSelector }) => {
       const samples: FirstNavigationSample[] = []
       let started: number | undefined
       let running = true
@@ -49,7 +50,9 @@ export async function measureFirstNavigation(
         "click",
         (event) => {
           const link = event.target instanceof Element ? event.target.closest("a") : undefined
-          if (link?.getAttribute("href") !== href) return
+          if (clickSelector) {
+            if (!(event.target instanceof Element) || !event.target.closest(clickSelector)) return
+          } else if (link?.getAttribute("href") !== href) return
           started = performance.now()
           sample()
         },
@@ -68,6 +71,7 @@ export async function measureFirstNavigation(
       sourceSelector: input.sourceSelector,
       destinationSelector: input.destinationSelector,
       contentSelector: input.contentSelector,
+      clickSelector: input.clickSelector,
     },
   )
   await input.navigate()

@@ -8,11 +8,12 @@ import { useSpring } from "@stodex-ai/ui/motion-spring"
 import { showToast } from "@/utils/toast"
 import type { QuestionAnswer, QuestionRequest } from "@stodex-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
-import { useSDK } from "@/context/sdk"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useServerSDK } from "@/context/server-sdk"
 import { ScopedKey } from "@/utils/server-scope"
+import { useServerSync } from "@/context/server-sync"
+import { useSDK } from "@/context/sdk"
 
 const cache = new Map<string, { tab: number; answers: QuestionAnswer[]; custom: string[]; customOn: boolean[] }>()
 
@@ -62,8 +63,9 @@ function Option(props: {
 }
 
 export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit: () => void }> = (props) => {
-  const sdk = useSDK()
   const serverSDK = useServerSDK()
+  const serverSync = useServerSync()
+  const sdk = useSDK()
   const language = useLanguage()
   const cacheKey = ScopedKey.from(serverSDK().scope, props.request.id)
 
@@ -223,7 +225,11 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   }
 
   const replyMutation = useMutation(() => ({
-    mutationFn: (answers: QuestionAnswer[]) => sdk().client.question.reply({ requestID: props.request.id, answers }),
+    mutationFn: async (answers: QuestionAnswer[]) => {
+      await (serverSync().session.requests.enabled
+        ? serverSync().session.requests.question(props.request.sessionID, props.request.id, answers)
+        : sdk().client.question.reply({ requestID: props.request.id, answers }))
+    },
     onMutate: () => {
       props.onSubmit()
     },
@@ -235,7 +241,11 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   }))
 
   const rejectMutation = useMutation(() => ({
-    mutationFn: () => sdk().client.question.reject({ requestID: props.request.id }),
+    mutationFn: async () => {
+      await (serverSync().session.requests.enabled
+        ? serverSync().session.requests.question(props.request.sessionID, props.request.id)
+        : sdk().client.question.reject({ requestID: props.request.id }))
+    },
     onMutate: () => {
       props.onSubmit()
     },

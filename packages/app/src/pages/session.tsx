@@ -38,6 +38,7 @@ import { showToast } from "@/utils/toast"
 import { base64Encode, checksum } from "@stodex-ai/core/util/encode"
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
+import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
 import { ErrorPage } from "@/pages/error"
 import { CommentsProvider, useComments } from "@/context/comments"
 import { DirectoryDataProvider } from "@/pages/directory-layout"
@@ -46,7 +47,7 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
 import { useNotification } from "@/context/notification"
-import { PermissionProvider } from "@/context/permission"
+import { PermissionProvider, usePermission } from "@/context/permission"
 import { PromptProvider, usePrompt } from "@/context/prompt"
 import { usePlatform } from "@/context/platform"
 import { SDKProvider, useSDK } from "@/context/sdk"
@@ -96,6 +97,8 @@ import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/sessio
 import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
 import { createSessionOwnership } from "./session/session-ownership"
 import { createSessionLineage } from "./session/session-lineage"
+import { webSessionRuntime } from "@/utils/web-session-runtime"
+import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 
 type FollowupItem = FollowupDraft & { id: string }
 type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
@@ -347,6 +350,7 @@ export default function Page() {
   const serverSDK = useServerSDK()
   const settings = useSettings()
   const platform = usePlatform()
+  const permission = usePermission()
   const prompt = usePrompt()
   const comments = useComments()
   const terminal = useTerminal()
@@ -373,6 +377,8 @@ export default function Page() {
   const [ui, setUi] = createStore({
     pendingMessage: undefined as string | undefined,
     reviewSnap: false,
+    workbenchExpanded: false,
+    workbenchWidth: 0,
     scrollGesture: 0,
     scroll: {
       overflow: false,
@@ -449,6 +455,15 @@ export default function Page() {
     newSessionDesign() ? desktopV2ReviewOpen() || desktopTerminalOpen() : desktopReviewOpen(),
   )
   const desktopSidePanelOpen = createMemo(() => desktopSessionResizeOpen() || desktopFileTreeOpen())
+  const webWorkbench = createMemo(() => platform.platform === "web" && newSessionDesign() && desktopSidePanelOpen())
+  createEffect(() => {
+    if (!webWorkbench()) setUi("workbenchExpanded", false)
+  })
+  let workbench: HTMLDivElement | undefined
+  createResizeObserver(
+    () => workbench,
+    ({ width }) => setUi("workbenchWidth", width),
+  )
   let panelRow: HTMLDivElement | undefined
   const [panelRowWidth, setPanelRowWidth] = createSignal<number>()
   createResizeObserver(
@@ -543,6 +558,20 @@ export default function Page() {
   const visibleUserMessages = timeline.visibleUserMessages
 
   createEffect(() => {
+    const id = params.id
+    if (platform.platform !== "web" || !id || !messagesReady()) return
+    void webSessionRuntime(sdk().client, sdk().scope)
+      .open(id)
+      .catch((error: unknown) => {
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(error, language.t),
+        })
+      })
+  })
+
+  createEffect(() => {
     const tab = activeFileTab()
     if (!tab) return
 
@@ -557,6 +586,27 @@ export default function Page() {
         const msg = lastUserMessage()
         if (!msg) return
         syncSessionModel(local, msg)
+      },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => {
+        if (platform.platform !== "web") return
+        const current = info()
+        return JSON.stringify([current?.id, current?.agent, current?.model])
+      },
+      () => {
+        const current = info()
+        if (!current || platform.platform !== "web") return
+        local.session.reconcile({
+          sessionID: current.id,
+          agent: current.agent,
+          model: current.model
+            ? { providerID: current.model.providerID, modelID: current.model.id, variant: current.model.variant }
+            : undefined,
+        })
       },
     ),
   )
@@ -1512,7 +1562,8 @@ export default function Page() {
   let scrollStateTarget: HTMLDivElement | undefined
   let fillFrame: number | undefined
 
-  const jumpThreshold = (el: HTMLDivElement) => Math.max(400, el.clientHeight)
+  const jumpThreshold = (el: HTMLDivElement) =>
+    platform.platform === "web" && settings.general.newLayoutDesigns() ? 300 : Math.max(400, el.clientHeight)
 
   const updateScrollState = (el: HTMLDivElement) => {
     const max = el.scrollHeight - el.clientHeight
@@ -1666,7 +1717,7 @@ export default function Page() {
   )
 
   const draft = (id: string) =>
-    extractPromptFromParts(sync().data.part[id] ?? [], {
+    extractPromptFromParts(sync().session.parts(id), {
       directory: sdk().directory,
       attachmentName: language.t("common.attachment"),
     })
@@ -1717,6 +1768,18 @@ export default function Page() {
       const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
       if (!item) return
 
+      if (platform.platform === "web") {
+        const saved = await permission.waitForMode(item.sessionID, item.sessionDirectory).then(
+          () => true,
+          (err) => {
+            setFollowup("failed", input.sessionID, input.id)
+            fail(err)
+            return false
+          },
+        )
+        if (!saved || !owner.current()) return
+      }
+
       if (input.manual) setFollowup("paused", input.sessionID, undefined)
       setFollowup("failed", input.sessionID, undefined)
 
@@ -1725,6 +1788,14 @@ export default function Page() {
         sync: sync(),
         serverSync: serverSync(),
         draft: item,
+        messageID: item.id,
+        web:
+          platform.platform === "web"
+            ? {
+                scope: sdk().scope,
+                system: permissionModeSystemPrompt(permission.mode(item.sessionID, item.sessionDirectory)),
+              }
+            : undefined,
         optimisticBusy: item.sessionDirectory === sdk().directory,
       }).catch((err) => {
         setFollowup("failed", input.sessionID, input.id)
@@ -1814,12 +1885,13 @@ export default function Page() {
     setFollowup("edit", id, undefined)
   }
 
-  const halt = (sessionID: string) =>
-    busy(sessionID)
-      ? sdk()
-          .client.session.abort({ sessionID })
-          .catch(() => {})
-      : Promise.resolve()
+  const halt = (sessionID: string) => {
+    if (!busy(sessionID)) return Promise.resolve()
+    if (platform.platform === "web") return webSessionRuntime(sdk().client, sdk().scope).interrupt(sessionID)
+    return sdk()
+      .client.session.abort({ sessionID })
+      .catch(() => {})
+  }
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
@@ -2138,6 +2210,7 @@ export default function Page() {
                   actions={actions}
                   scroll={ui.scroll}
                   onResumeScroll={resumeScroll}
+                  onPauseAutoScroll={() => autoScroll.pause(true)}
                   setScrollRef={setScrollRef}
                   onScheduleScrollState={scheduleScrollState}
                   onAutoScrollHandleScroll={autoScroll.handleScroll}
@@ -2187,6 +2260,18 @@ export default function Page() {
   return (
     <SessionRouteFrame>
       <SessionHeader />
+      <Show when={webWorkbench()}>
+        <WebWorkbenchHeader
+          width={ui.workbenchWidth}
+          expanded={ui.workbenchExpanded}
+          expand={() => setUi("workbenchExpanded", (value) => !value)}
+          close={() => {
+            view().reviewPanel.close()
+            view().terminal.close()
+            layout.fileTree.close()
+          }}
+        />
+      </Show>
       <div
         ref={panelRow}
         data-component="session-panel-row"
@@ -2205,6 +2290,7 @@ export default function Page() {
           }}
           style={{
             width: sessionPanelWidth(),
+            display: webWorkbench() && ui.workbenchExpanded ? "none" : undefined,
           }}
         >
           {settings.general.newLayoutDesigns() ? (
@@ -2258,7 +2344,7 @@ export default function Page() {
         </Show>
         <Show when={newSessionDesign()}>
           <Show when={isDesktop() ? desktopV2PanelLayout().visible : terminalOpen()}>
-            <div class="min-w-0 h-full flex flex-1 flex-col">
+            <div ref={workbench} data-component="session-workbench" class="min-w-0 h-full flex flex-1 flex-col">
               <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
                 <div class="min-h-0 flex-1">
                   <SessionSidePanel

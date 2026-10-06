@@ -15,6 +15,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   let autoTimer: ReturnType<typeof setTimeout> | undefined
   let auto: { top: number; time: number } | undefined
+  let pausedOffset: number | undefined
 
   const threshold = () => options.bottomThreshold ?? 10
 
@@ -79,6 +80,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
   const scrollToBottom = (force: boolean) => {
     if (!force && !active()) return
 
+    if (force) pausedOffset = undefined
     if (force && store.userScrolled) setStore("userScrolled", false)
 
     const el = store.scrollRef
@@ -97,10 +99,11 @@ export function createAutoScroll(options: AutoScrollOptions) {
     scrollToBottomNow("auto")
   }
 
-  const stop = () => {
+  const stop = (force = false) => {
     const el = store.scrollRef
     if (!el) return
-    if (!canScroll(el)) {
+    if (force) pausedOffset = el.scrollTop
+    if (!canScroll(el) && pausedOffset === undefined) {
       if (store.userScrolled) setStore("userScrolled", false)
       return
     }
@@ -111,7 +114,6 @@ export function createAutoScroll(options: AutoScrollOptions) {
   }
 
   const handleWheel = (e: WheelEvent) => {
-    if (e.deltaY >= 0) return
     // If the user is scrolling within a nested scrollable region (tool output,
     // code block, etc), don't treat it as leaving the "follow bottom" mode.
     // Those regions opt in via `data-scrollable`.
@@ -119,6 +121,13 @@ export function createAutoScroll(options: AutoScrollOptions) {
     const target = e.target instanceof Element ? e.target : undefined
     const nested = target?.closest("[data-scrollable]")
     if (el && nested && nested !== el) return
+    if (e.deltaY >= 0) {
+      if (e.deltaY > 0 && el && pausedOffset !== undefined && distanceFromBottom(el) < threshold()) {
+        pausedOffset = undefined
+        if (store.userScrolled) setStore("userScrolled", false)
+      }
+      return
+    }
     stop()
   }
 
@@ -127,8 +136,16 @@ export function createAutoScroll(options: AutoScrollOptions) {
     if (!el) return
 
     if (!canScroll(el)) {
-      if (store.userScrolled) setStore("userScrolled", false)
+      if (store.userScrolled && pausedOffset === undefined) setStore("userScrolled", false)
       return
+    }
+
+    if (pausedOffset !== undefined) {
+      const previous = pausedOffset
+      pausedOffset = el.scrollTop
+      // A browser focus scroll can arrive after a detail click. Only movement back down resumes following.
+      if (el.scrollTop <= previous + 1) return
+      pausedOffset = undefined
     }
 
     if (distanceFromBottom(el) < threshold()) {
@@ -174,7 +191,8 @@ export function createAutoScroll(options: AutoScrollOptions) {
     () => {
       const el = store.scrollRef
       if (el && !canScroll(el)) {
-        if (store.userScrolled) setStore("userScrolled", false)
+        // A clicked detail can grow past the viewport on a later resize frame.
+        if (store.userScrolled && pausedOffset === undefined) setStore("userScrolled", false)
         return
       }
       if (!active()) return

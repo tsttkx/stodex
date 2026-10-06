@@ -3,13 +3,14 @@ import { showToast } from "@/utils/toast"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { Binary } from "@stodex-ai/core/util/binary"
 import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
-import { batch, type Accessor } from "solid-js"
+import { batch, onCleanup, type Accessor } from "solid-js"
 import { useTabs } from "@/context/tabs"
 import { useServerSync, type ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
+import { usePlatform } from "@/context/platform"
 import {
   createTabPromptState,
   type ContextItem,
@@ -24,8 +25,10 @@ import { Worktree as WorktreeState } from "@/utils/worktree"
 import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
-import { ScopedKey } from "@/utils/server-scope"
+import { ScopedKey, type ServerScope } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
+import { prepareWebPrompt, webSessionRuntime } from "@/utils/web-session-runtime"
+import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 
 type PendingPrompt = {
   abort: AbortController
@@ -52,6 +55,7 @@ type FollowupSendInput = {
   draft: FollowupDraft
   messageID?: string
   optimisticBusy?: boolean
+  web?: { scope: ServerScope; system?: string; delivery?: "steer" | "queue" }
   before?: () => Promise<boolean> | boolean
 }
 
@@ -88,12 +92,12 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         return false
       }
 
-      await input.client.session.command({
+      const command = {
         sessionID: input.draft.sessionID,
         command: cmd,
         arguments: tail.join(" "),
         agent: input.draft.agent,
-        model: `${input.draft.model.providerID}/${input.draft.model.modelID}`,
+        model: input.draft.model,
         variant: input.draft.variant,
         parts: images.map((attachment) => ({
           id: Identifier.ascending("part"),
@@ -102,6 +106,16 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           url: attachment.dataUrl,
           filename: attachment.filename,
         })),
+      }
+      if (input.web) {
+        return await webSessionRuntime(input.client, input.web.scope).command({
+          ...command,
+          id: input.messageID ?? Identifier.ascending("message"),
+        })
+      }
+      await input.client.session.command({
+        ...command,
+        model: `${command.model.providerID}/${command.model.modelID}`,
       })
       return true
     } catch (err) {
@@ -159,6 +173,24 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       return false
     }
 
+    if (input.web) {
+      const admitted = await webSessionRuntime(input.client, input.web.scope).prompt({
+        sessionID: input.draft.sessionID,
+        id: messageID,
+        agent: input.draft.agent,
+        model: input.draft.model,
+        variant: input.draft.variant,
+        prompt: () => prepareWebPrompt(input.client, requestParts, input.web?.system),
+        delivery: input.web.delivery,
+      })
+      if (!admitted) {
+        batch(() => {
+          setIdle()
+          remove()
+        })
+      }
+      return admitted
+    }
     await input.client.session.promptAsync({
       sessionID: input.draft.sessionID,
       agent: input.draft.agent,
@@ -201,12 +233,17 @@ type PromptSubmitInput = {
 }
 
 export function createPromptSubmit(input: PromptSubmitInput) {
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   const navigate = useNavigate()
   const sdk = useSDK()
   const sync = useSync()
   const serverSync = useServerSync()
   const local = useLocal()
   const permission = usePermission()
+  const platform = usePlatform()
   const prompt = input.prompt
   const layout = useLayout()
   const language = useLanguage()
@@ -239,6 +276,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       queued.cleanup()
       pending.delete(key)
       return Promise.resolve()
+    }
+    if (platform.platform === "web") {
+      return webSessionRuntime(sdk().client, sdk().scope)
+        .interrupt(sessionID)
+        .catch((error: unknown) => {
+          showToast({ title: language.t("common.requestFailed"), description: errorMessage(error), variant: "error" })
+        })
     }
     return sdk()
       .client.session.abort({
@@ -321,13 +365,30 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    input.addToHistory(currentPrompt, mode)
-    input.resetHistoryNavigation()
-
     const projectDirectory = currentSDK.directory
     const isNewSession = !params.id
-    const shouldAutoAccept = isNewSession && input.autoAccept()
+    const shouldAutoAccept = platform.platform !== "web" && isNewSession && input.autoAccept()
+    const permissionSettings = platform.platform === "web" ? permission.creation(currentSDK.directory) : undefined
     const worktreeSelection = input.newSessionWorktree?.() || "main"
+
+    if (platform.platform === "web" && initialSession) {
+      const saved = await permission.waitForMode(initialSession.id, projectDirectory).then(
+        () => true,
+        (error) => {
+          showToast({ title: language.t("permission.mode.saveFailed"), description: errorMessage(error) })
+          return false
+        },
+      )
+      // A delayed mode save must not submit into a different conversation or erase a newer draft.
+      if (!saved || disposed || !submission.current(prompt.capture()) || target.current() !== currentPrompt) return
+    }
+    const system =
+      platform.platform === "web"
+        ? permissionModeSystemPrompt(permission.mode(initialSession?.id, projectDirectory))
+        : undefined
+
+    input.addToHistory(currentPrompt, mode)
+    input.resetHistoryNavigation()
 
     let sessionDirectory = projectDirectory
     let client = currentSDK.client
@@ -374,7 +435,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     let session = initialSession
     if (!session && isNewSession) {
       const created = await client.session
-        .create()
+        .create(permissionSettings)
         .then((x) => x.data ?? undefined)
         .catch((err) => {
           showToast({
@@ -468,20 +529,18 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     if (mode === "shell") {
       clearInput()
-      client.session
-        .shell({
-          sessionID: session.id,
-          agent,
-          model,
-          command: text,
+      const shell = { sessionID: session.id, agent, model, command: text }
+      const request =
+        platform.platform === "web"
+          ? webSessionRuntime(client, currentSDK.scope).shell({ ...shell, id: Identifier.ascending("message") })
+          : client.session.shell(shell)
+      request.catch((err) => {
+        showToast({
+          title: language.t("prompt.toast.shellSendFailed.title"),
+          description: errorMessage(err),
         })
-        .catch((err) => {
-          showToast({
-            title: language.t("prompt.toast.shellSendFailed.title"),
-            description: errorMessage(err),
-          })
-          restoreInput()
-        })
+        restoreInput()
+      })
       return
     }
 
@@ -491,29 +550,32 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       const customCommand = currentSync.data.command.find((c) => c.name === commandName)
       if (customCommand) {
         clearInput()
-        client.session
-          .command({
-            sessionID: session.id,
-            command: commandName,
-            arguments: args.join(" "),
-            agent,
-            model: `${model.providerID}/${model.modelID}`,
-            variant,
-            parts: images.map((attachment) => ({
-              id: Identifier.ascending("part"),
-              type: "file" as const,
-              mime: attachment.mime,
-              url: attachment.dataUrl,
-              filename: attachment.filename,
-            })),
+        const command = {
+          sessionID: session.id,
+          command: commandName,
+          arguments: args.join(" "),
+          agent,
+          model,
+          variant,
+          parts: images.map((attachment) => ({
+            id: Identifier.ascending("part"),
+            type: "file" as const,
+            mime: attachment.mime,
+            url: attachment.dataUrl,
+            filename: attachment.filename,
+          })),
+        }
+        const request =
+          platform.platform === "web"
+            ? webSessionRuntime(client, currentSDK.scope).command({ ...command, id: Identifier.ascending("message") })
+            : client.session.command({ ...command, model: `${model.providerID}/${model.modelID}` })
+        request.catch((err) => {
+          showToast({
+            title: language.t("prompt.toast.commandSendFailed.title"),
+            description: formatServerError(err, language.t, language.t("common.requestFailed")),
           })
-          .catch((err) => {
-            showToast({
-              title: language.t("prompt.toast.commandSendFailed.title"),
-              description: formatServerError(err, language.t, language.t("common.requestFailed")),
-            })
-            restoreInput()
-          })
+          restoreInput()
+        })
         return
       }
     }
@@ -600,6 +662,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       messageID,
       optimisticBusy: sessionDirectory === projectDirectory,
       before: waitForWorktree,
+      web:
+        platform.platform === "web"
+          ? {
+              scope: currentSDK.scope,
+              system,
+            }
+          : undefined,
     }).catch((err) => {
       if (sessionDirectory === projectDirectory) {
         currentSync.set("session_status", session.id, { type: "idle" })

@@ -11,6 +11,7 @@ import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
 import { Titlebar, type TitlebarUpdate } from "./titlebar"
 import "./web-layout.css"
+import "./web-messages.css"
 
 export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const language = useLanguage()

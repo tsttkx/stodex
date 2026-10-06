@@ -1,0 +1,386 @@
+import type {
+  Message,
+  Part,
+  Session,
+  SessionMessage,
+  PermissionV2Request,
+  PermissionRequest,
+  QuestionV2Request,
+  QuestionRequest,
+} from "@stodex-ai/sdk/v2/client"
+
+type MessageBundle = {
+  info: Message
+  parts: Part[]
+  contextSummary?: string
+  contextRecent?: string
+  contextTokenEstimate?: { before: number; after: number }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function isInterruptedMessage(text: string) {
+  return (
+    text === "Provider turn interrupted" ||
+    text === "Tool execution interrupted" ||
+    text === "[Tool use interrupted]" ||
+    text.startsWith("[Request interrupted by user")
+  )
+}
+
+function adaptClaudeFileReadResult(tool: string, structured: Record<string, unknown>) {
+  if (tool.toLowerCase() !== "read" || structured.encoding !== "base64") return structured
+  const base64 = structured.content
+  const mime = structured.mime
+  if (
+    typeof base64 !== "string" ||
+    (mime !== "image/jpeg" && mime !== "image/png" && mime !== "image/gif" && mime !== "image/webp")
+  ) {
+    return structured
+  }
+  return {
+    type: "image",
+    file: {
+      base64,
+      type: mime,
+      originalSize: Math.floor((base64.length * 3) / 4) - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0),
+    },
+  }
+}
+
+// Keep the CLI transcript semantics at the Web data boundary.
+export function adaptSessionMessages(messages: SessionMessage[], session: Session | undefined): MessageBundle[] {
+  const fallbackModel = session?.model
+    ? { providerID: session.model.providerID, modelID: session.model.id, variant: session.model.variant }
+    : { providerID: "unknown", modelID: "unknown" }
+  return messages.flatMap((message): MessageBundle[] => {
+    // V2 system messages are model-only ContextUpdated instructions, including
+    // auto-memory. Match Claude's hidden meta messages at this display boundary;
+    // durable history and the provider's system messages remain intact.
+    if (message.type === "system") return []
+    // Agent and model switches are durable control events, not conversation
+    // messages, including when restoring history.
+    if (message.type === "agent-switched" || message.type === "model-switched") return []
+    // The interaction already has a durable visible record. Its queued model
+    // input contains reporting instructions and must not become a second user bubble.
+    if (
+      message.type === "user" &&
+      message.id.startsWith("msg_workflow_notification_") &&
+      message.metadata?.workflowNotification === true &&
+      message.metadata.taskNotification === true &&
+      message.metadata.workflowInteractionNotification === true &&
+      isRecord(message.metadata.origin) &&
+      message.metadata.origin.kind === "task-notification"
+    )
+      return []
+    if (message.type === "user" || (message.type === "synthetic" && message.metadata?.displayRole === "user")) {
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
+        role: "user",
+        time: message.time,
+        agent: session?.agent ?? "general",
+        model: fallbackModel,
+      }
+      const parts: Part[] = [
+        {
+          id: `${message.id}:text`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "text",
+          text: message.text,
+          synthetic:
+            message.type === "synthetic" &&
+            message.metadata?.memoryCommandOutput !== true &&
+            message.metadata?.taskNotification !== true,
+          metadata: message.metadata,
+        },
+        ...(message.type === "user" ? (message.files ?? []) : []).map((file, index) => ({
+          id: `${message.id}:file:${index}`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "file" as const,
+          mime: file.mime,
+          filename: file.name,
+          url: file.uri,
+        })),
+      ]
+      return [{ info, parts }]
+    }
+    if (message.type === "synthetic") {
+      const text = message.text
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? (message.type === "synthetic" ? message.sessionID : ""),
+        role: "assistant",
+        time:
+          message.metadata?.memoryCommandOutput === true
+            ? { ...message.time, completed: message.time.created }
+            : message.time,
+        parentID: typeof message.metadata?.parentID === "string" ? message.metadata.parentID : "",
+        modelID: fallbackModel.modelID,
+        providerID: fallbackModel.providerID,
+        mode: "",
+        agent: session?.agent ?? "general",
+        path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      }
+      return [
+        {
+          info,
+          parts: [
+            {
+              id: `${message.id}:text`,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "text",
+              text,
+              synthetic: message.type === "synthetic" && message.metadata?.memoryCommandOutput !== true,
+              metadata: {
+                ...message.metadata,
+                ...(message.metadata?.memoryCommandOutput === true
+                  ? {}
+                  : { claudeType: message.type === "synthetic" ? "synthetic" : "system" }),
+              },
+            },
+          ],
+        },
+      ]
+    }
+    if (message.type === "shell") {
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? "",
+        role: "user",
+        time: { created: message.time.created },
+        agent: session?.agent ?? "general",
+        model: fallbackModel,
+      }
+      const parts: Part[] = [
+        {
+          id: `${message.id}:command`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "text",
+          text: message.command,
+          metadata: { ...message.metadata, claudeType: "bash-input" },
+        },
+      ]
+      if (message.output || message.stderr) {
+        parts.push({
+          id: `${message.id}:output`,
+          sessionID: info.sessionID,
+          messageID: info.id,
+          type: "text",
+          text: [message.output, message.stderr].filter(Boolean).join("\n"),
+          metadata: {
+            ...message.metadata,
+            claudeType: "bash-output",
+            exitCode: message.exitCode,
+            interrupted: message.interrupted,
+          },
+        })
+      }
+      return [{ info, parts }]
+    }
+    if (message.type === "compaction") {
+      const info: Message = {
+        id: message.id,
+        sessionID: session?.id ?? "",
+        role: "assistant",
+        time: message.time,
+        parentID: "",
+        modelID: fallbackModel.modelID,
+        providerID: fallbackModel.providerID,
+        mode: "",
+        agent: session?.agent ?? "general",
+        path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      }
+      return [
+        {
+          info,
+          contextSummary: message.summary,
+          ...(message.recent ? { contextRecent: message.recent } : {}),
+          ...(message.tokenEstimate ? { contextTokenEstimate: message.tokenEstimate } : {}),
+          parts: [
+            {
+              id: `${message.id}:compaction`,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "compaction",
+              auto: message.reason === "auto",
+            },
+          ],
+        },
+      ]
+    }
+    if (message.type !== "assistant") return []
+    const info: Message = {
+      id: message.id,
+      sessionID: session?.id ?? "",
+      role: "assistant",
+      time: message.time,
+      parentID: "",
+      modelID: message.model.id,
+      providerID: message.model.providerID,
+      mode: "",
+      agent: message.agent,
+      path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
+      cost: message.cost ?? 0,
+      tokens: message.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      ...(message.usageKnown === undefined ? {} : { usageKnown: message.usageKnown }),
+      ...(message.costKnown === undefined ? {} : { costKnown: message.costKnown }),
+      ...(message.error
+        ? {
+            error:
+              message.error.type === "unknown"
+                ? { name: "APIError" as const, data: { message: message.error.message, isRetryable: false } }
+                : { name: "UnknownError" as const, data: { message: message.error.message } },
+          }
+        : {}),
+      ...(message.finish ? { finish: message.finish } : {}),
+    }
+    const parts = message.content.flatMap((part): Part[] => {
+      if (part.type === "text" || part.type === "reasoning") {
+        if (part.type === "text")
+          return [{ id: part.id, sessionID: info.sessionID, messageID: info.id, type: "text", text: part.text }]
+        return [
+          {
+            id: part.id,
+            sessionID: info.sessionID,
+            messageID: info.id,
+            type: "reasoning",
+            text: part.text,
+            time: {
+              start: part.time?.created ?? message.time.created,
+              ...((part.time?.completed ?? message.time.completed)
+                ? { end: part.time?.completed ?? message.time.completed }
+                : {}),
+            },
+            ...(part.providerMetadata ? { metadata: { providerMetadata: part.providerMetadata } } : {}),
+          },
+        ]
+      }
+      if (part.type === "tool") {
+        const started = part.time.created
+        if (part.state.status === "pending")
+          return [
+            {
+              id: part.id,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "tool",
+              callID: part.id,
+              tool: part.name,
+              state: { status: "pending", input: {}, raw: part.state.input },
+            },
+          ]
+        if (part.state.status === "running")
+          return [
+            {
+              id: part.id,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "tool",
+              callID: part.id,
+              tool: part.name,
+              state: {
+                status: "running",
+                input: part.state.input,
+                title: part.name,
+                metadata: part.state.structured,
+                time: { start: started },
+              },
+            },
+          ]
+        if (part.state.status === "completed") {
+          const content = part.state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+          const metadata = adaptClaudeFileReadResult(part.name, part.state.structured)
+          return [
+            {
+              id: part.id,
+              sessionID: info.sessionID,
+              messageID: info.id,
+              type: "tool",
+              callID: part.id,
+              tool: part.name,
+              state: {
+                status: "completed",
+                input: part.state.input,
+                output:
+                  metadata.type === "image"
+                    ? content || "Image read successfully"
+                    : typeof part.state.result === "string"
+                      ? part.state.result
+                      : content || JSON.stringify(part.state.result ?? part.state.content),
+                title: part.name,
+                metadata,
+                time: { start: started, end: part.time.completed ?? Date.now() },
+                ...(part.state.attachments
+                  ? {
+                      attachments: part.state.attachments.map((file, index) => ({
+                        id: `${part.id}:attachment:${index}`,
+                        sessionID: info.sessionID,
+                        messageID: info.id,
+                        type: "file" as const,
+                        mime: file.mime,
+                        filename: file.name,
+                        url: file.uri,
+                      })),
+                    }
+                  : {}),
+              },
+            },
+          ]
+        }
+        return [
+          {
+            id: part.id,
+            sessionID: info.sessionID,
+            messageID: info.id,
+            type: "tool",
+            callID: part.id,
+            tool: part.name,
+            state: {
+              status: "error",
+              input: part.state.input,
+              error: part.state.error.message,
+              metadata: isInterruptedMessage(part.state.error.message) ? { interrupted: true } : undefined,
+              time: { start: started, end: part.time.completed ?? Date.now() },
+            },
+          },
+        ]
+      }
+      return []
+    })
+    return [{ info, parts }]
+  })
+}
+
+export function adaptV2PermissionRequest(request: PermissionV2Request): PermissionRequest {
+  return {
+    id: request.id,
+    sessionID: request.sessionID,
+    permission: request.action,
+    patterns: request.resources,
+    metadata: request.metadata ?? {},
+    always: request.save ?? [],
+    ...(request.source?.type === "tool"
+      ? { tool: { messageID: request.source.messageID, callID: request.source.callID } }
+      : {}),
+  }
+}
+
+export function adaptV2QuestionRequest(request: QuestionV2Request): QuestionRequest {
+  return {
+    id: request.id,
+    sessionID: request.sessionID,
+    questions: request.questions,
+    ...(request.tool ? { tool: request.tool } : {}),
+  }
+}

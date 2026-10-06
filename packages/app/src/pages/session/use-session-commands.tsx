@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
+import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useSettings } from "@/context/settings"
@@ -19,6 +20,8 @@ import { extractPromptFromParts } from "@/utils/prompt"
 import { UserMessage } from "@stodex-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionOwnership } from "./session-ownership"
+import { webSessionRuntime } from "@/utils/web-session-runtime"
+import { Identifier } from "@/utils/id"
 
 export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
@@ -42,6 +45,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const language = useLanguage()
   const local = useLocal()
   const permission = usePermission()
+  const platform = usePlatform()
   const prompt = usePrompt()
   const sdk = useSDK()
   const settings = useSettings()
@@ -140,6 +144,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   const isAutoAcceptActive = () => {
     const sessionID = params.id
+    if (platform.platform === "web") return permission.mode(sessionID, sdk().directory) === "bypassPermissions"
     if (sessionID) return permission.isAutoAccepting(sessionID, sdk().directory)
     return permission.isAutoAcceptingDirectory(sdk().directory)
   }
@@ -285,6 +290,17 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   const toggleAutoAccept = () => {
     const sessionID = params.id
+    if (platform.platform === "web") {
+      void permission
+        .setMode(isAutoAcceptActive() ? "default" : "bypassPermissions", sessionID, sdk().directory)
+        .catch((error: unknown) => {
+          showToast({
+            title: language.t("permission.mode.saveFailed"),
+            description: error instanceof Error ? error.message : language.t("common.requestFailed"),
+          })
+        })
+      return
+    }
     if (sessionID) permission.toggleAutoAccept(sessionID, sdk().directory)
     else permission.toggleAutoAcceptDirectory(sdk().directory)
 
@@ -315,7 +331,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const parts = sync().data.part[message.id]
 
     if (sync().data.session_working(sessionID)) {
-      await client.session.abort({ sessionID }).catch(() => {})
+      if (platform.platform === "web") await webSessionRuntime(client, sdk().scope).interrupt(sessionID)
+      if (platform.platform !== "web") await client.session.abort({ sessionID }).catch(() => {})
     }
 
     await runCommand({
@@ -374,6 +391,15 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       return
     }
 
+    if (platform.platform === "web") {
+      await webSessionRuntime(sdk().client, sdk().scope).compact({
+        sessionID,
+        requestID: Identifier.ascending("message"),
+        model: { providerID: model.provider.id, modelID: model.id },
+        variant: local.model.variant.current(),
+      })
+      return
+    }
     await sdk().client.session.summarize({
       sessionID,
       modelID: model.id,
@@ -579,7 +605,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         ? language.t("command.permissions.autoaccept.disable")
         : language.t("command.permissions.autoaccept.enable"),
       keybind: "mod+shift+a",
-      disabled: false,
+      disabled:
+        permission.saving(params.id, sdk().directory) ||
+        info()?.metadata?.staticWorkflow !== undefined ||
+        info()?.metadata?.dynamicWorkflow !== undefined,
       onSelect: toggleAutoAccept,
     }),
   ]

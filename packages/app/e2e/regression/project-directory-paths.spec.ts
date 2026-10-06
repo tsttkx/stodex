@@ -1,11 +1,32 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { mockStodexServer } from "../utils/mock-server"
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: false } })),
+  )
+})
+
+async function mockDirectoryPath(page: Page) {
+  await page.route(
+    (url) => url.pathname === "/path",
+    (route) => {
+      const directory = new URL(route.request().url()).searchParams.get("directory") ?? "C:/Stodex"
+      return route.fulfill({
+        json: { directory, worktree: directory, home: "C:/Stodex", state: "C:/Stodex", config: "C:/Stodex" },
+      })
+    },
+  )
+}
 
 for (const input of [
   "C:/Stodex/示例 Project",
   "C:\\Stodex\\示例 Project",
   "//server/share/示例 Project",
   "\\\\server\\share\\示例 Project",
+  "C:/Stodex/示例 Project/",
+  "C:\\Stodex\\示例 Project\\",
+  "\\\\server\\share\\示例 Project\\",
 ]) {
   test(`project picker accepts Windows path ${input}`, async ({ page }) => {
     await mockStodexServer(page, {
@@ -15,6 +36,7 @@ for (const input of [
       sessions: [],
       pageMessages: () => ({ items: [] }),
     })
+    await mockDirectoryPath(page)
     await page.route(
       (url) => url.pathname === "/file",
       async (route) => {
@@ -65,6 +87,7 @@ for (const action of ["Enter", "Tab", "click"] as const) {
       sessions: [],
       pageMessages: () => ({ items: [] }),
     })
+    await mockDirectoryPath(page)
     await page.route(
       (url) => url.pathname === "/file",
       async (route) => {
@@ -113,7 +136,8 @@ for (const action of ["Enter", "Tab", "click"] as const) {
     )
     await input.press("Enter")
     await expect(dialog).not.toBeVisible()
-    await expect(page.getByPlaceholder(/Search sessions in next-project|在 next-project 中搜索会话/)).toBeVisible()
+    await expect(page.getByRole("button", { name: "next-project", exact: true })).toBeVisible()
+    await expect(page).toHaveURL(`/${Buffer.from("C:/Stodex/next-project").toString("base64url")}/session`)
   })
 }
 
@@ -134,6 +158,7 @@ for (const recentChild of [false, true]) {
       sessions: [],
       pageMessages: () => ({ items: [] }),
     })
+    await mockDirectoryPath(page)
     await page.route(
       (url) => url.pathname === "/file",
       async (route) => {
@@ -169,6 +194,7 @@ for (const recentChild of [false, true]) {
     )
     await dialog.getByRole("textbox").press("Enter")
     await expect(dialog).not.toBeVisible()
-    await expect(page.getByPlaceholder(/Search sessions in python-reports|在 python-reports 中搜索会话/)).toBeVisible()
+    await expect(page.getByRole("button", { name: "python-reports", exact: true })).toBeVisible()
+    await expect(page).toHaveURL(`/${Buffer.from(directory).toString("base64url")}/session`)
   })
 }

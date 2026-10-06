@@ -10,6 +10,8 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
+import { permissionModes } from "@/context/permission-mode"
+import { showToast } from "@/utils/toast"
 import { usePlatform, type DisplayBackend } from "@/context/platform"
 import { useServerSync } from "@/context/server-sync"
 import { useServerSDK } from "@/context/server-sdk"
@@ -268,14 +270,51 @@ export const SettingsGeneral: Component = () => {
           />
         </SettingsRow>
 
-        <SettingsRow
-          title={language.t("command.permissions.autoaccept.enable")}
-          description={language.t("toast.permissions.autoaccept.on.description")}
+        <Show
+          when={platform.platform === "web"}
+          fallback={
+            <>
+              {" "}
+              <SettingsRow
+                title={language.t("command.permissions.autoaccept.enable")}
+                description={language.t("toast.permissions.autoaccept.on.description")}
+              >
+                <div data-action="settings-auto-accept-permissions">
+                  <Switch checked={accepting()} disabled={!dir()} onChange={toggleAccept} />
+                </div>
+              </SettingsRow>
+            </>
+          }
         >
-          <div data-action="settings-auto-accept-permissions">
-            <Switch checked={accepting()} disabled={!dir()} onChange={toggleAccept} />
-          </div>
-        </SettingsRow>
+          <SettingsRow
+            title={language.t("settings.permissions.title")}
+            description={language.t("permission.mode.managedDescription")}
+          >
+            <Select
+              data-action="settings-permission-mode"
+              options={[...permissionModes]}
+              current={dir() ? permission.mode(params.id, dir()!) : "default"}
+              value={(mode) => mode}
+              label={(mode) => language.t(`permission.mode.${mode}`)}
+              disabled={
+                !dir() ||
+                permission.saving(params.id, dir()!) ||
+                serverSync().session.data.info[params.id ?? ""]?.metadata?.staticWorkflow !== undefined ||
+                serverSync().session.data.info[params.id ?? ""]?.metadata?.dynamicWorkflow !== undefined
+              }
+              onSelect={(mode) => {
+                const directory = dir()
+                if (!mode || !directory) return
+                void permission.setMode(mode, params.id, directory).catch((error: unknown) => {
+                  showToast({
+                    title: language.t("permission.mode.saveFailed"),
+                    description: error instanceof Error ? error.message : language.t("common.requestFailed"),
+                  })
+                })
+              }}
+            />
+          </SettingsRow>
+        </Show>
 
         <SettingsRow
           title={language.t("settings.general.row.shell.title")}
@@ -452,7 +491,9 @@ export const SettingsGeneral: Component = () => {
           description={
             <>
               {language.t("settings.general.row.theme.description")}{" "}
-              <Link href="https://github.com/tsttkx/tech/blob/dev/packages/web/src/content/docs/themes.mdx">{language.t("common.learnMore")}</Link>
+              <Link href="https://github.com/tsttkx/tech/blob/dev/packages/web/src/content/docs/themes.mdx">
+                {language.t("common.learnMore")}
+              </Link>
             </>
           }
         >

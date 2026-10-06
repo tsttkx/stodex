@@ -1,4 +1,5 @@
 import { base64Encode } from "@stodex-ai/core/util/encode"
+import { isPermissionMode } from "./permission-mode"
 
 export function acceptKey(sessionID: string, directory?: string) {
   if (!directory) return sessionID
@@ -50,11 +51,22 @@ function sessionLineage(session: { id: string; parentID?: string }[], sessionID:
 
 export function autoRespondsPermission(
   autoAccept: Record<string, boolean>,
-  session: { id: string; parentID?: string }[],
+  session: { id: string; parentID?: string; metadata?: Record<string, unknown> }[],
   permission: { sessionID: string },
   directory?: string,
 ) {
-  const value = sessionLineage(session, permission.sessionID)
+  const lineage = sessionLineage(session, permission.sessionID)
+  // Server permission modes own approval. Stale browser auto-accept preferences
+  // must not approve explicit asks or classifier fallback prompts.
+  if (
+    session.find((item) => item.id === permission.sessionID)?.metadata?.staticWorkflow === undefined &&
+    lineage.some((id) => {
+      const metadata = session.find((item) => item.id === id)?.metadata
+      return metadata?.staticWorkflow === undefined && isPermissionMode(metadata?.permissionMode)
+    })
+  )
+    return false
+  const value = lineage
     .map((id) => accepted(autoAccept, id, directory))
     .find((item): item is boolean => item !== undefined)
   return value ?? false

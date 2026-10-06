@@ -4,7 +4,8 @@ import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { List } from "@stodex-ai/ui/list"
 import type { ListRef } from "@stodex-ai/ui/list"
 import { getDirectory, getFilename } from "@stodex-ai/core/util/path"
-import { createMemo, createResource, createSignal } from "solid-js"
+import { createMemo, createResource } from "solid-js"
+import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import { ServerConnection } from "@/context/server"
 import { useGlobal } from "@/context/global"
@@ -21,6 +22,8 @@ import {
 interface DialogSelectDirectoryProps {
   title?: string
   multiple?: boolean
+  start?: string
+  browseCurrent?: boolean
   onSelect: (result: string | string[] | null) => void
   server: ServerConnection.Any
 }
@@ -66,7 +69,8 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   const dialog = useDialog()
   const language = useLanguage()
 
-  const [filter, setFilter] = createSignal("")
+  const [state, setState] = createStore({ filter: "" })
+  const filter = () => state.filter
   let list: ListRef | undefined
 
   const missingBase = createMemo(() => !(sync.data.path.home || sync.data.path.directory))
@@ -83,17 +87,24 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
 
   const home = createMemo(() => sync.data.path.home || fallbackPath()?.home || "")
   const start = createMemo(
-    () => sync.data.path.home || sync.data.path.directory || fallbackPath()?.home || fallbackPath()?.directory,
+    () =>
+      props.start ||
+      (props.browseCurrent ? sync.data.path.directory || fallbackPath()?.directory : undefined) ||
+      sync.data.path.home ||
+      sync.data.path.directory ||
+      fallbackPath()?.home ||
+      fallbackPath()?.directory,
   )
 
   const directories = createDirectorySearch({
     sdk,
     home,
     base: start,
+    browseCurrent: props.browseCurrent,
   })
 
   const target = createMemo(() => pickerAbsoluteInput(filter(), home(), start() ?? ""))
-  const exact = (row: Row) => !!filter() && pickerRelativePath(row.absolute, target()) === ""
+  const exact = (row: Row) => (props.browseCurrent || !!filter()) && pickerRelativePath(row.absolute, target()) === ""
 
   const recentProjects = createMemo(() => {
     const projects = serverCtx.projects.list()
@@ -163,7 +174,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
           group.category === "recent" ? language.t("home.recentProjects") : language.t("command.project.open")
         }
         ref={(r) => (list = r)}
-        onFilter={(value) => setFilter(cleanPickerInput(value))}
+        onFilter={(value) => setState("filter", cleanPickerInput(value))}
         onKeyEvent={(e, item) => {
           if (item && item.query !== filter() && (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey))) {
             e.preventDefault()

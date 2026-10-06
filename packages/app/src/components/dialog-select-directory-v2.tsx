@@ -7,6 +7,7 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { ServerConnection } from "@/context/server"
 import {
   absoluteTreePath,
@@ -43,6 +44,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
   const { sync, sdk } = global.ensureServerCtx(props.server)
   const dialog = useDialog()
   const language = useLanguage()
+  const platform = usePlatform()
   const policy = pickerMode(props.mode ?? "directory", props.start)
   const action = {
     file: language.t("dialog.directory.action.selectFile"),
@@ -78,6 +80,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
   const start = createMemo(
     () =>
       props.start ||
+      (platform.platform === "web" ? sync.data.path.directory || fallbackPath()?.directory : undefined) ||
       sync.data.path.home ||
       sync.data.path.directory ||
       fallbackPath()?.home ||

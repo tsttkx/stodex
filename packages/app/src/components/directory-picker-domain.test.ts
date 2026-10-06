@@ -152,6 +152,62 @@ test("resolves directory autocomplete from the current browser root", async () =
   expect(directories).toEqual(["/repo", "/repo/src"])
 })
 
+test("Web empty search lists the working directory without searching the home index", async () => {
+  const listed: string[] = []
+  const sdk = {
+    client: {
+      file: {
+        list: async (input: { directory: string }) => {
+          listed.push(input.directory)
+          return {
+            data: [
+              { name: "src", absolute: "D:/repo/src", type: "directory" },
+              { name: "readme.md", absolute: "D:/repo/readme.md", type: "file" },
+            ],
+          }
+        },
+      },
+      find: {
+        files: () => {
+          throw new Error("empty browse must not scan home")
+        },
+      },
+    },
+  } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
+  const search = createDirectorySearch({ sdk, home: () => "C:/empty-home", base: () => "D:/repo", browseCurrent: true })
+  expect(await search("")).toEqual(["D:/repo", "D:/repo/src"])
+  expect(listed).toEqual(["D:/repo"])
+})
+
+for (const value of ["D:/", "D:\\", "D:/示例 Project/", "D:\\示例 Project\\"]) {
+  test(`Web can select an empty directory or drive root with trailing separator: ${value}`, async () => {
+    const sdk = {
+      client: {
+        file: {
+          list: async (input: { directory: string }) => ({
+            data:
+              input.directory === "D:/"
+                ? [{ name: "示例 Project", type: "directory", absolute: "D:/示例 Project" }]
+                : [],
+          }),
+        },
+      },
+    } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
+    const search = createDirectorySearch({ sdk, home: () => "C:/home", base: () => "D:/repo", browseCurrent: true })
+    expect(await search(value)).toContain(
+      value.startsWith("D:/示例") || value.startsWith("D:\\示例") ? "D:/示例 Project" : "D:/",
+    )
+  })
+}
+
+test("Web does not offer an inaccessible drive as an existing directory", async () => {
+  const sdk = { client: { file: { list: async () => ({ error: new Error("not found") }) } } } as unknown as Parameters<
+    typeof createDirectorySearch
+  >[0]["sdk"]
+  const search = createDirectorySearch({ sdk, home: () => "C:/home", base: () => "D:/repo", browseCurrent: true })
+  expect(await search("Z:\\")).toEqual([])
+})
+
 test("identifies the next directory level to preload", () => {
   expect(
     preloadTreeDirectories("src/", [

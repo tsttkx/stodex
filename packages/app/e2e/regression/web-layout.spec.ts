@@ -39,6 +39,7 @@ async function setup(page: Page, legacy = false) {
 
 test("web uses a vertical session list and collapsing it preserves the mounted conversation", async ({ page }) => {
   await setup(page)
+  await expect(page).toHaveTitle(fixture.sessions.find((session) => session.id === fixture.sourceID)!.title)
   const sidebar = page.locator(".web-session-sidebar")
   await expect(sidebar.locator('[data-slot="titlebar-tabs"]')).toHaveAttribute("data-orientation", "vertical")
   await expect(sidebar.locator(`a[data-titlebar-tab-link][href="${href(fixture.sourceID)}"]`)).toBeVisible()
@@ -55,6 +56,69 @@ test("web uses a vertical session list and collapsing it preserves the mounted c
   ).toBe(true)
   await sidebar.locator(`a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
   await expect(page).toHaveURL(href(fixture.targetID))
+  await expect(page).toHaveTitle(fixture.sessions.find((session) => session.id === fixture.targetID)!.title)
+  const title = sidebar.locator('[data-active="true"] [data-slot="tab-title"]').first()
+  await expect(title).toHaveCSS("text-overflow", "ellipsis")
+  expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+})
+
+test("the new session rail action works after returning home without a registered project", async ({ page }) => {
+  await setup(page)
+  await expect(page.locator(".web-conversation-heading")).toContainText("Uncommitted changes inquiry")
+  await page.route(
+    (url) => url.pathname === "/project",
+    (route) => route.fulfill({ json: [] }),
+  )
+  await page.locator(".web-rail").getByRole("button", { name: "Home", exact: true }).last().click()
+  await expect(page).toHaveURL("/")
+  await expect(page).toHaveTitle("Stodex")
+  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
+})
+
+test("Web drafts stay out of the session list until the first message is sent", async ({ page }) => {
+  await setup(page)
+  const created = { ...fixture.sessions[0], id: "ses_web_first_message", title: "First Web message" }
+  const requests: unknown[] = []
+  await page.route(
+    (url) => url.pathname === "/session",
+    (route) => {
+      if (route.request().method() !== "POST") return route.fallback()
+      requests.push(route.request().postDataJSON())
+      return route.fulfill({ json: created })
+    },
+  )
+  await page.route(
+    (url) => url.pathname === `/session/${created.id}`,
+    (route) => route.fulfill({ json: created }),
+  )
+  await page.route(
+    (url) => url.pathname === `/api/session/${created.id}/prompt`,
+    (route) => route.fulfill({ json: {} }),
+  )
+  const links = page.locator(".web-session-sidebar a[data-titlebar-tab-link]")
+  const create = page.locator(".web-rail").getByRole("button", { name: "New session", exact: true })
+  await create.click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  const draft = page.url()
+  await create.click()
+  await create.click()
+  await expect(page).toHaveURL(draft)
+  await expect(links).toHaveCount(2)
+  expect(requests).toHaveLength(0)
+  await page.locator('[data-component="prompt-input"]').fill("Continue this task from the Web.")
+  await links.first().click()
+  await create.click()
+  await expect(page).toHaveURL(draft)
+  await expect(page.locator('[data-component="prompt-input"]')).toHaveText("Continue this task from the Web.")
+  await expect(links).toHaveCount(2)
+  expect(requests).toHaveLength(0)
+  await page.locator('[data-action="prompt-submit"]').click()
+  await expect(page).toHaveURL(href(created.id))
+  await expect(links).toHaveCount(3)
+  await expect(links.filter({ hasText: created.title })).toHaveCount(1)
+  expect(requests).toHaveLength(1)
 })
 
 test("mobile navigation traps focus, preserves IME Escape and restores the trigger", async ({ page }) => {
@@ -149,6 +213,136 @@ test("desktop workbench actions share one header row and open the existing panel
   await page.keyboard.press("Escape")
   await header.getByRole("button", { name: "Toggle terminal", exact: true }).click()
   await expect(page.getByRole("region", { name: "Terminal", exact: true })).toBeVisible()
+})
+
+test("Web session actions remain usable without a duplicate transcript header", async ({ page }) => {
+  await setup(page)
+  await expect(page.locator("[data-session-title]")).toHaveCount(0)
+  const composer = page.locator('[data-component="session-composer"]')
+  await expect(composer.locator(".web-composer-project")).toContainText(fixture.directory.split(/[\\/]/).at(-1)!)
+  await composer.getByRole("button", { name: "Permissions", exact: true }).click()
+  await expect(page.getByRole("menuitemradio", { name: "Default", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+
+  const updates: string[] = []
+  await page.route(`**/session/${fixture.sourceID}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback()
+    const title = route.request().postDataJSON().title as string
+    updates.push(title)
+    await route.fulfill({ json: { ...fixture.sessions.find((session) => session.id === fixture.sourceID), title } })
+  })
+  await page.locator("#stodex-titlebar-right").getByRole("button", { name: "More options", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("textbox", { name: "Rename", exact: true }).fill("Web review renamed")
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator(".web-conversation-heading")).toContainText("Web review renamed")
+  await expect(page).toHaveTitle("Web review renamed")
+  expect(updates).toEqual(["Web review renamed"])
+})
+
+test("a short Web window can scroll the welcome page to its composer", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 320 })
+  await setup(page)
+  await page.locator(".web-sidebar-heading").getByRole("button", { name: "New session", exact: true }).click()
+  const welcome = page.locator('[data-component="session-new-design"]')
+  await expect(welcome).toBeVisible()
+  const box = await welcome.boundingBox()
+  if (!box) throw new Error("Welcome viewport is unavailable")
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, 800)
+  await expect.poll(() => welcome.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await expect(welcome.locator('[data-action="prompt-submit"]')).toBeInViewport()
+  await expect(welcome.locator('[data-component="prompt-input"]')).toBeInViewport()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test("Web permission modes save real session payloads, restore after reload, and remain session scoped", async ({
+  page,
+}) => {
+  await setup(page)
+  const initial = fixture.sessions.find((session) => session.id === fixture.sourceID)!
+  let saved = {
+    ...initial,
+    metadata: { retained: "complete" },
+    permission: [{ permission: "edit", pattern: "private/**", action: "deny" }],
+  }
+  const updates: Array<{
+    metadata: { permissionMode: string }
+    permission: Array<{ permission: string; action: string; origin?: string }>
+  }> = []
+  await page.route(
+    (url) => url.pathname === "/session",
+    (route) => route.fulfill({ json: fixture.sessions.map((session) => (session.id === saved.id ? saved : session)) }),
+  )
+  await page.route(
+    (url) => url.pathname === `/session/${fixture.sourceID}`,
+    async (route) => {
+      if (route.request().method() === "GET") return route.fulfill({ json: saved })
+      if (route.request().method() !== "PATCH") return route.fallback()
+      const payload = route.request().postDataJSON()
+      updates.push(payload)
+      saved = { ...saved, ...payload }
+      return route.fulfill({ json: saved })
+    },
+  )
+  const trigger = page.locator('[data-action="prompt-permission"]')
+  const modes = [
+    ["acceptEdits", "Accept edits"],
+    ["plan", "Plan mode"],
+    ["auto", "Auto"],
+    ["dontAsk", "Don't ask"],
+    ["bypassPermissions", "Bypass permissions"],
+    ["default", "Default"],
+  ] as const
+  for (const [value, label] of modes) {
+    await trigger.click()
+    await expect(page.getByRole("menuitemradio")).toHaveCount(8)
+    await expect(page.getByRole("menuitemradio", { name: "Full access", exact: true })).toBeDisabled()
+    await expect(page.getByRole("menuitemradio", { name: "Delegate", exact: true })).toBeDisabled()
+    await page.getByRole("menuitemradio", { name: label, exact: true }).click()
+    await expect(trigger).toContainText(label)
+    await expect.poll(() => updates.at(-1)?.metadata.permissionMode).toBe(value)
+    expect(updates.at(-1)?.metadata).toMatchObject({ retained: "complete" })
+    expect(updates.at(-1)?.permission).toContainEqual({ permission: "edit", pattern: "private/**", action: "deny" })
+    await page.reload()
+    await expect(trigger).toContainText(label)
+  }
+  expect(updates.find((update) => update.metadata.permissionMode === "auto")?.permission).toContainEqual({
+    permission: "bash",
+    pattern: "*",
+    action: "ask",
+    origin: "mode",
+  })
+  await trigger.click()
+  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
+  await expect(trigger).toContainText("Plan mode")
+  await page.locator(`.web-navigation a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
+  await expect(trigger).toContainText("Default")
+})
+
+test("a failed Web mode save leaves the confirmed mode selected", async ({ page }) => {
+  await setup(page)
+  await page.route(
+    (url) => url.pathname === `/session/${fixture.sourceID}`,
+    async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback()
+      await route.fulfill({ status: 503, json: { message: "Permission service unavailable" } })
+    },
+  )
+  const trigger = page.locator('[data-action="prompt-permission"]')
+  await trigger.click()
+  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
+  await expect(page.getByText("Could not save permission mode", { exact: true })).toBeVisible()
+  await expect(trigger).toBeEnabled()
+  await expect(trigger).toContainText("Default")
+  await page.keyboard.press("Escape")
+  await trigger.click()
+  await expect(page.getByRole("menuitemradio", { name: "Default", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  )
 })
 
 for (const width of [768, 800, 1024, 1279]) {

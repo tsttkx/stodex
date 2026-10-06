@@ -208,6 +208,20 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         return tab
       },
       newDraft(draft: Omit<DraftTab, "type" | "draftID">, prompt?: string) {
+        const existing =
+          platform.platform === "web" && !prompt
+            ? store.findLast(
+                (tab) =>
+                  tab.type === "draft" &&
+                  tab.server === draft.server &&
+                  tab.directory === draft.directory &&
+                  tab.worktree === draft.worktree,
+              )
+            : undefined
+        if (existing) {
+          navigateTab(existing)
+          return
+        }
         const draftID = uuid()
         void startTransition(() => {
           setStore(

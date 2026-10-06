@@ -15,6 +15,30 @@ const permission = (sessionID: string) =>
   }) as Pick<PermissionRequest, "sessionID">
 
 describe("autoRespondsPermission", () => {
+  test.each(["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"])(
+    "server mode %s prevents stale browser grants from approving asks",
+    (permissionMode) => {
+      const sessions = [
+        { id: "root", metadata: { permissionMode } },
+        { id: "child", parentID: "root" },
+      ]
+      expect(autoRespondsPermission({ root: true, child: true }, sessions, permission("root"))).toBe(false)
+      expect(autoRespondsPermission({ root: true, child: true }, sessions, permission("child"))).toBe(false)
+    },
+  )
+
+  test("Static Workflow keeps its programmatic approval behavior", () => {
+    const sessions = [{ id: "static", metadata: { permissionMode: "auto", staticWorkflow: {} } }]
+    expect(autoRespondsPermission({ static: true }, sessions, permission("static"))).toBe(true)
+  })
+  test("Static Workflow children preserve their grants under an interactive host", () => {
+    const sessions = [
+      { id: "host", metadata: { permissionMode: "plan" } },
+      { id: "static", parentID: "host", metadata: { staticWorkflow: {} } },
+    ]
+    expect(autoRespondsPermission({ static: true }, sessions, permission("static"))).toBe(true)
+  })
+
   test.each(["constructor", "__proto__", "toString"])("requires an own approval for the session name %s", (id) => {
     const sessions = [session({ id }), session({ id: "child", parentID: id })]
     expect(autoRespondsPermission({}, sessions, permission(id))).toBe(false)

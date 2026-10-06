@@ -7,6 +7,8 @@ import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "./server-sync"
 import { useParams } from "@solidjs/router"
 import { decode64 } from "@/utils/base64"
+import { isPermissionMode, permissionModeRules, permissionModeUpdate, type PermissionMode } from "./permission-mode"
+import { adaptV2PermissionRequest } from "./session-v2-messages"
 import {
   acceptKey,
   directoryAcceptKey,
@@ -79,8 +81,63 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       },
       createStore({
         autoAccept: {} as Record<string, boolean>,
+        draftMode: {} as Record<string, PermissionMode>,
       }),
     )
+
+    const writes = new Map<string, Promise<void>>()
+    const [saving, setSaving] = createStore<Record<string, boolean>>({})
+    const modeKey = (sessionID: string, directory: string) => `${serverSDK().scope}/${acceptKey(sessionID, directory)}`
+    const sessionMode = (sessionID: string | undefined, directory: string): PermissionMode => {
+      const child = serverSync().child(directory)[0]
+      const value = sessionID
+        ? (serverSync().session.get(sessionID) ?? child.session.find((session) => session.id === sessionID))?.metadata
+            ?.permissionMode
+        : (store.draftMode[directory] ?? child.config.permission_mode)
+      return isPermissionMode(value) ? value : "default"
+    }
+
+    const setMode = (mode: PermissionMode, sessionID: string | undefined, directory: string) => {
+      if (!sessionID) {
+        setStore("draftMode", directory, mode)
+        return Promise.resolve()
+      }
+      const key = modeKey(sessionID, directory)
+      const sdk = serverSDK()
+      const sync = serverSync()
+      disable(sessionID, directory)
+      setSaving(key, true)
+      const write = (writes.get(key) ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(async () => {
+          // Read the complete metadata, including fork transcripts, before replacing it.
+          const session = (await sdk.client.session.get({ sessionID, directory }, { throwOnError: true })).data
+          if (!session) throw new Error("Session not found")
+          if (session.metadata?.staticWorkflow !== undefined || session.metadata?.dynamicWorkflow !== undefined) {
+            throw new Error("Workflow permissions are managed by the workflow")
+          }
+          if (mode !== "plan" && session.agent === "plan") {
+            await sdk
+              .ensureDirSdkContext(directory)
+              .client.v2.session.switchAgent({ sessionID, agent: "general" }, { throwOnError: true })
+          }
+          const updated = await sdk.client.session.update(
+            { sessionID, directory, ...permissionModeUpdate(session, mode) },
+            { throwOnError: true },
+          )
+          if (!updated.data) throw new Error("Permission mode was not saved")
+          sync.session.remember(updated.data)
+          sync.child(directory)[1]("session", (item) => item.id === sessionID, updated.data)
+        })
+      writes.set(key, write)
+      const finish = () => {
+        if (writes.get(key) !== write) return
+        writes.delete(key)
+        setSaving(key, false)
+      }
+      void write.then(finish, finish)
+      return write
+    }
 
     // When config has permission: "allow", auto-enable directory-level auto-accept
     createEffect(() => {
@@ -119,11 +176,12 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     }
 
     const respond: PermissionRespondFn = (input) => {
-      serverSDK()
-        .client.permission.respond(input)
-        .catch(() => {
-          responded.delete(input.permissionID)
-        })
+      const request = serverSync().session.requests.enabled
+        ? serverSync().session.requests.permission(input.sessionID, input.permissionID, input.response)
+        : serverSDK().client.permission.respond(input)
+      request.catch(() => {
+        responded.delete(input.permissionID)
+      })
     }
 
     function respondOnce(permission: PermissionRequest, directory?: string) {
@@ -164,9 +222,10 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
 
     const unsubscribe = serverSDK().event.listen((e) => {
       const event = e.details
-      if (event?.type !== "permission.asked") return
+      if (event?.type !== "permission.asked" && event?.type !== "permission.v2.asked") return
+      if (event.type === "permission.v2.asked" && !serverSync().session.requests.enabled) return
 
-      const perm = event.properties
+      const perm = event.type === "permission.v2.asked" ? adaptV2PermissionRequest(event.properties) : event.properties
       if (!shouldAutoRespond(perm, e.name)) return
 
       respondOnce(perm, e.name)
@@ -241,6 +300,18 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
 
     return {
       ready,
+      mode: sessionMode,
+      setMode,
+      saving(sessionID: string | undefined, directory: string) {
+        return !!sessionID && !!saving[modeKey(sessionID, directory)]
+      },
+      async waitForMode(sessionID: string, directory: string) {
+        await writes.get(modeKey(sessionID, directory))
+      },
+      creation(directory: string) {
+        const mode = sessionMode(undefined, directory)
+        return { metadata: { permissionMode: mode, interactive: true }, permission: permissionModeRules(mode) }
+      },
       respond,
       autoResponds(permission: PermissionRequest, directory?: string) {
         return shouldAutoRespond(permission, directory)

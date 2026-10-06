@@ -1,7 +1,7 @@
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { createQuery } from "@tanstack/solid-query"
-import { useNavigate, useSearchParams } from "@solidjs/router"
-import { type Accessor, createMemo } from "solid-js"
+import { useLocation, useNavigate, useSearchParams } from "@solidjs/router"
+import { type Accessor, createMemo, onCleanup } from "solid-js"
 import type { PromptInputControls } from "@/components/prompt-input"
 import type { PromptProjectControls } from "@/components/prompt-project-selector"
 import { useDirectoryPicker } from "@/components/directory-picker"
@@ -17,6 +17,7 @@ import { useSync } from "@/context/sync"
 import { useTabs } from "@/context/tabs"
 import { useProviders } from "@/hooks/use-providers"
 import { pathKey } from "@/utils/path-key"
+import { usePlatform } from "@/context/platform"
 
 export function createPromptInputController(input: {
   sessionKey: Accessor<string>
@@ -58,6 +59,8 @@ export function createPromptInputController(input: {
 }
 
 export function createPromptProjectControls() {
+  const platform = usePlatform()
+  const location = useLocation()
   const navigate = useNavigate()
   const layout = useLayout()
   const server = useServer()
@@ -66,6 +69,10 @@ export function createPromptProjectControls() {
   const tabs = useTabs()
   const global = useGlobal()
   const pickDirectory = useDirectoryPicker()
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   const [search] = useSearchParams<{ draftId?: string }>()
   const projectServer = () => serverSDK().server
   const projectServerCtx = createMemo(() => global.ensureServerCtx(projectServer()))
@@ -110,10 +117,26 @@ export function createPromptProjectControls() {
   const addProject = (title: string, serverKey?: string) => {
     const conn = serverKey ? server.list.find((conn) => ServerConnection.key(conn) === serverKey) : projectServer()
     if (!conn) return
+    const target = {
+      pathname: location.pathname,
+      search: location.search,
+      server: ServerConnection.key(projectServer()),
+    }
     pickDirectory({
       server: conn,
       title,
+      start:
+        platform.platform === "web" && ServerConnection.key(conn) === ServerConnection.key(projectServer())
+          ? sdk().directory
+          : undefined,
       onSelect: (result) => {
+        if (
+          disposed ||
+          location.pathname !== target.pathname ||
+          location.search !== target.search ||
+          ServerConnection.key(projectServer()) !== target.server
+        )
+          return
         const directory = Array.isArray(result) ? result[0] : result
         if (directory) selectProject(directory, serverKey)
       },

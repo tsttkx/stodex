@@ -164,6 +164,10 @@ import type {
   McpWebSocketConfig,
   ModelRef,
   MoveSessionDestination,
+  NativeDirectoryPickerAvailableErrors,
+  NativeDirectoryPickerAvailableResponses,
+  NativeDirectoryPickerOpenErrors,
+  NativeDirectoryPickerOpenResponses,
   OutputFormat,
   Part as Part2,
   PartDeleteErrors,
@@ -1826,6 +1830,65 @@ export class Global extends HeyApiClient {
   private _config?: Config
   get config(): Config {
     return (this._config ??= new Config({ client: this.client }))
+  }
+}
+
+export class DirectoryPicker extends HeyApiClient {
+  /**
+   * Check local system folder picker availability
+   */
+  public available<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<
+      NativeDirectoryPickerAvailableResponses,
+      NativeDirectoryPickerAvailableErrors,
+      ThrowOnError
+    >({ url: "/native/directory-picker", ...options })
+  }
+
+  /**
+   * Select a folder using the local operating system
+   */
+  public open<ThrowOnError extends boolean = false>(
+    parameters?: {
+      title?: string
+      start?: string
+      multiple?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "title" },
+            { in: "body", key: "start" },
+            { in: "body", key: "multiple" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      NativeDirectoryPickerOpenResponses,
+      NativeDirectoryPickerOpenErrors,
+      ThrowOnError
+    >({
+      url: "/native/directory-picker",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class Native extends HeyApiClient {
+  private _directoryPicker?: DirectoryPicker
+  get directoryPicker(): DirectoryPicker {
+    return (this._directoryPicker ??= new DirectoryPicker({ client: this.client }))
   }
 }
 
@@ -9009,6 +9072,11 @@ export class StodexClient extends HeyApiClient {
   private _global?: Global
   get global(): Global {
     return (this._global ??= new Global({ client: this.client }))
+  }
+
+  private _native?: Native
+  get native(): Native {
+    return (this._native ??= new Native({ client: this.client }))
   }
 
   private _event?: Event

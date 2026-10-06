@@ -28,6 +28,7 @@ import { ServerConnection, useServer } from "@/context/server"
 import { tabKey, useTabs } from "@/context/tabs"
 import "./titlebar.css"
 import { newTabTooltipKeybind } from "./command-tooltip-keybind"
+import { useDirectoryPicker } from "./directory-picker"
 
 type TauriDesktopWindow = {
   startDragging?: () => Promise<void>
@@ -61,9 +62,9 @@ export type TitlebarUpdate = {
   install: () => void
 }
 
-export function useTitlebarRightMount() {
+export function useTitlebarRightMount(id = "stodex-titlebar-right") {
   const [mount, setMount] = createSignal<HTMLElement | null>(null)
-  onMount(() => setMount(document.getElementById("stodex-titlebar-right")))
+  onMount(() => setMount(document.getElementById(id)))
   return mount
 }
 
@@ -263,6 +264,7 @@ export function Titlebar(props: {
           {(_) => {
             const layout = useLayout()
             const global = useGlobal()
+            const pickDirectory = useDirectoryPicker()
 
             const tabs = useTabs()
             const tabsStore = tabs.store
@@ -290,6 +292,9 @@ export function Titlebar(props: {
                 .find((item) => ServerConnection.key(item) === (route.server ?? server.key))
               return (conn ? global.ensureServerCtx(conn).sync.session.peek(route.sessionId) : undefined) ?? session()
             })
+            createEffect(() => {
+              if (web()) document.title = headingSession()?.title || "Stodex"
+            })
 
             const matchRoute = (route: LayoutRoute) => {
               if (route.type === "home") return
@@ -314,6 +319,7 @@ export function Titlebar(props: {
             }
 
             const currentTab = () => matchRoute(layout.route())
+            const visibleTabs = () => (props.navigation ? tabsStore.filter((tab) => tab.type === "session") : tabsStore)
 
             createEffect(() => {
               const route = layout.route()
@@ -366,6 +372,15 @@ export function Titlebar(props: {
                   tabs.newDraft({ server: ServerConnection.key(conn), directory: project.worktree }, "")
                   return
                 }
+                const recent = tabsStore.findLast((tab) =>
+                  tab.type === "draft" ? !!tab.directory : !!tabs.info[tabKey(tab)]?.directory,
+                )
+                const directory =
+                  recent?.type === "draft" ? recent.directory : recent && tabs.info[tabKey(recent)]?.directory
+                if (recent && directory) {
+                  tabs.newDraft({ server: recent.server, directory }, "")
+                  return
+                }
               }
 
               const current = layout.projects.list()[0]
@@ -378,7 +393,28 @@ export function Titlebar(props: {
                 const project = global.ensureServerCtx(conn).projects.list()[0]
                 return project ? [{ server: ServerConnection.key(conn), project }] : []
               })[0]
-              if (!fallback) return
+              if (!fallback) {
+                if (!web()) {
+                  command.trigger("project.open")
+                  return
+                }
+                const conn = server.current ?? global.servers.list()[0]
+                if (!conn) return
+                const initialPath = path()
+                const target = global.ensureServerCtx(conn)
+                pickDirectory({
+                  server: conn,
+                  title: language.t("command.project.open"),
+                  onSelect: (result) => {
+                    const directory = Array.isArray(result) ? result[0] : result
+                    if (!directory || path() !== initialPath) return
+                    target.projects.open(directory)
+                    target.projects.touch(directory)
+                    tabs.newDraft({ server: ServerConnection.key(conn), directory }, "")
+                  },
+                })
+                return
+              }
 
               tabs.newDraft({ server: fallback.server, directory: fallback.project.worktree }, "")
             }
@@ -431,13 +467,10 @@ export function Titlebar(props: {
                   keybind: `mod+option+ArrowLeft,ctrl+shift+tab`,
                   hidden: true,
                   onSelect: () => {
-                    let index = tabsStore.findIndex((tab) => tab === currentTab())
-                    if (index === -1) return
-
-                    index -= 1
-                    if (index === -1) index = tabsStore.length - 1
-
-                    const next = tabsStore[index]
+                    const items = visibleTabs()
+                    const index = items.findIndex((tab) => tab === currentTab())
+                    if (index === -1 && !props.navigation) return
+                    const next = items[(index <= 0 ? items.length : index) - 1]
                     if (next) tabs.select(next)
                   },
                 },
@@ -448,13 +481,10 @@ export function Titlebar(props: {
                   keybind: `mod+option+ArrowRight,ctrl+tab`,
                   hidden: true,
                   onSelect: () => {
-                    let index = tabsStore.findIndex((tab) => tab === currentTab())
-                    if (index === -1) return
-
-                    index += 1
-                    if (index === tabsStore.length) index = 0
-
-                    const next = tabsStore[index]
+                    const items = visibleTabs()
+                    const index = items.findIndex((tab) => tab === currentTab())
+                    if (index === -1 && !props.navigation) return
+                    const next = items[(index + 1) % items.length]
                     if (next) tabs.select(next)
                   },
                 },
@@ -464,7 +494,7 @@ export function Titlebar(props: {
             const [tabsAreOverflowing, setTabsAreOverflowing] = createSignal(false)
             const strip = () => (
               <TitlebarTabStrip
-                tabs={tabsStore}
+                tabs={visibleTabs()}
                 currentTab={currentTab}
                 vertical={!!props.navigation}
                 forceTruncate={tabsAreOverflowing()}
@@ -478,7 +508,11 @@ export function Titlebar(props: {
                   const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
                   if (index !== -1) tabsStoreActions.closeTab(index)
                 }}
-                onReorder={(keys) => tabsStoreActions.reorder(keys)}
+                onReorder={(keys) =>
+                  tabsStoreActions.reorder(
+                    props.navigation ? [...keys, ...tabsStore.filter((tab) => tab.type === "draft").map(tabKey)] : keys,
+                  )
+                }
               />
             )
 
@@ -512,7 +546,9 @@ export function Titlebar(props: {
                             (creating() ? language.t("command.session.new") : language.t("home.title"))}
                         </span>
                         <Show when={headingSession()?.directory}>
-                          <small>{headingSession()?.directory}</small>
+                          <small title={headingSession()?.directory}>
+                            {headingSession()?.directory.split(/[\\/]/).filter(Boolean).at(-1)} · Stodex
+                          </small>
                         </Show>
                       </div>
                     </>
@@ -573,6 +609,9 @@ export function Titlebar(props: {
                 </Show>
                 <div class="flex-1" />
                 <TitlebarV2Right state={v2RightState()} />
+                <Show when={props.navigation}>
+                  <div id="stodex-workbench-header" />
+                </Show>
                 <Show when={windows() && !electronWindows()}>
                   <div data-tauri-decorum-tb class="flex flex-row" />
                 </Show>

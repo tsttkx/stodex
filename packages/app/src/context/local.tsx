@@ -376,6 +376,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       model,
       agent,
       session: {
+        reconcile(remote: { sessionID: string; agent?: string; model?: ModelKey }) {
+          const session = id()
+          if (!session || remote.sessionID !== session) return
+          setSaved("session", session, (current) => ({
+            ...current,
+            ...(remote.agent ? { agent: remote.agent } : {}),
+            ...(remote.model ? { model: remote.model, variant: remote.model.variant ?? null } : {}),
+          }))
+        },
         reset() {
           setStore({ draft: undefined, promoting: undefined })
         },

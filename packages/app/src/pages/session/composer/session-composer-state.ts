@@ -81,8 +81,10 @@ export function createSessionComposerController(options?: { closeMs?: number | (
     if (store.responding === perm.id) return
 
     setStore("responding", perm.id)
-    sdk()
-      .client.permission.respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    const request = serverSync().session.requests.enabled
+      ? serverSync().session.requests.permission(perm.sessionID, perm.id, response)
+      : sdk().client.permission.respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    request
       .catch((err: unknown) => {
         const description = err instanceof Error ? err.message : String(err)
         showToast({ title: language.t("common.requestFailed"), description })

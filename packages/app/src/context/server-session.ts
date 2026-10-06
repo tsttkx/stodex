@@ -17,6 +17,10 @@ import { diffs as cleanDiffs, message as cleanMessage } from "@/utils/diffs"
 import { sessionNotFoundError } from "@/utils/server-errors"
 import { rootSession } from "@/utils/session-route"
 import { dropSessionCaches, pickSessionCacheEvictions, SESSION_CACHE_LIMIT } from "./global-sync/session-cache"
+import { loadSessionV2Page } from "./session-v2-history"
+import { createSessionV2Events } from "./session-v2-events"
+import { adaptSessionMessages } from "./session-v2-messages"
+import { createSessionRequests } from "./session-requests"
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const cmpMessage = (a: Message, b: Message) => a.time.created - b.time.created || cmp(a.id, b.id)
@@ -135,7 +139,15 @@ function reconcileFetched<T extends { id: string }>(
   return [...result.values()].sort((a, b) => cmp(a.id, b.id))
 }
 
-export function createServerSession(client: StodexClient, options?: { retry?: typeof retry }) {
+export function createServerSession(
+  client: StodexClient,
+  options?: {
+    retry?: typeof retry
+    v2?: boolean
+    observe?: (sessionID: string, messageID: string, decided?: boolean) => void
+    onSession?: (session: Session) => void
+  },
+) {
   const [data, setData] = createStore({
     info: {} as Record<string, Session | undefined>,
     session_status: {} as Record<string, SessionStatus>,
@@ -145,6 +157,7 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
     question: {} as Record<string, QuestionRequest[]>,
     message: {} as Record<string, Message[]>,
     part: {} as Record<string, Part[]>,
+    part_order: {} as Record<string, string[]>,
     part_text_accum_delta: {} as Record<string, string>,
     session_working(id: string) {
       return (this.session_status[id]?.type ?? "idle") !== "idle"
@@ -160,8 +173,13 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
   const orphanParts = new Map<string, Set<string>>()
   const removedMessages = new Map<string, Set<string>>()
   const deltaBases = new Map<string, { base: string; sessionID: string }>()
+  const refreshes = new Map<string, { again: boolean; promise: Promise<void> }>()
   const deleteMessageParts = (
-    cache: { part: Record<string, Part[] | undefined>; part_text_accum_delta: Record<string, string | undefined> },
+    cache: {
+      part: Record<string, Part[] | undefined>
+      part_text_accum_delta: Record<string, string | undefined>
+      part_order?: Record<string, string[]>
+    },
     messageID: string,
   ) => {
     for (const part of cache.part[messageID] ?? []) {
@@ -169,6 +187,7 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
       deltaBases.delete(part.id)
     }
     delete cache.part[messageID]
+    if (cache.part_order) delete cache.part_order[messageID]
   }
   const seen = new Set<string>()
   const infoSeen = new Set<string>()
@@ -191,6 +210,7 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
 
   const remember = (session: Session) => {
     setData("info", session.id, reconcile(session))
+    options?.onSession?.(session)
     infoSeen.delete(session.id)
     infoSeen.add(session.id)
     if (infoSeen.size > sessionInfoLimit) {
@@ -428,6 +448,9 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
     })
     setData(
       produce((draft) => {
+        sessionIDs.forEach((sessionID) =>
+          (draft.message[sessionID] ?? []).forEach((message) => delete draft.part_order[message.id]),
+        )
         dropSessionCaches(draft, sessionIDs)
       }),
     )
@@ -470,6 +493,39 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
     )
 
   const fetchMessages = async (sessionID: string, limit: number, before?: string, onAttempt?: () => void) => {
+    if (options?.v2) {
+      const page = await (options.retry ?? retry)(async () => {
+        onAttempt?.()
+        return loadSessionV2Page(client, await resolve(sessionID), limit, before)
+      })
+      page.items.forEach((item) => {
+        if (!page.projectedIDs.has(item.info.id)) return
+        if (item.info.role === "user" && optimistic.get(sessionID)?.has(item.info.id)) {
+          const canonical = new Set(item.parts.map((part) => part.id))
+          const optimisticIDs = new Set(
+            optimistic
+              .get(sessionID)!
+              .get(item.info.id)!
+              .parts.map((part) => part.id),
+          )
+          clearOptimistic(sessionID, item.info.id)
+          setData("part", item.info.id, (parts = []) =>
+            parts.filter((part) => !optimisticIDs.has(part.id) || canonical.has(part.id)),
+          )
+        }
+        const ids = item.parts.map((part) => part.id)
+        setData("part_order", item.info.id, [
+          ...ids,
+          ...(data.part_order[item.info.id] ?? []).filter((id) => !ids.includes(id)),
+        ])
+      })
+      return {
+        session: page.items.map((item) => cleanMessage(item.info)).sort((a, b) => cmp(a.id, b.id)),
+        part: page.items.map((item) => ({ id: item.info.id, part: item.parts.toSorted((a, b) => cmp(a.id, b.id)) })),
+        cursor: page.cursor,
+        complete: !page.cursor,
+      }
+    }
     const response = await (options?.retry ?? retry)(() => {
       onAttempt?.()
       return client.session.messages({ sessionID, limit, before })
@@ -487,6 +543,13 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
   }
 
   const fetchMessage = async (sessionID: string, messageID: string, onAttempt?: () => void) => {
+    if (options?.v2) {
+      const response = await client.v2.session.message({ sessionID, messageID }, { throwOnError: false })
+      if (response.data?.data) {
+        const bundle = adaptSessionMessages([response.data.data], await resolve(sessionID))[0]
+        if (bundle) return { message: bundle.info, parts: bundle.parts.toSorted((a, b) => cmp(a.id, b.id)) }
+      }
+    }
     const response = await (options?.retry ?? retry)(() => {
       onAttempt?.()
       return client.session.message({ sessionID, messageID })
@@ -639,7 +702,9 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
         const parentIDs = [
           ...new Set(
             page.session.flatMap((message) =>
-              message.role === "assistant" && !users.has(message.parentID) ? [message.parentID] : [],
+              message.role === "assistant" && message.parentID && !users.has(message.parentID)
+                ? [message.parentID]
+                : [],
             ),
           ),
         ]
@@ -738,7 +803,9 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
       return properties.part.sessionID
   }
 
-  const apply = (event: { type: string; properties?: unknown }) => {
+  const apply = (event: { type: string; properties?: unknown; id?: string }) => {
+    requestsV2.observe(event)
+    if (options?.v2 && v2(event)) return
     const eventID = eventSessionID(event)
     if (eventID) {
       touch(eventID)
@@ -783,6 +850,8 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
       case "session.status": {
         const props = event.properties as { sessionID: string; status: SessionStatus }
         setData("session_status", props.sessionID, reconcile(props.status))
+        if (options?.v2 && props.status.type === "idle" && data.message[props.sessionID])
+          void refresh(props.sessionID).catch(() => {})
         return
       }
       case "message.updated": {
@@ -1047,12 +1116,83 @@ export function createServerSession(client: StodexClient, options?: { retry?: ty
     }
   }
 
+  const refresh = (sessionID: string) => {
+    const pending = refreshes.get(sessionID)
+    if (pending) {
+      pending.again = true
+      return pending.promise
+    }
+    const item = { again: false, promise: Promise.resolve() }
+    item.promise = Promise.resolve()
+      .then(async () => {
+        do {
+          item.again = false
+          await inflight.get(sessionID)
+          await sync(sessionID, { force: true })
+        } while (item.again)
+      })
+      .finally(() => refreshes.delete(sessionID))
+    refreshes.set(sessionID, item)
+    return item.promise
+  }
+  const requestsV2 = createSessionRequests({
+    client,
+    v2: options?.v2 === true,
+    apply,
+    permissions: () => data.permission,
+    questions: () => data.question,
+    resolve,
+    setPermissions: (id, items) => setData("permission", id, items),
+    setQuestions: (id, items) => setData("question", id, items),
+  })
+  const v2 = createSessionV2Events({
+    session: (id) => data.info[id],
+    messages: (id) => data.message[id] ?? [],
+    parts: (id) => data.part[id] ?? [],
+    observe: options?.observe,
+    refresh: (id) => {
+      void refresh(id).catch(() => {})
+    },
+    apply: (event) => {
+      if (event.type === "message.updated") {
+        const info = (event.properties as { info: Message }).info
+        if (info.role === "user" && optimistic.get(info.sessionID)?.has(info.id)) {
+          clearOptimistic(info.sessionID, info.id)
+          setData("part", info.id, [])
+        }
+      }
+      if (event.type === "message.part.updated") {
+        const part = (event.properties as { part: Part }).part
+        if (!data.part_order[part.messageID]?.includes(part.id))
+          setData("part_order", part.messageID, (ids = []) => [...ids, part.id])
+      }
+      apply(event)
+    },
+  })
+
   return {
     data,
     set: setData,
     get: (sessionID: string) => data.info[sessionID],
     peek: (sessionID: string) => data.info[sessionID],
     remember,
+    requests: requestsV2,
+    reconnect() {
+      const ids = new Set([
+        ...pinned.keys(),
+        ...Object.keys(data.session_status).filter((id) => data.session_status[id]?.type !== "idle"),
+      ])
+      ids.forEach((id) => {
+        void refresh(id).catch(() => {})
+      })
+    },
+    parts(messageID: string) {
+      const parts = data.part[messageID] ?? []
+      const order = data.part_order[messageID]
+      if (!order) return parts
+      const indices = new Map(order.map((id, index) => [id, index]))
+      return parts.toSorted((a, b) => (indices.get(a.id) ?? Infinity) - (indices.get(b.id) ?? Infinity))
+    },
     resolve,
     lineage: {
       peek: peekLineage,

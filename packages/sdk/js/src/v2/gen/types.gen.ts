@@ -2605,6 +2605,18 @@ export type Config = {
   }
 }
 
+export type NativePickerForbidden = {
+  message: string
+}
+
+export type NativePickerBusy = {
+  message: string
+}
+
+export type NativePickerUnavailable = {
+  message: string
+}
+
 export type Model = {
   id: string
   providerID: string
@@ -10052,6 +10064,83 @@ export type GlobalUpgradeResponses = {
 }
 
 export type GlobalUpgradeResponse = GlobalUpgradeResponses[keyof GlobalUpgradeResponses]
+
+export type NativeDirectoryPickerAvailableData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/native/directory-picker"
+}
+
+export type NativeDirectoryPickerAvailableErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * NativePickerForbidden
+   */
+  403: NativePickerForbidden
+}
+
+export type NativeDirectoryPickerAvailableError =
+  NativeDirectoryPickerAvailableErrors[keyof NativeDirectoryPickerAvailableErrors]
+
+export type NativeDirectoryPickerAvailableResponses = {
+  /**
+   * Success
+   */
+  200: {
+    available: boolean
+  }
+}
+
+export type NativeDirectoryPickerAvailableResponse =
+  NativeDirectoryPickerAvailableResponses[keyof NativeDirectoryPickerAvailableResponses]
+
+export type NativeDirectoryPickerOpenData = {
+  body?: {
+    title?: string
+    start?: string
+    multiple?: boolean
+  }
+  path?: never
+  query?: never
+  url: "/native/directory-picker"
+}
+
+export type NativeDirectoryPickerOpenErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * NativePickerForbidden
+   */
+  403: NativePickerForbidden
+  /**
+   * NativePickerBusy
+   */
+  409: NativePickerBusy
+  /**
+   * NativePickerUnavailable
+   */
+  503: NativePickerUnavailable
+}
+
+export type NativeDirectoryPickerOpenError = NativeDirectoryPickerOpenErrors[keyof NativeDirectoryPickerOpenErrors]
+
+export type NativeDirectoryPickerOpenResponses = {
+  /**
+   * Success
+   */
+  200: {
+    paths: Array<string> | null
+  }
+}
+
+export type NativeDirectoryPickerOpenResponse =
+  NativeDirectoryPickerOpenResponses[keyof NativeDirectoryPickerOpenResponses]
 
 export type EventSubscribeData = {
   body?: never

@@ -69,7 +69,7 @@ const notify: Platform["notify"] = async (title, description, href) => {
 
   const notification = new Notification(title, {
     body: description ?? "",
-    icon: "/favicon-96x96-v3.png",
+    icon: "/favicon-96x96-v3.png?v=stodex",
   })
 
   notification.onclick = () => {
@@ -146,8 +146,7 @@ if (import.meta.env.VITE_SENTRY_DSN) {
     },
     integrations: (integrations) => {
       return integrations.filter(
-        (i) =>
-          i.name !== "Breadcrumbs" && !(import.meta.env.STODEX_CHANNEL === "prod" && i.name === "GlobalHandlers"),
+        (i) => i.name !== "Breadcrumbs" && !(import.meta.env.STODEX_CHANNEL === "prod" && i.name === "GlobalHandlers"),
       )
     },
   })

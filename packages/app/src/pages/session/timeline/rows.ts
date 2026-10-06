@@ -2,6 +2,7 @@ import { parseCommentNote, readCommentMetadata } from "@/utils/comment-note"
 import { AssistantMessage, Part, SessionStatus, SnapshotFileDiff, UserMessage } from "@stodex-ai/sdk/v2"
 import { groupParts, renderable, type PartGroup } from "@stodex-ai/session-ui/message-part"
 import { TimelineRow, type SummaryDiff } from "./timeline-row"
+import { webProcessRows } from "./web-process-rows"
 
 export { TimelineRow, type SummaryDiff } from "./timeline-row"
 
@@ -24,6 +25,7 @@ export type TimelineRowMap = {
     previousAssistantPart: boolean
   }
   Thinking: { userMessageID: string; reasoningHeading?: string }
+  Process: { userMessageID: string; groups: PartGroup[]; previousAssistantPart: boolean }
   Retry: { userMessageID: string }
   DiffSummary: { userMessageID: string; diffs: SummaryDiff[] }
   Error: { userMessageID: string; text: string }
@@ -38,6 +40,7 @@ export namespace Timeline {
     showReasoning: boolean,
     status: SessionStatus["type"],
     isActive: boolean,
+    groupProcess = false,
   ) {
     const rows: TimelineRow.TimelineRow[] = []
 
@@ -164,7 +167,7 @@ export namespace Timeline {
       )
     }
 
-    return rows
+    return groupProcess ? webProcessRows(rows, assistantPartRefs) : rows
   }
 
   function isSummaryDiff(value: SnapshotFileDiff): value is SummaryDiff {

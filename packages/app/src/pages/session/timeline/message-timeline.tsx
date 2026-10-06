@@ -12,7 +12,7 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore, produce } from "solid-js/store"
-import { Dynamic } from "solid-js/web"
+import { Dynamic, Portal } from "solid-js/web"
 import { useNavigate } from "@solidjs/router"
 import { useMutation } from "@tanstack/solid-query"
 import { createVirtualizer, defaultRangeExtractor, elementScroll, type VirtualItem } from "@tanstack/solid-virtual"
@@ -59,6 +59,7 @@ import { normalize } from "@stodex-ai/session-ui/session-diff"
 import { useFileComponent } from "@stodex-ai/ui/context/file"
 import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/message-gesture"
 import { SessionContextUsage } from "@/components/session-context-usage"
+import { useTitlebarRightMount } from "@/components/titlebar"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useI18n } from "@stodex-ai/ui/context/i18n"
@@ -76,9 +77,9 @@ import { scheduleConnectedMeasure } from "./measure"
 import { createTimelineProjection } from "./projection"
 import { MessageComment, SummaryDiff, TimelineRow, TimelineRowMap } from "./rows"
 import { filterVirtualIndexes } from "./virtual-items"
+import { WebContextGroup, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
 
 const emptyMessages: MessageType[] = []
-const emptyParts: PartType[] = []
 const emptyTools: ToolPart[] = []
 const emptyAssistantMessages: AssistantMessage[] = []
 const idle = { type: "idle" as const }
@@ -246,6 +247,7 @@ export function MessageTimeline(props: {
   onUserScroll: () => void
   onHistoryScroll: () => void
   onAutoScrollInteraction: (event: MouseEvent) => void
+  onPauseAutoScroll: () => void
   shouldAnchorBottom: () => boolean
   centered: boolean
   setContentRef: (el: HTMLDivElement) => void
@@ -301,7 +303,7 @@ export function MessageTimeline(props: {
     return sync().data.message[id] ?? emptyMessages
   })
   const parentTitle = createMemo(() => sessionTitle(parent()?.title) ?? language.t("command.session.new"))
-  const getMsgParts = (msgId: string) => sync().data.part[msgId] ?? emptyParts
+  const getMsgParts = (msgId: string) => sync().session.parts(msgId)
   const getMsgPart = (messageID: string, partID: string) => getMsgParts(messageID).find((part) => part.id === partID)
   const childTaskDescription = createMemo(() => {
     const id = sessionID()
@@ -318,13 +320,16 @@ export function MessageTimeline(props: {
     if (value) return value
     return language.t("command.session.new")
   })
-  const showHeader = createMemo(() => !!(titleValue() || parentID()))
+  const webLayout = () => platform.platform === "web" && settings.general.newLayoutDesigns()
+  const titlebarMount = useTitlebarRightMount()
+  const showHeader = createMemo(() => !!parentID() || (!webLayout() && !!titleValue()))
   const projection = createTimelineProjection({
     messages: sessionMessages,
     userMessages: () => props.userMessages,
     parts: getMsgParts,
     status: sessionStatus,
     showReasoningSummaries: settings.general.showReasoningSummaries,
+    groupProcess: webLayout,
   })
   const activeMessageID = projection.activeMessageID
   const assistantMessagesByParent = projection.assistantMessagesByParent
@@ -422,7 +427,9 @@ export function MessageTimeline(props: {
         return TimelineRow.key(row)
       }
     },
-    anchorTo: "end",
+    get anchorTo() {
+      return webLayout() && !props.shouldAnchorBottom() ? "start" : "end"
+    },
     followOnAppend: true,
     scrollEndThreshold: 80,
     get scrollMargin() {
@@ -478,6 +485,16 @@ export function MessageTimeline(props: {
     if (props.shouldAnchorBottom()) return false
     const first = virtualizer.range?.startIndex
     return first !== undefined && item.index < first
+  }
+  const changeWebToolOpen = (key: string, open: boolean | undefined) => {
+    // Inspecting a detail owns the scroll position; automatic process state changes still follow the stream.
+    if (open !== undefined) {
+      props.onPauseAutoScroll()
+      const root = listRoot()
+      // Replace an unfinished scrollToEnd target before detail growth moves its last row.
+      if (root) virtualizer.scrollToOffset(root.scrollTop)
+    }
+    setToolOpen(key, open)
   }
   const virtualItemByKey = createMemo(
     () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
@@ -749,6 +766,46 @@ export function MessageTimeline(props: {
   const openTitleEditor = () => {
     if (!sessionID() || parentID()) return
     setTitle({ editing: true, draft: titleLabel() ?? "" })
+    if (webLayout()) {
+      dialog.show(() => {
+        createEffect(() => {
+          if (!title.editing) dialog.close()
+        })
+        onCleanup(() => setTitle("editing", false))
+        return (
+          <DialogV2 fit>
+            <DialogHeader>
+              <DialogTitleGroup title={language.t("common.rename")} description={undefined} />
+            </DialogHeader>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                saveTitleEditor()
+              }}
+            >
+              <div class="px-6 pb-4">
+                <TextField
+                  value={title.draft}
+                  onChange={(value) => setTitle("draft", value)}
+                  autofocus
+                  disabled={titleMutation.isPending}
+                  aria-label={language.t("common.rename")}
+                />
+              </div>
+              <DialogFooter>
+                <ButtonV2 type="button" onClick={closeTitleEditor}>
+                  {language.t("common.cancel")}
+                </ButtonV2>
+                <ButtonV2 type="submit" variant="contrast" disabled={titleMutation.isPending || !title.draft.trim()}>
+                  {language.t("common.save")}
+                </ButtonV2>
+              </DialogFooter>
+            </form>
+          </DialogV2>
+        )
+      })
+      return
+    }
     requestAnimationFrame(() => {
       if (!titleRef) return
       titleRef.focus()
@@ -981,7 +1038,11 @@ export function MessageTimeline(props: {
     }
   }
 
-  const renderAssistantPartGroup = (row: Accessor<TimelineRowMap["AssistantPart"]>, onSizeChange?: () => void) => {
+  const renderAssistantPartGroup = (
+    row: Accessor<TimelineRowMap["AssistantPart"]>,
+    onSizeChange?: () => void,
+    process = false,
+  ) => {
     if (row().group.type === "context") {
       const parts = createMemo(() => {
         const group = row().group
@@ -996,15 +1057,28 @@ export function MessageTimeline(props: {
       })
 
       return (
-        <ContextToolGroup
-          parts={parts()}
-          open={open()}
-          onOpenChange={(value) => setToolOpen(contextOpenKey(), value)}
-          busy={
-            workingTurn(row().userMessageID) && lastAssistantGroupKey().get(row().userMessageID) === row().group.key
+        <Show
+          when={webLayout()}
+          fallback={
+            <ContextToolGroup
+              parts={parts()}
+              open={open()}
+              onOpenChange={(value) => setToolOpen(contextOpenKey(), value)}
+              busy={
+                workingTurn(row().userMessageID) && lastAssistantGroupKey().get(row().userMessageID) === row().group.key
+              }
+              onSizeChange={onSizeChange}
+            />
           }
-          onSizeChange={onSizeChange}
-        />
+        >
+          <WebContextGroup
+            parts={parts()}
+            open={open()}
+            onOpenChange={(open) => changeWebToolOpen(contextOpenKey(), open)}
+            partOpen={(id) => toolOpen[id] === true}
+            onPartOpenChange={changeWebToolOpen}
+          />
+        </Show>
       )
     }
 
@@ -1028,21 +1102,58 @@ export function MessageTimeline(props: {
       <Show when={message()}>
         {(message) => (
           <Show when={part()}>
-            {(part) => (
-              <MessagePart
-                part={part()}
-                message={message()}
-                showAssistantCopyPartID={assistantCopyPartID(row().userMessageID)}
-                turnDurationMs={turnDurationMs(row().userMessageID)}
-                useV2Actions={settings.general.newLayoutDesigns()}
-                defaultOpen={defaultOpen()}
-                toolOpen={toolOpen[part().id] ?? defaultOpen()}
-                onToolOpenChange={(open) => setToolOpen(part().id, open)}
-                deferToolContent
-                virtualizeDiff={false}
-                onContentRendered={onSizeChange}
-              />
-            )}
+            {(part) => {
+              const content = (expanded?: boolean) => (
+                <MessagePart
+                  part={part()}
+                  message={message()}
+                  showAssistantCopyPartID={assistantCopyPartID(row().userMessageID)}
+                  turnDurationMs={turnDurationMs(row().userMessageID)}
+                  useV2Actions={settings.general.newLayoutDesigns()}
+                  defaultOpen={defaultOpen()}
+                  toolOpen={expanded ?? toolOpen[part().id] ?? defaultOpen()}
+                  onToolOpenChange={(open) => {
+                    if (expanded === undefined) setToolOpen(part().id, open)
+                  }}
+                  deferToolContent
+                  virtualizeDiff={false}
+                  onContentRendered={onSizeChange}
+                />
+              )
+              const tool = createMemo(() => {
+                const value = part()
+                return process && value.type === "tool" && ["write", "edit", "apply_patch", "bash"].includes(value.tool)
+                  ? value
+                  : undefined
+              })
+              return (
+                <Show
+                  when={process && (part().type === "reasoning" || part().type === "text")}
+                  fallback={
+                    <Show when={tool()} fallback={content()}>
+                      {(tool) => (
+                        <WebToolStep
+                          part={tool()}
+                          open={toolOpen[part().id] ?? defaultOpen() ?? false}
+                          onOpenChange={(open) => changeWebToolOpen(part().id, open)}
+                        >
+                          {content(true)}
+                        </WebToolStep>
+                      )}
+                    </Show>
+                  }
+                >
+                  <WebThinkingStep
+                    text={(part() as Extract<PartType, { type: "reasoning" | "text" }>).text}
+                    note={part().type === "text"}
+                    open={toolOpen[part().id] === true}
+                    onOpenChange={(open) => changeWebToolOpen(part().id, open)}
+                  >
+                    <MessagePart part={part()} message={message()} onContentRendered={onSizeChange} />
+                  </WebThinkingStep>
+                </Show>
+              )
+            }}
           </Show>
         )}
       </Show>
@@ -1056,7 +1167,7 @@ export function MessageTimeline(props: {
     }
     const previousAssistantPart = () => {
       const row = input.row()
-      return row._tag === "AssistantPart" && row.previousAssistantPart
+      return (row._tag === "AssistantPart" || row._tag === "Process") && row.previousAssistantPart
     }
 
     return (
@@ -1182,6 +1293,33 @@ export function MessageTimeline(props: {
           </TimelineRowFrame>
         )
       }
+      case "Process": {
+        const processRow = row as Accessor<TimelineRowByTag<"Process">>
+        const key = () => TimelineRow.key(processRow())
+        return (
+          <TimelineRowFrame row={processRow}>
+            <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
+              <WebProcessGroup
+                groups={processRow().groups}
+                part={getMsgPart}
+                busy={
+                  workingTurn(processRow().userMessageID) &&
+                  projection.lastProcessKey().get(processRow().userMessageID) === key()
+                }
+                open={toolOpen[key()]}
+                onOpenChange={(open) => changeWebToolOpen(key(), open)}
+                render={(group) =>
+                  renderAssistantPartGroup(
+                    () => ({ userMessageID: processRow().userMessageID, group, previousAssistantPart: false }),
+                    onSizeChange,
+                    true,
+                  )
+                }
+              />
+            </div>
+          </TimelineRowFrame>
+        )
+      }
       case "Thinking": {
         const thinkingRow = row as Accessor<TimelineRowByTag<"Thinking">>
         return (
@@ -1297,9 +1435,355 @@ export function MessageTimeline(props: {
     )
   }
 
+  const headerActions = () => (
+    <Show when={sessionID()} keyed>
+      {(id) => (
+        <div
+          classList={{
+            "shrink-0 flex items-center": true,
+            "gap-2": settings.general.newLayoutDesigns(),
+            "gap-3": !settings.general.newLayoutDesigns(),
+          }}
+        >
+          <Show when={!webLayout()}>
+            <SessionContextUsage
+              placement="bottom"
+              buttonAppearance={settings.general.newLayoutDesigns() ? "v2" : "default"}
+            />
+          </Show>
+          <Show when={!parentID()}>
+            <Show
+              when={settings.general.newLayoutDesigns()}
+              fallback={
+                <DropdownMenu
+                  gutter={4}
+                  placement="bottom-end"
+                  open={title.menuOpen}
+                  onOpenChange={(open) => {
+                    setTitle("menuOpen", open)
+                    if (open) return
+                  }}
+                >
+                  <DropdownMenu.Trigger
+                    as={IconButton}
+                    icon="dot-grid"
+                    variant="ghost"
+                    class="size-6 rounded-md data-[expanded]:bg-surface-base-active"
+                    classList={{
+                      "bg-surface-base-active": share.open || title.pendingShare,
+                    }}
+                    aria-label={language.t("common.moreOptions")}
+                    aria-expanded={title.menuOpen || share.open || title.pendingShare}
+                    ref={(el: HTMLButtonElement) => {
+                      more = el
+                    }}
+                  />
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      style={{ "min-width": "104px" }}
+                      onCloseAutoFocus={(event) => {
+                        if (title.pendingRename) {
+                          event.preventDefault()
+                          setTitle("pendingRename", false)
+                          openTitleEditor()
+                          return
+                        }
+                        if (title.pendingShare) {
+                          event.preventDefault()
+                          requestAnimationFrame(() => {
+                            setShare({ open: true, dismiss: null })
+                            setTitle("pendingShare", false)
+                          })
+                        }
+                      }}
+                    >
+                      <DropdownMenu.Item
+                        onSelect={() => {
+                          setTitle("pendingRename", true)
+                          setTitle("menuOpen", false)
+                        }}
+                      >
+                        <DropdownMenu.ItemLabel>{language.t("common.rename")}</DropdownMenu.ItemLabel>
+                      </DropdownMenu.Item>
+                      <Show when={shareEnabled()}>
+                        <DropdownMenu.Item
+                          onSelect={() => {
+                            setTitle({ pendingShare: true, menuOpen: false })
+                          }}
+                        >
+                          <DropdownMenu.ItemLabel>{language.t("session.share.action.share")}</DropdownMenu.ItemLabel>
+                        </DropdownMenu.Item>
+                      </Show>
+                      <DropdownMenu.Item onSelect={() => void archiveSession(id)}>
+                        <DropdownMenu.ItemLabel>{language.t("common.archive")}</DropdownMenu.ItemLabel>
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Separator />
+                      <DropdownMenu.Item onSelect={() => dialog.show(() => <DialogDeleteSession sessionID={id} />)}>
+                        <DropdownMenu.ItemLabel>{language.t("common.delete")}</DropdownMenu.ItemLabel>
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu>
+              }
+            >
+              <MenuV2
+                gutter={6}
+                placement="bottom-end"
+                open={title.menuOpen}
+                onOpenChange={(open) => {
+                  setTitle("menuOpen", open)
+                  if (open) return
+                }}
+              >
+                <MenuV2.Trigger
+                  as={IconButtonV2}
+                  icon={<IconV2 name="outline-dots" />}
+                  variant="ghost-muted"
+                  size="large"
+                  state={share.open || title.pendingShare ? "pressed" : undefined}
+                  aria-label={language.t("common.moreOptions")}
+                  aria-expanded={title.menuOpen || share.open || title.pendingShare}
+                  ref={(el: HTMLButtonElement) => {
+                    more = el
+                  }}
+                />
+                <MenuV2.Portal>
+                  <MenuV2.Content
+                    style={{ width: "120px", "min-width": "120px" }}
+                    onCloseAutoFocus={(event) => {
+                      if (title.pendingRename) {
+                        event.preventDefault()
+                        setTitle("pendingRename", false)
+                        openTitleEditor()
+                        return
+                      }
+                      if (title.pendingShare) {
+                        event.preventDefault()
+                        requestAnimationFrame(() => {
+                          setShare({ open: true, dismiss: null })
+                          setTitle("pendingShare", false)
+                        })
+                      }
+                    }}
+                  >
+                    <MenuV2.Item
+                      onSelect={() => {
+                        setTitle("pendingRename", true)
+                        setTitle("menuOpen", false)
+                      }}
+                    >
+                      {language.t("common.rename")}
+                    </MenuV2.Item>
+                    <Show when={shareEnabled()}>
+                      <MenuV2.Item
+                        onSelect={() => {
+                          setTitle({ pendingShare: true, menuOpen: false })
+                        }}
+                      >
+                        {language.t("session.share.action.share")}...
+                      </MenuV2.Item>
+                    </Show>
+                    <MenuV2.Item onSelect={() => void archiveSession(id)}>{language.t("common.archive")}</MenuV2.Item>
+                    <MenuV2.Separator />
+                    <MenuV2.Item onSelect={() => dialog.show(() => <DialogDeleteSession sessionID={id} />)}>
+                      {language.t("common.delete")}...
+                    </MenuV2.Item>
+                  </MenuV2.Content>
+                </MenuV2.Portal>
+              </MenuV2>
+            </Show>
+
+            <KobaltePopover
+              open={share.open}
+              anchorRef={() => more}
+              placement="bottom-end"
+              gutter={settings.general.newLayoutDesigns() ? 6 : 4}
+              modal={false}
+              onOpenChange={(open) => {
+                if (open) setShare("dismiss", null)
+                setShare("open", open)
+              }}
+            >
+              <KobaltePopover.Portal>
+                <KobaltePopover.Content
+                  data-component="popover-content"
+                  classList={{
+                    "flex w-80 max-w-none flex-col items-start gap-3 rounded-[10px] border-0 bg-v2-background-bg-layer-01 p-3 shadow-[var(--v2-elevation-floating)]":
+                      settings.general.newLayoutDesigns(),
+                  }}
+                  style={{ "min-width": "320px" }}
+                  onEscapeKeyDown={(event) => {
+                    setShare({ dismiss: "escape", open: false })
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }}
+                  onPointerDownOutside={() => {
+                    setShare({ dismiss: "outside", open: false })
+                  }}
+                  onFocusOutside={() => {
+                    setShare({ dismiss: "outside", open: false })
+                  }}
+                  onCloseAutoFocus={(event) => {
+                    if (share.dismiss === "outside") event.preventDefault()
+                    setShare("dismiss", null)
+                  }}
+                >
+                  <Show
+                    when={settings.general.newLayoutDesigns()}
+                    fallback={
+                      <div class="flex flex-col p-3">
+                        <div class="flex flex-col gap-1">
+                          <div class="text-13-medium text-text-strong">{language.t("session.share.popover.title")}</div>
+                          <div class="text-12-regular text-text-weak">
+                            {shareUrl()
+                              ? language.t("session.share.popover.description.shared")
+                              : language.t("session.share.popover.description.unshared")}
+                          </div>
+                        </div>
+                        <div class="mt-3 flex flex-col gap-2">
+                          <Show
+                            when={shareUrl()}
+                            fallback={
+                              <Button
+                                size="large"
+                                variant="primary"
+                                class="w-full"
+                                onClick={shareSession}
+                                disabled={shareMutation.isPending}
+                              >
+                                {shareMutation.isPending
+                                  ? language.t("session.share.action.publishing")
+                                  : language.t("session.share.action.publish")}
+                              </Button>
+                            }
+                          >
+                            <div class="flex flex-col gap-2">
+                              <TextField
+                                value={shareUrl() ?? ""}
+                                readOnly
+                                copyable
+                                copyKind="link"
+                                tabIndex={-1}
+                                class="w-full"
+                              />
+                              <div class="grid grid-cols-2 gap-2">
+                                <Button
+                                  size="large"
+                                  variant="secondary"
+                                  class="w-full shadow-none border border-border-weak-base"
+                                  onClick={unshareSession}
+                                  disabled={unshareMutation.isPending}
+                                >
+                                  {unshareMutation.isPending
+                                    ? language.t("session.share.action.unpublishing")
+                                    : language.t("session.share.action.unpublish")}
+                                </Button>
+                                <Button
+                                  size="large"
+                                  variant="primary"
+                                  class="w-full"
+                                  onClick={viewShare}
+                                  disabled={unshareMutation.isPending}
+                                >
+                                  {language.t("session.share.action.view")}
+                                </Button>
+                              </div>
+                            </div>
+                          </Show>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <div class="flex w-full flex-col gap-1.5 px-0.5 pt-0.5">
+                      <div class="select-none text-[13px] font-[530] leading-none tracking-[-0.04px] text-v2-text-text-base [font-variation-settings:'slnt'_0]">
+                        {language.t("session.share.popover.title")}
+                      </div>
+                      <div class="select-none text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-variation-settings:'slnt'_0]">
+                        {shareUrl()
+                          ? language.t("session.share.popover.description.shared")
+                          : language.t("session.share.popover.description.unshared")}
+                      </div>
+                    </div>
+                    <div class="flex w-full flex-col gap-2">
+                      <Show
+                        when={shareUrl()}
+                        fallback={
+                          <ButtonV2
+                            variant="contrast"
+                            class="w-full"
+                            onClick={shareSession}
+                            disabled={shareMutation.isPending}
+                          >
+                            {shareMutation.isPending
+                              ? language.t("session.share.action.publishing")
+                              : language.t("session.share.action.publish")}
+                          </ButtonV2>
+                        }
+                      >
+                        <div class="flex flex-col gap-2">
+                          <div
+                            class="flex h-8 w-full items-center gap-1.5 rounded-[6px] py-1 pl-2.5 pr-1.5 shadow-[var(--v2-elevation-button-neutral)]"
+                            style={{
+                              background:
+                                "linear-gradient(180deg, var(--v2-alpha-light-2) 0%, var(--v2-alpha-light-0) 100%), var(--v2-background-bg-button-neutral)",
+                            }}
+                          >
+                            <div
+                              class="min-w-0 flex-1 truncate select-text cursor-text text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base [font-variation-settings:'slnt'_0]"
+                              onClick={selectShareUrlText}
+                            >
+                              {shareUrl()}
+                            </div>
+                            <IconButtonV2
+                              type="button"
+                              size="small"
+                              variant="ghost-muted"
+                              icon={<IconV2 name="outline-copy" />}
+                              aria-label={language.t("session.share.copy.copyLink")}
+                              onClick={copyShareUrl}
+                            />
+                            <IconButtonV2
+                              type="button"
+                              size="small"
+                              variant="ghost-muted"
+                              icon={<IconV2 name="outline-square-arrow" />}
+                              aria-label={language.t("session.share.action.view")}
+                              onClick={viewShare}
+                              disabled={unshareMutation.isPending}
+                            />
+                          </div>
+                          <div class="flex w-full">
+                            <ButtonV2
+                              variant="outline"
+                              class="w-full"
+                              onClick={unshareSession}
+                              disabled={unshareMutation.isPending}
+                            >
+                              {unshareMutation.isPending
+                                ? language.t("session.share.action.unpublishing")
+                                : language.t("session.share.action.unpublish")}
+                            </ButtonV2>
+                          </div>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+                </KobaltePopover.Content>
+              </KobaltePopover.Portal>
+            </KobaltePopover>
+          </Show>
+        </div>
+      )}
+    </Show>
+  )
+
   return (
-    <div class="relative w-full h-full min-w-0">
+    <div data-component="session-timeline" class="relative w-full h-full min-w-0">
+      <Show when={webLayout() && titlebarMount()}>
+        <Portal mount={titlebarMount()!}>{headerActions()}</Portal>
+      </Show>
       <div
+        data-slot="session-jump-to-latest"
         class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-all duration-200 ease-out"
         classList={{
           "bottom-8": settings.general.newLayoutDesigns(),
@@ -1466,351 +1950,7 @@ export function MessageTimeline(props: {
                   </Show>
                 </div>
               </div>
-              <Show when={sessionID()} keyed>
-                {(id) => (
-                  <div
-                    classList={{
-                      "shrink-0 flex items-center": true,
-                      "gap-2": settings.general.newLayoutDesigns(),
-                      "gap-3": !settings.general.newLayoutDesigns(),
-                    }}
-                  >
-                    <SessionContextUsage
-                      placement="bottom"
-                      buttonAppearance={settings.general.newLayoutDesigns() ? "v2" : "default"}
-                    />
-                    <Show when={!parentID()}>
-                      <Show
-                        when={settings.general.newLayoutDesigns()}
-                        fallback={
-                          <DropdownMenu
-                            gutter={4}
-                            placement="bottom-end"
-                            open={title.menuOpen}
-                            onOpenChange={(open) => {
-                              setTitle("menuOpen", open)
-                              if (open) return
-                            }}
-                          >
-                            <DropdownMenu.Trigger
-                              as={IconButton}
-                              icon="dot-grid"
-                              variant="ghost"
-                              class="size-6 rounded-md data-[expanded]:bg-surface-base-active"
-                              classList={{
-                                "bg-surface-base-active": share.open || title.pendingShare,
-                              }}
-                              aria-label={language.t("common.moreOptions")}
-                              aria-expanded={title.menuOpen || share.open || title.pendingShare}
-                              ref={(el: HTMLButtonElement) => {
-                                more = el
-                              }}
-                            />
-                            <DropdownMenu.Portal>
-                              <DropdownMenu.Content
-                                style={{ "min-width": "104px" }}
-                                onCloseAutoFocus={(event) => {
-                                  if (title.pendingRename) {
-                                    event.preventDefault()
-                                    setTitle("pendingRename", false)
-                                    openTitleEditor()
-                                    return
-                                  }
-                                  if (title.pendingShare) {
-                                    event.preventDefault()
-                                    requestAnimationFrame(() => {
-                                      setShare({ open: true, dismiss: null })
-                                      setTitle("pendingShare", false)
-                                    })
-                                  }
-                                }}
-                              >
-                                <DropdownMenu.Item
-                                  onSelect={() => {
-                                    setTitle("pendingRename", true)
-                                    setTitle("menuOpen", false)
-                                  }}
-                                >
-                                  <DropdownMenu.ItemLabel>{language.t("common.rename")}</DropdownMenu.ItemLabel>
-                                </DropdownMenu.Item>
-                                <Show when={shareEnabled()}>
-                                  <DropdownMenu.Item
-                                    onSelect={() => {
-                                      setTitle({ pendingShare: true, menuOpen: false })
-                                    }}
-                                  >
-                                    <DropdownMenu.ItemLabel>
-                                      {language.t("session.share.action.share")}
-                                    </DropdownMenu.ItemLabel>
-                                  </DropdownMenu.Item>
-                                </Show>
-                                <DropdownMenu.Item onSelect={() => void archiveSession(id)}>
-                                  <DropdownMenu.ItemLabel>{language.t("common.archive")}</DropdownMenu.ItemLabel>
-                                </DropdownMenu.Item>
-                                <DropdownMenu.Separator />
-                                <DropdownMenu.Item
-                                  onSelect={() => dialog.show(() => <DialogDeleteSession sessionID={id} />)}
-                                >
-                                  <DropdownMenu.ItemLabel>{language.t("common.delete")}</DropdownMenu.ItemLabel>
-                                </DropdownMenu.Item>
-                              </DropdownMenu.Content>
-                            </DropdownMenu.Portal>
-                          </DropdownMenu>
-                        }
-                      >
-                        <MenuV2
-                          gutter={6}
-                          placement="bottom-end"
-                          open={title.menuOpen}
-                          onOpenChange={(open) => {
-                            setTitle("menuOpen", open)
-                            if (open) return
-                          }}
-                        >
-                          <MenuV2.Trigger
-                            as={IconButtonV2}
-                            icon={<IconV2 name="outline-dots" />}
-                            variant="ghost-muted"
-                            size="large"
-                            state={share.open || title.pendingShare ? "pressed" : undefined}
-                            aria-label={language.t("common.moreOptions")}
-                            aria-expanded={title.menuOpen || share.open || title.pendingShare}
-                            ref={(el: HTMLButtonElement) => {
-                              more = el
-                            }}
-                          />
-                          <MenuV2.Portal>
-                            <MenuV2.Content
-                              style={{ width: "120px", "min-width": "120px" }}
-                              onCloseAutoFocus={(event) => {
-                                if (title.pendingRename) {
-                                  event.preventDefault()
-                                  setTitle("pendingRename", false)
-                                  openTitleEditor()
-                                  return
-                                }
-                                if (title.pendingShare) {
-                                  event.preventDefault()
-                                  requestAnimationFrame(() => {
-                                    setShare({ open: true, dismiss: null })
-                                    setTitle("pendingShare", false)
-                                  })
-                                }
-                              }}
-                            >
-                              <MenuV2.Item
-                                onSelect={() => {
-                                  setTitle("pendingRename", true)
-                                  setTitle("menuOpen", false)
-                                }}
-                              >
-                                {language.t("common.rename")}
-                              </MenuV2.Item>
-                              <Show when={shareEnabled()}>
-                                <MenuV2.Item
-                                  onSelect={() => {
-                                    setTitle({ pendingShare: true, menuOpen: false })
-                                  }}
-                                >
-                                  {language.t("session.share.action.share")}...
-                                </MenuV2.Item>
-                              </Show>
-                              <MenuV2.Item onSelect={() => void archiveSession(id)}>
-                                {language.t("common.archive")}
-                              </MenuV2.Item>
-                              <MenuV2.Separator />
-                              <MenuV2.Item onSelect={() => dialog.show(() => <DialogDeleteSession sessionID={id} />)}>
-                                {language.t("common.delete")}...
-                              </MenuV2.Item>
-                            </MenuV2.Content>
-                          </MenuV2.Portal>
-                        </MenuV2>
-                      </Show>
-
-                      <KobaltePopover
-                        open={share.open}
-                        anchorRef={() => more}
-                        placement="bottom-end"
-                        gutter={settings.general.newLayoutDesigns() ? 6 : 4}
-                        modal={false}
-                        onOpenChange={(open) => {
-                          if (open) setShare("dismiss", null)
-                          setShare("open", open)
-                        }}
-                      >
-                        <KobaltePopover.Portal>
-                          <KobaltePopover.Content
-                            data-component="popover-content"
-                            classList={{
-                              "flex w-80 max-w-none flex-col items-start gap-3 rounded-[10px] border-0 bg-v2-background-bg-layer-01 p-3 shadow-[var(--v2-elevation-floating)]":
-                                settings.general.newLayoutDesigns(),
-                            }}
-                            style={{ "min-width": "320px" }}
-                            onEscapeKeyDown={(event) => {
-                              setShare({ dismiss: "escape", open: false })
-                              event.preventDefault()
-                              event.stopPropagation()
-                            }}
-                            onPointerDownOutside={() => {
-                              setShare({ dismiss: "outside", open: false })
-                            }}
-                            onFocusOutside={() => {
-                              setShare({ dismiss: "outside", open: false })
-                            }}
-                            onCloseAutoFocus={(event) => {
-                              if (share.dismiss === "outside") event.preventDefault()
-                              setShare("dismiss", null)
-                            }}
-                          >
-                            <Show
-                              when={settings.general.newLayoutDesigns()}
-                              fallback={
-                                <div class="flex flex-col p-3">
-                                  <div class="flex flex-col gap-1">
-                                    <div class="text-13-medium text-text-strong">
-                                      {language.t("session.share.popover.title")}
-                                    </div>
-                                    <div class="text-12-regular text-text-weak">
-                                      {shareUrl()
-                                        ? language.t("session.share.popover.description.shared")
-                                        : language.t("session.share.popover.description.unshared")}
-                                    </div>
-                                  </div>
-                                  <div class="mt-3 flex flex-col gap-2">
-                                    <Show
-                                      when={shareUrl()}
-                                      fallback={
-                                        <Button
-                                          size="large"
-                                          variant="primary"
-                                          class="w-full"
-                                          onClick={shareSession}
-                                          disabled={shareMutation.isPending}
-                                        >
-                                          {shareMutation.isPending
-                                            ? language.t("session.share.action.publishing")
-                                            : language.t("session.share.action.publish")}
-                                        </Button>
-                                      }
-                                    >
-                                      <div class="flex flex-col gap-2">
-                                        <TextField
-                                          value={shareUrl() ?? ""}
-                                          readOnly
-                                          copyable
-                                          copyKind="link"
-                                          tabIndex={-1}
-                                          class="w-full"
-                                        />
-                                        <div class="grid grid-cols-2 gap-2">
-                                          <Button
-                                            size="large"
-                                            variant="secondary"
-                                            class="w-full shadow-none border border-border-weak-base"
-                                            onClick={unshareSession}
-                                            disabled={unshareMutation.isPending}
-                                          >
-                                            {unshareMutation.isPending
-                                              ? language.t("session.share.action.unpublishing")
-                                              : language.t("session.share.action.unpublish")}
-                                          </Button>
-                                          <Button
-                                            size="large"
-                                            variant="primary"
-                                            class="w-full"
-                                            onClick={viewShare}
-                                            disabled={unshareMutation.isPending}
-                                          >
-                                            {language.t("session.share.action.view")}
-                                          </Button>
-                                        </div>
-                                      </div>
-                                    </Show>
-                                  </div>
-                                </div>
-                              }
-                            >
-                              <div class="flex w-full flex-col gap-1.5 px-0.5 pt-0.5">
-                                <div class="select-none text-[13px] font-[530] leading-none tracking-[-0.04px] text-v2-text-text-base [font-variation-settings:'slnt'_0]">
-                                  {language.t("session.share.popover.title")}
-                                </div>
-                                <div class="select-none text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-variation-settings:'slnt'_0]">
-                                  {shareUrl()
-                                    ? language.t("session.share.popover.description.shared")
-                                    : language.t("session.share.popover.description.unshared")}
-                                </div>
-                              </div>
-                              <div class="flex w-full flex-col gap-2">
-                                <Show
-                                  when={shareUrl()}
-                                  fallback={
-                                    <ButtonV2
-                                      variant="contrast"
-                                      class="w-full"
-                                      onClick={shareSession}
-                                      disabled={shareMutation.isPending}
-                                    >
-                                      {shareMutation.isPending
-                                        ? language.t("session.share.action.publishing")
-                                        : language.t("session.share.action.publish")}
-                                    </ButtonV2>
-                                  }
-                                >
-                                  <div class="flex flex-col gap-2">
-                                    <div
-                                      class="flex h-8 w-full items-center gap-1.5 rounded-[6px] py-1 pl-2.5 pr-1.5 shadow-[var(--v2-elevation-button-neutral)]"
-                                      style={{
-                                        background:
-                                          "linear-gradient(180deg, var(--v2-alpha-light-2) 0%, var(--v2-alpha-light-0) 100%), var(--v2-background-bg-button-neutral)",
-                                      }}
-                                    >
-                                      <div
-                                        class="min-w-0 flex-1 truncate select-text cursor-text text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base [font-variation-settings:'slnt'_0]"
-                                        onClick={selectShareUrlText}
-                                      >
-                                        {shareUrl()}
-                                      </div>
-                                      <IconButtonV2
-                                        type="button"
-                                        size="small"
-                                        variant="ghost-muted"
-                                        icon={<IconV2 name="outline-copy" />}
-                                        aria-label={language.t("session.share.copy.copyLink")}
-                                        onClick={copyShareUrl}
-                                      />
-                                      <IconButtonV2
-                                        type="button"
-                                        size="small"
-                                        variant="ghost-muted"
-                                        icon={<IconV2 name="outline-square-arrow" />}
-                                        aria-label={language.t("session.share.action.view")}
-                                        onClick={viewShare}
-                                        disabled={unshareMutation.isPending}
-                                      />
-                                    </div>
-                                    <div class="flex w-full">
-                                      <ButtonV2
-                                        variant="outline"
-                                        class="w-full"
-                                        onClick={unshareSession}
-                                        disabled={unshareMutation.isPending}
-                                      >
-                                        {unshareMutation.isPending
-                                          ? language.t("session.share.action.unpublishing")
-                                          : language.t("session.share.action.unpublish")}
-                                      </ButtonV2>
-                                    </div>
-                                  </div>
-                                </Show>
-                              </div>
-                            </Show>
-                          </KobaltePopover.Content>
-                        </KobaltePopover.Portal>
-                      </KobaltePopover>
-                    </Show>
-                  </div>
-                )}
-              </Show>
+              <Show when={!webLayout()}>{headerActions()}</Show>
             </div>
           </div>
         </Show>

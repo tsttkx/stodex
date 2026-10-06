@@ -321,8 +321,13 @@ export function displayPickerPath(path: string, input: string, home: string) {
   return pickerTilde(value, home) || value
 }
 
-export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string | undefined; home: () => string }) {
-  const cache = new Map<string, Promise<Array<{ name: string; absolute: string }>>>()
+export function createDirectorySearch(args: {
+  sdk: ServerSDK
+  base: () => string | undefined
+  home: () => string
+  browseCurrent?: boolean
+}) {
+  const cache = new Map<string, Promise<Array<{ name: string; absolute: string }> | undefined>>()
   let current = 0
 
   const scoped = (value: string) => {
@@ -344,11 +349,11 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
     if (existing) return existing
     const request = args.sdk.client.file
       .list({ directory: key, path: "" })
-      .then((result) => result.data ?? [])
-      .catch(() => [])
+      .then((result) => (result.error ? undefined : (result.data ?? [])))
+      .catch(() => undefined)
       .then((nodes) =>
         nodes
-          .filter((node) => node.type === "directory")
+          ?.filter((node) => node.type === "directory")
           .map((node) => ({ name: node.name, absolute: trimPickerPath(normalizePickerDrive(node.absolute)) })),
       )
     cache.set(key, request)
@@ -356,7 +361,7 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
   }
 
   const match = async (directory: string, query: string, limit: number) => {
-    const items = await directories(directory)
+    const items = (await directories(directory)) ?? []
     if (!query) return items.slice(0, limit).map((item) => item.absolute)
     return fuzzysort.go(query, items, { key: "name", limit }).map((item) => item.obj.absolute)
   }
@@ -367,6 +372,11 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
     const value = cleanPickerInput(filter)
     const input = scoped(value)
     if (!input) return [] as string[]
+    if (args.browseCurrent && !value) {
+      const nodes = await directories(input.directory)
+      if (!active() || !nodes) return []
+      return [input.directory, ...nodes.map((node) => node.absolute)].slice(0, 50)
+    }
     const raw = normalizePickerDrive(value)
     const pathInput = raw.startsWith("~") || !!pickerRoot(raw) || raw.includes("/")
     const query = normalizePickerDrive(input.path)
@@ -394,7 +404,13 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
     const matches = Array.from(new Set((await Promise.all(paths.map((path) => match(path, tail, 50)))).flat()))
     if (!active()) return []
     const base = raw.startsWith("~") ? trimPickerPath(input.directory) : ""
-    if (raw.endsWith("/") || !tail) return Array.from(new Set([base, ...matches].filter(Boolean))).slice(0, 50)
+    if (raw.endsWith("/") || !tail) {
+      const current = args.browseCurrent
+        ? (await Promise.all(paths.map(async (path) => ((await directories(path)) ? path : "")))).filter(Boolean)
+        : []
+      if (!active()) return []
+      return Array.from(new Set([base, ...current, ...matches].filter(Boolean))).slice(0, 50)
+    }
     const target = matches.find((path) => getFilename(path).toLowerCase() === tail.toLowerCase())
     if (!target) return matches.slice(0, 50)
     const children = await match(target, "", 30)
