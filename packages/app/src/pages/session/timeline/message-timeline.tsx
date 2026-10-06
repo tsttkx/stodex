@@ -24,6 +24,7 @@ import {
   Message,
   MessageDivider,
   Part as MessagePart,
+  ToolRegistry,
   partDefaultOpen,
   type UserActions,
 } from "@stodex-ai/session-ui/message-part"
@@ -1122,7 +1123,10 @@ export function MessageTimeline(props: {
               )
               const tool = createMemo(() => {
                 const value = part()
-                return process && value.type === "tool" && ["write", "edit", "apply_patch", "bash"].includes(value.tool)
+                return process &&
+                  value.type === "tool" &&
+                  (["write", "edit", "apply_patch", "bash", "skill"].includes(value.tool) ||
+                    !ToolRegistry.render(value.tool))
                   ? value
                   : undefined
               })

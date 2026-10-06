@@ -102,6 +102,8 @@ import type {
   FilePartSource,
   FileReadErrors,
   FileReadResponses,
+  FileSaveErrors,
+  FileSaveResponses,
   FileStatusErrors,
   FileStatusResponses,
   FindFilesErrors,
@@ -2525,6 +2527,7 @@ export class Find extends HeyApiClient {
       workspace?: string
       query: string
       dirs?: "true" | "false"
+      fresh?: "true" | "false"
       type?: "file" | "directory"
       limit?: number
     },
@@ -2539,6 +2542,7 @@ export class Find extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "query" },
             { in: "query", key: "dirs" },
+            { in: "query", key: "fresh" },
             { in: "query", key: "type" },
             { in: "query", key: "limit" },
           ],
@@ -2647,6 +2651,47 @@ export class File extends HeyApiClient {
       url: "/file/content",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Save file
+   *
+   * Save an existing workspace text file only when its content still matches the editor version.
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      path?: string
+      content?: string
+      expectedContent?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "path" },
+            { in: "body", key: "content" },
+            { in: "body", key: "expectedContent" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<FileSaveResponses, FileSaveErrors, ThrowOnError>({
+      url: "/file/content",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -4423,6 +4468,7 @@ export class Session3 extends HeyApiClient {
       workspace?: string
       arguments?: string
       replace?: number
+      recordCommand?: boolean
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4436,6 +4482,7 @@ export class Session3 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "arguments" },
             { in: "body", key: "replace" },
+            { in: "body", key: "recordCommand" },
           ],
         },
       ],

@@ -5,13 +5,26 @@ export * as SkillPlugin from "./skill"
 import { define } from "./internal"
 import { Effect } from "effect"
 import customizeStodexContent from "./skill/customize-stodex.md" with { type: "text" }
+import ultracodeContent from "./skill/ultracode.md" with { type: "text" }
 
 export const CustomizeStodexContent = customizeStodexContent
+export const UltracodeContent = ultracodeContent
+export const UltracodeDescription =
+  "Enter multi-agent workflow orchestration mode: when to use the workflow tool, script primitives, quality patterns, determinism constraints, resume/budget, and the Stodex Static Workflow boundary. Use when a task can be decomposed or parallelized, needs multi-perspective confidence, exceeds a single context, or needs resume/auditability."
 
 export const Plugin = define({
   id: "skill",
   effect: Effect.fn(function* (ctx) {
     yield* ctx.skill.transform((draft) => {
+      draft.source({
+        type: "embedded",
+        skill: {
+          name: "ultracode",
+          description: UltracodeDescription,
+          location: "/builtin/ultracode.md",
+          content: UltracodeContent,
+        },
+      })
       draft.source({
         type: "embedded",
         skill: {

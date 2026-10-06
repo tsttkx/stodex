@@ -32,6 +32,7 @@ import { decode64 } from "@/utils/base64"
 import { playSoundById, SOUND_OPTIONS } from "@/utils/sound"
 import { Link } from "./link"
 import { SettingsList } from "./settings-list"
+import { WebRuntimeSettings } from "./web-runtime-settings"
 
 let demoSoundState = {
   cleanup: undefined as (() => void) | undefined,
@@ -762,6 +763,10 @@ export const SettingsGeneral: Component = () => {
         <GeneralSection />
 
         <AppearanceSection />
+
+        <Show when={platform.platform === "web"}>
+          <WebRuntimeSettings />
+        </Show>
 
         <NotificationsSection />
 

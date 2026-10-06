@@ -35,7 +35,13 @@ export function result(
         messageID: item.id,
         timestamp,
         text: item.text,
-        metadata: { modelVisible: false, memoryCommandOutput: true, displayRole: item.role, parentID: userID },
+        metadata: {
+          modelVisible: false,
+          localCommandOutput: true,
+          memoryCommandOutput: true,
+          displayRole: item.role,
+          parentID: userID,
+        },
       })
     }
     return Schema.decodeUnknownSync(SessionV1.WithParts)({
@@ -62,7 +68,7 @@ export function result(
           messageID: assistantID,
           type: "text",
           text: input.text,
-          metadata: { memoryCommandOutput: true },
+          metadata: { localCommandOutput: true, memoryCommandOutput: true },
         },
       ],
     }) as SessionV1.WithParts
@@ -70,13 +76,21 @@ export function result(
 }
 
 /** Reuse command expansion; only durable admission and execution cross into V2. */
-export function prompt(input: SessionPrompt.PromptInput, services: { current: SessionV2.Interface; interactive?: boolean; background?: boolean; commandEpoch?: number }) {
+export function prompt(
+  input: SessionPrompt.PromptInput,
+  services: { current: SessionV2.Interface; interactive?: boolean; background?: boolean; commandEpoch?: number },
+) {
   return Effect.gen(function* () {
     const sessionID = SessionV2.ID.make(input.sessionID)
     const session = yield* services.current.get(sessionID)
-    if (services.background && (session.metadata?.interactive === false || (session.metadata?.agentView && typeof session.metadata.agentView === "object" &&
-      (("stopped" in session.metadata.agentView && session.metadata.agentView.stopped === true) ||
-        ("removed" in session.metadata.agentView && session.metadata.agentView.removed === true)))))
+    if (
+      services.background &&
+      (session.metadata?.interactive === false ||
+        (session.metadata?.agentView &&
+          typeof session.metadata.agentView === "object" &&
+          (("stopped" in session.metadata.agentView && session.metadata.agentView.stopped === true) ||
+            ("removed" in session.metadata.agentView && session.metadata.agentView.removed === true))))
+    )
       return yield* Effect.interrupt
     if (input.agent && session.agent !== input.agent)
       yield* services.current.switchAgent({ sessionID, agent: input.agent })
@@ -142,8 +156,11 @@ export function prompt(input: SessionPrompt.PromptInput, services: { current: Se
     }
     if (services.background) {
       const current = yield* services.current.get(sessionID)
-      if (current.metadata?.interactive === false ||
-        (services.commandEpoch !== undefined && (current.metadata?.agentViewCommandEpoch ?? 0) !== services.commandEpoch))
+      if (
+        current.metadata?.interactive === false ||
+        (services.commandEpoch !== undefined &&
+          (current.metadata?.agentViewCommandEpoch ?? 0) !== services.commandEpoch)
+      )
         return yield* Effect.interrupt
     }
     const admitted = yield* services.current.prompt({
@@ -155,12 +172,17 @@ export function prompt(input: SessionPrompt.PromptInput, services: { current: Se
     if (services.background) {
       // A background command acknowledges durable admission, not model completion.
       // The normal Session runner owns promotion and advisory wake coalescing.
-      return SessionMessageCompat.messages([SessionMessage.User.make({
-        ...admitted.prompt,
-        type: "user",
-        id: admitted.id,
-        time: { created: admitted.timeCreated },
-      })], yield* services.current.get(sessionID))[0]!
+      return SessionMessageCompat.messages(
+        [
+          SessionMessage.User.make({
+            ...admitted.prompt,
+            type: "user",
+            id: admitted.id,
+            time: { created: admitted.timeCreated },
+          }),
+        ],
+        yield* services.current.get(sessionID),
+      )[0]!
     }
     if (admitted.promotedSeq === undefined) yield* services.current.resume(sessionID)
     if (admitted.promotedSeq !== undefined) yield* services.current.wait(sessionID)

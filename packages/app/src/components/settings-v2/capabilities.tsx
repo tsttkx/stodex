@@ -1,0 +1,199 @@
+import { createEffect, createMemo, createResource, For, onCleanup, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import { useSearchParams } from "@solidjs/router"
+import type { SkillMode } from "@stodex-ai/sdk/v2"
+import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
+import { Switch } from "@stodex-ai/ui/v2/switch-v2"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { useServerSDK } from "@/context/server-sdk"
+import { useServerSync } from "@/context/server-sync"
+import { useTabs } from "@/context/tabs"
+import { useLanguage } from "@/context/language"
+import { runWebMcpAction, type WebMcpAction } from "@/utils/web-mcp-command"
+import { showToast } from "@/utils/toast"
+import { SettingsRowV2 } from "./parts/row"
+import { SettingsListV2 } from "./parts/list"
+import { SettingsSkills } from "./skills"
+
+export function SettingsCapabilities(props: { kind: "skills" | "mcp"; sessionID?: string }) {
+  const sdk = useServerSDK()
+  const sync = useServerSync()
+  const tabs = useTabs()
+  const language = useLanguage()
+  const dialog = useDialog()
+  const [search] = useSearchParams<{ draftId?: string }>()
+  const [state, setState] = createStore({ pending: [] as string[] })
+  const lifetime = { alive: true }
+  onCleanup(() => {
+    lifetime.alive = false
+  })
+  const directory = createMemo(() => {
+    if (props.sessionID) return sync().session.get(props.sessionID)?.directory
+    const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === search.draftId)
+    return draft?.type === "draft" ? draft.directory : undefined
+  })
+  const client = createMemo(() => sdk().createClient({ directory: directory(), throwOnError: true }))
+  createEffect(() => {
+    client()
+    setState("pending", [])
+  })
+  const skillScope = createMemo(() => {
+    const current = directory()
+    if (props.kind !== "skills" || !current) return
+    return { client: client(), directory: current, sync: sync() }
+  })
+  const [skills, skillActions] = createResource(skillScope, async (current) => {
+    const [skills, paths] = await Promise.all([
+      current.client.v2.skill.list({ location: { directory: current.directory } }),
+      current.client.path.get(),
+    ])
+    if (!paths.data) throw new Error(language.t("common.requestFailed"))
+    return { items: skills.data?.data ?? [], paths: paths.data }
+  })
+  const setSkillMode = async (name: string, mode: SkillMode) => {
+    const owner = skillScope()
+    if (!owner) throw new Error(language.t("web.skills.chooseDirectory"))
+    const response = await owner.client.v2.skill.updateMode({ location: { directory: owner.directory }, name, mode })
+    const confirmed = response.data
+    if (!confirmed) throw new Error(language.t("common.requestFailed"))
+    // The backend returns effective modes, including skill-frontmatter restrictions.
+    if (lifetime.alive && skillScope() === owner)
+      skillActions.mutate((current) => current && { ...current, items: confirmed.data })
+    const commands = await owner.client.command.list()
+    owner.sync.child(owner.directory)[1]("command", commands.data ?? [])
+  }
+  const [mcp, mcpActions] = createResource(
+    () => props.kind === "mcp" && client(),
+    async (current) => {
+      const response = await current.mcp.status()
+      return response.data ?? {}
+    },
+  )
+  const resource = () => (props.kind === "skills" ? skills : mcp)
+  const refresh = () => (props.kind === "skills" ? skillActions.refetch() : mcpActions.refetch())
+  const toggle = async (name: string) => {
+    const status = mcp()?.[name]
+    if (!directory() || !status || state.pending.includes(name)) return
+    const owner = client()
+    const action: WebMcpAction = {
+      action:
+        status.status === "connected"
+          ? "disable"
+          : status.status === "needs_auth"
+            ? "authenticate"
+            : status.status === "disabled"
+              ? "enable"
+              : "reconnect",
+      target: name,
+    }
+    const refreshOwner = async () => {
+      if (lifetime.alive && client() === owner) await mcpActions.refetch()
+    }
+    setState("pending", (items) => [...items, name])
+    await runWebMcpAction(owner, action)
+      .then(async (result) => {
+        if (!lifetime.alive || client() !== owner) return
+        if (result.project.pending.length || result.project.errors.length) {
+          const { DialogSelectMcp } = await import("@/components/dialog-select-mcp")
+          if (lifetime.alive && client() === owner)
+            dialog.show(() => <DialogSelectMcp client={owner} action={action} onChanged={refreshOwner} />)
+          return
+        }
+        await refreshOwner()
+        if (result.error) throw new Error(result.error)
+      })
+      .catch((error: unknown) => {
+        if (lifetime.alive && client() === owner)
+          showToast({
+            title: language.t("common.requestFailed"),
+            description: error instanceof Error ? error.message : String(error),
+            variant: "error",
+          })
+      })
+      .finally(() => {
+        if (lifetime.alive && client() === owner) setState("pending", (items) => items.filter((item) => item !== name))
+      })
+  }
+  const statusLabel = (status: string) => {
+    if (status === "connected") return language.t("mcp.status.connected")
+    if (status === "disabled") return language.t("mcp.status.disabled")
+    if (status === "failed") return language.t("mcp.status.failed")
+    if (status === "needs_auth") return language.t("mcp.status.needs_auth")
+    return status
+  }
+
+  return (
+    <>
+      <div class="settings-v2-tab-header flex items-center justify-between gap-4">
+        <h2 class="settings-v2-tab-title">{props.kind === "skills" ? "Skills" : "MCP"}</h2>
+        <ButtonV2
+          size="small"
+          variant="ghost"
+          disabled={resource().loading || (props.kind === "skills" && !skillScope())}
+          onClick={() => void refresh()}
+        >
+          {language.t("common.refresh")}
+        </ButtonV2>
+      </div>
+      <div class="settings-v2-tab-body" data-component={`settings-${props.kind}`}>
+        <Show when={props.kind === "mcp" && !directory()}>
+          <p>{language.t("web.skills.chooseDirectory")}</p>
+        </Show>
+        <Show when={!resource().loading} fallback={<div>{language.t("common.loading")}</div>}>
+          <Show
+            when={!resource().error}
+            fallback={
+              <div role="alert">
+                {language.t("common.requestFailed")}: {String(resource().error)}
+              </div>
+            }
+          >
+            <Show
+              when={props.kind === "skills"}
+              fallback={
+                <Show when={Object.keys(mcp() ?? {}).length} fallback={<div>{language.t("dialog.mcp.empty")}</div>}>
+                  <SettingsListV2>
+                    <For each={Object.entries(mcp() ?? {}).sort(([a], [b]) => a.localeCompare(b))}>
+                      {([name, status]) => (
+                        <SettingsRowV2
+                          title={name}
+                          description={
+                            <>
+                              <span>{statusLabel(status.status)}</span>
+                              <Show when={"error" in status && status.error}>
+                                <p>{"error" in status ? status.error : ""}</p>
+                              </Show>
+                            </>
+                          }
+                        >
+                          <Switch
+                            checked={status.status === "connected"}
+                            disabled={!directory() || state.pending.includes(name)}
+                            onChange={() => void toggle(name)}
+                          >
+                            {name}
+                          </Switch>
+                        </SettingsRowV2>
+                      )}
+                    </For>
+                  </SettingsListV2>
+                </Show>
+              }
+            >
+              <Show when={skillScope()} keyed fallback={<div>{language.t("web.skills.chooseDirectory")}</div>}>
+                {(owner) => (
+                  <SettingsSkills
+                    skills={skills()?.items ?? []}
+                    configDirectory={skills()?.paths.config ?? ""}
+                    directory={owner.directory}
+                    onModeChange={setSkillMode}
+                  />
+                )}
+              </Show>
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    </>
+  )
+}

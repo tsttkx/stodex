@@ -1,0 +1,192 @@
+/* CodeBuddy 2.155 U$/bY/E$ layout; Stodex theme tokens at the presentation boundary. */
+.web-agents {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.web-agents-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 56px;
+  flex-shrink: 0;
+  padding: 0 12px;
+}
+.web-agents-heading strong {
+  flex: 1;
+  font-size: 14px;
+}
+.web-agents-heading button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--text-weak);
+}
+.web-agents-heading button:hover {
+  background: var(--surface-base-hover);
+}
+.web-agents-heading svg {
+  width: 16px;
+  height: 16px;
+}
+.web-agents-heading input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--surface-base);
+  font-size: 13px;
+  outline: none;
+}
+.web-agents-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 0 4px;
+}
+.web-agent-row,
+.web-agent-main {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 12px;
+  width: calc(100% - 24px);
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+.web-agent-row:hover,
+.web-agent-main:hover {
+  background: var(--surface-base-hover);
+}
+.web-agent-row[aria-current="true"],
+.web-agent-main[aria-current="page"] {
+  background: var(--surface-base);
+}
+.web-agent-row:focus-visible,
+.web-agent-main:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--border-base);
+}
+.web-agent-copy {
+  flex: 1;
+  min-width: 0;
+}
+.web-agent-title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.web-agent-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-strong);
+}
+.web-agent-title-line time {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  line-height: 18px;
+  color: var(--text-weak);
+  font-variant-numeric: tabular-nums;
+}
+.web-agent-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-weak);
+  font-size: 12px;
+  line-height: 17px;
+}
+.web-agent-row[data-agent-status="needs_input"] .web-agent-preview {
+  color: var(--icon-warning-base);
+}
+.web-agent-row[data-agent-status="failed"] .web-agent-preview {
+  color: var(--text-diff-delete-base);
+}
+.web-agent-more {
+  position: absolute;
+  bottom: 6px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--border-weaker-base);
+  background: var(--surface-base);
+  color: var(--text-weak);
+  opacity: 0;
+}
+.web-agent-row:hover .web-agent-more,
+.web-agent-row:focus-within .web-agent-more {
+  opacity: 1;
+}
+.web-agent-menu {
+  position: absolute;
+  right: 8px;
+  top: calc(100% - 4px);
+  min-width: 168px;
+  z-index: 20;
+  padding: 4px 0;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 8px;
+  background: var(--surface-base);
+  box-shadow: 0 4px 16px #0002;
+}
+.web-agent-menu button,
+.web-agent-menu > span {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-base);
+}
+.web-agent-menu button:hover {
+  background: var(--surface-base-hover);
+}
+.web-agents-empty {
+  padding: 32px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-weak);
+}
+.web-agents-error {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--text-diff-delete-base);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.web-agents-error span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.web-agents-error button {
+  flex-shrink: 0;
+  color: var(--text-diff-delete-base);
+}
+@media (min-width: 1280px) {
+  [data-component="web-layout"][data-sidebar-collapsed="true"] .web-agents {
+    display: none;
+  }
+}

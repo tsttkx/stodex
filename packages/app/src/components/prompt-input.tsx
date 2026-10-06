@@ -529,6 +529,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const normalModeKey = "mod+shift+e"
 
   command.register("prompt-input", () => [
+    ...(platform.platform === "web"
+      ? [
+          {
+            id: "prompt.help",
+            title: language.t("prompt.menu.commands"),
+            description: "Show available commands",
+            category: language.t("command.category.session"),
+            slash: "help",
+            onSelect: () => openCommands(true),
+          },
+        ]
+      : []),
     {
       id: "file.attach",
       title: language.t("prompt.action.attachFile"),
@@ -628,9 +640,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const [composing, setComposing] = createSignal(false)
   const isImeComposing = (event: KeyboardEvent) => event.isComposing || composing() || event.keyCode === 229
 
-  const handleBlur = () => {
+  const handleBlur = (event: FocusEvent) => {
     savedCursor = currentCursor()
-    closePopover()
+    // The command menu moves focus from the composer into its own search field.
+    if (!(event.relatedTarget instanceof Node && slashPopoverRef?.contains(event.relatedTarget))) closePopover()
     setComposing(false)
   }
 
@@ -700,7 +713,40 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       source: cmd.source,
     }))
 
-    return [...custom, ...builtin]
+    return [
+      ...custom,
+      ...(platform.platform === "web" && !custom.some((item) => item.trigger === "skills")
+        ? [
+            {
+              id: "web.skills",
+              trigger: "skills",
+              title: "Skills",
+              description: language.t("command.skills.description"),
+              type: "custom" as const,
+              source: "command" as const,
+            },
+          ]
+        : []),
+      ...(platform.platform === "web"
+        ? [
+            { trigger: "doctor", description: "Diagnose and verify your Stodex installation and settings" },
+            { trigger: "goal", description: "Set, view, pause, resume, or clear the session goal" },
+            { trigger: "btw", description: "Ask a side question without interrupting the main conversation" },
+            { trigger: "reload-plugins", description: "Reload configured plugins, commands, skills, and agents" },
+            { trigger: "fork", description: "Copy this conversation into an independent background session [task]" },
+            { trigger: "branch", description: "Create and open a conversation branch [title]" },
+          ]
+            .filter((item) => !custom.some((command) => command.trigger === item.trigger))
+            .map((item) => ({
+              ...item,
+              id: `web.${item.trigger}`,
+              title: item.trigger,
+              type: "custom" as const,
+              source: "command" as const,
+            }))
+        : []),
+      ...builtin,
+    ]
   })
 
   const handleSlashSelect = (cmd: SlashCommand | undefined) => {
@@ -1089,8 +1135,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return true
   }
 
-  const openCommands = () => {
-    const populated = prompt.dirty() || commentCount() > 0
+  const openCommands = (menuOnly = false) => {
+    const populated = menuOnly || prompt.dirty() || commentCount() > 0
     requestAnimationFrame(() => {
       if (!populated) {
         if (!addPart({ type: "text", content: "/", start: 0, end: 0 })) return
@@ -1208,7 +1254,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return permission.isAutoAccepting(id, sdk().directory)
   })
 
-  const { abort, handleSubmit } =
+  const submission =
     props.submission ??
     createPromptSubmit({
       prompt,
@@ -1237,6 +1283,34 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       onAbort: props.onAbort,
       onSubmit: props.onSubmit,
     })
+
+  const abort = submission.abort
+  const handleSubmit = (event: Event) => {
+    const text = prompt
+      .current()
+      .map((part) => ("content" in part ? part.content : ""))
+      .join("")
+      .trim()
+    if (platform.platform === "web" && store.mode === "normal" && /^\/mcp(?:\s|$)/i.test(text)) {
+      event.preventDefault()
+      const owner = prompt.capture()
+      const images = imageAttachments()
+      closePopover()
+      clearEditor()
+      prompt.set([...DEFAULT_PROMPT, ...images], 0)
+      return import("@/components/dialog-select-mcp").then(({ DialogSelectMcp }) => {
+        if (prompt.capture() !== owner) return
+        dialog.show(() => <DialogSelectMcp args={text.slice(4).trim()} />)
+      })
+    }
+    const selected = store.mode === "normal" ? slashCommands().find((item) => text === `/${item.trigger}`) : undefined
+    if (selected?.type === "builtin") {
+      event.preventDefault()
+      handleSlashSelect(selected)
+      return
+    }
+    return submission.handleSubmit(event)
+  }
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if (isImeComposing(event)) return
@@ -1648,7 +1722,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             {language.t("prompt.menu.imagesAndFiles")}
                           </MenuV2.Item>
                           <MenuV2.Separator />
-                          <MenuV2.Item onSelect={openCommands} shortcut="/">
+                          <MenuV2.Item onSelect={() => openCommands()} shortcut="/">
                             {language.t("prompt.menu.commands")}
                           </MenuV2.Item>
                           <MenuV2.Item onSelect={openContext} shortcut="@">

@@ -22,6 +22,15 @@ describe("SkillPlugin.Plugin", () => {
           description: expect.stringContaining("Stodex's own configuration"),
         }),
       )
+      expect(yield* skill.list()).toContainEqual(
+        expect.objectContaining({
+          name: "ultracode",
+          description: SkillPlugin.UltracodeDescription,
+          content: SkillPlugin.UltracodeContent,
+        }),
+      )
+      yield* skill.reload()
+      expect((yield* skill.list()).filter((item) => item.name === "ultracode")).toHaveLength(1)
     }),
   )
 })

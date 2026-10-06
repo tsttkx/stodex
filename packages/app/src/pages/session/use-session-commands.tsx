@@ -243,6 +243,13 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     )
   }
 
+  const resumeSession = () => {
+    void openDialog(
+      () => import("@/components/dialog-command-palette-v2"),
+      ({ DialogCommandPaletteV2 }) => dialog.show(() => <DialogCommandPaletteV2 sessionsOnly />),
+    )
+  }
+
   const closeTab = () => {
     const tab = closableTab()
     if (!tab) return
@@ -439,6 +446,26 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   }
 
   const sessionCmds = () => [
+    ...(platform.platform === "web"
+      ? ["clear", "reset"].map((slash) =>
+          sessionCommand({
+            id: `session.new.${slash}`,
+            title: language.t("command.session.new"),
+            slash,
+            onSelect: (source) => command.trigger("session.new", source),
+          }),
+        )
+      : []),
+    ...(platform.platform === "web"
+      ? ["resume", "sessions", "continue"].map((slash) =>
+          sessionCommand({
+            id: `session.resume.${slash}`,
+            title: language.t("home.sessions.search.placeholder"),
+            slash,
+            onSelect: resumeSession,
+          }),
+        )
+      : []),
     sessionCommand({
       id: "session.new",
       title: language.t("command.session.new"),
@@ -480,7 +507,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       id: "session.fork",
       title: language.t("command.session.fork"),
       description: language.t("command.session.fork.description"),
-      slash: "fork",
+      // Web /fork is the CLI AgentView background copy. Keep this message picker separately addressable.
+      slash: platform.platform === "web" ? undefined : "fork",
       disabled: !params.id || visibleUserMessages().length === 0,
       onSelect: fork,
     }),
@@ -614,6 +642,21 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   ]
 
   command.register("session", () => [
+    ...(platform.platform === "web"
+      ? [
+          sessionCommand({
+            id: "web.agents.manager",
+            title: language.t("web.agents.manager.title"),
+            description: language.t("web.agents.manager.command"),
+            slash: "agents",
+            onSelect: () =>
+              void openDialog(
+                () => import("@/components/dialog-web-agent-manager"),
+                (mod) => dialog.show(() => <mod.DialogWebAgentManager />),
+              ),
+          }),
+        ]
+      : []),
     ...sessionCmds(),
     ...shareCmds(),
     ...fileCmds(),

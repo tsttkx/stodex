@@ -3,6 +3,11 @@ import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { SessionGoal } from "@stodex-ai/core/session/goal"
+import { SkillV2 } from "@stodex-ai/core/skill"
+import { Global } from "@stodex-ai/core/global"
+import { Location } from "@stodex-ai/core/location"
+import { formatSkills } from "@stodex-ai/schema/skill-command"
+import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
@@ -23,7 +28,7 @@ import { SessionSummary } from "@/session/summary"
 import { Todo } from "@/session/todo"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { NamedError } from "@stodex-ai/core/util/error"
-import { Cause, Effect, Option, Schema, Scope } from "effect"
+import { Cause, Effect, Layer, Option, Schema, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { InstanceState } from "@/effect/instance-state"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
@@ -47,6 +52,7 @@ import {
 } from "../groups/session"
 import { InvalidRequestError, PermissionNotFoundError, UnknownError, notFound } from "../errors"
 import * as SessionError from "./session-errors"
+import { runDoctor, reloadConfiguredPlugins } from "./config"
 
 const tryParseJson = (text: string) =>
   Effect.try({
@@ -354,6 +360,34 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return HttpApiSchema.NoContent.make()
     })
 
+    const recordCommand = Effect.fn("SessionHttpApi.recordCommand")(function* (
+      sessionID: SessionID,
+      command: string,
+      text: string,
+      messageID?: MessageID,
+    ) {
+      const current = yield* sessionV2.get(SessionV2.ID.make(sessionID)).pipe(Effect.orDie)
+      const model = current.model
+        ? { providerID: current.model.providerID, modelID: current.model.id }
+        : yield* SessionCommandV2.model(sessionID, sessionV2, locations)
+      return yield* SessionCommandV2.result(
+        {
+          sessionID,
+          command,
+          text,
+          user: {
+            id: messageID ?? MessageID.ascending(),
+            sessionID,
+            role: "user",
+            agent: current.agent ?? "general",
+            model,
+            time: { created: Date.now() },
+          },
+        },
+        { events, current: sessionV2 },
+      ).pipe(Effect.tap(() => session.touch(sessionID)))
+    })
+
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
@@ -362,6 +396,52 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       yield* requireSession(ctx.params.sessionID)
       const background = ctx.payload.runtime === "v2" && request.headers["x-stodex-background-dispatch"] === "true"
       const input = { ...ctx.payload, sessionID: ctx.params.sessionID }
+      const local = parseWebLocalCommand(`/${ctx.payload.command} ${ctx.payload.arguments}`)
+      if (ctx.payload.runtime === "v2" && local && local.name !== "goal") {
+        const current = yield* sessionV2.get(SessionV2.ID.make(ctx.params.sessionID)).pipe(Effect.orDie)
+        const output = yield* Effect.gen(function* () {
+          if (local.name === "doctor") {
+            const data = yield* runDoctor()
+            return [
+              `Stodex ${data.version} (${data.installationType})`,
+              `Installation: ${data.installationPath}`,
+              `Invoked binary: ${data.invokedBinary}`,
+              `Ripgrep: ${data.ripgrepStatus.working ? "working" : "unavailable"} (${data.ripgrepStatus.mode})`,
+              ...data.multipleInstallations.map((item) => `${item.type}: ${item.path}`),
+              ...data.warnings.map((item) => `${item.issue}\n${item.fix}`),
+              ...data.environmentVariables.map((item) => `${item.name}: ${item.status}: ${item.message}`),
+              ...data.pluginErrors.map((error) => `Plugin: ${error}`),
+              ...data.agentParseErrors.map((item) => `Agent ${item.path}: ${item.error}`),
+            ].join("\n")
+          }
+          if (local.name === "reload-plugins") {
+            yield* reloadConfiguredPlugins()
+            return "Reloaded configured plugins and refreshed commands, skills, and agents"
+          }
+          if (local.name === "btw") {
+            if (!local.arguments) return "Usage: /btw <your question>"
+            return (
+              (yield* sessionV2
+                .sideQuestion({ sessionID: current.id, question: local.arguments })
+                .pipe(Effect.orDie)) ?? "No response was returned for the side question."
+            )
+          }
+          const skills = yield* SkillV2.Service
+          const location = yield* Location.Service
+          const paths = yield* Global.Service
+          return formatSkills(yield* skills.list(), {
+            home: paths.home,
+            config: paths.config,
+            worktree: location.project.directory,
+          })
+        }).pipe(Effect.provide(locations.get(current.location).pipe(Layer.orDie)))
+        return yield* recordCommand(
+          ctx.params.sessionID,
+          [local.name, local.arguments].filter(Boolean).join(" "),
+          output,
+          ctx.payload.messageID,
+        )
+      }
       const execute = (commandEpoch?: number) =>
         promptSvc.command(
           { ...ctx.payload, sessionID: ctx.params.sessionID },
@@ -532,9 +612,17 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         requireSession(ctx.params.sessionID).pipe(Effect.andThen(goals.get(SessionV2.ID.make(ctx.params.sessionID)))),
       )
       .handle("goalCommand", (ctx) =>
-        requireSession(ctx.params.sessionID).pipe(
-          Effect.andThen(goals.command(SessionV2.ID.make(ctx.params.sessionID), ctx.payload)),
-        ),
+        Effect.gen(function* () {
+          yield* requireSession(ctx.params.sessionID)
+          const result = yield* goals.command(SessionV2.ID.make(ctx.params.sessionID), ctx.payload)
+          if (ctx.payload.recordCommand && !result.needsConfirmation)
+            yield* recordCommand(
+              ctx.params.sessionID,
+              ["goal", ctx.payload.arguments.trim()].filter(Boolean).join(" "),
+              result.message,
+            )
+          return result
+        }),
       )
       .handle("sideQuestion", sideQuestion)
       .handle("shell", shell)

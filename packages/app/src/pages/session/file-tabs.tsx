@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, on, onCleanup, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Suspense, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -15,10 +15,13 @@ import { showToast } from "@/utils/toast"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
 import { useComments } from "@/context/comments"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionTabs } from "@/pages/session/helpers"
+
+const WebFileEditor = lazy(() => import("@/components/web-file-editor"))
 
 function FileCommentMenu(props: {
   moreLabel: string
@@ -183,6 +186,7 @@ export function SessionFileView(props: { tab: string }) {
   const file = useFile()
   const comments = useComments()
   const language = useLanguage()
+  const platform = usePlatform()
   const prompt = usePrompt()
   const fileComponent = useFileComponent()
   const { sessionKey, tabs, view } = useSessionLayout()
@@ -351,6 +355,7 @@ export function SessionFileView(props: { tab: string }) {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (activeFileTab() !== props.tab) return
+      if (platform.platform === "web" && state()?.loaded && state()?.content?.type === "text") return
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
       if (event.key.toLowerCase() !== "f") return
 
@@ -461,5 +466,16 @@ export function SessionFileView(props: { tab: string }) {
     </div>
   )
 
-  return content()
+  return (
+    <Show
+      when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
+      fallback={content()}
+    >
+      <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
+        <Show when={path()} keyed>
+          {(path) => <WebFileEditor path={path} active={activeFileTab() === props.tab} />}
+        </Show>
+      </Suspense>
+    </Show>
+  )
 }

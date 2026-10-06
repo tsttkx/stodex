@@ -31,6 +31,10 @@ export function createTimelineProjection(input: {
     return result
   })
   const activeMessageID = createMemo(() => {
+    // A stopped/command assistant can lack a completion timestamp permanently.
+    // Web activity belongs to the latest visible user turn, not an unfinished
+    // assistant found by searching back through historical turns.
+    if (input.groupProcess?.()) return input.status().type === "idle" ? undefined : input.userMessages().at(-1)?.id
     const parentID = input
       .messages()
       .findLast(

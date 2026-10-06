@@ -3,13 +3,18 @@ import { FileSystem } from "@stodex-ai/core/filesystem"
 import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
 import { Ripgrep } from "@stodex-ai/core/ripgrep"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
+import { ConflictError, InvalidRequestError } from "@stodex-ai/protocol/errors"
 import { Location } from "@stodex-ai/core/location"
 import { AbsolutePath, RelativePath } from "@stodex-ai/core/schema"
 import { Effect, Layer, Option } from "effect"
 import ignore from "ignore"
 import path from "path"
-import { HttpApiBuilder } from "effect/unstable/httpapi"
+import fuzzysort from "fuzzysort"
+import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
+
+const saves = KeyedMutex.makeUnsafe<string>()
 
 export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handlers) =>
   Effect.gen(function* () {
@@ -43,12 +48,41 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
     })
 
     const findFile = Effect.fn("FileHttpApi.findFile")(function* (ctx: {
-      query: { query: string; dirs?: "true" | "false"; type?: "file" | "directory"; limit?: number }
+      query: {
+        query: string
+        dirs?: "true" | "false"
+        fresh?: "true" | "false"
+        type?: "file" | "directory"
+        limit?: number
+      }
     }) {
       const directory = (yield* InstanceState.context).directory
       const limit = ctx.query.limit ?? 10
       const type = ctx.query.type ?? (ctx.query.dirs === "false" ? "file" : undefined)
       const started = performance.now()
+      // Web pickers must see edits made after the location's static search index was initialized.
+      // Keep default callers on the existing index and reuse its ignore and fuzzy matching rules.
+      if (ctx.query.fresh === "true") {
+        const instance = yield* InstanceState.context
+        const files = (yield* ripgrep
+          .find({
+            cwd: directory,
+            pattern: "*",
+            limit: instance.project.vcs ? Number.MAX_SAFE_INTEGER : 100_000,
+          })
+          .pipe(Effect.orDie)).map((entry) => entry.path)
+        const directories = new Set<string>()
+        if (type !== "file")
+          files.forEach((file) => {
+            const parts = file.split("/")
+            parts.slice(0, -1).forEach((_, index) => directories.add(parts.slice(0, index + 1).join("/") + "/"))
+          })
+        const candidates =
+          type === "file" ? files : type === "directory" ? [...directories] : [...files, ...directories]
+        return fuzzysort
+          .go(ctx.query.query.replaceAll("\\", "/"), candidates, { limit, all: !ctx.query.query.trim() })
+          .map((item) => item.target)
+      }
       const found = yield* filesystem(FileSystem.Service.use((fs) => fs.find({ query: ctx.query.query, limit, type })))
       yield* Effect.logInfo("find file", {
         query: ctx.query.query,
@@ -131,12 +165,60 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       return []
     })
 
+    const save = Effect.fn("FileHttpApi.save")(function* (ctx: {
+      payload: { path: string; content: string; expectedContent: string }
+    }) {
+      const directory = (yield* InstanceState.context).directory
+      const input = process.platform === "win32" ? ctx.payload.path.replace(/\\/g, "/") : ctx.payload.path
+      if (
+        !input ||
+        input.includes("\0") ||
+        /^[\\/]/.test(input) ||
+        /^[a-z]:/i.test(input) ||
+        input.replace(/\\/g, "/").split("/").includes("..") ||
+        (process.platform === "win32" && input.includes(":"))
+      )
+        return yield* new InvalidRequestError({ message: "Use a file path relative to the workspace." })
+      const absolute = path.resolve(directory, input)
+      if (!FSUtil.contains(directory, absolute))
+        return yield* new InvalidRequestError({ message: "Path escapes the workspace." })
+      const fs = yield* FSUtil.Service
+      const root = yield* fs.realPath(directory).pipe(Effect.orDie)
+      const real = yield* fs.realPath(absolute).pipe(Effect.mapError(() => new HttpApiError.NotFound({})))
+      if (!FSUtil.contains(root, real))
+        return yield* new InvalidRequestError({ message: "Path escapes the workspace." })
+      return yield* saves.withLock(process.platform === "win32" ? real.toLowerCase() : real)(
+        Effect.gen(function* () {
+          const info = yield* fs.stat(real).pipe(Effect.mapError(() => new HttpApiError.NotFound({})))
+          if (info.type !== "File")
+            return yield* new InvalidRequestError({ message: "Only existing text files can be saved." })
+          const bytes = yield* fs.readFile(real).pipe(Effect.mapError(() => new HttpApiError.Forbidden({})))
+          if (bytes.includes(0) || ctx.payload.content.includes("\0"))
+            return yield* new InvalidRequestError({ message: "Binary files cannot be edited as text." })
+          const current = yield* Effect.try({
+            try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+            catch: () => new InvalidRequestError({ message: "This file is not UTF-8 text." }),
+          })
+          if (current !== ctx.payload.expectedContent)
+            return yield* new ConflictError({ message: "File changed on disk. Your edits have not been saved." })
+          const temporary = `${real}.stodex-save-${crypto.randomUUID()}`
+          yield* fs.writeFileString(temporary, ctx.payload.content, { flag: "wx", mode: info.mode }).pipe(
+            Effect.andThen(fs.rename(temporary, real)),
+            Effect.ensuring(fs.remove(temporary).pipe(Effect.ignore)),
+            Effect.mapError(() => new HttpApiError.Forbidden({})),
+          )
+          return { type: "text" as const, content: ctx.payload.content }
+        }),
+      )
+    })
+
     return handlers
       .handle("findText", findText)
       .handle("findFile", findFile)
       .handle("findSymbol", findSymbol)
       .handle("list", list)
       .handle("content", content)
+      .handle("save", save)
       .handle("status", status)
   }),
 ).pipe(Layer.provide(locationServiceMapLayer))

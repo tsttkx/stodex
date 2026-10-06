@@ -73,7 +73,11 @@ export function createCommandPaletteFileOpener(onOpenFile?: (path: string) => vo
   }
 }
 
-export function createCommandPaletteModel(props: { filesOnly?: () => boolean; onOpenFile?: (path: string) => void }) {
+export function createCommandPaletteModel(props: {
+  filesOnly?: () => boolean
+  sessionsOnly?: () => boolean
+  onOpenFile?: (path: string) => void
+}) {
   const command = useCommand()
   const language = useLanguage()
   const layout = useLayout()
@@ -157,6 +161,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
   })
   const homedir = createMemo(() => serverSync().data.path.home)
   const sessions = createSessionEntries({
+    includeEmpty: props.sessionsOnly,
     workspaces,
     label: (directory) => {
       const current = project()
@@ -232,6 +237,7 @@ function createCommandEntry(option: CommandOption, category: string): CommandPal
 }
 
 function createSessionEntries(props: {
+  includeEmpty?: () => boolean
   workspaces: () => string[]
   label: (directory: string) => string
   load: (directory: string) => ReturnType<ServerSDK["client"]["session"]["list"]>
@@ -245,7 +251,7 @@ function createSessionEntries(props: {
   } = { token: 0, inflight: undefined, cached: undefined }
 
   return (text: string) => {
-    if (!text.trim()) {
+    if (!text.trim() && !props.includeEmpty?.()) {
       state.token += 1
       state.inflight = undefined
       state.cached = undefined

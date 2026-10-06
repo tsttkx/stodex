@@ -1,4 +1,4 @@
-import { Component, createSignal, startTransition } from "solid-js"
+import { Component, createSignal, Show, startTransition } from "solid-js"
 import { Dialog } from "@stodex-ai/ui/v2/dialog-v2"
 import { TabsV2 } from "@stodex-ai/ui/v2/tabs-v2"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -11,6 +11,10 @@ import { SettingsModelsV2 } from "./models"
 import "./settings-v2.css"
 import { SettingsServersV2 } from "./servers"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { SettingsCapabilities } from "./capabilities"
+import { useGlobal } from "@/context/global"
+import { useServerSDK } from "@/context/server-sdk"
+import { ServerConnection } from "@/context/server"
 
 export const DialogSettings: Component<{
   sessionID?: string
@@ -18,6 +22,10 @@ export const DialogSettings: Component<{
 }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
+  const global = useGlobal()
+  const sdk = useServerSDK()
+  const version = () =>
+    platform.platform === "web" ? global.servers.health[ServerConnection.key(sdk().server)]?.version : platform.version
   const dialog = useDialog()
   const [tab, setTab] = createSignal(props.defaultValue ?? "general")
 
@@ -67,13 +75,23 @@ export const DialogSettings: Component<{
                       <Icon name="models" />
                       {language.t("settings.models.title")}
                     </TabsV2.Trigger>
+                    <Show when={platform.platform === "web"}>
+                      <TabsV2.Trigger value="skills">
+                        <Icon name="code" />
+                        Skills
+                      </TabsV2.Trigger>
+                      <TabsV2.Trigger value="mcp">
+                        <Icon name="mcp" />
+                        MCP
+                      </TabsV2.Trigger>
+                    </Show>
                   </div>
                 </div>
               </div>
             </div>
             <div class="settings-v2-nav-footer">
-              <span>{language.t("app.name.desktop")}</span>
-              <span>v{platform.version}</span>
+              <span>{platform.platform === "web" ? "Stodex" : language.t("app.name.desktop")}</span>
+              <Show when={version()}>{(value) => <span>v{value()}</span>}</Show>
             </div>
           </div>
         </TabsV2.List>
@@ -92,6 +110,14 @@ export const DialogSettings: Component<{
         <TabsV2.Content value="models" class="settings-v2-panel">
           <SettingsModelsV2 />
         </TabsV2.Content>
+        <Show when={platform.platform === "web"}>
+          <TabsV2.Content value="skills" class="settings-v2-panel">
+            <SettingsCapabilities kind="skills" sessionID={props.sessionID} />
+          </TabsV2.Content>
+          <TabsV2.Content value="mcp" class="settings-v2-panel">
+            <SettingsCapabilities kind="mcp" sessionID={props.sessionID} />
+          </TabsV2.Content>
+        </Show>
       </TabsV2>
     </Dialog>
   )

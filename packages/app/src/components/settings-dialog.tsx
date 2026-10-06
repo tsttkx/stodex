@@ -2,6 +2,7 @@ import { useParams } from "@solidjs/router"
 import { onCleanup } from "solid-js"
 import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 
 export function useSettingsDialog(defaultValue?: string) {
@@ -27,6 +28,7 @@ export function useSettingsDialog(defaultValue?: string) {
 export function useSettingsCommand() {
   const command = useCommand()
   const language = useLanguage()
+  const platform = usePlatform()
   const show = useSettingsDialog()
 
   command.register("settings", () => [
@@ -37,6 +39,15 @@ export function useSettingsCommand() {
       keybind: "mod+comma",
       onSelect: show,
     },
+    ...(platform.platform === "web"
+      ? ["config", "settings"].map((slash) => ({
+          id: `settings.slash.${slash}`,
+          title: language.t("command.settings.open"),
+          category: language.t("command.category.settings"),
+          slash,
+          onSelect: show,
+        }))
+      : []),
   ])
 
   return show

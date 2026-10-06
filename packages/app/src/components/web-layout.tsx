@@ -10,6 +10,7 @@ import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
 import { Titlebar, type TitlebarUpdate } from "./titlebar"
+import { WebAgents } from "./web-agents"
 import "./web-layout.css"
 import "./web-messages.css"
 
@@ -26,10 +27,14 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     open: false,
     collapsed: false,
     mount: undefined as HTMLElement | undefined,
+    agents: false,
+    mainHref: undefined as string | undefined,
   })
   let navigation!: HTMLElement
   const close = () => setState("open", false)
   const home = () => {
+    setState("agents", false)
+    setState("mainHref", undefined)
     navigate("/")
     close()
   }
@@ -83,6 +88,34 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             <Mark class="w-5 h-6" />
           </button>
           <IconButtonV2
+            icon={
+              <svg
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 8V4H8" />
+                <rect width="16" height="12" x="4" y="8" rx="2" />
+                <path d="M2 14h2m16 0h2m-13-1v2m6-2v2" />
+              </svg>
+            }
+            size="large"
+            variant="ghost-muted"
+            aria-label={language.t("web.agents.title")}
+            aria-pressed={state.agents}
+            onClick={() => {
+              if (!state.mainHref && location.pathname.includes("/session/")) setState("mainHref", location.pathname)
+              setState("agents", !state.agents)
+              setState("collapsed", false)
+              if (compact()) setState("open", true)
+            }}
+          />
+          <IconButtonV2
             icon={<Icon name="grid-plus" />}
             size="large"
             variant="ghost-muted"
@@ -96,10 +129,13 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             variant="ghost-muted"
             aria-label={language.t("command.session.new")}
             onClick={() => {
+              setState("agents", false)
+              setState("mainHref", undefined)
               command.trigger("tab.new")
               close()
             }}
           />
+
           <div class="flex-1" />
           <IconButtonV2
             icon={<Icon name="settings-gear" />}
@@ -112,7 +148,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             }}
           />
         </nav>
-        <div class="web-session-sidebar">
+        <div class="web-session-sidebar" style={{ display: state.agents ? "none" : undefined }}>
           <div class="web-sidebar-heading">
             <span>Stodex</span>
             <div class="flex-1" />
@@ -147,6 +183,9 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             </button>
           </Show>
         </div>
+        <Show when={state.agents}>
+          <WebAgents mainHref={state.mainHref} visible={compact() ? state.open : !state.collapsed} onNavigate={close} />
+        </Show>
       </aside>
       <div class="web-main" inert={compact() && state.open}>
         <Titlebar

@@ -1,0 +1,88 @@
+import type { McpProjectResponse, McpStatus, StodexClient } from "@stodex-ai/sdk/v2/client"
+
+export type WebMcpAction = { action: "enable" | "disable" | "reconnect" | "authenticate"; target: string }
+export type WebMcpState = {
+  project: McpProjectResponse
+  statuses: Record<string, McpStatus>
+  message?: string
+  error?: string
+}
+
+export function parseWebMcpArgs(args?: string): WebMcpAction | undefined {
+  const parts = args?.trim().split(/\s+/) ?? []
+  if (parts[0] === "enable" || parts[0] === "disable") {
+    return { action: parts[0], target: parts.slice(1).join(" ") || "all" }
+  }
+  if (parts[0] === "reconnect" && parts[1]) return { action: "reconnect", target: parts.slice(1).join(" ") }
+}
+
+export async function readWebMcpState(client: StodexClient): Promise<WebMcpState> {
+  const [project, statuses] = await Promise.all([
+    client.mcp.project({}, { throwOnError: true }),
+    client.mcp.status({}, { throwOnError: true }),
+  ])
+  return { project: project.data, statuses: statuses.data }
+}
+
+export async function runWebMcpAction(client: StodexClient, input: WebMcpAction): Promise<WebMcpState> {
+  const before = await readWebMcpState(client)
+  // setEnabled(true) also saves project approval. Always stop before this boundary.
+  if (before.project.pending.length || before.project.errors.length) return before
+  const all = input.target === "all" && (input.action === "enable" || input.action === "disable")
+  const targets = Object.entries(before.statuses).filter(([name]) => name !== "ide" && (all || name === input.target))
+  if (!targets.length && !all) return { ...before, error: `MCP server "${input.target}" not found` }
+  const changed = targets.filter(([, status]) =>
+    input.action === "enable"
+      ? status.status === "disabled"
+      : input.action === "disable"
+        ? status.status !== "disabled"
+        : true,
+  )
+  const adjective = input.action === "enable" ? "enabled" : "disabled"
+  if (!changed.length) {
+    return {
+      ...before,
+      message: all
+        ? `All MCP servers are already ${adjective}`
+        : `MCP server "${input.target}" already ${adjective} (${targets[0]?.[1].status})`,
+    }
+  }
+  const outcomes = await Promise.allSettled(
+    changed.map(async ([name]) => {
+      if (input.action === "authenticate") {
+        await client.mcp.auth.authenticate({ name }, { throwOnError: true })
+        return
+      }
+      if (input.action === "reconnect") {
+        await client.mcp.connect({ name }, { throwOnError: true })
+        return
+      }
+      await client.mcp.setEnabled({ name, enabled: input.action === "enable" }, { throwOnError: true })
+    }),
+  )
+  const after = await readWebMcpState(client)
+  const failures = outcomes.flatMap((result, index) => {
+    const name = changed[index]![0]
+    if (result.status === "rejected") return [`${name}: ${webMcpError(result.reason)}`]
+    const status = after.statuses[name]
+    const expected = input.action === "disable" ? "disabled" : "connected"
+    if (status?.status === expected) return []
+    return [`${name}: ${status && "error" in status ? status.error : (status?.status ?? "Server no longer exists")}`]
+  })
+  if (failures.length) return { ...after, error: `Failed to ${input.action} MCP servers: ${failures.join("; ")}` }
+  return {
+    ...after,
+    message: all
+      ? `${input.action === "enable" ? "Enabled" : "Disabled"} ${changed.length} MCP server(s)`
+      : `MCP server "${input.target}" ${input.action === "reconnect" ? "reconnected" : input.action === "authenticate" ? "authenticated" : adjective}`,
+  }
+}
+
+export function webMcpError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === "object" && error !== null) {
+    if ("message" in error && typeof error.message === "string") return error.message
+    if ("error" in error && typeof error.error === "string") return error.error
+  }
+  return String(error)
+}

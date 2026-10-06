@@ -3,7 +3,7 @@ import { showToast } from "@/utils/toast"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { Binary } from "@stodex-ai/core/util/binary"
 import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
-import { batch, onCleanup, type Accessor } from "solid-js"
+import { batch, createComponent, onCleanup, type Accessor } from "solid-js"
 import { useTabs } from "@/context/tabs"
 import { useServerSync, type ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
@@ -21,6 +21,12 @@ import {
 import { useSDK, type DirectorySDK } from "@/context/sdk"
 import { useSync, type DirectorySync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
+import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
+import { buildContinuationPrompt } from "@stodex-ai/schema/goal-prompts"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { DialogGoalReplace } from "@/components/dialog-goal-replace"
+import { useQueryClient } from "@tanstack/solid-query"
+import { branchWebSession, forkWebSession, parseWebSessionCopy } from "@/utils/web-session-copy"
 import { Worktree as WorktreeState } from "@/utils/worktree"
 import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
@@ -244,6 +250,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const local = useLocal()
   const permission = usePermission()
   const platform = usePlatform()
+  const dialog = platform.platform === "web" ? useDialog() : undefined
+  const queryClient = platform.platform === "web" ? useQueryClient() : undefined
   const prompt = input.prompt
   const layout = useLayout()
   const language = useLanguage()
@@ -348,6 +356,16 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
     const images = input.imageAttachments().slice()
     const mode = input.mode()
+    const localCommand = platform.platform === "web" && mode === "normal" ? parseWebLocalCommand(text) : undefined
+    const localOutput = localCommand && ["skills", "skill", "doctor", "reload-plugins"].includes(localCommand.name)
+    const sessionCopy = platform.platform === "web" && mode === "normal" ? parseWebSessionCopy(text) : undefined
+    if (sessionCopy && !initialSession) {
+      showToast({
+        title: language.t("common.requestFailed"),
+        description: "Start a conversation before forking or branching.",
+      })
+      return
+    }
 
     if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
       if (input.working()) void abort()
@@ -357,7 +375,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const currentModel = local.model.current()
     const currentAgent = local.agent.current()
     const variant = local.model.variant.current()
-    if (!currentModel || !currentAgent) {
+    if (!localOutput && (!currentModel || !currentAgent)) {
       showToast({
         title: language.t("prompt.toast.modelAgentRequired.title"),
         description: language.t("prompt.toast.modelAgentRequired.description"),
@@ -477,21 +495,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    const model = {
-      modelID: currentModel.id,
-      providerID: currentModel.provider.id,
-    }
-    const agent = currentAgent.name
-    const draft: FollowupDraft = {
-      sessionID: session.id,
-      sessionDirectory,
-      prompt: currentPrompt,
-      context,
-      agent,
-      model,
-      variant,
-    }
-
     const clearInput = () => {
       const active = submission.current(prompt.capture())
       submission.clear()
@@ -518,7 +521,58 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return true
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
+    const refreshPlugins = async () => {
+      if (localCommand?.name !== "reload-plugins") return
+      const [commands, agents] = await Promise.all([client.command.list({}), client.app.agents({})])
+      currentSync.set("command", commands.data ?? [])
+      currentSync.set("agent", agents.data ?? [])
+    }
+
+    // Local inspection commands must remain usable while the model catalog is loading.
+    if (localOutput && localCommand) {
+      if (submission.current(prompt.capture())) input.onSubmit?.()
+      clearInput()
+      webSessionRuntime(client, currentSDK.scope)
+        .open(session.id)
+        .then(async () => {
+          await client.session.command(
+            {
+              sessionID: session.id,
+              command: localCommand.name,
+              arguments: localCommand.arguments,
+              runtime: "v2",
+            },
+            { throwOnError: true },
+          )
+        })
+        .then(refreshPlugins)
+        .catch((err: unknown) => {
+          showToast({
+            title: language.t("prompt.toast.commandSendFailed.title"),
+            description: formatServerError(err, language.t, language.t("common.requestFailed")),
+          })
+          restoreInput()
+        })
+      return
+    }
+
+    if (!currentModel || !currentAgent) return
+    const model = {
+      modelID: currentModel.id,
+      providerID: currentModel.provider.id,
+    }
+    const agent = currentAgent.name
+    const draft: FollowupDraft = {
+      sessionID: session.id,
+      sessionDirectory,
+      prompt: currentPrompt,
+      context,
+      agent,
+      model,
+      variant,
+    }
+
+    if (!localCommand && !sessionCopy && !isNewSession && mode === "normal" && input.shouldQueue?.()) {
       input.onQueue?.(draft)
       clearContext(submission.target())
       clearInput()
@@ -544,16 +598,53 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    if (text.startsWith("/")) {
-      const [cmdName, ...args] = text.split(" ")
-      const commandName = cmdName.slice(1)
+    if (text.startsWith("/") || localCommand || sessionCopy) {
+      const [cmdName, ...args] = text.trim().split(/\s+/)
+      const commandName = sessionCopy?.name ?? localCommand?.name ?? cmdName.slice(1)
       const customCommand = currentSync.data.command.find((c) => c.name === commandName)
-      if (customCommand) {
+      if (customCommand || localCommand || sessionCopy) {
         clearInput()
+        if (sessionCopy) {
+          const copy = async () => {
+            if (sessionCopy.name === "fork") {
+              const result = await forkWebSession(client, currentSDK.scope, session.id, sessionCopy.arguments)
+              await queryClient!.invalidateQueries({ queryKey: [currentSDK.scope, "web-agent-view"] })
+              showToast({
+                title: "Created independent background copy",
+                description: `${result.title} (${result.sessionID})`,
+                actions: [
+                  {
+                    label: "Open conversation",
+                    onClick: () => navigate(`/${base64Encode(result.directory)}/session/${result.sessionID}`),
+                  },
+                ],
+              })
+              return
+            }
+            const result = await branchWebSession(
+              client,
+              session.id,
+              currentSync.session.get(session.id)?.title,
+              sessionCopy.arguments,
+            )
+            seed(currentServerSync, result.directory, result)
+            await currentServerSync.session.sync(result.id, { force: true, messageLimit: 200 })
+            if (!disposed && params.id === session.id)
+              navigate(`/${base64Encode(result.directory)}/session/${result.id}`)
+          }
+          copy().catch((err: unknown) => {
+            showToast({
+              title: language.t("prompt.toast.commandSendFailed.title"),
+              description: formatServerError(err, language.t, language.t("common.requestFailed")),
+            })
+            restoreInput()
+          })
+          return
+        }
         const command = {
           sessionID: session.id,
           command: commandName,
-          arguments: args.join(" "),
+          arguments: localCommand?.arguments ?? args.join(" "),
           agent,
           model,
           variant,
@@ -565,11 +656,62 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             filename: attachment.filename,
           })),
         }
-        const request =
-          platform.platform === "web"
+        const goal = async (replace?: number): Promise<void> => {
+          const result = (
+            await client.session.goalCommand(
+              {
+                sessionID: session.id,
+                arguments: command.arguments,
+                replace,
+                recordCommand: true,
+              },
+              { throwOnError: true },
+            )
+          ).data!
+          if (result.needsConfirmation && result.goal) {
+            const current = result.goal
+            const confirmed = await new Promise<boolean>((resolve) => {
+              dialog!.show(
+                () =>
+                  createComponent(DialogGoalReplace, {
+                    goal: current,
+                    objective: command.arguments,
+                    onSelect: (answer) => {
+                      resolve(answer)
+                      dialog!.close()
+                    },
+                  }),
+                () => resolve(false),
+              )
+            })
+            if (confirmed) return goal(current.createdAt)
+            return
+          }
+          if (result.shouldQuery && result.goal) {
+            await webSessionRuntime(client, currentSDK.scope).prompt({
+              sessionID: session.id,
+              id: Identifier.ascending("message"),
+              agent,
+              model,
+              variant,
+              prompt: { text: buildContinuationPrompt(result.goal), execution: { interactive: true } },
+            })
+          }
+        }
+        const request = localCommand
+          ? webSessionRuntime(client, currentSDK.scope)
+              .open(session.id)
+              .then(async () => {
+                if (commandName === "goal") return goal()
+                await client.session.command(
+                  { ...command, runtime: "v2", model: `${model.providerID}/${model.modelID}` },
+                  { throwOnError: true },
+                )
+              })
+          : platform.platform === "web"
             ? webSessionRuntime(client, currentSDK.scope).command({ ...command, id: Identifier.ascending("message") })
             : client.session.command({ ...command, model: `${model.providerID}/${model.modelID}` })
-        request.catch((err) => {
+        request.then(refreshPlugins).catch((err) => {
           showToast({
             title: language.t("prompt.toast.commandSendFailed.title"),
             description: formatServerError(err, language.t, language.t("common.requestFailed")),

@@ -1,4 +1,5 @@
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
+import { Goal } from "@stodex-ai/schema/goal"
 import { afterEach, describe, expect } from "bun:test"
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
@@ -1581,58 +1582,118 @@ describe("session HttpApi", () => {
       { timeout: 90_000 },
     )
 
-  for (const command of ["lm", "local-memory", "summary"] as const) it.instance(
-    `restores local ${command} command output without a provider turn`,
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        const session = yield* createSession({
-          title: "Local memory",
-          agent: "general",
-          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("model") },
-        })
-        const headers = { "x-stodex-directory": test.directory, "content-type": "application/json" }
-        const response = yield* request(`/session/${session.id}/command`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ command, arguments: "", runtime: "v2", model: "test/model" }),
-        })
-        expect(response.status).toBe(200)
-        const restored = yield* requestJson<{ data: SessionMessage.Message[] }>(
-          `/api/session/${session.id}/message?order=asc`,
-          { headers },
-        )
-        expect(restored.data).toHaveLength(2)
-        expect(restored.data[0]).toMatchObject({
-          type: "synthetic",
-          text: `/${command}`,
-          metadata: { displayRole: "user", modelVisible: false },
-        })
-        const output = (yield* responseJson(response)) as { parts: { text: string }[] }
-        if (command === "summary") expect(output.parts[0]?.text).toBe("No messages to summarize.")
-        expect(restored.data[1]).toMatchObject({
-          type: "synthetic",
-          text: output.parts[0]!.text,
-          metadata: { displayRole: "assistant", modelVisible: false },
-        })
-        expect(
-          toLLMMessages(
-            Schema.decodeUnknownSync(Schema.Array(SessionMessage.Message))(restored.data),
-            Model.make({ id: "model", provider: "test", route: OpenAIChat.route }),
-          ),
-        ).toHaveLength(0)
-        const database = yield* Database.Service
-        expect(
-          yield* database.db
-            .select()
-            .from(SessionInputTable)
-            .where(eq(SessionInputTable.session_id, session.id))
-            .all()
-            .pipe(Effect.orDie),
-        ).toHaveLength(0)
-      }),
-    { timeout: 30_000 },
-  )
+  for (const command of [
+    "lm",
+    "local-memory",
+    "summary",
+    "skills",
+    "skill",
+    "doctor",
+    "reload-plugins",
+    "btw",
+  ] as const)
+    it.instance(
+      `restores local ${command} command output without a provider turn`,
+      () =>
+        Effect.gen(function* () {
+          const test = yield* TestInstance
+          const session = yield* createSession({
+            title: "Local memory",
+            agent: "general",
+            model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("model") },
+          })
+          const headers = { "x-stodex-directory": test.directory, "content-type": "application/json" }
+          if (command === "reload-plugins") {
+            const before = yield* requestJson<{ name: string }[]>("/command", { headers })
+            expect(before.some((item) => item.name === "web-reload-check")).toBe(false)
+            yield* Effect.promise(async () => {
+              const file = Bun.file(path.join(test.directory, "stodex.json"))
+              const config = (await file.exists()) ? await file.json() : {}
+              await Bun.write(
+                file,
+                JSON.stringify({
+                  ...config,
+                  command: { ...config.command, "web-reload-check": { template: "WEB_RELOAD_CHECK" } },
+                }),
+              )
+            })
+          }
+          const response = yield* request(`/session/${session.id}/command`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ command, arguments: "", runtime: "v2", model: "test/model" }),
+          })
+          expect(response.status).toBe(200)
+          const restored = yield* requestJson<{ data: SessionMessage.Message[] }>(
+            `/api/session/${session.id}/message?order=asc`,
+            { headers },
+          )
+          expect(restored.data).toHaveLength(2)
+          expect(restored.data[0]).toMatchObject({
+            type: "synthetic",
+            text: `/${command}`,
+            metadata: { displayRole: "user", modelVisible: false },
+          })
+          const output = (yield* responseJson(response)) as { parts: { text: string }[] }
+          if (command === "summary") expect(output.parts[0]?.text).toBe("No messages to summarize.")
+          if (command === "doctor") {
+            expect(output.parts[0]?.text).toContain("Stodex ")
+            expect(output.parts[0]?.text).toContain("Ripgrep:")
+            const diagnostics = yield* requestJson<{ version: string; installationPath: string }>("/config/doctor", {
+              headers,
+            })
+            expect(output.parts[0]?.text).toContain(diagnostics.version)
+            expect(output.parts[0]?.text).toContain(diagnostics.installationPath)
+          }
+          if (command === "reload-plugins") {
+            expect(output.parts[0]?.text).toContain("Reloaded configured plugins")
+            const refreshed = yield* requestJson<{ name: string; template: string }[]>("/command", { headers })
+            expect(refreshed.find((item) => item.name === "web-reload-check")?.template).toBe("WEB_RELOAD_CHECK")
+            const current = yield* requestJson<{ data: { name: string; template: string }[] }>("/api/command", {
+              headers,
+            })
+            expect(current.data.find((item) => item.name === "web-reload-check")?.template).toBe("WEB_RELOAD_CHECK")
+          }
+          if (command === "btw") expect(output.parts[0]?.text).toBe("Usage: /btw <your question>")
+          if (command === "skills" || command === "skill") {
+            expect(output.parts[0]?.text).toContain("**Skills**")
+            expect(output.parts[0]?.text).toContain("`ultracode`")
+            expect(restored.data[1]?.metadata?.localCommandOutput).toBe(true)
+            const listed = yield* requestJson<{ data: { name: string; content: string }[] }>("/api/skill", { headers })
+            const legacy = yield* requestJson<{ name: string; content: string }[]>("/skill", { headers })
+            expect(listed.data.map((item) => item.name).sort()).toEqual(legacy.map((item) => item.name).sort())
+            expect(listed.data.find((item) => item.name === "ultracode")?.content).toBe(
+              legacy.find((item) => item.name === "ultracode")?.content,
+            )
+            const reloaded = yield* requestJson<{ data: SessionMessage.Message[] }>(
+              `/api/session/${session.id}/message?order=asc`,
+              { headers },
+            )
+            expect(reloaded.data).toEqual(restored.data)
+          }
+          expect(restored.data[1]).toMatchObject({
+            type: "synthetic",
+            text: output.parts[0]!.text,
+            metadata: { displayRole: "assistant", modelVisible: false },
+          })
+          expect(
+            toLLMMessages(
+              Schema.decodeUnknownSync(Schema.Array(SessionMessage.Message))(restored.data),
+              Model.make({ id: "model", provider: "test", route: OpenAIChat.route }),
+            ),
+          ).toHaveLength(0)
+          const database = yield* Database.Service
+          expect(
+            yield* database.db
+              .select()
+              .from(SessionInputTable)
+              .where(eq(SessionInputTable.session_id, session.id))
+              .all()
+              .pipe(Effect.orDie),
+          ).toHaveLength(0)
+        }),
+      { timeout: 30_000 },
+    )
 
   for (const outcome of ["failed", "killed"] as const)
     it.live(
@@ -3098,3 +3159,110 @@ it.instance("serves persistent goal commands and replacement confirmation", () =
   const cleared = yield* request(url, { headers, method: "POST", body: JSON.stringify({ arguments: "clear" }) })
   expect(yield* responseJson(cleared)).toMatchObject({ goal: null })
 }))
+
+it.instance(
+  "records explicit Web goal results while preserving CLI defaults and replacement confirmation",
+  () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const session = yield* createSession({
+        title: "Web goal",
+        agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("model") },
+      })
+      const other = yield* createSession({ title: "Other goal" })
+      const headers = { "x-stodex-directory": instance.directory, "content-type": "application/json" }
+      const command = (arguments_: string, recordCommand?: boolean, replace?: number) =>
+        requestJson<Goal.Result>(`/session/${session.id}/goal`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ arguments: arguments_, recordCommand, replace }),
+        })
+      const history = () =>
+        requestJson<{ data: SessionMessage.Message[] }>(`/api/session/${session.id}/message?order=asc`, { headers })
+      const created = yield* command("First objective")
+      expect(created).toMatchObject({ shouldQuery: true, needsConfirmation: false })
+      expect((yield* history()).data).toHaveLength(0)
+      const status = yield* command("status", true)
+      expect(status.message).toContain("First objective")
+      expect((yield* history()).data).toHaveLength(2)
+      const pending = yield* command("Second objective", true)
+      expect(pending.needsConfirmation).toBe(true)
+      expect((yield* history()).data).toHaveLength(2)
+      const replaced = yield* command("Second objective", true, created.goal!.createdAt)
+      expect(replaced).toMatchObject({
+        shouldQuery: true,
+        needsConfirmation: false,
+        goal: { objective: "Second objective" },
+      })
+      const stale = yield* command("Stale replacement", true, created.goal!.createdAt)
+      expect(stale.needsConfirmation).toBe(true)
+      expect((yield* history()).data).toHaveLength(4)
+      expect((yield* command("pause", true)).shouldQuery).toBe(false)
+      expect((yield* command("resume", true)).shouldQuery).toBe(true)
+      expect((yield* command("clear", true)).goal).toBeNull()
+      const restored = (yield* history()).data
+      expect(restored).toHaveLength(10)
+      expect(
+        restored.every((message) => message.type === "synthetic" && message.metadata?.modelVisible === false),
+      ).toBe(true)
+      expect(JSON.stringify(restored)).toContain("/goal Second objective")
+      expect(yield* requestJson(`/session/${other.id}/goal`, { headers })).toBeNull()
+      const database = yield* Database.Service
+      expect(
+        yield* database.db
+          .select()
+          .from(SessionInputTable)
+          .where(eq(SessionInputTable.session_id, session.id))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(0)
+    }),
+  { timeout: 30_000 },
+)
+
+it.live(
+  "runs Web btw through the actual side-question provider without admitting a main prompt",
+  () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      yield* llm.text("SIDE_QUESTION_RESULT")
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url)
+      const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+      const session = yield* createSession({
+        title: "Web side question",
+        agent: "general",
+        model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+      }).pipe(provideInstanceEffect(directory))
+      const opened = yield* request(`/api/session/${session.id}/runtime/open`, { method: "POST", headers })
+      expect(opened.status).toBe(200)
+      const result = yield* request(`/session/${session.id}/command`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ command: "btw", arguments: "Preserve THIS question case", runtime: "v2" }),
+      }).pipe(Effect.timeout("20 seconds"))
+      expect(result.status).toBe(200)
+      expect(JSON.stringify(yield* responseJson(result))).toContain("SIDE_QUESTION_RESULT")
+      expect(JSON.stringify(yield* llm.inputs)).toContain("Preserve THIS question case")
+      expect(yield* llm.inputs).toHaveLength(1)
+      const restored = yield* requestJson<{ data: SessionMessage.Message[] }>(
+        `/api/session/${session.id}/message?order=asc`,
+        { headers },
+      )
+      expect(restored.data).toHaveLength(2)
+      expect(
+        restored.data.every((message) => message.type === "synthetic" && message.metadata?.modelVisible === false),
+      ).toBe(true)
+      const database = yield* Database.Service
+      expect(
+        yield* database.db
+          .select()
+          .from(SessionInputTable)
+          .where(eq(SessionInputTable.session_id, session.id))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(0)
+    }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
+  { timeout: 60_000 },
+)

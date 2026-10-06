@@ -1,0 +1,122 @@
+.web-runtime-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* CodeBuddy SettingsView rows and switches, with Stodex theme tokens. */
+.web-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-margin-top: 12px;
+}
+.web-settings-group-title {
+  color: var(--text-weak);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.web-settings-card {
+  background: var(--surface-raised-base);
+  border: 1px solid var(--border-base);
+  border-radius: 12px;
+  padding: 4px 0;
+  overflow: hidden;
+}
+.web-settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  padding: 12px 16px;
+  gap: 16px;
+}
+.web-settings-row + .web-settings-row {
+  border-top: 1px solid var(--border-weak-base);
+}
+.web-settings-label {
+  color: var(--text-strong);
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.web-settings-desc {
+  color: var(--text-weak);
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.web-settings-toggle-switch {
+  cursor: pointer;
+  background: var(--border-base);
+  border: none;
+  border-radius: 11px;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  transition: background 0.2s;
+  position: relative;
+}
+.web-settings-toggle-switch.on {
+  background: var(--icon-interactive-base);
+}
+.web-settings-toggle-switch::after {
+  content: "";
+  background: #fff;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  transition: transform 0.2s;
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  box-shadow: 0 1px 3px #00000026;
+}
+.web-settings-toggle-switch.on::after {
+  transform: translate(18px);
+}
+.web-settings-toggle-switch:disabled {
+  cursor: wait;
+  opacity: 0.5;
+}
+.web-settings-toggle-switch:focus-visible,
+.web-settings-inline-select:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.web-settings-inline-select {
+  background: var(--surface-base);
+  border: 1px solid var(--border-base);
+  color: var(--text-strong);
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+  max-width: 100%;
+}
+.web-settings-save-feedback {
+  color: var(--text-diff-add-base);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.web-settings-save-feedback.error,
+.web-settings-load-error {
+  color: var(--text-diff-delete-base);
+}
+.web-settings-load-error button {
+  margin-left: 12px;
+  text-decoration: underline;
+}
+@media (max-width: 767px) {
+  .web-settings-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+}

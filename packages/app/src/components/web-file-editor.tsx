@@ -1,0 +1,179 @@
+import { createEffect, onCleanup, onMount, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import type { editor } from "monaco-editor"
+import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker"
+import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker"
+import CssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker"
+import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker"
+import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
+import { useTheme } from "@stodex-ai/ui/theme/context"
+import { Button } from "@stodex-ai/ui/button"
+import { useFile } from "@/context/file"
+import { useLanguage } from "@/context/language"
+import "./web-file-editor.css"
+
+// CodeBuddy EditorView 2.155: Monaco options, Ctrl+S and persistent per-file drafts.
+export default function WebFileEditor(props: { path: string; active: boolean }) {
+  const file = useFile()
+  const theme = useTheme()
+  const language = useLanguage()
+  const [state, setState] = createStore({ ready: false, error: "", line: 1, column: 1 })
+  const current = () => file.get(props.path)
+  const text = () => current()?.draft ?? current()?.content?.content ?? ""
+  let host: HTMLDivElement | undefined
+  let instance: editor.IStandaloneCodeEditor | undefined
+  let model: editor.ITextModel | undefined
+  let disposed = false
+  let updating = false
+
+  onMount(() => {
+    void import("monaco-editor")
+      .then(({ editor, Uri, KeyMod, KeyCode }) => {
+        if (disposed || !host) return
+        self.MonacoEnvironment = {
+          getWorker: (_module, label) => {
+            if (label === "json") return new JsonWorker()
+            if (["css", "scss", "less"].includes(label)) return new CssWorker()
+            if (["html", "handlebars", "razor"].includes(label)) return new HtmlWorker()
+            if (["typescript", "javascript"].includes(label)) return new TypeScriptWorker()
+            return new EditorWorker()
+          },
+        }
+        editor.defineTheme("stodex-light", {
+          base: "vs",
+          inherit: true,
+          rules: [],
+          colors: { "editor.background": "#ffffff" },
+        })
+        editor.defineTheme("stodex-dark", {
+          base: "vs-dark",
+          inherit: true,
+          rules: [],
+          colors: { "editor.background": "#121314" },
+        })
+        model = editor.createModel(
+          text(),
+          undefined,
+          Uri.from({ scheme: "inmemory", authority: "stodex", path: `/${crypto.randomUUID()}/${props.path}` }),
+        )
+        model.setEOL(text().includes("\r\n") ? editor.EndOfLineSequence.CRLF : editor.EndOfLineSequence.LF)
+        instance = editor.create(host, {
+          model,
+          theme: `stodex-${theme.mode()}`,
+          fontSize: 13,
+          fontFamily: "'Menlo', 'Monaco', 'Consolas', 'Courier New', monospace",
+          lineHeight: 20,
+          minimap: { enabled: false },
+          scrollBeyondLastLine: false,
+          automaticLayout: true,
+          wordWrap: "off",
+          tabSize: 4,
+          insertSpaces: true,
+          renderWhitespace: "selection",
+          bracketPairColorization: { enabled: true },
+          padding: { top: 8 },
+          smoothScrolling: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+          fixedOverflowWidgets: true,
+          contextmenu: false,
+          ariaLabel: language.t("web.editor.label"),
+        })
+        instance.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => void file.save(props.path))
+        instance.onDidChangeModelContent(() => {
+          if (!updating && model) file.edit(props.path, model.getValue(undefined, true))
+        })
+        instance.onDidChangeCursorPosition((event) =>
+          setState({ line: event.position.lineNumber, column: event.position.column }),
+        )
+        instance.onDidChangeCursorSelection((event) => {
+          file.setSelectedLines(
+            props.path,
+            event.selection.isEmpty()
+              ? null
+              : {
+                  start: event.selection.startLineNumber,
+                  end: event.selection.endLineNumber,
+                },
+          )
+        })
+        setState("ready", true)
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setState("error", error instanceof Error ? error.message : String(error))
+      })
+  })
+
+  createEffect(() => {
+    const value = text()
+    if (!state.ready || !model || model.getValue(undefined, true) === value) return
+    updating = true
+    model.setValue(value)
+    updating = false
+  })
+  createEffect(() => {
+    const mode = theme.mode()
+    if (state.ready) instance?.updateOptions({ theme: `stodex-${mode}` })
+  })
+  createEffect(() => {
+    if (props.active && state.ready) instance?.layout()
+  })
+  onCleanup(() => {
+    disposed = true
+    instance?.dispose()
+    model?.dispose()
+  })
+
+  return (
+    <div data-component="web-file-editor">
+      <div data-slot="editor-toolbar">
+        <span class="min-w-0 truncate" title={props.path}>
+          {props.path}
+        </span>
+        <span data-slot="editor-save-state" role="status">
+          {current()?.saving
+            ? language.t("web.editor.saving")
+            : current()?.draft !== undefined
+              ? language.t("web.editor.unsaved")
+              : ""}
+        </span>
+        <Button
+          size="small"
+          variant="secondary"
+          disabled={current()?.draft === undefined || current()?.saving}
+          onClick={() => void file.save(props.path)}
+        >
+          {language.t("common.save")}
+        </Button>
+        <Show when={current()?.draft !== undefined || current()?.saveError}>
+          <Button
+            size="small"
+            variant="ghost"
+            disabled={current()?.saving}
+            onClick={() => {
+              if (window.confirm(language.t("web.editor.discardConfirm"))) void file.discard(props.path)
+            }}
+          >
+            {language.t("web.editor.discard")}
+          </Button>
+        </Show>
+      </div>
+      <Show when={current()?.saveError}>
+        <div data-slot="editor-error" role="alert">
+          {current()?.saveError}
+        </div>
+      </Show>
+      <Show when={state.error}>
+        <div data-slot="editor-error" role="alert">
+          {state.error}
+        </div>
+      </Show>
+      <Show when={!state.ready && !state.error}>
+        <div role="status">{language.t("common.loading")}</div>
+      </Show>
+      <div ref={host} data-slot="editor-host" />
+      <div data-slot="editor-statusbar">
+        Ln {state.line}, Col {state.column}
+        <span>UTF-8</span>
+      </div>
+    </div>
+  )
+}

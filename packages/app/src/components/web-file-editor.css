@@ -1,0 +1,41 @@
+[data-component="web-file-editor"] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+
+  [data-slot="editor-toolbar"] {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+    padding: 4px 12px;
+    border-bottom: 1px solid var(--border-weak-base);
+    font-size: 12px;
+  }
+  [data-slot="editor-save-state"] {
+    margin-left: auto;
+    white-space: nowrap;
+    color: var(--text-weak);
+  }
+  [data-slot="editor-host"] {
+    flex: 1;
+    min-height: 0;
+  }
+  [data-slot="editor-error"] {
+    padding: 8px 12px;
+    color: var(--text-on-critical-base);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  [data-slot="editor-statusbar"] {
+    display: flex;
+    justify-content: flex-end;
+    gap: 16px;
+    padding: 2px 12px;
+    border-top: 1px solid var(--border-weak-base);
+    font-size: 11px;
+    color: var(--text-weak);
+  }
+}

@@ -92,24 +92,14 @@ afterEach(async () => {
 
 const providerLayer = (flags: Partial<RuntimeFlags.Info> = {}) =>
   LayerNode.compile(
-    LayerNode.group([
-      Provider.node,
-      FSUtil.node,
-      Env.node,
-      Config.node,
-      Auth.node,
-      Plugin.node,
-      RuntimeFlags.node,
-    ]),
+    LayerNode.group([Provider.node, FSUtil.node, Env.node, Config.node, Auth.node, Plugin.node, RuntimeFlags.node]),
     [[RuntimeFlags.node, RuntimeFlags.layer(flags)]],
   )
 
 const list = Provider.use.list()
 
 const languageBaseURL = (language: unknown) => {
-  const config = (
-    language as { config: { baseURL?: string; url?: (input: { path: string }) => string } }
-  ).config
+  const config = (language as { config: { baseURL?: string; url?: (input: { path: string }) => string } }).config
   return config.baseURL ?? config.url?.({ path: "" })
 }
 const languageAuthorization = (language: unknown) =>
@@ -221,23 +211,31 @@ it.instance(
       port: 0,
       async fetch(request) {
         requests.push(await request.text())
-        return new Response(new ReadableStream<Uint8Array>({
-          async start(controller) {
-            controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"ro'))
-            await release.promise
-            controller.enqueue(new TextEncoder().encode('le":"","content":"你好"}}]}\r\n\r\ndata: [DONE]'))
-            controller.close()
-          },
-        }), { headers: { "content-type": "text/event-stream" } })
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"ro'))
+              await release.promise
+              controller.enqueue(new TextEncoder().encode('le":"","content":"你好"}}]}\r\n\r\ndata: [DONE]'))
+              controller.close()
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
       },
     })
-    yield* Effect.addFinalizer(() => Effect.sync(() => {
-      release.resolve()
-      server.stop(true)
-    }))
-    const response = yield* Effect.promise(() => (options.fetch as typeof fetch)(server.url, {
-      method: "POST", body: JSON.stringify({ max_tokens: 32 }),
-    }))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        release.resolve()
+        server.stop(true)
+      }),
+    )
+    const response = yield* Effect.promise(() =>
+      (options.fetch as typeof fetch)(server.url, {
+        method: "POST",
+        body: JSON.stringify({ max_tokens: 32 }),
+      }),
+    )
     release.resolve()
     expect(yield* Effect.promise(() => response.text())).toBe(
       'data: {"choices":[{"delta":{"role":"assistant","content":"你好"}}]}\r\n\r\ndata: [DONE]',
@@ -248,7 +246,9 @@ it.instance(
     config: {
       provider: {
         "snowflake-cortex": {
-          name: "Snowflake", npm: "@ai-sdk/openai-compatible", env: [],
+          name: "Snowflake",
+          npm: "@ai-sdk/openai-compatible",
+          env: [],
           models: { test: { name: "Test" } },
           options: { account: "local-test", token: "fixture-token" },
         },
@@ -338,11 +338,13 @@ const nvidiaProviderConfig = {
   models: { "nvidia-model": { name: "NVIDIA Model" } },
 }
 
-it.instance("does not load Stodex Zen when stodex.json has no provider entries", () =>
-  Effect.gen(function* () {
-    const providers = yield* list
-    expect(providers).toEqual({})
-  }),
+it.instance(
+  "does not load Stodex Zen when stodex.json has no provider entries",
+  () =>
+    Effect.gen(function* () {
+      const providers = yield* list
+      expect(providers).toEqual({})
+    }),
   15_000,
 )
 
@@ -357,13 +359,15 @@ it.instance(
     expect(error).toBeInstanceOf(Provider.ModelNotFoundError)
     expect((yield* Provider.use.defaultModel()).providerID).toBe(ProviderV2.ID.make("openai"))
   }),
-  { config: {
-    enabled_providers: ["opencode", "openai"],
-    provider: {
-      opencode: { options: { apiKey: "saved-zen-key" }, models: { "free-model": { name: "Free model" } } },
-      openai: openaiProviderConfig,
+  {
+    config: {
+      enabled_providers: ["opencode", "openai"],
+      provider: {
+        opencode: { options: { apiKey: "saved-zen-key" }, models: { "free-model": { name: "Free model" } } },
+        openai: openaiProviderConfig,
+      },
     },
-  } },
+  },
 )
 
 it.instance(
@@ -415,12 +419,7 @@ it.instance(
     expect(provider.options.apiKey).toBe("config-api-key")
     expect(provider.models["claude-sonnet-4-6"].capabilities.reasoning).toBe(true)
     expect(provider.models["claude-sonnet-4-6"].limit).toEqual({ context: 1_000_000, output: 64_000 })
-    expect(Object.keys(provider.models["claude-sonnet-4-6"].variants ?? {})).toEqual([
-      "low",
-      "medium",
-      "high",
-      "max",
-    ])
+    expect(Object.keys(provider.models["claude-sonnet-4-6"].variants ?? {})).toEqual(["low", "medium", "high", "max"])
   }),
   { config: { provider: { anthropic: { options: { apiKey: "config-api-key" } } } } },
 )
@@ -506,6 +505,46 @@ it.instance(
   },
   15_000,
 )
+
+for (const restriction of ["none", "disabled", "blacklist", "whitelist"] as const) {
+  it.instance(
+    `explicit deprecated model APIs respect ${restriction} restrictions`,
+    Effect.gen(function* () {
+      const providers = yield* list
+      const model = providers[ProviderV2.ID.make("relay")]?.models["zai-org/GLM-4.5"]
+      if (restriction !== "none") {
+        expect(model).toBeUndefined()
+        return
+      }
+      expect(model?.status).toBe("deprecated")
+      expect(model?.api.url).toBe("https://relay.test/v1")
+      expect(providers[ProviderV2.ID.make("deepinfra")]?.models["zai-org/GLM-4.5"]).toBeUndefined()
+    }),
+    {
+      config: {
+        models: [
+          {
+            providerName: "Relay",
+            catalogProvider: "deepinfra",
+            model: "zai-org/GLM-4.5",
+            apiFormat: "openai_chat",
+            baseUrl: "https://relay.test/v1",
+            apiKey: "test-key",
+          },
+        ],
+        disabled_providers: restriction === "disabled" ? ["relay"] : [],
+        provider: {
+          deepinfra: { options: { apiKey: "test-key" } },
+          relay: {
+            ...(restriction === "blacklist" ? { blacklist: ["zai-org/GLM-4.5"] } : {}),
+            ...(restriction === "whitelist" ? { whitelist: ["another-model"] } : {}),
+          },
+        },
+      },
+    },
+    15_000,
+  )
+}
 
 it.instance(
   "model API catalog lookup is exact and does not fall back to fuzzy names",
@@ -1190,12 +1229,15 @@ it.instance(
         },
       },
     },
-    init: (directory) => Effect.promise(async () => {
-      const configDirectory = path.join(directory, ".stodex")
-      await mkdir(path.join(configDirectory, "plugin"), { recursive: true })
-      await markPluginDependenciesReady(configDirectory)
-      await markPluginDependenciesReady(Global.Path.config)
-      await Bun.write(path.join(configDirectory, "plugin", "small-model.ts"), `
+    init: (directory) =>
+      Effect.promise(async () => {
+        const configDirectory = path.join(directory, ".stodex")
+        await mkdir(path.join(configDirectory, "plugin"), { recursive: true })
+        await markPluginDependenciesReady(configDirectory)
+        await markPluginDependenciesReady(Global.Path.config)
+        await Bun.write(
+          path.join(configDirectory, "plugin", "small-model.ts"),
+          `
 export default {
   id: "test.small-model",
   server: async () => ({
@@ -1212,8 +1254,9 @@ export default {
     },
   }),
 }
-`)
-    }),
+`,
+        )
+      }),
   },
 )
 

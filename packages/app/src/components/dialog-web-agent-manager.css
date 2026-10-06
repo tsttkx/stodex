@@ -1,0 +1,82 @@
+.web-agent-manager {
+  padding: 0 20px 20px;
+  color: var(--text-base);
+  font-size: 14px;
+  min-width: 0;
+}
+.web-agent-manager-directory {
+  color: var(--text-weak);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.web-agent-manager-content {
+  max-height: 60vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.web-agent-manager button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  border-radius: 6px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.web-agent-manager button:hover,
+.web-agent-manager button:focus-visible {
+  background: var(--surface-raised-base);
+  outline: 1px solid var(--border-base);
+}
+.web-agent-manager button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.web-agent-manager section {
+  margin-top: 12px;
+}
+.web-agent-manager h3,
+.web-agent-manager dt {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.web-agent-manager p {
+  white-space: pre-wrap;
+}
+.web-agent-manager-model {
+  color: var(--text-weak);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.web-agent-manager dd {
+  margin: 0 0 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.web-agent-manager form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.web-agent-manager input,
+.web-agent-manager textarea {
+  width: 100%;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  padding: 10px;
+  background: var(--surface-base);
+  color: inherit;
+}
+.web-agent-manager [role="alert"] {
+  color: var(--text-critical-base);
+  margin-bottom: 12px;
+}
+.web-agent-manager-back {
+  margin-top: 12px;
+}

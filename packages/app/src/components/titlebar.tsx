@@ -29,6 +29,7 @@ import { tabKey, useTabs } from "@/context/tabs"
 import "./titlebar.css"
 import { newTabTooltipKeybind } from "./command-tooltip-keybind"
 import { useDirectoryPicker } from "./directory-picker"
+import { useWebSessionTitle } from "./use-web-session-title"
 
 type TauriDesktopWindow = {
   startDragging?: () => Promise<void>
@@ -282,18 +283,27 @@ export function Titlebar(props: {
                 sdk.client.session
                   .get({ sessionID: route.sessionId })
                   .then((x) => x.data)
-                  .catch(() => {}),
+                  .catch(() => undefined),
             )
-            const headingSession = createMemo(() => {
+            const headingContext = createMemo(() => {
               const route = layout.route()
               if (route.type !== "session") return
               const conn = global.servers
                 .list()
                 .find((item) => ServerConnection.key(item) === (route.server ?? server.key))
-              return (conn ? global.ensureServerCtx(conn).sync.session.peek(route.sessionId) : undefined) ?? session()
+              return conn ? global.ensureServerCtx(conn) : undefined
             })
+            const headingSession = createMemo(() => {
+              const route = layout.route()
+              if (route.type !== "session") return
+              return (
+                headingContext()?.sync.session.peek(route.sessionId) ??
+                (session()?.id === route.sessionId ? session() : undefined)
+              )
+            })
+            const headingTitle = useWebSessionTitle(headingSession, headingContext)
             createEffect(() => {
-              if (web()) document.title = headingSession()?.title || "Stodex"
+              if (web()) document.title = headingTitle() || "Stodex"
             })
 
             const matchRoute = (route: LayoutRoute) => {
@@ -542,7 +552,7 @@ export function Titlebar(props: {
                       />
                       <div class="web-conversation-heading">
                         <span>
-                          {headingSession()?.title ??
+                          {headingTitle() ??
                             (creating() ? language.t("command.session.new") : language.t("home.title"))}
                         </span>
                         <Show when={headingSession()?.directory}>

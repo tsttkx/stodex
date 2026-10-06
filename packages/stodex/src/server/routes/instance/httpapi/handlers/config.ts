@@ -1,5 +1,6 @@
 import { Config } from "@/config/config"
 import { Agent } from "@/agent/agent"
+import { Command } from "@/command"
 import { Installation } from "@/installation"
 import { Plugin } from "@/plugin"
 import { ConfigOutputStyle } from "@stodex-ai/core/config/output-style"
@@ -24,7 +25,7 @@ import { which } from "@stodex-ai/core/util/which"
 import { Provider } from "@/provider/provider"
 import { CatalogProjection } from "@/provider/catalog-projection"
 import * as InstanceState from "@/effect/instance-state"
-import { Effect, RcMap } from "effect"
+import { Effect, Option, RcMap } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
 import { ChildProcess } from "effect/unstable/process"
 import path from "path"
@@ -35,10 +36,7 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
   Effect.gen(function* () {
     const providerSvc = yield* Provider.Service
     const configSvc = yield* Config.Service
-    const pluginSvc = yield* Plugin.Service
     const agentSvc = yield* Agent.Service
-    const installation = yield* Installation.Service
-    const appProcess = yield* AppProcess.Service
     const locations = yield* LocationServiceMap.Service
     const global = yield* Global.Service
 
@@ -219,94 +217,6 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
       }
     })
 
-    const doctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
-      const method = yield* installation.method()
-      const invokedBinary = process.argv[1] || process.execPath || process.argv[0] || "unknown"
-      const installationPath = Installation.isLocal() ? process.cwd() : invokedBinary
-      const searchPath = which(process.platform === "win32" ? "rg.exe" : "rg")
-      const searchWorking = searchPath
-        ? yield* appProcess
-            .run(ChildProcess.make(searchPath, ["--version"], { stdin: "ignore", extendEnv: true }), {
-              timeout: 5_000,
-              maxOutputBytes: 1_024,
-              maxErrorBytes: 1_024,
-            })
-            .pipe(
-              Effect.map((result) => result.exitCode === 0 && result.stdout.toString().startsWith("ripgrep ")),
-              Effect.catchCause(() => Effect.succeed(false)),
-            )
-        : false
-      const searchRelative = searchPath ? path.relative(Global.Path.bin, searchPath) : undefined
-      const searchIsBuiltin =
-        searchRelative !== undefined &&
-        searchRelative !== "" &&
-        !searchRelative.startsWith("..") &&
-        !path.isAbsolute(searchRelative)
-      const commands = ["stodex", "stodex"]
-        .flatMap((name) => {
-          const found = which(process.platform === "win32" ? `${name}.exe` : name) ?? which(name)
-          return found ? [{ type: name, path: found }] : []
-        })
-        .filter(
-          (item, index, all) =>
-            all.findIndex((candidate) => path.resolve(candidate.path) === path.resolve(item.path)) === index,
-        )
-      const current = commands.some((item) => path.resolve(item.path) === path.resolve(invokedBinary))
-        ? commands
-        : [{ type: Installation.isLocal() ? "development" : method, path: invokedBinary }, ...commands]
-      const environmentVariables = [
-        "STODEX_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
-        "STODEX_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
-      ].flatMap((name) => {
-        const value = process.env[name]
-        if (value === undefined) return []
-        const parsed = Number(value)
-        if (Number.isInteger(parsed) && parsed > 0) return []
-        return [
-          { name, status: "error" as const, message: `must be a positive integer; received ${JSON.stringify(value)}` },
-        ]
-      })
-
-      return {
-        installationType: Installation.isLocal() ? "development" : method,
-        version: InstallationVersion,
-        installationPath,
-        invokedBinary,
-        configInstallMethod: method,
-        ...(method === "brew" || method === "scoop" || method === "choco" ? { packageManager: method } : {}),
-        ripgrepStatus: {
-          working: searchWorking,
-          mode: searchIsBuiltin ? ("builtin" as const) : ("system" as const),
-          systemPath: searchIsBuiltin ? null : searchPath,
-        },
-        multipleInstallations: current,
-        warnings: [],
-        environmentVariables,
-        pluginErrors: yield* pluginSvc.errors(),
-        agentParseErrors: (yield* configSvc.diagnostics()).agentParseErrors,
-      }
-    })
-
-    const reloadPlugins = Effect.fn("ConfigHttpApi.reloadPlugins")(function* () {
-      yield* configSvc.invalidate()
-      yield* pluginSvc.reload()
-      const instance = yield* InstanceState.context
-      const workspaceID = yield* InstanceState.workspaceID
-      const location = Location.Ref.make({
-        directory: AbsolutePath.make(instance.directory),
-        ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
-      })
-      yield* Effect.gen(function* () {
-        yield* (yield* AgentV2.Service).reload()
-        yield* (yield* Catalog.Service).reload()
-        yield* (yield* CommandV2.Service).reload()
-        yield* (yield* Integration.Service).reload()
-        yield* (yield* Reference.Service).reload()
-        yield* (yield* SkillV2.Service).reload()
-      }).pipe(Effect.provide(LocationServiceMap.Service.get(location)), Effect.orDie)
-      return HttpApiSchema.NoContent.make()
-    })
-
     return handlers
       .handle("get", get)
       .handle("update", update)
@@ -315,7 +225,123 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
       .handle("providers", providers)
       .handle("outputStyles", outputStyles)
       .handle("statusLine", statusLine)
-      .handle("doctor", doctor)
-      .handle("reloadPlugins", reloadPlugins)
+      .handle("doctor", runDoctor)
+      .handle("reloadPlugins", reloadConfiguredPlugins)
   }),
 )
+
+export const runDoctor = Effect.fn("ConfigHttpApi.doctor")(function* () {
+  const installation = yield* Installation.Service
+  const appProcess = yield* AppProcess.Service
+  const pluginSvc = yield* Plugin.Service
+  const configSvc = yield* Config.Service
+  // A broken package-manager shim must not prevent the remaining diagnostics.
+  const detected = yield* installation.method().pipe(Effect.timeout("5 seconds"), Effect.option)
+  const method = Option.getOrElse(detected, () => "unknown" as const)
+  const invokedBinary = process.argv[1] || process.execPath || process.argv[0] || "unknown"
+  const installationPath = Installation.isLocal() ? process.cwd() : invokedBinary
+  const searchPath = which(process.platform === "win32" ? "rg.exe" : "rg")
+  const searchWorking = searchPath
+    ? yield* appProcess
+        .run(ChildProcess.make(searchPath, ["--version"], { stdin: "ignore", extendEnv: true }), {
+          timeout: 5_000,
+          maxOutputBytes: 1_024,
+          maxErrorBytes: 1_024,
+        })
+        .pipe(
+          Effect.map((result) => result.exitCode === 0 && result.stdout.toString().startsWith("ripgrep ")),
+          Effect.catchCause(() => Effect.succeed(false)),
+        )
+    : false
+  const searchRelative = searchPath ? path.relative(Global.Path.bin, searchPath) : undefined
+  const searchIsBuiltin =
+    searchRelative !== undefined &&
+    searchRelative !== "" &&
+    !searchRelative.startsWith("..") &&
+    !path.isAbsolute(searchRelative)
+  const commands = ["stodex", "stodex"]
+    .flatMap((name) => {
+      const found = which(process.platform === "win32" ? `${name}.exe` : name) ?? which(name)
+      return found ? [{ type: name, path: found }] : []
+    })
+    .filter(
+      (item, index, all) =>
+        all.findIndex((candidate) => path.resolve(candidate.path) === path.resolve(item.path)) === index,
+    )
+  const current = commands.some((item) => path.resolve(item.path) === path.resolve(invokedBinary))
+    ? commands
+    : [{ type: Installation.isLocal() ? "development" : method, path: invokedBinary }, ...commands]
+  const environmentVariables = [
+    "STODEX_EXPERIMENTAL_OUTPUT_TOKEN_MAX",
+    "STODEX_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS",
+  ].flatMap((name) => {
+    const value = process.env[name]
+    if (value === undefined) return []
+    const parsed = Number(value)
+    if (Number.isInteger(parsed) && parsed > 0) return []
+    return [
+      { name, status: "error" as const, message: `must be a positive integer; received ${JSON.stringify(value)}` },
+    ]
+  })
+
+  return {
+    installationType: Installation.isLocal() ? "development" : method,
+    version: InstallationVersion,
+    installationPath,
+    invokedBinary,
+    configInstallMethod: method,
+    ...(method === "brew" || method === "scoop" || method === "choco" ? { packageManager: method } : {}),
+    ripgrepStatus: {
+      working: searchWorking,
+      mode: searchIsBuiltin ? ("builtin" as const) : ("system" as const),
+      systemPath: searchIsBuiltin ? null : searchPath,
+    },
+    multipleInstallations: current,
+    warnings: Option.isNone(detected)
+      ? [
+          {
+            issue: "Installation method detection did not finish within 5 seconds.",
+            fix: "Check package-manager commands on PATH. Other diagnostics are available below.",
+          },
+        ]
+      : [],
+    environmentVariables,
+    pluginErrors: yield* pluginSvc.errors(),
+    agentParseErrors: (yield* configSvc.diagnostics()).agentParseErrors,
+  }
+})
+
+export const reloadConfiguredPlugins = Effect.fn("ConfigHttpApi.reloadPlugins")(function* () {
+  const configSvc = yield* Config.Service
+  const pluginSvc = yield* Plugin.Service
+  const commands = yield* Command.Service
+  const agents = yield* Agent.Service
+  yield* configSvc.invalidate("project")
+  yield* pluginSvc.reload()
+  const instance = yield* InstanceState.context
+  const workspaceID = yield* InstanceState.workspaceID
+  const location = Location.Ref.make({
+    directory: AbsolutePath.make(instance.directory),
+    ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
+  })
+  yield* Effect.gen(function* () {
+    const { Config } = yield* Effect.promise(() => import("@stodex-ai/core/config"))
+    const config = yield* Config.Service
+    if (config.reload) yield* config.reload()
+    const agentv2 = yield* AgentV2.Service
+    yield* agentv2.reload()
+    const catalog = yield* Catalog.Service
+    yield* catalog.reload()
+    const commandv2 = yield* CommandV2.Service
+    yield* commandv2.reload()
+    const integration = yield* Integration.Service
+    yield* integration.reload()
+    const reference = yield* Reference.Service
+    yield* reference.reload()
+    const skillv2 = yield* SkillV2.Service
+    yield* skillv2.reload()
+  }).pipe(Effect.provide(LocationServiceMap.Service.get(location)), Effect.orDie)
+  yield* commands.refresh("project")
+  yield* agents.reload()
+  return HttpApiSchema.NoContent.make()
+})

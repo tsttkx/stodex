@@ -2,12 +2,13 @@ import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { createSimpleContext } from "@stodex-ai/ui/context"
 import { showToast } from "@/utils/toast"
-import { useParams } from "@solidjs/router"
+import { useBeforeLeave, useParams } from "@solidjs/router"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { useLayout } from "@/context/layout"
 import { createPathHelpers } from "./file/path"
 import {
@@ -27,6 +28,7 @@ import { SessionRouteKey, SessionStateKey } from "@/utils/server-scope"
 import { createFileTreeStore } from "./file/tree-store"
 import { storeEntry } from "@/utils/store-entry"
 import { invalidateFromWatcher } from "./file/watcher"
+import { createLatestFileSearch } from "./file/search"
 import {
   selectionFromLines,
   type FileState,
@@ -62,6 +64,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const params = useParams()
     const serverSDK = useServerSDK()
     const language = useLanguage()
+    const platform = usePlatform()
     const layout = useLayout()
 
     const scope = createMemo(() => sdk().directory)
@@ -71,6 +74,8 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     )
 
     const inflight = new Map<string, Promise<void>>()
+    const searches = createLatestFileSearch()
+    const saving = new Map<string, Promise<boolean>>()
     const [store, setStore] = createStore<{
       file: Record<string, FileState>
     }>({
@@ -83,7 +88,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       list: (dir) =>
         sdk()
           .client.file.list({ path: dir })
-          .then((x) => x.data ?? []),
+          .then((x) => (x.data ?? []).map((node) => ({ ...node, path: path.normalizeDir(node.path) }))),
       onError: (message) => {
         showToast({
           variant: "error",
@@ -94,7 +99,11 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     })
 
     const evictContent = (keep?: Set<string>) => {
-      evictContentLru(keep, (target) => {
+      const protectedFiles = new Set([
+        ...(keep ?? []),
+        ...Object.keys(store.file).filter((key) => store.file[key]?.draft !== undefined || store.file[key]?.saving),
+      ])
+      evictContentLru(protectedFiles, (target) => {
         if (!store.file[target]) return
         setStore(
           "file",
@@ -109,6 +118,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     createEffect(() => {
       scope()
+      searches.cancel()
       inflight.clear()
       resetFileContentLru()
       batch(() => {
@@ -204,16 +214,19 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       return promise
     }
 
-    const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal }) =>
-      sdk()
-        .client.find.files({ query, dirs, limit: options?.limit }, { signal: options?.signal })
-        .then(
+    const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal }) => {
+      const client = sdk().client
+      const fresh = platform.platform === "web"
+      const request = (signal?: AbortSignal) =>
+        client.find.files({ query, dirs, limit: options?.limit, fresh: fresh ? "true" : undefined }, { signal }).then(
           (x) => (x.data ?? []).map(path.normalize),
           (error) => {
-            if (options?.signal?.aborted) throw error
+            if (signal?.aborted) throw error
             return []
           },
         )
+      return fresh ? searches.run(dirs, request, options?.signal) : request(options?.signal)
+    }
 
     const stop = sdk().event.listen((e) => {
       invalidateFromWatcher(e.details, {
@@ -244,6 +257,83 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       return state
     }
 
+    const edit = (input: string, text: string) => {
+      const key = path.normalize(input)
+      const current = store.file[key]
+      if (!current?.loaded || current.content?.type !== "text") return
+      const base = current.baseContent ?? current.content.content
+      setStore("file", key, { draft: text === base ? undefined : text, baseContent: text === base ? undefined : base })
+    }
+
+    // CodeBuddy saveTab: coalesce saves and drain edits made while the request is in flight.
+    const save = (input: string): Promise<boolean> => {
+      const key = path.normalize(input)
+      const pending = saving.get(key)
+      if (pending) return pending
+      const client = sdk().client
+      const directory = scope()
+      const run = async () => {
+        for (;;) {
+          const current = store.file[key]
+          if (!current || scope() !== directory) return false
+          if (current.draft === undefined) return true
+          const text = current.draft
+          const base = current.baseContent ?? current.content?.content ?? ""
+          inflight.delete(`${directory}\n${key}`)
+          setStore("file", key, { saving: true, loading: false, saveError: undefined })
+          const result = await client.file
+            .save({ path: key, content: text, expectedContent: base }, { throwOnError: true })
+            .then(
+              (response) => ({ content: response.data }),
+              (error: unknown) => ({ error }),
+            )
+          if (scope() !== directory) return false
+          if ("error" in result) {
+            const detail = result.error
+            const message =
+              typeof detail === "object" && detail && "message" in detail && typeof detail.message === "string"
+                ? detail.message
+                : errorMessage(detail, language.t("web.editor.saveFailed"))
+            setStore("file", key, { saving: false, saveError: message })
+            return false
+          }
+          const next = store.file[key]?.draft ?? base
+          // A watcher read started before this save must not replace its acknowledged content.
+          inflight.delete(`${directory}\n${key}`)
+          setStore("file", key, {
+            loaded: true,
+            loading: false,
+            content: result.content,
+            draft: next === text ? undefined : next,
+            baseContent: next === text ? undefined : text,
+            saving: false,
+            saveError: undefined,
+          })
+          if (result.content) touchFileContent(key, approxBytes(result.content))
+        }
+      }
+      const promise = run().finally(() => saving.delete(key))
+      saving.set(key, promise)
+      return promise
+    }
+
+    const dirty = () =>
+      Object.keys(store.file).filter((key) => store.file[key]?.draft !== undefined || store.file[key]?.saving)
+    useBeforeLeave((event) => {
+      if (platform.platform !== "web" || dirty().length === 0) return
+      event.preventDefault()
+      void Promise.all(dirty().map(save)).then((results) => {
+        if (results.every(Boolean)) event.retry(true)
+        else showToast({ variant: "error", title: language.t("web.editor.saveFailed") })
+      })
+    })
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirty().length) return
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    if (platform.platform === "web") window.addEventListener("beforeunload", beforeUnload)
+
     function withPath(input: string, action: (file: string) => unknown) {
       return action(path.normalize(input))
     }
@@ -256,7 +346,9 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       withPath(input, (file) => view().setSelectedLines(file, range))
 
     onCleanup(() => {
+      window.removeEventListener("beforeunload", beforeUnload)
       stop()
+      searches.cancel()
       inflight.clear()
       viewCache.clear()
     })
@@ -283,6 +375,14 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       },
       get,
       load,
+      edit,
+      save,
+      discard(input: string) {
+        const key = path.normalize(input)
+        if (store.file[key]?.saving) return
+        setStore("file", key, { draft: undefined, baseContent: undefined, saveError: undefined })
+        return load(key, { force: true })
+      },
       scrollTop,
       scrollLeft,
       setScrollTop,

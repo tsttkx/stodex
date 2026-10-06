@@ -1,4 +1,4 @@
-import { Component, createSignal, startTransition } from "solid-js"
+import { Component, createSignal, Show, startTransition } from "solid-js"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { Tabs } from "@stodex-ai/ui/tabs"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -10,10 +10,17 @@ import { SettingsKeybinds } from "./settings-keybinds"
 import { SettingsProviders } from "./settings-providers"
 import { SettingsModels } from "./settings-models"
 import { SettingsServers } from "./settings-servers"
+import { useGlobal } from "@/context/global"
+import { useServerSDK } from "@/context/server-sdk"
+import { ServerConnection } from "@/context/server"
 
 export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
+  const global = useGlobal()
+  const sdk = useServerSDK()
+  const version = () =>
+    platform.platform === "web" ? global.servers.health[ServerConnection.key(sdk().server)]?.version : platform.version
   const dialog = useDialog()
   const [tab, setTab] = createSignal(props.defaultValue ?? "general")
 
@@ -68,8 +75,8 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
               </div>
             </div>
             <div class="flex flex-col gap-1 pl-1 py-1 text-12-medium text-text-weak">
-              <span>{language.t("app.name.desktop")}</span>
-              <span class="text-11-regular">v{platform.version}</span>
+              <span>{platform.platform === "web" ? "Stodex" : language.t("app.name.desktop")}</span>
+              <Show when={version()}>{(value) => <span class="text-11-regular">v{value()}</span>}</Show>
             </div>
           </div>
         </Tabs.List>

@@ -162,7 +162,9 @@ export async function installSseTransport<T>(
         const request = new Request(input, init)
         const url = new URL(request.url)
         if (url.origin !== server || (url.pathname !== "/global/event" && url.pathname !== "/event"))
-          return originalFetch(input, init)
+          // Constructing a Request transfers an input Request's body. Forward
+          // that new request so non-SSE POST/PATCH bodies remain readable.
+          return originalFetch(request)
 
         const id = ++nextConnectionID
         const record = {

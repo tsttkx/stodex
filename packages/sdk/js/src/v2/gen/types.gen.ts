@@ -3050,6 +3050,16 @@ export type File = {
   status: "added" | "deleted" | "modified"
 }
 
+export type ConflictError = {
+  _tag: "ConflictError"
+  message: string
+  resource?: string
+}
+
+export type EffectHttpApiErrorForbidden = {
+  _tag: "Forbidden"
+}
+
 export type Path = {
   home: string
   data: string
@@ -3524,12 +3534,6 @@ export type PromptInput = {
   execution?: PromptExecution
 }
 
-export type ConflictError = {
-  _tag: "ConflictError"
-  message: string
-  resource?: string
-}
-
 export type MessageNotFoundError = {
   _tag: "MessageNotFoundError"
   sessionID: string
@@ -3840,10 +3844,6 @@ export type ProjectCopyError = {
     message: string
     forceRequired?: boolean
   }
-}
-
-export type EffectHttpApiErrorForbidden = {
-  _tag: "Forbidden"
 }
 
 export type EventTuiPromptAppend2 = {
@@ -11194,6 +11194,7 @@ export type FindFilesData = {
     workspace?: string
     query: string
     dirs?: "true" | "false"
+    fresh?: "true" | "false"
     type?: "file" | "directory"
     limit?: number
   }
@@ -11304,6 +11305,50 @@ export type FileReadResponses = {
 }
 
 export type FileReadResponse = FileReadResponses[keyof FileReadResponses]
+
+export type FileSaveData = {
+  body?: {
+    path: string
+    content: string
+    expectedContent: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/file/content"
+}
+
+export type FileSaveErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * Forbidden
+   */
+  403: EffectHttpApiErrorForbidden
+  /**
+   * Not found
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type FileSaveError = FileSaveErrors[keyof FileSaveErrors]
+
+export type FileSaveResponses = {
+  /**
+   * Saved file content
+   */
+  200: FileContent
+}
+
+export type FileSaveResponse = FileSaveResponses[keyof FileSaveResponses]
 
 export type FileStatusData = {
   body?: never
@@ -12985,6 +13030,7 @@ export type SessionGoalCommandData = {
   body?: {
     arguments: string
     replace?: number
+    recordCommand?: boolean
   }
   path: {
     sessionID: string

@@ -23,16 +23,24 @@ it.effect("prunes unconfigured providers before materializing their deferred mod
         const providerID = ProviderV2.ID.make(id)
         editor.model.defer(providerID, (models) => {
           loaded.push(id)
-          models.set(ModelV2.ID.make("model"), ModelV2.Info.empty(providerID, ModelV2.ID.make("model")) as ModelV2.MutableInfo)
+          models.set(
+            ModelV2.ID.make("model"),
+            ModelV2.Info.empty(providerID, ModelV2.ID.make("model")) as ModelV2.MutableInfo,
+          )
         })
       }
     })
-    yield* addPlugin(Config.Service.of({
-      entries: () => Effect.succeed([new Config.Document({
-        type: "document",
-        info: Schema.decodeUnknownSync(Config.Info)({ providers: { [selected.provider]: {} } }),
-      })]),
-    }))
+    yield* addPlugin(
+      Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: Schema.decodeUnknownSync(Config.Info)({ providers: { [selected.provider]: {} } }),
+            }),
+          ]),
+      }),
+    )
     expect(loaded).toEqual(["active"])
     expect((yield* catalog.provider.all()).map((provider) => String(provider.id))).toEqual(["active"])
     selected.provider = "unused"
@@ -84,30 +92,90 @@ function request(headers: Record<string, string>, variant?: string) {
 const decode = Schema.decodeUnknownSync(Config.Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  for (const disabled of [false, true]) {
+    it.effect(`explicit retired model APIs preserve status and respect disabled=${disabled}`, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Catalog.Service
+        const sourceID = ProviderV2.ID.make("retired-catalog")
+        const providerID = ProviderV2.ID.make("relay")
+        const modelID = ModelV2.ID.make("retired-model")
+        yield* catalog.transform((editor) =>
+          editor.model.update(sourceID, modelID, (model) => {
+            model.status = "deprecated"
+            model.enabled = false
+          }),
+        )
+        expect(yield* catalog.model.available()).toEqual([])
+        yield* addPlugin(
+          Config.Service.of({
+            entries: () =>
+              Effect.succeed([
+                new Config.Document({
+                  type: "document",
+                  info: decode({
+                    models: [
+                      {
+                        providerName: "Relay",
+                        catalogProvider: sourceID,
+                        model: modelID,
+                        apiFormat: "openai_chat",
+                        baseUrl: "https://relay.test/v1",
+                        apiKey: "test-key",
+                      },
+                    ],
+                    providers: {
+                      [sourceID]: {},
+                      [providerID]: { models: { [modelID]: disabled ? { disabled: true } : {} } },
+                    },
+                  }),
+                }),
+              ]),
+          }),
+        )
+        expect(yield* catalog.model.get(providerID, modelID)).toMatchObject({
+          status: "deprecated",
+          enabled: !disabled,
+          api: { url: "https://relay.test/v1" },
+        })
+        expect((yield* catalog.model.available()).map((model) => model.providerID)).toEqual(
+          disabled ? [] : [providerID],
+        )
+        expect((yield* catalog.model.get(sourceID, modelID))?.enabled).toBe(false)
+      }),
+    )
+  }
+
   it.effect("removes Zen from saved configuration and falls back to a configured provider", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
       const integrations = yield* Integration.Service
-      yield* integrations.transform((draft) => draft.update(Integration.ID.make("opencode"), (item) => {
-        item.name = "OpenCode Zen"
-      }))
-      yield* addPlugin(Config.Service.of({
-        entries: () => Effect.succeed([new Config.Document({
-          type: "document",
-          info: decode({
-            model: "opencode/free-model",
-            providers: {
-              opencode: {
-                env: ["OPENCODE_API_KEY"],
-                api: { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://opencode.ai/zen/v1" },
-                request: { body: { apiKey: "saved-zen-key" } },
-                models: { "free-model": { name: "Free model" } },
-              },
-              custom: { models: { chat: { name: "Configured model" } } },
-            },
-          }),
-        })]),
-      }))
+      yield* integrations.transform((draft) =>
+        draft.update(Integration.ID.make("opencode"), (item) => {
+          item.name = "OpenCode Zen"
+        }),
+      )
+      yield* addPlugin(
+        Config.Service.of({
+          entries: () =>
+            Effect.succeed([
+              new Config.Document({
+                type: "document",
+                info: decode({
+                  model: "opencode/free-model",
+                  providers: {
+                    opencode: {
+                      env: ["OPENCODE_API_KEY"],
+                      api: { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://opencode.ai/zen/v1" },
+                      request: { body: { apiKey: "saved-zen-key" } },
+                      models: { "free-model": { name: "Free model" } },
+                    },
+                    custom: { models: { chat: { name: "Configured model" } } },
+                  },
+                }),
+              }),
+            ]),
+        }),
+      )
       expect(yield* catalog.provider.get(ProviderV2.ID.stodex)).toBeUndefined()
       expect(yield* integrations.get(Integration.ID.make("opencode"))).toBeUndefined()
       expect((yield* catalog.model.default())?.providerID).toBe(ProviderV2.ID.make("custom"))

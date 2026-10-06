@@ -20,7 +20,7 @@ import { Glob } from "@stodex-ai/core/util/glob"
 import { Discovery } from "./discovery"
 import { isRecord } from "@/util/record"
 import { escapeHtml } from "@/util/html"
-import ULTRACODE_PROMPT from "./ultracode.txt"
+const ULTRACODE_PROMPT = SkillPlugin.UltracodeContent
 
 const AGENTS_EXTERNAL_DIR = ".agents"
 const EXTERNAL_SKILL_PATTERN = "skills/**/SKILL.md"
@@ -37,8 +37,7 @@ const CUSTOMIZE_STODEX_SKILL_DESCRIPTION =
   "Use ONLY when the user is editing or creating Stodex's own configuration: stodex.json, stodex.jsonc, files under .stodex/, or files under ~/.config/stodex/. Also use when creating or fixing Stodex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring Stodex itself."
 const CUSTOMIZE_STODEX_SKILL_BODY = SkillPlugin.CustomizeStodexContent
 const ULTRACODE_SKILL_NAME = "ultracode"
-const ULTRACODE_SKILL_DESCRIPTION =
-  "Enter multi-agent workflow orchestration mode: when to use the workflow tool, script primitives, quality patterns, determinism constraints, resume/budget, and the Stodex Static Workflow boundary. Use when a task can be decomposed or parallelized, needs multi-perspective confidence, exceeds a single context, or needs resume/auditability."
+const ULTRACODE_SKILL_DESCRIPTION = SkillPlugin.UltracodeDescription
 
 export const Info = Schema.Struct({
   name: Schema.String,
@@ -134,7 +133,10 @@ const load = Effect.fnUntraced(function* (match: string, events: EventV2Bridge.S
 
   if (!md) return
   if (md.error) {
-    yield* Effect.logDebug(md.skipped ? "skill skipped" : "skill frontmatter ignored", { skill: match, error: md.error })
+    yield* Effect.logDebug(md.skipped ? "skill skipped" : "skill frontmatter ignored", {
+      skill: match,
+      error: md.error,
+    })
   }
   if (md.skipped) return
 
@@ -142,7 +144,12 @@ const load = Effect.fnUntraced(function* (match: string, events: EventV2Bridge.S
 
   return {
     name: md.data.name ?? path.basename(path.dirname(match)),
-    description: md.data.description ?? md.content.split(/\r?\n/).find((line) => line.trim())?.trim(),
+    description:
+      md.data.description ??
+      md.content
+        .split(/\r?\n/)
+        .find((line) => line.trim())
+        ?.trim(),
     location: match,
     content: md.content,
     ...SkillSettings.invocationSettings(md.data),
@@ -213,7 +220,9 @@ const discoverSkills = Effect.fnUntraced(function* (
 
   const configDirs = yield* config.directories()
   const personalDirs = new Set(
-    [global.config, ...ConfigDirectory.names.map((name) => path.join(global.home, name))].map((dir) => path.resolve(dir)),
+    [global.config, ...ConfigDirectory.names.map((name) => path.join(global.home, name))].map((dir) =>
+      path.resolve(dir),
+    ),
   )
   for (const dir of configDirs) {
     yield* scan(personalDirs.has(path.resolve(dir)) ? personal : state, dir, STODEX_SKILL_PATTERN)
@@ -353,7 +362,9 @@ const layer = Layer.effect(
 )
 
 export function fmt(list: Info[], opts: { verbose: boolean }) {
-  const described = list.filter((skill) => SkillSettings.modelInvocable(skill) && (skill.description !== undefined || skill.mode === "name-only"))
+  const described = list.filter(
+    (skill) => SkillSettings.modelInvocable(skill) && (skill.description !== undefined || skill.mode === "name-only"),
+  )
   if (described.length === 0) return "No skills are currently available."
   if (opts.verbose) {
     return [
@@ -363,10 +374,12 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
         .flatMap((skill) => [
           "  <skill>",
           `    <name>${escapeHtml(skill.name)}</name>`,
-          ...(skill.mode === "name-only" ? [] : [
-            `    <description>${escapeHtml(skill.description ?? "")}</description>`,
-            `    <location>${escapeHtml(skill.location)}</location>`,
-          ]),
+          ...(skill.mode === "name-only"
+            ? []
+            : [
+                `    <description>${escapeHtml(skill.description ?? "")}</description>`,
+                `    <location>${escapeHtml(skill.location)}</location>`,
+              ]),
           "  </skill>",
         ]),
       "</available_skills>",
@@ -377,7 +390,9 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
     "## Available Skills",
     ...described
       .toSorted((a, b) => a.name.localeCompare(b.name))
-      .map((skill) => skill.mode === "name-only" ? `- **${skill.name}**` : `- **${skill.name}**: ${skill.description}`),
+      .map((skill) =>
+        skill.mode === "name-only" ? `- **${skill.name}**` : `- **${skill.name}**: ${skill.description}`,
+      ),
   ].join("\n")
 }
 

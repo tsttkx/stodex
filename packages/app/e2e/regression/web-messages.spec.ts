@@ -269,6 +269,62 @@ for (const failed of [false, true]) {
   })
 }
 
+for (const aborted of [false, true]) {
+  test(`a historical unfinished process stays settled during the next Web request${aborted ? " after an explicit stop" : " without completion metadata"}`, async ({
+    page,
+  }) => {
+    const transport = await installSseTransport<TimelineEvent>(page, { server: fixture.serverKey })
+    const messages: TimelineMessage[] = [
+      userMessage(),
+      assistantMessage([reasoningPart("prt_old_thought", "This earlier request was stopped.")], {
+        completed: false,
+        ...(aborted ? { error: { name: "MessageAbortedError" as const, data: { message: "Stopped" } } } : {}),
+      }),
+    ]
+    const remote = await openConversation(page, messages)
+    await transport.waitForConnection()
+    // The process itself remains addressable across idle, new-user admission and reload.
+    const historical = page.locator(".assistant-process").first()
+    await expect(historical).toHaveAttribute("data-active", "false")
+    await historical.locator(".assistant-process-header").click()
+    await expect(historical.locator(".assistant-process-header")).toHaveAttribute("aria-expanded", "true")
+    const nextUser = userMessage(undefined, { id: "msg_2000_next_user", created: 1700000010000 })
+    messages.push(nextUser)
+    remote.busy()
+    await transport.send(messageUpdated(nextUser.info))
+    for (const part of nextUser.parts) await transport.send(partUpdated(part))
+    await transport.send(status("busy"))
+    await expect(historical).toHaveAttribute("data-active", "false")
+    await expect(historical.locator(".web-thinking-dot")).toHaveCount(0)
+    await expect(historical.locator(".assistant-process-header")).toHaveAttribute("aria-expanded", "true")
+    await page.reload()
+    await transport.waitForConnection()
+    await expect(historical).toHaveAttribute("data-active", "false")
+    const next = assistantMessage([reasoningPart("prt_next_thought", "Only the current request is working.")], {
+      id: "msg_2001_next_assistant",
+      parentID: nextUser.info.id,
+      created: 1700000011000,
+      completed: false,
+    })
+    messages.push(next)
+    await transport.send(messageUpdated(next.info))
+    for (const part of next.parts) await transport.send(partUpdated(part))
+    await expect(page.locator(".assistant-process")).toHaveCount(2)
+    await expect(historical).toHaveAttribute("data-active", "false")
+    await expect(page.locator(".assistant-process").last()).toHaveAttribute("data-active", "true")
+    const finished = assistantMessage([reasoningPart("prt_next_thought", "Only the current request is working.")], {
+      id: next.info.id,
+      parentID: nextUser.info.id,
+      created: 1700000011000,
+    })
+    messages[messages.length - 1] = finished
+    remote.idle()
+    await transport.send(messageUpdated(finished.info))
+    await transport.send(status("idle"))
+    await expect(page.locator('.assistant-process[data-active="true"]')).toHaveCount(0)
+  })
+}
+
 async function openConversation(page: Page, messages: TimelineMessage[], working = false) {
   const sessionStatus = { [sessionID]: { type: working ? "busy" : "idle" } }
   await mockStodexServer(page, {
@@ -293,5 +349,8 @@ async function openConversation(page: Page, messages: TimelineMessage[], working
     ),
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
-  return { idle: () => (sessionStatus[sessionID] = { type: "idle" }) }
+  return {
+    idle: () => (sessionStatus[sessionID] = { type: "idle" }),
+    busy: () => (sessionStatus[sessionID] = { type: "busy" }),
+  }
 }

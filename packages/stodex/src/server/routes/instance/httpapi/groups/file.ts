@@ -2,7 +2,8 @@ import { FileSystem } from "@stodex-ai/core/filesystem"
 import { NonNegativeInt } from "@stodex-ai/core/schema"
 import { LSP } from "@/lsp/lsp"
 import { Schema } from "effect"
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
+import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
+import { ConflictError, InvalidRequestError } from "@stodex-ai/protocol/errors"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
 import {
@@ -22,10 +23,17 @@ export const FindTextQuery = Schema.Struct({
   pattern: Schema.String,
 })
 
+export const FileSavePayload = Schema.Struct({
+  path: Schema.String,
+  content: Schema.String,
+  expectedContent: Schema.String,
+})
+
 export const FindFileQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   query: Schema.String,
   dirs: Schema.optional(Schema.Literals(["true", "false"])),
+  fresh: Schema.optional(Schema.Literals(["true", "false"])),
   type: Schema.optional(Schema.Literals(["file", "directory"])),
   limit: Schema.optional(
     Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
@@ -163,6 +171,18 @@ export const FileApi = HttpApi.make("file")
             identifier: "file.status",
             summary: "Get file status",
             description: "Get the git status of all files in the project.",
+          }),
+        ),
+        HttpApiEndpoint.put("save", FilePaths.content, {
+          query: WorkspaceRoutingQuery,
+          payload: FileSavePayload,
+          success: described(LegacyContent, "Saved file content"),
+          error: [InvalidRequestError, ConflictError, HttpApiError.NotFound, HttpApiError.Forbidden],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "file.save",
+            summary: "Save file",
+            description: "Save an existing workspace text file only when its content still matches the editor version.",
           }),
         ),
       )

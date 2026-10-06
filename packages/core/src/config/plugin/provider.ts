@@ -71,13 +71,10 @@ export const Plugin = define({
           }
           const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
           if (providerID === ProviderV2.ID.stodex) {
-            return Effect.logWarning(
-              "Skipping model API because OpenCode Zen has been removed from Stodex",
-              {
-                catalogProvider,
-                modelID,
-              },
-            ).pipe(Effect.as(undefined))
+            return Effect.logWarning("Skipping model API because OpenCode Zen has been removed from Stodex", {
+              catalogProvider,
+              modelID,
+            }).pipe(Effect.as(undefined))
           }
           return Effect.succeed({
             config: item,
@@ -99,6 +96,9 @@ export const Plugin = define({
           })
           catalog.model.update(item.providerID, item.model.id, (model) => {
             Object.assign(model, item.model)
+            // Keep explicitly configured endpoints available after catalog retirement.
+            // The explicit disabled override below still takes precedence.
+            if (model.status === "deprecated") model.enabled = true
             model.id = item.model.id
             model.providerID = item.providerID
             model.api = {
@@ -253,10 +253,7 @@ export const Plugin = define({
         const configuredProviders = new Set(
           files.flatMap((file) => Object.keys(file.info.providers ?? {})).map((id) => ProviderV2.ID.make(id)),
         )
-        const available = new Set([
-          ...configuredProviders,
-          ...materialized.map((item) => item.providerID),
-        ])
+        const available = new Set([...configuredProviders, ...materialized.map((item) => item.providerID)])
         for (const record of catalog.provider.list()) {
           const providerID = ProviderV2.ID.make(record.provider.id)
           if (providerID === ProviderV2.ID.stodex || !available.has(providerID)) {

@@ -92,6 +92,68 @@ async function setup(handler?: (request: Request) => Response | Promise<Response
 }
 
 describe("shared V2 session projection", () => {
+  test.each(["local command", "CLI conversation"])("refreshes an empty session after its first %s", async (kind) => {
+    const messages: SessionMessage[] = []
+    const limits: number[] = []
+    const fixture = await setup((request) => {
+      const url = new URL(request.url)
+      if (url.pathname !== "/api/session/session/message") return
+      const limit = Number(url.searchParams.get("limit"))
+      limits.push(limit)
+      if (limit < 1)
+        return Response.json({ _tag: "InvalidRequestError", message: "limit must be >= 1" }, { status: 400 })
+      return Response.json({ data: messages.toReversed(), cursor: {} })
+    })
+    await fixture.session.sync("session")
+    expect(fixture.session.data.message.session).toEqual([])
+    messages.push(
+      ...(kind === "CLI conversation"
+        ? [user, assistant]
+        : [
+            {
+              id: "msg_1",
+              sessionID: info.id,
+              type: "synthetic" as const,
+              text: "/skills",
+              time: { created: 1 },
+              metadata: {
+                modelVisible: false,
+                localCommandOutput: true,
+                memoryCommandOutput: true,
+                displayRole: "user",
+                parentID: "msg_1",
+              },
+            },
+            {
+              id: "msg_2",
+              sessionID: info.id,
+              type: "synthetic" as const,
+              text: "Skills 4 skills",
+              time: { created: 1 },
+              metadata: {
+                modelVisible: false,
+                localCommandOutput: true,
+                memoryCommandOutput: true,
+                displayRole: "assistant",
+                parentID: "msg_1",
+              },
+            },
+          ]),
+    )
+    await fixture.session.sync("session", { force: true })
+    expect(limits).toEqual([2, 2])
+    expect(fixture.session.data.message.session.map((item) => item.role)).toEqual(["user", "assistant"])
+    expect(fixture.session.data.message.session[1]).toMatchObject({ parentID: "msg_1" })
+    expect(
+      fixture.session
+        .parts("msg_2")
+        .some(
+          (part) =>
+            part.type === "text" && part.text === (kind === "local command" ? "Skills 4 skills" : "Shared answer"),
+        ),
+    ).toBe(true)
+  })
+
   test("backfills the oldest turn when a page already contains a newer user", async () => {
     const limits: number[] = []
     const fixture = await setup((request) => {

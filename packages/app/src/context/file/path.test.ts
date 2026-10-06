@@ -15,11 +15,20 @@ describe("file path helpers", () => {
 
   test("normalizes Windows absolute paths with mixed separators", () => {
     const path = createPathHelpers(() => "C:\\repo")
-    expect(path.normalize("C:\\repo\\src\\app.ts")).toBe("src\\app.ts")
+    expect(path.normalize("C:\\repo\\src\\app.ts")).toBe("src/app.ts")
     expect(path.normalize("C:/repo/src/app.ts")).toBe("src/app.ts")
     expect(path.normalize("file://C:/repo/src/app.ts")).toBe("src/app.ts")
-    expect(path.normalize("c:\\repo\\src\\app.ts")).toBe("src\\app.ts")
+    expect(path.normalize("c:\\repo\\src\\app.ts")).toBe("src/app.ts")
     expect(path.normalize("file:///C:/repo/src/app.ts")).toBe("src/app.ts")
+    expect(path.normalize("src\\app.ts")).toBe(path.pathFromTab(path.tab("src/app.ts"))!)
+    expect(path.tab("C:\\repo\\src\\app.ts")).toBe(path.tab("C:/repo/src/app.ts"))
+    expect(path.normalizeDir("C:\\repo\\src\\")).toBe("src")
+  })
+
+  test("normalizes UNC files without duplicate tab or cache keys", () => {
+    const path = createPathHelpers(() => "\\\\server\\share\\repo")
+    expect(path.normalize("\\\\server\\share\\repo\\src\\a.ts")).toBe("src/a.ts")
+    expect(path.tab("\\\\server\\share\\repo\\src\\a.ts")).toBe(path.tab("src/a.ts"))
   })
 
   test("preserves literal filename punctuation while decoding file URL escapes", () => {

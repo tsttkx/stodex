@@ -124,13 +124,28 @@ export const SessionApi = HttpApi.make("session")
     HttpApiGroup.make("session")
       .add(
         HttpApiEndpoint.get("goal", `${root}/:sessionID/goal`, {
-          params: { sessionID: SessionID }, query: WorkspaceRoutingQuery,
-          success: Schema.NullOr(Goal.State), error: [ApiNotFoundError],
-        }).annotateMerge(OpenApi.annotations({ identifier: "session.goal", summary: "Get the persistent session goal" })),
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          success: Schema.NullOr(Goal.State),
+          error: [ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "session.goal", summary: "Get the persistent session goal" }),
+        ),
         HttpApiEndpoint.post("goalCommand", `${root}/:sessionID/goal`, {
-          params: { sessionID: SessionID }, query: WorkspaceRoutingQuery,
-          payload: Goal.Command, success: Goal.Result, error: [ApiNotFoundError],
-        }).annotateMerge(OpenApi.annotations({ identifier: "session.goalCommand", summary: "Set, view, or control the session goal" })),
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({
+            ...Goal.Command.fields,
+            recordCommand: Schema.optional(Schema.Boolean).annotate({
+              description:
+                "Persist this explicit command and its result in the session transcript. Defaults to false; pending replacement confirmations are not recorded.",
+            }),
+          }),
+          success: Goal.Result,
+          error: [ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "session.goalCommand", summary: "Set, view, or control the session goal" }),
+        ),
         HttpApiEndpoint.get("list", SessionPaths.list, {
           query: ListQuery,
           success: described(Schema.Array(Session.Info), "List of sessions"),
@@ -144,7 +159,12 @@ export const SessionApi = HttpApi.make("session")
         HttpApiEndpoint.get("recentActivity", SessionPaths.recentActivity, {
           query: WorkspaceRoutingQuery,
           success: Schema.Array(Session.RecentActivity),
-        }).annotateMerge(OpenApi.annotations({ identifier: "session.recentActivity", summary: "Read first user prompts for recent conversations" })),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.recentActivity",
+            summary: "Read first user prompts for recent conversations",
+          }),
+        ),
         HttpApiEndpoint.get("status", SessionPaths.status, {
           query: WorkspaceRoutingQuery,
           success: described(StatusMap, "Get session status"),
@@ -163,7 +183,12 @@ export const SessionApi = HttpApi.make("session")
             mode: Schema.optional(Schema.Literal("context")),
           }),
           success: Schema.Record(Schema.String, Schema.Struct({ tokenCount: Schema.Finite, toolCount: Schema.Finite })),
-        }).annotateMerge(OpenApi.annotations({ identifier: "session.usage", summary: "Read session usage without transcripts; context mode returns the latest measured turn" })),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.usage",
+            summary: "Read session usage without transcripts; context mode returns the latest measured turn",
+          }),
+        ),
         HttpApiEndpoint.get("get", SessionPaths.get, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
@@ -398,7 +423,8 @@ export const SessionApi = HttpApi.make("session")
           OpenApi.annotations({
             identifier: "session.side_question",
             summary: "Ask a side question",
-            description: "Answer a one-turn side question without interrupting or recording the main session transcript.",
+            description:
+              "Answer a one-turn side question without interrupting or recording the main session transcript.",
           }),
         ),
         HttpApiEndpoint.post("shell", SessionPaths.shell, {

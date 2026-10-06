@@ -29,7 +29,9 @@ export function normalizeProviderList(input: ProviderListResponse): NormalizedPr
             {
               ...provider,
               models: Object.fromEntries(
-                Object.entries(provider.models).filter(([, info]) => info.status !== "deprecated"),
+                Object.entries(provider.models).filter(
+                  ([, info]) => provider.source === "config" || info.status !== "deprecated",
+                ),
               ),
             },
           ] as const,

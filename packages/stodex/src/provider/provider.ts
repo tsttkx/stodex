@@ -1458,13 +1458,10 @@ const layer = Layer.effect(
 
           const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
           if (providerID === ProviderV2.ID.stodex) {
-            yield* Effect.logWarning(
-              "Skipping model API because Stodex Zen has been removed from Stodex",
-              {
-                catalogProvider,
-                modelID,
-              },
-            )
+            yield* Effect.logWarning("Skipping model API because Stodex Zen has been removed from Stodex", {
+              catalogProvider,
+              modelID,
+            })
             continue
           }
 
@@ -1564,7 +1561,9 @@ const layer = Layer.effect(
           for (const [modelID, model] of Object.entries(provider.models)) {
             model.api.id = model.api.id ?? model.id ?? modelID
             if (model.status === "alpha" && !runtimeFlags.enableExperimentalModels) delete provider.models[modelID]
-            if (model.status === "deprecated") delete provider.models[modelID]
+            // An explicit model API may still serve a model retired by its catalog vendor.
+            if (model.status === "deprecated" && !modelAPIProviders[providerID]?.models[modelID])
+              delete provider.models[modelID]
             if (
               (configProvider?.blacklist && configProvider.blacklist.includes(modelID)) ||
               (configProvider?.whitelist && !configProvider.whitelist.includes(modelID))

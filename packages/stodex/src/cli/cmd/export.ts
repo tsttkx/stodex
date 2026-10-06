@@ -6,7 +6,13 @@ import { effectCmd, fail } from "../effect-cmd"
 import { UI } from "../ui"
 import * as prompts from "@clack/prompts"
 import { EOL } from "os"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
+import { asc, eq } from "drizzle-orm"
+import { Database } from "@stodex-ai/core/database/database"
+import { fromRow } from "@stodex-ai/core/session/info"
+import { SessionMessage } from "@stodex-ai/core/session/message"
+import { SessionMessageTable, SessionTable } from "@stodex-ai/core/session/sql"
+import { SessionMessageCompat } from "../../session/message-compat"
 
 function redact(kind: string, id: string, value: string) {
   return value.trim() ? `[redacted:${kind}:${id}]` : value
@@ -182,7 +188,7 @@ function part(part: SessionV1.Part): SessionV1.Part {
 
 const partFn = part
 
-function sanitize(data: { info: Session.Info; messages: SessionV1.WithParts[] }) {
+function sanitize(data: { info: Session.Info; messages: SessionMessageCompat.DisplayMessage[] }) {
   return {
     info: {
       ...data.info,
@@ -217,6 +223,13 @@ function sanitize(data: { info: Session.Info; messages: SessionV1.WithParts[] })
           },
     },
     messages: data.messages.map((msg) => ({
+      ...(msg.contextSummary === undefined
+        ? {}
+        : { contextSummary: redact("context-summary", msg.info.id, msg.contextSummary) }),
+      ...(msg.contextRecent === undefined
+        ? {}
+        : { contextRecent: redact("context-recent", msg.info.id, msg.contextRecent) }),
+      ...(msg.contextTokenEstimate === undefined ? {} : { contextTokenEstimate: msg.contextTokenEstimate }),
       info:
         msg.info.role === "user"
           ? {
@@ -318,7 +331,31 @@ const run = Effect.fn("Cli.export.body")(function* (args: { sessionID?: string; 
   // (Session.Service.get throws NotFoundError as a defect, not a typed E).
   return yield* Effect.gen(function* () {
     const sessionInfo = yield* svc.get(sessionID!)
-    const messages = yield* svc.messages({ sessionID: sessionInfo.id })
+    const legacy = yield* svc.messages({ sessionID: sessionInfo.id })
+    const database = yield* Database.Service
+    const current = yield* database.db
+      .select()
+      .from(SessionTable)
+      .where(eq(SessionTable.id, sessionInfo.id))
+      .get()
+      .pipe(Effect.orDie)
+    const rows = yield* database.db
+      .select()
+      .from(SessionMessageTable)
+      .where(eq(SessionMessageTable.session_id, sessionInfo.id))
+      .orderBy(asc(SessionMessageTable.seq))
+      .all()
+      .pipe(Effect.orDie)
+    const projected = yield* Effect.forEach(rows, (row) =>
+      Schema.decodeUnknownEffect(SessionMessage.Message)({ ...row.data, id: row.id, type: row.type }),
+    )
+    const ids = new Set(projected.map((message) => message.id as string))
+    const messages = current
+      ? [
+          ...legacy.filter((message) => !ids.has(message.info.id)),
+          ...SessionMessageCompat.messages(projected, fromRow(current), { display: true }),
+        ].sort((left, right) => left.info.time.created - right.info.time.created)
+      : legacy
 
     const exportData = { info: sessionInfo, messages }
 

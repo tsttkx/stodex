@@ -61,3 +61,60 @@ test("command envelopes preserve parent IDs, tool results, usage and attachments
   expect(result[1]?.parts[1]).toMatchObject({ text: "done" })
   expect(DateTime.toEpochMillis(input[0]!.time.created)).toBe(1)
 })
+
+test("display projection includes local output, shell results and compaction without changing command history", () => {
+  const input = [
+    {
+      id: "msg_command",
+      sessionID: session.id,
+      type: "synthetic",
+      text: "/skills",
+      time: { created: 1 },
+      metadata: { displayRole: "user", memoryCommandOutput: true, modelVisible: false },
+    },
+    {
+      id: "msg_result",
+      sessionID: session.id,
+      type: "synthetic",
+      text: "Skills list",
+      time: { created: 1 },
+      metadata: { displayRole: "assistant", memoryCommandOutput: true, modelVisible: false, parentID: "msg_command" },
+    },
+    {
+      id: "msg_shell",
+      type: "shell",
+      callID: "call_shell",
+      command: "echo value",
+      output: "value",
+      time: { created: 2, completed: 3 },
+    },
+    {
+      id: "msg_compaction",
+      type: "compaction",
+      reason: "manual",
+      summary: "Saved summary",
+      recent: "Recent context",
+      time: { created: 4 },
+    },
+    { id: "msg_system", type: "system", text: "Hidden model instructions", time: { created: 5 } },
+  ].map((message) => Schema.decodeUnknownSync(SessionMessage.Message)(message))
+  expect(SessionMessageCompat.messages(input, session)).toEqual([])
+  const result = SessionMessageCompat.messages(input, session, { display: true })
+  expect(result.map((message) => String(message.info.id))).toEqual([
+    "msg_command",
+    "msg_result",
+    "msg_shell",
+    "msg_compaction",
+  ])
+  expect(result[0]?.parts[0]).toMatchObject({ text: "/skills", synthetic: false })
+  expect(result[1]?.info).toMatchObject({ role: "assistant", parentID: "msg_command", time: { completed: 1 } })
+  expect(result[2]?.parts).toMatchObject([
+    { text: "echo value", metadata: { claudeType: "bash-input" } },
+    { text: "value", metadata: { claudeType: "bash-output" } },
+  ])
+  expect(result[3]).toMatchObject({
+    contextSummary: "Saved summary",
+    contextRecent: "Recent context",
+    parts: [{ type: "compaction", auto: false }],
+  })
+})

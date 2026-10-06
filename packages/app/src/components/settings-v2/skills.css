@@ -1,0 +1,89 @@
+.web-settings-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.web-settings-skills-directory,
+.web-settings-skills-help,
+.web-settings-skills-meta {
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.web-settings-skills-directory {
+  overflow-wrap: anywhere;
+}
+.web-settings-skills-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.web-settings-skills-toolbar input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+}
+.web-settings-skills-toolbar button {
+  padding: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.web-settings-skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.web-settings-skills-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+  text-align: left;
+  padding: 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.web-settings-skills-list button[data-selected="true"],
+.web-settings-skills-list button:hover {
+  background: var(--surface-raised-base);
+}
+.web-settings-skills button:focus-visible,
+.web-settings-skills input:focus-visible {
+  outline: 1px solid var(--border-active);
+}
+.web-settings-skills-mode {
+  width: 100px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.web-settings-skills-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.web-settings-skills-meta {
+  margin-left: auto;
+  text-align: right;
+  flex-shrink: 0;
+}
+.web-settings-skills [data-mode="on"] .web-settings-skills-mode {
+  color: var(--text-success-base);
+}
+.web-settings-skills [data-mode="user-only"] .web-settings-skills-mode {
+  color: var(--text-warning-base);
+}
+.web-settings-skills [data-mode="off"] .web-settings-skills-mode,
+.web-settings-skills [role="alert"] {
+  color: var(--text-critical-base);
+}
+@media (max-width: 640px) {
+  .web-settings-skills-list button {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .web-settings-skills-meta {
+    margin-left: 106px;
+  }
+}

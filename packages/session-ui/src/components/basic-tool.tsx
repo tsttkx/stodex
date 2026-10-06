@@ -5,6 +5,7 @@ import { createStore } from "solid-js/store"
 import { Collapsible } from "@stodex-ai/ui/collapsible"
 import type { IconProps } from "@stodex-ai/ui/icon"
 import { TextShimmer } from "@stodex-ai/ui/text-shimmer"
+import { Markdown } from "./markdown"
 
 export type TriggerTitle = {
   title: string
@@ -319,24 +320,36 @@ function args(input: Record<string, unknown> | undefined) {
     .slice(0, 3)
 }
 
-export function GenericTool(props: {
-  tool: string
-  status?: string
-  hideDetails?: boolean
-  input?: Record<string, unknown>
-}) {
+export function GenericTool(
+  props: Pick<BasicToolProps, "status" | "hideDetails" | "defaultOpen" | "open" | "onOpenChange"> & {
+    tool: string
+    input?: Record<string, unknown>
+    output?: string
+  },
+) {
   const i18n = useI18n()
 
   return (
     <BasicTool
+      {...props}
       icon="mcp"
-      status={props.status}
       trigger={{
         title: i18n.t("ui.basicTool.called", { tool: props.tool }),
         subtitle: label(props.input),
         args: args(props.input),
       }}
-      hideDetails={props.hideDetails}
-    />
+    >
+      <Show when={props.output}>
+        <div
+          data-component="tool-output"
+          data-scrollable
+          tabIndex={0}
+          role="region"
+          aria-label={i18n.t("ui.scrollView.ariaLabel")}
+        >
+          <Markdown text={props.output!} />
+        </div>
+      </Show>
+    </BasicTool>
   )
 }

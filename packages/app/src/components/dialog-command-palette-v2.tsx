@@ -28,13 +28,17 @@ function matchesEntry(entry: CommandPaletteEntry, query: string) {
   return [entry.title, entry.description, entry.category].some((text) => text?.toLowerCase().includes(value))
 }
 
-export function DialogCommandPaletteV2(props: { onOpenFile?: (path: string) => void }) {
-  const palette = createCommandPaletteModel(props)
+export function DialogCommandPaletteV2(props: { onOpenFile?: (path: string) => void; sessionsOnly?: boolean }) {
+  const palette = createCommandPaletteModel({
+    onOpenFile: props.onOpenFile,
+    sessionsOnly: () => props.sessionsOnly === true,
+  })
   const [query, setQuery] = createSignal("")
   const [active, setActive] = createSignal(0)
 
   const loadItems = async (text: string) => {
     const q = text.trim()
+    if (props.sessionsOnly) return (await palette.sessions(q)).filter((entry) => !q || matchesEntry(entry, q))
     if (!q) return [...palette.preferredCommandEntries(), ...palette.recentFileEntries()]
 
     const [files, nextSessions] = await Promise.all([palette.file.searchFiles(q), Promise.resolve(palette.sessions(q))])
@@ -106,7 +110,9 @@ export function DialogCommandPaletteV2(props: { onOpenFile?: (path: string) => v
             autocomplete="off"
             spellcheck={false}
             appearance="large"
-            placeholder={palette.language.t("palette.search.placeholder")}
+            placeholder={palette.language.t(
+              props.sessionsOnly ? "home.sessions.search.placeholder" : "palette.search.placeholder",
+            )}
             leadingIcon={<Icon name="magnifying-glass" />}
             onInput={(event) => setQuery(event.currentTarget.value)}
             onKeyDown={handleKeyDown}

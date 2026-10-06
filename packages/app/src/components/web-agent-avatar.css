@@ -1,0 +1,224 @@
+.cb-bot-avatar-canvas {
+  overflow: visible;
+}
+.cb-bot-avatar-shell {
+  filter: drop-shadow(0 0.8px 0.8px light-dark(#0000001a, #0000003d));
+}
+.cb-bot-avatar-body {
+  stroke: light-dark(#0000001a, #ffffff1f);
+  stroke-width: 0.65px;
+  vector-effect: non-scaling-stroke;
+}
+.cb-bot-avatar-accent {
+  stroke: none;
+}
+.cb-bot-avatar-highlight {
+  fill: none;
+  stroke: #ffffffd1;
+  stroke-linecap: round;
+  stroke-width: 1.65px;
+}
+.cb-bot-avatar-stage,
+.cb-bot-avatar-head-turn,
+.cb-bot-avatar-eyes-look,
+.cb-bot-avatar-eyes-blink,
+.cb-bot-avatar-ping-marks {
+  transform-box: fill-box;
+  transform-origin: 50%;
+}
+.cb-bot-avatar-ping-marks {
+  opacity: 0;
+}
+.cb-bot-avatar[data-mood="idle"]:hover .cb-bot-avatar-head-turn {
+  animation: cb-bot-avatar-head-idle 10.8s ease-in-out var(--cb-bot-avatar-head-delay) infinite;
+}
+.cb-bot-avatar[data-mood="idle"]:hover .cb-bot-avatar-eyes-look {
+  animation: cb-bot-avatar-look-idle 8.4s ease-in-out var(--cb-bot-avatar-look-delay) infinite;
+}
+.cb-bot-avatar[data-mood="idle"]:hover .cb-bot-avatar-eyes-blink {
+  animation: cb-bot-avatar-blink 6.2s ease-in-out var(--cb-bot-avatar-blink-delay) infinite;
+}
+.cb-bot-avatar[data-mood="busy"] .cb-bot-avatar-stage {
+  animation: cb-bot-avatar-stage-busy 1.8s ease-in-out var(--cb-bot-avatar-stage-delay) infinite;
+}
+.cb-bot-avatar[data-mood="busy"] .cb-bot-avatar-head-turn {
+  animation: cb-bot-avatar-head-busy 5.2s ease-in-out var(--cb-bot-avatar-head-delay) infinite;
+}
+.cb-bot-avatar[data-mood="busy"] .cb-bot-avatar-eyes-look {
+  animation: cb-bot-avatar-look-busy 3.6s ease-in-out var(--cb-bot-avatar-look-delay) infinite;
+}
+.cb-bot-avatar[data-mood="busy"] .cb-bot-avatar-eyes-blink {
+  animation: cb-bot-avatar-blink 4.4s ease-in-out var(--cb-bot-avatar-blink-delay) infinite;
+}
+.cb-bot-avatar[data-mood="ping"] .cb-bot-avatar-head-turn {
+  animation: cb-bot-avatar-head-ping 2.8s ease-in-out var(--cb-bot-avatar-head-delay) infinite;
+}
+.cb-bot-avatar[data-mood="ping"] .cb-bot-avatar-eyes-look {
+  animation: cb-bot-avatar-look-ping 1.4s ease-in-out var(--cb-bot-avatar-look-delay) infinite;
+}
+.cb-bot-avatar[data-mood="ping"] .cb-bot-avatar-eyes-blink {
+  animation: cb-bot-avatar-blink 2.8s ease-in-out var(--cb-bot-avatar-blink-delay) infinite;
+}
+.cb-bot-avatar[data-mood="ping"] .cb-bot-avatar-ping-marks {
+  animation: cb-bot-avatar-ping 1.4s ease-in-out var(--cb-bot-avatar-stage-delay) infinite;
+}
+@keyframes cb-bot-avatar-stage-busy {
+  0%,
+  to {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-0.8px) scale(1.01);
+  }
+}
+@keyframes cb-bot-avatar-head-idle {
+  0%,
+  18%,
+  42%,
+  66%,
+  to {
+    transform: translate(0) rotate(0);
+  }
+  27% {
+    transform: translate(-0.4px) rotate(-1.5deg);
+  }
+  53% {
+    transform: translate(0.4px) rotate(1.5deg);
+  }
+}
+@keyframes cb-bot-avatar-head-busy {
+  0%,
+  to {
+    transform: translate(-0.45px) rotate(-2deg);
+  }
+  50% {
+    transform: translate(0.45px) rotate(2deg);
+  }
+}
+@keyframes cb-bot-avatar-head-ping {
+  0%,
+  20%,
+  to {
+    transform: translate(0) rotate(0);
+  }
+  42%,
+  66% {
+    transform: translate(0.55px) rotate(2.3deg);
+  }
+}
+@keyframes cb-bot-avatar-look-idle {
+  0%,
+  12%,
+  24%,
+  36%,
+  48%,
+  60%,
+  72%,
+  84%,
+  to {
+    transform: translate(0);
+  }
+  18% {
+    transform: translate(-1.15px);
+  }
+  30% {
+    transform: translateY(-0.75px);
+  }
+  54% {
+    transform: translate(1.15px);
+  }
+  78% {
+    transform: translateY(0.75px);
+  }
+}
+@keyframes cb-bot-avatar-look-busy {
+  0%,
+  to {
+    transform: translate(-1.05px, 0.2px);
+  }
+  30% {
+    transform: translateY(-0.7px);
+  }
+  62% {
+    transform: translate(1.05px, 0.15px);
+  }
+  82% {
+    transform: translateY(0.65px);
+  }
+}
+@keyframes cb-bot-avatar-look-ping {
+  0%,
+  18%,
+  to {
+    transform: translate(0);
+  }
+  42% {
+    transform: translateY(-0.75px);
+  }
+  68% {
+    transform: translate(1.1px, -0.2px);
+  }
+}
+@keyframes cb-bot-avatar-blink {
+  0%,
+  44%,
+  48%,
+  to {
+    transform: scaleY(1);
+  }
+  46% {
+    transform: scaleY(0.08);
+  }
+}
+@keyframes cb-bot-avatar-ping {
+  0%,
+  to {
+    opacity: 0.45;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cb-bot-avatar-stage,
+  .cb-bot-avatar-head-turn,
+  .cb-bot-avatar-eyes-look,
+  .cb-bot-avatar-eyes-blink,
+  .cb-bot-avatar-ping-marks {
+    animation: none !important;
+    transform: none !important;
+  }
+  .cb-bot-avatar[data-mood="ping"] .cb-bot-avatar-ping-marks {
+    opacity: 1;
+  }
+}
+.cb-bot-avatar {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.cb-bot-avatar-canvas {
+  width: 100%;
+  height: 100%;
+}
+.cb-bot-avatar-dot {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  z-index: 3;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--surface-base);
+}
+.cb-bot-avatar-dot[data-state="working"] {
+  background: var(--text-diff-add-base);
+}
+.cb-bot-avatar-dot[data-state="needs_input"] {
+  background: var(--icon-warning-base);
+}
+.cb-bot-avatar-dot[data-state="failed"] {
+  background: var(--text-diff-delete-base);
+}

@@ -13,6 +13,7 @@ import type { Session } from "@stodex-ai/sdk/v2"
 import { canOpenTabRename, forwardTabRef } from "./titlebar-tab-gesture"
 import { TabPreviewPopover } from "./titlebar-tab-popover"
 import "./titlebar-tab-nav.css"
+import { useWebSessionTitle } from "./use-web-session-title"
 
 // MouseEvent.button uses 1 for the middle/wheel button.
 const MIDDLE_MOUSE_BUTTON = 1
@@ -57,7 +58,8 @@ export function TabNavItem(props: {
     if (!session) return
     return projectForSession(session, serverCtx()?.projects.list() ?? [])
   })
-  const title = createMemo(() => props.session()?.title ?? props.fallbackTitle)
+  const taskTitle = useWebSessionTitle(props.session, serverCtx)
+  const title = createMemo(() => taskTitle() ?? props.fallbackTitle)
 
   const projectName = createMemo(() => {
     const session = props.session()
@@ -155,8 +157,8 @@ export function TabNavItem(props: {
 
   createEffect(() => {
     if (editing()) return
-    if (!titleEl) return
     const value = title()
+    if (!titleEl) return
     if (value === undefined) return
     titleEl.textContent = value
   })
@@ -167,7 +169,7 @@ export function TabNavItem(props: {
     if (!canOpenTabRename(props.dragging, editing(), committing)) return
     const session = props.session()
     if (!session) return
-    titleEl.textContent = session.title
+    titleEl.textContent = title() ?? session.title
     setEditing(true)
 
     requestAnimationFrame(() => {
