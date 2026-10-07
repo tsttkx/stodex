@@ -76,7 +76,9 @@ async function submit(page: Page, value: string, action: "Send" | "Enter") {
   if (action === "Enter") await editor.press("Enter")
 }
 
-test("the submit SVG changes between Send and Stop as the same Web composer becomes busy and idle", async ({ page }) => {
+test("the submit SVG changes between Send and Stop as the same Web composer becomes busy and idle", async ({
+  page,
+}) => {
   const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
   const state = await setup(page, undefined, false)
   await transport.waitForConnection()
@@ -117,10 +119,11 @@ test("the submit SVG changes between Send and Stop as the same Web composer beco
 
 test("the submit SVG follows idle and busy sessions when switching retained Web tabs", async ({ page }) => {
   await page.addInitScript(
-    ({ server, ids }) => localStorage.setItem(
-      "stodex.window.browser.dat:tabs",
-      JSON.stringify(ids.map((sessionId) => ({ type: "session", server, sessionId }))),
-    ),
+    ({ server, ids }) =>
+      localStorage.setItem(
+        "stodex.window.browser.dat:tabs",
+        JSON.stringify(ids.map((sessionId) => ({ type: "session", server, sessionId }))),
+      ),
     { server: fixture.serverKey, ids: [sessionID, alternateID] },
   )
   const state = await setup(page)
@@ -139,6 +142,90 @@ test("the submit SVG follows idle and busy sessions when switching retained Web 
     }
   }
   expect(state.writes.some((path) => /\/(prompt|prompt_async|interrupt|command)$/.test(path))).toBe(false)
+})
+
+test("the submit SVG stays consistent after model picker Escape, Send and retained session switches", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ server, ids }) =>
+      localStorage.setItem(
+        "stodex.window.browser.dat:tabs",
+        JSON.stringify(ids.map((sessionId) => ({ type: "session", server, sessionId }))),
+      ),
+    { server: fixture.serverKey, ids: [sessionID, alternateID] },
+  )
+  const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
+  const state = await setup(page, undefined, false)
+  await transport.waitForConnection()
+  const status = { [sessionID]: { type: "idle" }, [alternateID]: { type: "idle" } }
+  await page.route(/\/session\/status(?:\?.*)?$/, (route) => route.fulfill({ json: status }))
+  const editor = page.locator('[data-component="prompt-input"]')
+  const button = page.locator('[data-action="prompt-submit"]')
+  const inspectModel = async () => {
+    await page.locator('[data-action="prompt-model"]').click()
+    await expect(page.locator('[data-option-key="stodex:claude-opus-4-6"]')).toHaveAttribute(
+      "data-selected-model",
+      "true",
+    )
+    await page.keyboard.press("Escape")
+  }
+  const inspectButton = async (busy: boolean) => {
+    await expect(button).toHaveCount(1)
+    await expect(button.locator("svg use")).toHaveCount(1)
+    // Read one button atomically so an unrelated icon or a later state cannot
+    // accidentally satisfy separate attribute assertions.
+    await expect
+      .poll(() =>
+        button.evaluate((element) => ({
+          label: element.getAttribute("aria-label"),
+          icon: element.getAttribute("data-icon"),
+          href: element.querySelector("svg use")?.getAttribute("href"),
+        })),
+      )
+      .toEqual({
+        label: busy ? "Stop" : "Send",
+        icon: busy ? "stop" : "arrow-up",
+        href: busy ? "#stodex-icon-stop" : "#stodex-icon-arrow-up",
+      })
+  }
+
+  await inspectModel()
+  await editor.fill("Review this retained session after inspecting its model")
+  await inspectButton(false)
+  expect(state.choices).toEqual([])
+  await button.click()
+  await expect.poll(() => state.prompts.length).toBe(1)
+  expect(state.choices).toEqual([
+    {
+      sessionID,
+      model: { providerID: "stodex", id: "claude-opus-4-6" },
+      directory: session().directory,
+    },
+  ])
+  const choicesAfterSend = structuredClone(state.choices)
+  await expect(editor).toHaveText("")
+  status[sessionID].type = "busy"
+  await transport.send({
+    directory: session().directory,
+    payload: {
+      id: "evt_picker_escape_submit_busy",
+      type: "session.status",
+      properties: { sessionID, status: status[sessionID] },
+    },
+  })
+  await inspectButton(true)
+  await inspectModel()
+  for (const id of [alternateID, sessionID, alternateID, sessionID]) {
+    await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(id)}"]`).click()
+    await expect(page).toHaveURL(href(id))
+    await inspectModel()
+    await inspectButton(id === sessionID)
+  }
+  expect(state.choices).toEqual(choicesAfterSend)
+  expect(state.prompts).toHaveLength(1)
+  expect(state.prompts[0].sessionID).toBe(sessionID)
+  expect(state.writes.some((path) => /\/(interrupt|command)$/.test(path))).toBe(false)
 })
 
 for (const action of ["Send", "Enter"] as const) {
@@ -351,8 +438,9 @@ test("a selected picker model remains committed while its real browser tab is hi
   const covering = await context.newPage()
   const sessions = await Promise.all([context.newCDPSession(page), context.newCDPSession(covering)])
   try {
-    // Playwright enables focus emulation on every Chromium page by default,
-    // which keeps background tabs visible even in a headed browser.
+    // Playwright enables focus emulation on its own main-frame CDP session.
+    // Disabling it on these separately attached sessions does not establish
+    // that the original session's emulation was cleared; require real hidden.
     await Promise.all(sessions.map((session) => session.send("Emulation.setFocusEmulationEnabled", { enabled: false })))
     await page.bringToFront()
     await page.locator('[data-action="prompt-model"]').click()
@@ -388,7 +476,7 @@ test("a selected picker model remains committed while its real browser tab is hi
     }
     test.skip(
       !hidden,
-      "This browser host cannot expose real background-tab visibility; headed verification remains required",
+      "This automation-launched browser did not expose real background-tab visibility; native verification remains required",
     )
     expect(await page.evaluate(() => document.visibilityState)).toBe("hidden")
     await expect(page.locator('[data-action="prompt-model"]')).toContainText("Local Luna")
@@ -434,7 +522,7 @@ test("a selected picker model remains committed while its native browser window 
       .catch((error: unknown) => ({ error: String(error) }))
     if ("error" in window) {
       await test.info().attach("native-window-unavailable", { body: window.error, contentType: "text/plain" })
-      test.skip(true, "This browser host does not expose the test page's native window")
+      test.skip(true, "This automation-launched browser did not expose the test page's native window")
       return
     }
     const restore = async () => {
@@ -456,6 +544,8 @@ test("a selected picker model remains committed while its native browser window 
     }
     const changed = { window: false }
     try {
+      // This attached session is separate from Playwright's main-frame CDP
+      // session; setting false here does not prove its focus emulation cleared.
       await session.send("Emulation.setFocusEmulationEnabled", { enabled: false })
       await page.bringToFront()
       await page.locator('[data-action="prompt-model"]').click()
@@ -494,7 +584,7 @@ test("a selected picker model remains committed while its native browser window 
       })
       test.skip(
         !hidden || observed.bounds.windowState !== "minimized",
-        "This host cannot expose native minimized-window visibility",
+        "This automation-launched browser did not expose both a minimized native window and real hidden visibility",
       )
       expect(await page.evaluate(() => document.visibilityState)).toBe("hidden")
       await expect(page.locator('[data-action="prompt-model"]')).toContainText("Local Luna")
