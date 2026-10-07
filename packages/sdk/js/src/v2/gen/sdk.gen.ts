@@ -528,10 +528,21 @@ import type {
   VcsGetResponses,
   VcsStatusErrors,
   VcsStatusResponses,
+  WebHooksListErrors,
+  WebHooksListResponses,
   WebInsightsGenerateErrors,
   WebInsightsGenerateResponses,
   WebInsightsReportErrors,
   WebInsightsReportResponses,
+  WebMemoryBrowseErrors,
+  WebMemoryBrowseResponses,
+  WebMemoryListErrors,
+  WebMemoryListResponses,
+  WebMemoryReadErrors,
+  WebMemoryReadResponses,
+  WebMemorySave,
+  WebMemorySaveErrors,
+  WebMemorySaveResponses,
   WebSessionContextErrors,
   WebSessionContextResponses,
   WebSessionPlanErrors,
@@ -6615,6 +6626,163 @@ export class WebSession extends HeyApiClient {
   }
 }
 
+export class WebMemory extends HeyApiClient {
+  /**
+   * Read the CLI memory selector for this directory
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebMemoryListResponses, WebMemoryListErrors, ThrowOnError>({
+      url: "/web/memory",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Browse only recognized memory folders
+   */
+  public browse<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      path: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "path" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebMemoryBrowseResponses, WebMemoryBrowseErrors, ThrowOnError>({
+      url: "/web/memory/folder",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read full text from a recognized memory file
+   */
+  public read<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      path: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "path" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebMemoryReadResponses, WebMemoryReadErrors, ThrowOnError>({
+      url: "/web/memory/file",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Save recognized memory text with existence and content conflict checks
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      webMemorySave?: WebMemorySave
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "webMemorySave", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<WebMemorySaveResponses, WebMemorySaveErrors, ThrowOnError>({
+      url: "/web/memory/file",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class WebHooks extends HeyApiClient {
+  /**
+   * Read configured hook definitions and their actual configuration sources
+   *
+   * Read-only location-scoped configuration. Does not execute hooks or create a session.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebHooksListResponses, WebHooksListErrors, ThrowOnError>({
+      url: "/web/hooks",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class Health extends HeyApiClient {
   /**
    * Check server health
@@ -9578,6 +9746,16 @@ export class StodexClient extends HeyApiClient {
   private _webSession?: WebSession
   get webSession(): WebSession {
     return (this._webSession ??= new WebSession({ client: this.client }))
+  }
+
+  private _webMemory?: WebMemory
+  get webMemory(): WebMemory {
+    return (this._webMemory ??= new WebMemory({ client: this.client }))
+  }
+
+  private _webHooks?: WebHooks
+  get webHooks(): WebHooks {
+    return (this._webHooks ??= new WebHooks({ client: this.client }))
   }
 
   private _v2?: V2

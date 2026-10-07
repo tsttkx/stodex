@@ -12,6 +12,7 @@ import { useServerSDK, type ServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
 import { createSessionTabs } from "@/pages/session/helpers"
 import { useSessionLayout } from "@/pages/session/session-layout"
+import { webSessionTagDescription } from "@/utils/web-session-tag"
 
 export type CommandPaletteEntry = {
   id: string
@@ -275,7 +276,7 @@ function createSessionEntries(props: {
               .map((session) => ({
                 id: session.id,
                 title: session.title ?? props.untitled(),
-                description,
+                description: webSessionTagDescription(description, session.metadata),
                 directory,
                 archived: session.time?.archived,
                 updated: session.time?.updated,

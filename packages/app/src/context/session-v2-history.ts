@@ -1,25 +1,37 @@
 import type { Session, SessionMessage, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { adaptSessionMessages } from "./session-v2-messages"
 
-export async function loadSessionV2Page(client: StodexClient, session: Session, limit: number, before?: string) {
+export async function loadSessionV2Page(
+  client: StodexClient,
+  session: Session,
+  limit: number,
+  before?: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
   const cursors = new URLSearchParams(before)
   const [legacy, projected] = await Promise.all([
     before && !cursors.has("legacy")
       ? undefined
       : client.session.messages(
           { sessionID: session.id, limit, before: cursors.get("legacy") ?? undefined },
-          { throwOnError: true },
+          { throwOnError: true, signal },
         ),
     before && !cursors.has("projected")
       ? undefined
-      : projectedPage(client, {
-          sessionID: session.id,
-          limit: Math.min(limit, 200),
-          ...(cursors.get("projected") ? { cursor: cursors.get("projected")! } : { order: "desc" as const }),
-        }),
+      : projectedPage(
+          client,
+          {
+            sessionID: session.id,
+            limit: Math.min(limit, 200),
+            ...(cursors.get("projected") ? { cursor: cursors.get("projected")! } : { order: "desc" as const }),
+          },
+          signal,
+        ),
   ])
   const messages: SessionMessage[] = [...(projected?.data?.data ?? [])]
   let next = projected?.data?.cursor?.next
+  const seen = new Set<string>(cursors.has("projected") ? [cursors.get("projected")!] : [])
   // A turn can span several provider messages. Include its preceding prompt so
   // the existing Web turn projection never invents a parent from another turn.
   while (
@@ -27,14 +39,23 @@ export async function loadSessionV2Page(client: StodexClient, session: Session, 
     (messages.length < limit ||
       messages.findLast((item) => item.type === "user" || item.type === "assistant")?.type === "assistant")
   ) {
-    const page = await projectedPage(client, {
-      sessionID: session.id,
-      limit: messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
-      cursor: next,
-    })
+    signal?.throwIfAborted()
+    if (seen.has(next)) throw new Error("Session history cursor did not advance.")
+    seen.add(next)
+    const page = await projectedPage(
+      client,
+      {
+        sessionID: session.id,
+        limit: messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
+        cursor: next,
+      },
+      signal,
+    )
     messages.push(...(page?.data?.data ?? []))
     next = page?.data?.cursor?.next
   }
+  signal?.throwIfAborted()
+  if (next && seen.has(next)) throw new Error("Session history cursor did not advance.")
   const ids = new Set(messages.map((message) => message.id))
   const items = [
     ...(legacy?.data ?? []).filter((item) => !ids.has(item.info.id)),
@@ -55,8 +76,12 @@ export async function loadSessionV2Page(client: StodexClient, session: Session, 
   return { items, projectedIDs: ids, cursor: cursor.size ? cursor.toString() : undefined }
 }
 
-async function projectedPage(client: StodexClient, params: Parameters<StodexClient["v2"]["session"]["messages"]>[0]) {
-  const result = await client.v2.session.messages(params, { throwOnError: false })
+async function projectedPage(
+  client: StodexClient,
+  params: Parameters<StodexClient["v2"]["session"]["messages"]>[0],
+  signal?: AbortSignal,
+) {
+  const result = await client.v2.session.messages(params, { throwOnError: false, signal })
   if (!result.error) return result
   if (result.response.status === 404 && result.error._tag === "SessionNotFoundError") return
   throw result.error

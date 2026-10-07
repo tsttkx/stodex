@@ -131,6 +131,8 @@ import { schemaErrorLayer as v2SchemaErrorLayer } from "@stodex-ai/server/middle
 import { workspaceHandlers } from "./handlers/workspace"
 import { webInsightsHandlers } from "./handlers/web-insights"
 import { webSessionContextPlanHandlers } from "./handlers/web-session-context-plan"
+import { webMemoryHandlers } from "./handlers/web-memory"
+import { webHooksHandlers } from "./handlers/web-hooks"
 import { instanceContextLayer } from "./middleware/instance-context"
 import { workspaceRoutingLayer } from "./middleware/workspace-routing"
 import { disposeMiddleware } from "./lifecycle"
@@ -189,6 +191,8 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     pluginHandlers,
     webInsightsHandlers,
     webSessionContextPlanHandlers,
+    webMemoryHandlers,
+    webHooksHandlers,
     projectHandlers,
     projectCopyHandlers,
     ptyHandlers,

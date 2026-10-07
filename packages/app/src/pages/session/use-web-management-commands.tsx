@@ -32,6 +32,66 @@ export function useWebManagementCommands() {
       ? []
       : [
           {
+            id: "web.memory",
+            title: language.t("web.memory.title"),
+            category: language.t("command.category.session"),
+            slash: "memory",
+            onSelect: () => {
+              const client = sdk()
+              const owner = ownership.capture()
+              void openDialog(
+                () => import("@/components/dialog-web-memory"),
+                (mod) => dialog.show(() => <mod.DialogWebMemory sdk={client} current={owner.current} />),
+              )
+            },
+          },
+          {
+            id: "web.hooks",
+            title: language.t("web.hooks.title"),
+            description: language.t("web.hooks.command"),
+            category: language.t("command.category.session"),
+            slash: "hooks",
+            onSelect: () => {
+              const client = sdk()
+              const owner = ownership.capture()
+              void openDialog(
+                () => import("@/components/dialog-web-hooks"),
+                (mod) => dialog.show(() => <mod.DialogWebHooks sdk={client} current={owner.current} />),
+              )
+            },
+          },
+          {
+            id: "web.files",
+            title: language.t("web.files.title"),
+            description: language.t("web.files.command"),
+            category: language.t("command.category.session"),
+            slash: "files",
+            onSelect: () => {
+              const client = sdk()
+              const sessionID = params.id
+              const owner = ownership.capture()
+              void openDialog(
+                () => import("@/components/dialog-web-files"),
+                (mod) =>
+                  dialog.show(() => <mod.DialogWebFiles sdk={client} sessionID={sessionID} current={owner.current} />),
+              )
+            },
+          },
+          {
+            id: "web.stats",
+            title: language.t("web.stats.title"),
+            category: language.t("command.category.session"),
+            slash: "stats",
+            onSelect: () => {
+              const server = serverSDK()
+              const owner = ownership.capture()
+              void openDialog(
+                () => import("@/components/dialog-web-stats"),
+                (mod) => dialog.show(() => <mod.DialogWebStats server={server} current={owner.current} />),
+              )
+            },
+          },
+          {
             id: "web.skills",
             title: "Skills",
             description: language.t("web.skills.command"),

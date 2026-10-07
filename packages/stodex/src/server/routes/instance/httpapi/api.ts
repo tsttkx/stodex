@@ -31,6 +31,8 @@ import { TeamApi } from "./groups/team"
 import { WorkspaceApi } from "./groups/workspace"
 import { WebInsightsApi } from "./groups/web-insights"
 import { WebSessionContextPlanApi } from "./groups/web-session-context-plan"
+import { WebMemoryApi } from "./groups/web-memory"
+import { WebHooksApi } from "./groups/web-hooks"
 import { makeApi } from "@stodex-ai/protocol/api"
 import { LocationMiddleware } from "@stodex-ai/server/location"
 import { SessionLocationMiddleware } from "@stodex-ai/server/middleware/session-location"
@@ -88,6 +90,8 @@ export const InstanceHttpApi = HttpApi.make("stodex-instance")
   .addHttpApi(WorkspaceApi)
   .addHttpApi(WebInsightsApi)
   .addHttpApi(WebSessionContextPlanApi)
+  .addHttpApi(WebMemoryApi)
+  .addHttpApi(WebHooksApi)
   .middleware(SchemaErrorMiddleware)
 
 export const StodexHttpApi = HttpApi.make("stodex")

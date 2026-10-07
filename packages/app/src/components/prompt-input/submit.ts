@@ -35,6 +35,7 @@ import { ScopedKey, type ServerScope } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
 import { prepareWebPrompt, webSessionRuntime } from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
+import { webSubtaskPrompt } from "@/utils/web-subtask"
 
 type PendingPrompt = {
   abort: AbortController
@@ -71,6 +72,8 @@ const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttac
 
 export async function sendFollowupDraft(input: FollowupSendInput) {
   const text = draftText(input.draft.prompt)
+  const subtask = input.web ? text.trim().match(/^\/subtask(?:\s+([\s\S]*))?$/i) : undefined
+  if (subtask && !subtask[1]?.trim()) throw new Error("Usage: /subtask <task>")
   const images = draftImages(input.draft.prompt)
   const setBusy = () => {
     if (!input.optimisticBusy) return
@@ -90,7 +93,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 
   const [head, ...tail] = text.split(" ")
   const cmd = head?.startsWith("/") ? head.slice(1) : undefined
-  if (cmd && input.sync.data.command.find((item) => item.name === cmd)) {
+  if (!subtask && cmd && input.sync.data.command.find((item) => item.name === cmd)) {
     setBusy()
     try {
       if (!(await wait())) {
@@ -186,7 +189,10 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         agent: input.draft.agent,
         model: input.draft.model,
         variant: input.draft.variant,
-        prompt: () => prepareWebPrompt(input.client, requestParts, input.web?.system),
+        prompt: async () => {
+          const prompt = await prepareWebPrompt(input.client, requestParts, input.web?.system)
+          return subtask ? { ...prompt, ...webSubtaskPrompt(subtask[1]!.trim()) } : prompt
+        },
         delivery: input.web.delivery,
       })
       if (!admitted) {
@@ -359,8 +365,24 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
     const images = input.imageAttachments().slice()
     const mode = input.mode()
+    if (
+      platform.platform === "web" &&
+      mode === "normal" &&
+      !initialSession &&
+      /^\/(export|add-dir|teams|tag)(?:\s|$)/i.test(text.trim())
+    ) {
+      showToast({ title: language.t("common.requestFailed"), description: language.t("web.command.sessionRequired") })
+      return
+    }
+    const subtask =
+      platform.platform === "web" && mode === "normal" ? text.trim().match(/^\/subtask(?:\s+([\s\S]*))?$/i) : undefined
+    if (subtask && !subtask[1]?.trim()) {
+      showToast({ title: language.t("common.requestFailed"), description: "Usage: /subtask <task>" })
+      return
+    }
     const localCommand = platform.platform === "web" && mode === "normal" ? parseWebLocalCommand(text) : undefined
-    const localOutput = localCommand && ["skills", "skill", "doctor", "reload-plugins", "cost"].includes(localCommand.name)
+    const localOutput =
+      localCommand && ["skills", "skill", "doctor", "reload-plugins", "cost"].includes(localCommand.name)
     const sessionCopy = platform.platform === "web" && mode === "normal" ? parseWebSessionCopy(text) : undefined
     if (sessionCopy && !initialSession) {
       showToast({
@@ -375,15 +397,25 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    const pendingModel = platform.platform === "web" && initialSession && !localOutput
-      ? webSessionRuntime(currentSDK.client, currentSDK.scope).waitForModel(initialSession.id)
-      : undefined
+    const pendingModel =
+      platform.platform === "web" && initialSession && !localOutput
+        ? webSessionRuntime(currentSDK.client, currentSDK.scope).waitForModel(initialSession.id)
+        : undefined
     if (pendingModel) {
-      const selected = await pendingModel.then(() => true, (err: unknown) => {
-        showToast({ title: language.t("common.requestFailed"), description: errorMessage(err), variant: "error" })
-        return false
-      })
-      if (!selected || disposed || interruption !== submittedBeforeInterruption || !submission.current(prompt.capture())) return
+      const selected = await pendingModel.then(
+        () => true,
+        (err: unknown) => {
+          showToast({ title: language.t("common.requestFailed"), description: errorMessage(err), variant: "error" })
+          return false
+        },
+      )
+      if (
+        !selected ||
+        disposed ||
+        interruption !== submittedBeforeInterruption ||
+        !submission.current(prompt.capture())
+      )
+        return
     }
     const currentModel = local.model.current()
     const currentAgent = local.agent.current()
@@ -611,7 +643,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    if (text.startsWith("/") || localCommand || sessionCopy) {
+    if ((!subtask && text.startsWith("/")) || localCommand || sessionCopy) {
       const [cmdName, ...args] = text.trim().split(/\s+/)
       const commandName = sessionCopy?.name ?? localCommand?.name ?? cmdName.slice(1)
       const customCommand = currentSync.data.command.find((c) => c.name === commandName)

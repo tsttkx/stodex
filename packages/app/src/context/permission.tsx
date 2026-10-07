@@ -15,6 +15,7 @@ import {
   isDirectoryAutoAccepting,
   autoRespondsPermission,
 } from "./permission-auto-respond"
+import { workspacePermissionPattern } from "@/utils/web-permission-rules"
 
 type PermissionRespondFn = (input: {
   sessionID: string
@@ -302,6 +303,58 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       ready,
       mode: sessionMode,
       setMode,
+      addDirectory(sessionID: string, directory: string, additional: string) {
+        const key = modeKey(sessionID, directory)
+        const sdk = serverSDK()
+        const sync = serverSync()
+        setSaving(key, true)
+        const write = (writes.get(key) ?? Promise.resolve())
+          .catch(() => undefined)
+          .then(async () => {
+            const session = (await sdk.client.session.get({ sessionID, directory }, { throwOnError: true })).data
+            if (session.metadata?.staticWorkflow !== undefined || session.metadata?.dynamicWorkflow !== undefined)
+              throw new Error("Workflow permissions are managed by the workflow")
+            const pattern = workspacePermissionPattern(additional)
+            const normalize = (value: string) => {
+              const path = value.replace(/\\/g, "/").replace(/\/*\*?$/, "")
+              return /^[a-z]:|^\/\//i.test(path) ? path.toLowerCase() : path
+            }
+            const existing = session.permission?.some((rule) => {
+              if (rule.permission !== "external_directory" || rule.action !== "allow" || rule.origin === "mode")
+                return false
+              const root = normalize(rule.pattern)
+              return normalize(additional) === root || normalize(additional).startsWith(`${root}/`)
+            })
+            if (existing) throw new Error("This directory is already allowed in this session.")
+            const mode = session.metadata?.permissionMode
+            const permission = [
+              ...(session.permission ?? []).filter(
+                (rule) => !(rule.permission === "external_directory" && rule.pattern === pattern),
+              ),
+              { permission: "external_directory", pattern, action: "allow" as const },
+            ]
+            const updated = await sdk.client.session.update(
+              {
+                sessionID,
+                directory,
+                permission: isPermissionMode(mode)
+                  ? permissionModeUpdate({ ...session, permission }, mode).permission
+                  : permission,
+              },
+              { throwOnError: true },
+            )
+            sync.session.remember(updated.data)
+            sync.child(directory)[1]("session", (item) => item.id === sessionID, updated.data)
+          })
+        writes.set(key, write)
+        const finish = () => {
+          if (writes.get(key) !== write) return
+          writes.delete(key)
+          setSaving(key, false)
+        }
+        void write.then(finish, finish)
+        return write
+      },
       saving(sessionID: string | undefined, directory: string) {
         return !!sessionID && !!saving[modeKey(sessionID, directory)]
       },

@@ -3650,6 +3650,14 @@ export type WebSessionReadError = {
   message: string
 }
 
+export type WebMemoryError = {
+  message: string
+}
+
+export type WebHooksError = {
+  message: string
+}
+
 export type UnauthorizedError = {
   _tag: "UnauthorizedError"
   message: string
@@ -5700,6 +5708,92 @@ export type PtyTicketConnectToken = {
 export type WorkspaceEventConnectionStatus = {
   workspaceID: string
   status: "connected" | "connecting" | "disconnected" | "error"
+}
+
+export type WebMemoryFile = {
+  path: string
+  type: "User" | "Project" | "Local" | "AutoMem"
+  exists: boolean
+  description?: string
+  isNested?: boolean
+}
+
+export type WebMemoryFolder = {
+  path: string
+  label: string
+  scope: "auto" | "user" | "project" | "local"
+}
+
+export type WebMemoryPanel = {
+  files: Array<WebMemoryFile>
+  folders: Array<WebMemoryFolder>
+  autoMemoryEnabled: boolean
+  autoMemoryLocked: boolean
+  autoDreamEnabled: boolean
+  lastDreamAt: number
+  dreamRunning: boolean
+}
+
+export type WebMemoryListing = {
+  path: string
+  entries: Array<{
+    path: string
+    name: string
+    type: "file" | "directory"
+  }>
+}
+
+export type WebMemoryContent = {
+  path: string
+  exists: boolean
+  content: string
+}
+
+export type WebMemorySave = {
+  path: string
+  content: string
+  expectedContent: string
+  expectedExists: boolean
+}
+
+export type WebHooksEntry = {
+  event:
+    | "PreToolUse"
+    | "PostToolUse"
+    | "PostToolUseFailure"
+    | "PermissionDenied"
+    | "Notification"
+    | "UserPromptSubmit"
+    | "SessionStart"
+    | "SessionEnd"
+    | "Stop"
+    | "StopFailure"
+    | "SubagentStart"
+    | "SubagentStop"
+    | "PreCompact"
+    | "PostCompact"
+    | "PermissionRequest"
+    | "Setup"
+    | "TeammateIdle"
+    | "TaskCreated"
+    | "TaskCompleted"
+    | "Elicitation"
+    | "ElicitationResult"
+    | "ConfigChange"
+    | "WorktreeCreate"
+    | "WorktreeRemove"
+    | "InstructionsLoaded"
+    | "CwdChanged"
+    | "FileChanged"
+  matcher: string
+  source: "file" | "inline"
+  path?: string
+  config: HookCommand | HookPrompt | HookAgent | HookHttp
+}
+
+export type WebHooksResult = {
+  disabled: boolean
+  hooks: Array<WebHooksEntry>
 }
 
 export type AgentViewInfo = {
@@ -15636,6 +15730,152 @@ export type WebSessionSavePlanResponses = {
 }
 
 export type WebSessionSavePlanResponse = WebSessionSavePlanResponses[keyof WebSessionSavePlanResponses]
+
+export type WebMemoryListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/memory"
+}
+
+export type WebMemoryListErrors = {
+  /**
+   * WebMemoryError | InvalidRequestError
+   */
+  400: WebMemoryError | InvalidRequestError
+}
+
+export type WebMemoryListError = WebMemoryListErrors[keyof WebMemoryListErrors]
+
+export type WebMemoryListResponses = {
+  /**
+   * WebMemory.Panel
+   */
+  200: WebMemoryPanel
+}
+
+export type WebMemoryListResponse = WebMemoryListResponses[keyof WebMemoryListResponses]
+
+export type WebMemoryBrowseData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    path: string
+  }
+  url: "/web/memory/folder"
+}
+
+export type WebMemoryBrowseErrors = {
+  /**
+   * WebMemoryError | InvalidRequestError
+   */
+  400: WebMemoryError | InvalidRequestError
+}
+
+export type WebMemoryBrowseError = WebMemoryBrowseErrors[keyof WebMemoryBrowseErrors]
+
+export type WebMemoryBrowseResponses = {
+  /**
+   * WebMemory.Listing
+   */
+  200: WebMemoryListing
+}
+
+export type WebMemoryBrowseResponse = WebMemoryBrowseResponses[keyof WebMemoryBrowseResponses]
+
+export type WebMemoryReadData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    path: string
+  }
+  url: "/web/memory/file"
+}
+
+export type WebMemoryReadErrors = {
+  /**
+   * WebMemoryError | InvalidRequestError
+   */
+  400: WebMemoryError | InvalidRequestError
+}
+
+export type WebMemoryReadError = WebMemoryReadErrors[keyof WebMemoryReadErrors]
+
+export type WebMemoryReadResponses = {
+  /**
+   * WebMemory.Content
+   */
+  200: WebMemoryContent
+}
+
+export type WebMemoryReadResponse = WebMemoryReadResponses[keyof WebMemoryReadResponses]
+
+export type WebMemorySaveData = {
+  body?: WebMemorySave
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/memory/file"
+}
+
+export type WebMemorySaveErrors = {
+  /**
+   * WebMemoryError | InvalidRequestError
+   */
+  400: WebMemoryError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type WebMemorySaveError = WebMemorySaveErrors[keyof WebMemorySaveErrors]
+
+export type WebMemorySaveResponses = {
+  /**
+   * WebMemory.Content
+   */
+  200: WebMemoryContent
+}
+
+export type WebMemorySaveResponse = WebMemorySaveResponses[keyof WebMemorySaveResponses]
+
+export type WebHooksListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/web/hooks"
+}
+
+export type WebHooksListErrors = {
+  /**
+   * WebHooksError | InvalidRequestError
+   */
+  400: WebHooksError | InvalidRequestError
+}
+
+export type WebHooksListError = WebHooksListErrors[keyof WebHooksListErrors]
+
+export type WebHooksListResponses = {
+  /**
+   * WebHooks.Result
+   */
+  200: WebHooksResult
+}
+
+export type WebHooksListResponse = WebHooksListResponses[keyof WebHooksListResponses]
 
 export type V2HealthGetData = {
   body?: never

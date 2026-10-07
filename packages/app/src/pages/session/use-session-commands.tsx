@@ -23,8 +23,11 @@ import { createSessionOwnership } from "./session-ownership"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { Identifier } from "@/utils/id"
 import { createEffect, createSignal } from "solid-js"
-import { nextRevertedUser, revertedMessageIDs } from "@/utils/session-revert"
+import { nextRevertedUser, revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import { formatServerError } from "@/utils/server-errors"
+import { useServerSDK } from "@/context/server-sdk"
+import { useServerSync } from "@/context/server-sync"
+import { webSessionExport } from "@/utils/web-session-export"
 
 export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
@@ -51,6 +54,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const platform = usePlatform()
   const prompt = usePrompt()
   const sdk = useSDK()
+  const server = useServerSDK()
+  const serverSync = useServerSync()
   const settings = useSettings()
   const sync = useSync()
   const terminal = useTerminal()
@@ -340,12 +345,99 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     })
   }
 
-  const loadHistory = async (sessionID: string, target = sync()) => {
+  const loadHistory = async (sessionID: string, target = sync(), current = () => true) => {
     await target.session.sync(sessionID)
-    while (target.session.history.more(sessionID)) {
+    while (current() && target.session.history.more(sessionID)) {
       if (target.session.history.loading(sessionID)) await new Promise((resolve) => setTimeout(resolve, 25))
-      if (!target.session.history.loading(sessionID)) await target.session.history.loadMore(sessionID)
+      if (current() && !target.session.history.loading(sessionID)) await target.session.history.loadMore(sessionID)
     }
+  }
+
+  const exportConversation = async (filename = "") => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const target = sync()
+    const owner = sessionOwnership.capture()
+    const title = info()?.title ?? "conversation"
+    await openDialog(
+      () => import("@/components/dialog-web-export"),
+      ({ DialogWebExport }) =>
+        dialog.show(() => (
+          <DialogWebExport
+            filename={filename || title}
+            current={owner.current}
+            load={async () => {
+              await loadHistory(sessionID, target, owner.current)
+              if (!owner.current()) throw new Error(language.t("web.command.sessionChanged"))
+              const messages = target.data.message[sessionID] ?? []
+              const hidden = revertedMessageIDs(messages, target.session.get(sessionID)?.revert)
+              return webSessionExport(
+                messages
+                  .filter((message) => !hidden.has(message.id))
+                  .map((message) => ({
+                    info: message,
+                    parts: visibleRevertParts(
+                      target.data.part[message.id] ?? [],
+                      message.id,
+                      target.session.get(sessionID)?.revert,
+                    ),
+                  })),
+              )
+            }}
+          />
+        )),
+    )
+  }
+
+  const addDirectory = async (initial = "") => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const client = sdk()
+    const host = server()
+    const owner = sessionOwnership.capture()
+    await openDialog(
+      () => import("@/components/dialog-web-add-directory"),
+      ({ DialogWebAddDirectory }) =>
+        dialog.show(() => (
+          <DialogWebAddDirectory
+            sdk={client}
+            server={host}
+            initial={initial}
+            current={owner.current}
+            grant={async (directory) => {
+              if (!owner.current()) throw new Error(language.t("web.command.sessionChanged"))
+              await permission.addDirectory(sessionID, client.directory, directory)
+            }}
+          />
+        )),
+    )
+  }
+
+  const tag = async (initial = "") => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const client = sdk()
+    const owner = sessionOwnership.capture()
+    await openDialog(
+      () => import("@/components/dialog-web-tag"),
+      ({ DialogWebTag }) =>
+        dialog.show(() => (
+          <DialogWebTag sdk={client} sessionID={sessionID} current={owner.current} initial={initial} />
+        )),
+    )
+  }
+
+  const teams = async () => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const client = sdk()
+    const target = serverSync()
+    const owner = sessionOwnership.capture()
+    await openDialog(
+      () => import("@/components/dialog-teams"),
+      ({ DialogTeams }) =>
+        dialog.show(() => <DialogTeams sdk={client} sync={target} sessionID={sessionID} current={owner.current} />),
+    )
   }
 
   const webRevert = async (messageID?: string, files = true) => {
@@ -562,6 +654,50 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   }
 
   const sessionCmds = () => [
+    ...(platform.platform === "web"
+      ? [
+          sessionCommand({
+            id: "session.tag",
+            title: language.t("web.tag.command"),
+            slash: "tag",
+            disabled: !params.id,
+            onSelect: () => {
+              void tag().catch(historyFailure)
+            },
+            onSlash: tag,
+          }),
+          sessionCommand({
+            id: "session.teams",
+            title: language.t("web.teams.command"),
+            slash: "teams",
+            disabled: !params.id,
+            onSelect: () => {
+              void teams().catch(historyFailure)
+            },
+            onSlash: teams,
+          }),
+          sessionCommand({
+            id: "session.export",
+            title: language.t("web.export.title"),
+            slash: "export",
+            disabled: !params.id,
+            onSelect: () => {
+              void exportConversation().catch(historyFailure)
+            },
+            onSlash: exportConversation,
+          }),
+          sessionCommand({
+            id: "session.addDirectory",
+            title: language.t("web.addDirectory.title"),
+            slash: "add-dir",
+            disabled: !params.id,
+            onSelect: () => {
+              void addDirectory().catch(historyFailure)
+            },
+            onSlash: addDirectory,
+          }),
+        ]
+      : []),
     ...(platform.platform === "web"
       ? ["clear", "reset"].map((slash) =>
           sessionCommand({

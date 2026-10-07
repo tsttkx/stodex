@@ -785,6 +785,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             { trigger: "reload-plugins", description: "Reload configured plugins, commands, skills, and agents" },
             { trigger: "fork", description: "Copy this conversation into an independent background session [task]" },
             { trigger: "branch", description: "Create and open a conversation branch [title]" },
+            {
+              trigger: "subtask",
+              description: "Run a foreground subtask with the current conversation context <task>",
+            },
           ]
             .filter((item) => !custom.some((command) => command.trigger === item.trigger))
             .map((item) => ({

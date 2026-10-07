@@ -80,6 +80,7 @@ export function WebProcessGroup(props: {
         aria-controls={id}
         onClick={() => props.onOpenChange(!open())}
       >
+        <DisclosureChevron />
         <span class="assistant-process-title">
           {language.t(props.busy ? "web.thinking.active" : "web.thinking.done")}
         </span>
@@ -120,6 +121,7 @@ export function WebThinkingStep(props: {
         aria-controls={id}
         onClick={() => props.onOpenChange(!props.open)}
       >
+        <DisclosureChevron />
         <span class="assistant-process-step-tag">
           {language.t(props.note ? "web.thinking.note" : "web.thinking.label")}
         </span>
@@ -164,6 +166,7 @@ export function WebContextGroup(props: {
         aria-controls={id}
         onClick={() => props.onOpenChange(!props.open)}
       >
+        <DisclosureChevron />
         <Icon name="glasses" size="small" />
         <span>{groups()}</span>
       </button>
@@ -196,6 +199,7 @@ export function WebContextGroup(props: {
                     onClick={() => props.onPartOpenChange(part.id, !props.partOpen(part.id))}
                     title={title()}
                   >
+                    <DisclosureChevron />
                     <Icon name={info().icon} size="small" />
                     <span>{title()}</span>
                   </button>
@@ -257,6 +261,7 @@ export function WebToolStep(props: {
         title={title()}
         onClick={() => props.onOpenChange(!props.open)}
       >
+        <DisclosureChevron />
         <Icon name={info().icon} size="small" />
         <span>{title()}</span>
       </button>
@@ -283,6 +288,14 @@ export function WebToolStep(props: {
         </div>
       </Show>
     </div>
+  )
+}
+
+function DisclosureChevron() {
+  return (
+    <span class="web-disclosure-chevron" aria-hidden="true">
+      <Icon name="chevron-right" size="small" />
+    </span>
   )
 }
 
