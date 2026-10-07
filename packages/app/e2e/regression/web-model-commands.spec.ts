@@ -385,6 +385,59 @@ test("a real picker commits before closing and its immediate prompt waits for se
   }
 })
 
+for (const phase of ["closing", "detached"] as const) {
+  test(`a model picker reopened immediately with its previous menu ${phase} keeps its menu and search focus`, async ({
+    page,
+  }) => {
+    const state = await setup(page, undefined, false)
+    const style = await retainClosingPicker(page)
+    const trigger = page.locator('[data-action="prompt-model"]')
+    const menu = page.locator('[data-component="menu-v2-content"][data-expanded]')
+    try {
+      await trigger.click()
+      await page.locator('[data-option-key="local:luna"]').click()
+      await expect(trigger).toHaveText("Local Luna")
+      const closing = await page.locator('[data-component="menu-v2-content"][data-closed]').elementHandle()
+      if (!closing) throw new Error("The selected model's closing menu must still be mounted")
+      const bounds = await trigger.boundingBox()
+      if (!bounds) throw new Error("Model trigger must remain visible")
+      await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+      // Exercise both the still-closing layer and the delayed-focus window after
+      // its actual CSS animation ends, without replacing RAF or DOM visibility.
+      if (phase === "detached") {
+        await closing.evaluate((element) => element.getAnimations().forEach((animation) => animation.finish()))
+        await page.waitForFunction((element) => !element.isConnected, closing, { polling: "raf" })
+      }
+      if (phase === "closing") expect(await closing.evaluate((element) => element.isConnected)).toBe(true)
+      await page.mouse.down()
+      await page.mouse.up()
+      await expect(trigger).toHaveAttribute("aria-expanded", "true")
+      await expect(menu).toBeVisible()
+      const search = menu.getByPlaceholder("Search models")
+      await expect(search).toBeFocused()
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const sample = (remaining: number) =>
+              requestAnimationFrame(() => (remaining ? sample(remaining - 1) : resolve()))
+            sample(5)
+          }),
+      )
+      await expect(trigger).toHaveAttribute("aria-expanded", "true")
+      await expect(menu).toBeVisible()
+      await expect(search).toBeFocused()
+      await search.fill("Luna")
+      await expect(menu.locator('[data-option-key="local:luna"]')).toHaveAttribute("data-selected-model", "true")
+      expect(state.choices).toEqual([])
+      expect(state.prompts).toEqual([])
+      await search.press("Escape")
+      await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    } finally {
+      await style.evaluate((element) => element.parentNode?.removeChild(element))
+    }
+  })
+}
+
 test("draft picker Luna survives immediate creation with a different server default", async ({ page }) => {
   const hold = Promise.withResolvers<void>()
   const state = await setup(page, hold.promise, false)

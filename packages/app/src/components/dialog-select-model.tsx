@@ -240,7 +240,7 @@ export function ModelSelectorPopoverV2(props: {
   children?: JSX.Element
   triggerAs?: ValidComponent
   triggerProps?: ModelSelectorTriggerProps
-  onClose?: () => void
+  onClose?: (isCurrent?: () => boolean) => void
 }) {
   const model = props.model ?? useLocal().model
   const language = useLanguage()
@@ -249,6 +249,11 @@ export function ModelSelectorPopoverV2(props: {
   let searchRef: HTMLInputElement | undefined
   let contentRef: HTMLDivElement | undefined
   let restoreTrigger = true
+  const lifetime = { epoch: 0, alive: true }
+  onCleanup(() => {
+    lifetime.alive = false
+    lifetime.epoch++
+  })
 
   const allModels = createMemo(() =>
     model
@@ -284,22 +289,34 @@ export function ModelSelectorPopoverV2(props: {
   }
   const activeItem = () =>
     store.active ? contentRef?.querySelector<HTMLElement>(`[data-option-key="${CSS.escape(store.active)}"]`) : undefined
-  const afterClose = (callback: () => void) => {
+  const afterClose = (callback: (isCurrent: () => boolean) => void) => {
+    const epoch = lifetime.epoch
+    const closing = contentRef
+    const isCurrent = () => lifetime.alive && epoch === lifetime.epoch && !store.open
     const complete = () => {
-      if (contentRef?.isConnected) {
+      if (!isCurrent()) return
+      if (closing?.isConnected) {
         requestAnimationFrame(complete)
         return
       }
-      requestAnimationFrame(() => requestAnimationFrame(callback))
+      requestAnimationFrame(() => {
+        if (!isCurrent()) return
+        requestAnimationFrame(() => {
+          if (isCurrent()) callback(isCurrent)
+        })
+      })
     }
     requestAnimationFrame(complete)
   }
   const setOpen = (open: boolean) => {
+    if (open === store.open) return
+    const epoch = ++lifetime.epoch
     if (open) {
       restoreTrigger = true
       setStore({ open: true, active: initialActive() })
       setTimeout(() =>
         requestAnimationFrame(() => {
+          if (!lifetime.alive || epoch !== lifetime.epoch || !store.open) return
           searchRef?.focus()
           activeItem()?.scrollIntoView({ block: "nearest" })
         }),
@@ -314,15 +331,14 @@ export function ModelSelectorPopoverV2(props: {
     void model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
     restoreTrigger = false
     setOpen(false)
-    afterClose(() => props.onClose?.())
+    afterClose((isCurrent) => props.onClose?.(isCurrent))
   }
   const manage = () => {
     restoreTrigger = false
     setOpen(false)
-    afterClose(() => {
-      void import("./dialog-manage-models").then((x) => {
-        dialog.show(() => <x.DialogManageModelsV2 />)
-      })
+    afterClose(async (isCurrent) => {
+      const { DialogManageModelsV2 } = await import("./dialog-manage-models")
+      if (isCurrent()) dialog.show(() => <DialogManageModelsV2 />)
     })
   }
   const selectActive = () => {
@@ -387,6 +403,9 @@ export function ModelSelectorPopoverV2(props: {
                 autocomplete="off"
                 autocapitalize="off"
                 onInput={(event) => setSearch(event.currentTarget.value)}
+                // The menu's roving focus must not redirect this embedded
+                // search input to its first model when the layer is reused.
+                onFocusIn={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
                   if (event.key === "Tab") return
                   event.stopPropagation()
@@ -394,7 +413,7 @@ export function ModelSelectorPopoverV2(props: {
                     event.preventDefault()
                     restoreTrigger = false
                     setOpen(false)
-                    afterClose(() => props.onClose?.())
+                    afterClose((isCurrent) => props.onClose?.(isCurrent))
                     return
                   }
                   if (event.altKey || event.metaKey) return

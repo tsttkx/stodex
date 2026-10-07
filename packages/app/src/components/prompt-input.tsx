@@ -624,8 +624,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return getCursorPosition(editorRef)
   }
 
-  const restoreFocus = () => {
+  const restoreFocus = (isCurrent?: () => boolean) => {
     requestAnimationFrame(() => {
+      if (isCurrent && !isCurrent()) return
       const cursor = savedCursor ?? prompt.cursor() ?? promptLength(prompt.current())
       editorRef.focus()
       setCursorPosition(editorRef, cursor)
@@ -2307,7 +2308,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                                   class: "min-w-0 max-w-[320px] text-13-regular text-text-base group",
                                   "data-action": "prompt-model",
                                 }}
-                                onClose={restoreFocus}
+                                onClose={() => restoreFocus()}
                               >
                                 <Show when={props.controls.model.selection.current()?.provider?.id}>
                                   <ProviderIcon
@@ -2387,7 +2388,7 @@ type ComposerModelControlState = {
   modelName: string
   newLayoutDesigns: boolean
   style: JSX.CSSProperties | undefined
-  onClose: () => void
+  onClose: (isCurrent?: () => boolean) => void
   onUnpaidClick: () => void
 }
 
@@ -2493,7 +2494,7 @@ function ComposerModelControl(props: { state: ComposerModelControlState }) {
                   classList: { "animate-in fade-in": props.state.shouldAnimate },
                   "data-action": "prompt-model",
                 }}
-                onClose={props.state.onClose}
+                onClose={() => props.state.onClose()}
               >
                 <ModelControlContent state={props.state} />
               </ModelSelectorPopover>
