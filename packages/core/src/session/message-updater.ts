@@ -428,9 +428,10 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             id: event.data.messageID,
             type: "compaction",
             metadata:
-              event.metadata || event.data.discoveredTools || event.data.transcriptPath
+              event.data.revertContext || event.metadata || event.data.discoveredTools || event.data.transcriptPath
                 ? {
                     ...event.metadata,
+                    ...(event.data.revertContext ? { revertContext: event.data.revertContext } : {}),
                     ...(event.data.discoveredTools
                       ? { deferredTools: { discovered: event.data.discoveredTools } }
                       : {}),
@@ -445,6 +446,8 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           }),
         )
       },
+      "session.next.revert.prepared": () => Effect.void,
+      "session.next.revert.recovered": () => Effect.void,
       "session.next.revert.staged": () => Effect.void,
       "session.next.revert.cleared": () => Effect.void,
       "session.next.revert.committed": () => Effect.void,

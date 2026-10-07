@@ -57,8 +57,9 @@ test.describe("Real local Web skills and MCP", () => {
         ).toBe(true)
         if (command === "skill") {
           await editor.fill("Keep this unsent draft while the catalog loads")
-          await page.locator('[data-action="prompt-submit"]').click()
-          await expect(page.getByText("Select an agent and model", { exact: true })).toBeVisible()
+          await expect(page.locator('[data-action="prompt-submit"]')).toBeDisabled()
+          await editor.press("Enter")
+          await expect(page.getByText("Loading", { exact: true })).toBeVisible()
           await expect(editor).toHaveText("Keep this unsent draft while the catalog loads")
           expect(writes.some((path) => /\/(prompt|prompt_async|resume)$/.test(path))).toBe(false)
           catalog.resolve()
@@ -145,16 +146,14 @@ test.describe("Real local Web skills and MCP", () => {
       await expect(page.locator('[data-component="settings-mcp"]')).toContainText(name)
     if (Object.keys(mcp).length === 0)
       await expect(page.locator('[data-component="settings-mcp"]')).toContainText(/No MCPs|未配置/)
-    await test
-      .info()
-      .attach("retained-capabilities-session", {
-        body: JSON.stringify({
-          sessionID: session.id,
-          directory,
-          skills: skills.map((skill) => skill.name),
-          mcp: Object.keys(mcp),
-        }),
-        contentType: "application/json",
-      })
+    await test.info().attach("retained-capabilities-session", {
+      body: JSON.stringify({
+        sessionID: session.id,
+        directory,
+        skills: skills.map((skill) => skill.name),
+        mcp: Object.keys(mcp),
+      }),
+      contentType: "application/json",
+    })
   })
 })

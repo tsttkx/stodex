@@ -1,6 +1,7 @@
 import { getFilename } from "@stodex-ai/core/util/path"
 import { type Session } from "@stodex-ai/sdk/v2/client"
 import { pathKey } from "@/utils/path-key"
+import { projectMetadata } from "@/utils/project-metadata"
 import type { ServerConnection } from "@/context/server"
 import type { HomeProjectSelection } from "@/context/layout"
 
@@ -106,15 +107,9 @@ export function getProjectAvatarSource(id?: string, icon?: { color?: string; url
 export function projectForSession<T extends { id?: string; worktree: string; sandboxes?: string[] }>(
   session: Session,
   projects: T[],
-  byID: Map<string, T> = new Map(projects.flatMap((project) => (project.id ? [[project.id, project] as const] : []))),
+  byID?: Map<string, T>,
 ) {
-  const direct = byID.get(session.projectID)
-  if (direct) return direct
-  const directory = pathKey(session.directory)
-  return projects.find(
-    (project) =>
-      pathKey(project.worktree) === directory || project.sandboxes?.some((sandbox) => pathKey(sandbox) === directory),
-  )
+  return projectMetadata(session.directory, projects, session.projectID, byID)
 }
 
 export const errorMessage = (err: unknown, fallback: string) => {

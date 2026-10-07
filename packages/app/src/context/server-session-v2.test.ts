@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import type { Session, SessionMessage } from "@stodex-ai/sdk/v2/client"
 import { createServerSession } from "./server-session"
+import { createRefreshQueue } from "./global-sync/queue"
 
 const servers: ReturnType<typeof createServer>[] = []
 afterEach(() =>
@@ -46,13 +47,15 @@ const assistant: SessionMessage = {
   ],
 }
 
-async function setup(handler?: (request: Request) => Response | Promise<Response | undefined> | undefined) {
+async function setup(
+  handler?: (request: Request) => Response | null | Promise<Response | null | undefined> | undefined,
+) {
   const requests: string[] = []
   const respond = async (request: Request) => {
     const path = new URL(request.url).pathname
     requests.push(path)
     const result = await handler?.(request)
-    if (result) return result
+    if (result !== undefined) return result
     if (path === "/session/session") return Response.json(info)
     if (path === "/session/session/message") return Response.json([])
     if (path === "/api/session/session/message") return Response.json({ data: [], cursor: {} })
@@ -77,6 +80,10 @@ async function setup(handler?: (request: Request) => Response | Promise<Response
     const result = await respond(
       new Request(`http://127.0.0.1${request.url}`, { method: request.method, ...(body ? { body } : {}) }),
     )
+    if (result === null) {
+      request.socket.destroy()
+      return
+    }
     response.writeHead(result.status, Object.fromEntries(result.headers))
     response.end(await result.text())
   })
@@ -92,6 +99,283 @@ async function setup(handler?: (request: Request) => Response | Promise<Response
 }
 
 describe("shared V2 session projection", () => {
+  test("a reconnect snapshot recovers an uncached permission session after one HTTP 503", async () => {
+    const reads: string[] = []
+    const failures: unknown[] = []
+    const completed = Promise.withResolvers<void>()
+    const fixture = await setup((request) => {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/permission/request")
+        return Response.json({
+          data: [{ id: "child-launch", sessionID: "child", action: "workflow.start", resources: [] }],
+        })
+      if (url.pathname !== "/session/child") return
+      reads.push(request.url)
+      if (reads.length === 1) return Response.json({ message: "Temporarily unavailable" }, { status: 503 })
+      return Response.json({ ...info, id: "child", parentID: "session" })
+    })
+    const queue = createRefreshQueue({
+      paused: () => false,
+      bootstrap: async () => {},
+      bootstrapInstance: (directory) =>
+        fixture.session.requests.load(directory).catch((error: unknown) => { failures.push(error) })
+          .finally(() => completed.resolve()),
+    })
+    try {
+      queue.push("/repo")
+      await completed.promise
+      expect(fixture.session.data.permission.child?.map((item) => item.id)).toEqual(["child-launch"])
+      expect(reads).toHaveLength(2)
+      expect(failures).toEqual([])
+    } finally {
+      queue.dispose()
+    }
+  })
+
+  test.each([
+    { status: 404, attempts: 1 },
+    { status: 503, attempts: 3 },
+    { status: 200, attempts: 1 },
+  ])("uncached permission lookups preserve HTTP $status and bound retries", async ({ status, attempts }) => {
+    const reads: string[] = []
+    const fixture = await setup((request) => {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/permission/request")
+        return Response.json({
+          data: [{ id: "child-launch", sessionID: "child", action: "workflow.start", resources: [] }],
+        })
+      if (url.pathname !== "/session/child") return
+      reads.push(request.url)
+      return Response.json(status === 200 ? null : { status, message: "Lookup failed" }, { status })
+    })
+    fixture.session.apply({
+      type: "permission.v2.asked",
+      properties: { id: "known", sessionID: "session", action: "edit", resources: [] },
+    })
+    if (status === 200)
+      await expect(fixture.session.requests.load("/repo")).rejects.toThrow("Session response is missing data: child")
+    if (status !== 200)
+      await expect(fixture.session.requests.load("/repo")).rejects.toMatchObject({ status, message: "Lookup failed" })
+    expect(reads).toHaveLength(attempts)
+    expect(fixture.session.data.permission.child).toBeUndefined()
+    expect(fixture.session.data.permission.session.map((item) => item.id)).toEqual(["known"])
+  })
+
+  test.each(["clear", "dispose"] as const)("%s aborts an uncached permission lookup without stale writes", async (action) => {
+    const started = Promise.withResolvers<void>()
+    const stale = Promise.withResolvers<Response>()
+    const reads: string[] = []
+    const fixture = await setup((request) => {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/permission/request")
+        return Response.json({
+          data: [{ id: reads.length === 0 ? "stale" : "current", sessionID: "child", action: "edit", resources: [] }],
+        })
+      if (url.pathname !== "/session/child") return
+      reads.push(request.url)
+      if (reads.length !== 1) return Response.json({ ...info, id: "child" })
+      started.resolve()
+      return stale.promise
+    })
+    const old = fixture.session.requests.load("/repo")
+    try {
+      await started.promise
+      if (action === "clear") fixture.session.requests.clear("/repo/")
+      if (action === "dispose") fixture.session.requests.dispose()
+      await old
+      expect(fixture.session.data.permission.child).toBeUndefined()
+      expect(fixture.session.data.info.child).toBeUndefined()
+      await fixture.session.requests.load("/repo")
+      stale.resolve(Response.json({ ...info, id: "child" }))
+      expect(reads).toHaveLength(action === "clear" ? 2 : 1)
+      if (action === "clear") expect(fixture.session.data.permission.child.map((item) => item.id)).toEqual(["current"])
+      if (action === "dispose") expect(fixture.session.data.permission.child).toBeUndefined()
+    } finally {
+      stale.resolve(Response.json({ ...info, id: "child" }))
+      fixture.session.requests.dispose()
+    }
+  })
+
+  test("a permission answered during its uncached session lookup retry stays answered", async () => {
+    const failed = Promise.withResolvers<void>()
+    const reads: string[] = []
+    const fixture = await setup((request) => {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/permission/request")
+        return Response.json({
+          data: [{ id: "answered-child", sessionID: "child", action: "workflow.start", resources: [] }],
+        })
+      if (url.pathname !== "/session/child") return
+      reads.push(request.url)
+      if (reads.length !== 1) return Response.json({ ...info, id: "child" })
+      failed.resolve()
+      return Response.json({ message: "Temporarily unavailable" }, { status: 503 })
+    })
+    const load = fixture.session.requests.load("/repo")
+    await failed.promise
+    fixture.session.apply({
+      type: "permission.v2.replied",
+      properties: { sessionID: "child", requestID: "answered-child", reply: "once" },
+    })
+    await load
+    // The live reply also resolves its previously unseen session independently.
+    expect(reads).toHaveLength(3)
+    expect(fixture.session.data.permission.child).toEqual([])
+  })
+
+  test("a dropped snapshot connection recovers through the real SDK without a Response", async () => {
+    const reads: string[] = []
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/api/permission/request") return
+      reads.push(request.url)
+      if (reads.length === 1) return null
+      return Response.json({
+        data: [{ id: "reconnected", sessionID: "session", action: "workflow.start", resources: [] }],
+      })
+    })
+    await fixture.session.requests.load("/repo")
+    expect(reads).toHaveLength(2)
+    expect(fixture.session.data.permission.session.map((item) => item.id)).toEqual(["reconnected"])
+  })
+
+  test.each([
+    { status: 401, attempts: 1 },
+    { status: 503, attempts: 3 },
+  ])(
+    "permission snapshots bound retries for HTTP $status and retain known pending requests",
+    async ({ status, attempts }) => {
+      const reads: string[] = []
+      const fixture = await setup((request) => {
+        if (new URL(request.url).pathname !== "/api/permission/request") return
+        reads.push(request.url)
+        return Response.json({ _tag: "SnapshotFailure", status }, { status })
+      })
+      fixture.session.apply({
+        type: "permission.v2.asked",
+        properties: {
+          id: "known",
+          sessionID: "session",
+          action: "workflow.start",
+          resources: [],
+        },
+      })
+      await expect(fixture.session.requests.load("/repo")).rejects.toMatchObject({ status })
+      expect(reads).toHaveLength(attempts)
+      expect(fixture.session.data.permission.session.map((item) => item.id)).toEqual(["known"])
+    },
+  )
+
+  test("a replaced directory snapshot cannot overwrite its newer owner", async () => {
+    const started = Promise.withResolvers<void>()
+    const stale = Promise.withResolvers<Response>()
+    const reads: string[] = []
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/api/permission/request") return
+      reads.push(request.url)
+      if (reads.length === 1) {
+        started.resolve()
+        return stale.promise
+      }
+      return Response.json({ data: [{ id: "current", sessionID: "session", action: "workflow.start", resources: [] }] })
+    })
+    const old = fixture.session.requests.load("/repo")
+    await started.promise
+    expect(fixture.session.requests.load("/repo/")).toBe(old)
+    fixture.session.requests.clear("/repo/")
+    try {
+      await fixture.session.requests.load("/repo")
+      stale.resolve(Response.json({ data: [{ id: "stale", sessionID: "session", action: "edit", resources: [] }] }))
+      await old
+      expect(fixture.session.data.permission.session.map((item) => item.id)).toEqual(["current"])
+      expect(reads).toHaveLength(2)
+      fixture.session.requests.dispose()
+      await fixture.session.requests.load("/repo")
+      expect(reads).toHaveLength(2)
+    } finally {
+      stale.resolve(Response.json({ data: [] }))
+      fixture.session.requests.dispose()
+    }
+  })
+
+  test("an approval answered during snapshot retry is not resurrected", async () => {
+    const failed = Promise.withResolvers<void>()
+    const reads: string[] = []
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/api/permission/request") return
+      reads.push(request.url)
+      if (reads.length === 1) {
+        failed.resolve()
+        return Response.json({ _tag: "SnapshotFailure" }, { status: 503 })
+      }
+      return Response.json({
+        data: [{ id: "answered", sessionID: "session", action: "workflow.start", resources: [] }],
+      })
+    })
+    const load = fixture.session.requests.load("/repo")
+    await failed.promise
+    fixture.session.apply({
+      type: "permission.v2.replied",
+      properties: {
+        sessionID: "session",
+        requestID: "answered",
+        reply: "once",
+      },
+    })
+    await load
+    expect(reads).toHaveLength(2)
+    expect(fixture.session.data.permission.session).toEqual([])
+  })
+
+  test("a reconnect refresh recovers a temporarily unavailable workflow permission snapshot", async () => {
+    const attempts: string[] = []
+    const failures: unknown[] = []
+    const completed = Promise.withResolvers<void>()
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/api/permission/request") return
+      attempts.push(request.url)
+      if (attempts.length === 1)
+        return Response.json(
+          { _tag: "ServiceUnavailable", message: "Snapshot temporarily unavailable" },
+          { status: 503 },
+        )
+      return Response.json({
+        data: [
+          { id: "workflow-launch", sessionID: "session", action: "workflow.start", resources: ["review-project"] },
+        ],
+      })
+    })
+    const queue = createRefreshQueue({
+      paused: () => false,
+      bootstrap: async () => {},
+      bootstrapInstance: (directory) =>
+        fixture.session.requests
+          .load(directory)
+          .catch((error: unknown) => {
+            failures.push(error)
+          })
+          .finally(() => completed.resolve()),
+    })
+    try {
+      // server.connected schedules the existing directory bootstrap queue.
+      queue.push("/repo")
+      await completed.promise
+      expect(fixture.session.data.permission.session).toEqual([
+        {
+          id: "workflow-launch",
+          sessionID: "session",
+          permission: "workflow.start",
+          patterns: ["review-project"],
+          metadata: {},
+          always: [],
+        },
+      ])
+      expect(attempts).toHaveLength(2)
+      expect(failures).toEqual([])
+    } finally {
+      queue.dispose()
+    }
+  })
+
   test.each(["local command", "CLI conversation"])("refreshes an empty session after its first %s", async (kind) => {
     const messages: SessionMessage[] = []
     const limits: number[] = []

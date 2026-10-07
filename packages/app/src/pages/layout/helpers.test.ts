@@ -18,6 +18,7 @@ import {
   homeProjectDirectories,
   homeSessionServerStatus,
   latestRootSession,
+  projectForSession,
   toggleHomeProjectSelection,
 } from "./helpers"
 import { pathKey } from "@/utils/path-key"
@@ -35,6 +36,57 @@ const session = (input: Partial<Session> & Pick<Session, "id" | "directory">) =>
     time: { created: 0, updated: 0, archived: undefined },
     ...input,
   }) as Session
+
+describe("session project metadata", () => {
+  test.each(["global", "shared-repository"])("directory owns the name and icon when project ID is %s", (id) => {
+    const projects = ["ledger-summary", "stock-reducer", "csv-records"].map((name) => ({
+      id,
+      name,
+      worktree: `D:/projects/${name}`,
+      icon: { override: `${name}.png` },
+    }))
+    for (const project of projects) {
+      expect(
+        projectForSession(
+          session({ id: "session", projectID: id, directory: `${project.worktree.replaceAll("/", "\\")}\\` }),
+          projects,
+        ),
+      ).toBe(project)
+    }
+  })
+
+  test("an exact opened directory wins over another project's sandbox alias", () => {
+    const root = { id: "repository", worktree: "/repo", sandboxes: ["/worktree"], name: "Root" }
+    const workspace = { id: "repository", worktree: "/worktree", name: "Workspace" }
+    expect(
+      projectForSession(session({ id: "session", projectID: "repository", directory: "/worktree" }), [root, workspace]),
+    ).toBe(workspace)
+    expect(projectForSession(session({ id: "session", projectID: "repository", directory: "/worktree" }), [root])).toBe(
+      root,
+    )
+  })
+
+  test("a retained tab cannot inherit an unrelated global or ambiguous directory after its project closes", () => {
+    expect(
+      projectForSession(session({ id: "session", projectID: "global", directory: "/ledger" }), [
+        { id: "global", worktree: "/csv", name: "CSV" },
+      ]),
+    ).toBeUndefined()
+    expect(
+      projectForSession(session({ id: "session", projectID: "repository", directory: "/unlisted" }), [
+        { id: "repository", worktree: "/ledger" },
+        { id: "repository", worktree: "/csv" },
+      ]),
+    ).toBeUndefined()
+  })
+
+  test("a unique repository ID still resolves a session in its subdirectory", () => {
+    const project = { id: "repository", worktree: "/repo", name: "Named repository" }
+    expect(
+      projectForSession(session({ id: "session", projectID: "repository", directory: "/repo/src" }), [project]),
+    ).toBe(project)
+  })
+})
 
 describe("layout deep links", () => {
   test("parses open-project deep links", () => {

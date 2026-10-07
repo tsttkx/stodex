@@ -2,6 +2,7 @@ import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { Slug } from "@stodex-ai/core/util/slug"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
+import { State } from "@stodex-ai/schema/revert"
 import { serviceUse } from "@stodex-ai/core/effect/service-use"
 import path from "path"
 import { BackgroundJob } from "@/background/job"
@@ -14,6 +15,7 @@ import { EventV2 } from "@stodex-ai/core/event"
 import { Location } from "@stodex-ai/core/location"
 import { SessionShareDeleteTable, SessionShareTable } from "@stodex-ai/core/share/sql"
 import { SessionV2 } from "@stodex-ai/core/session"
+import { RevertHistory } from "@stodex-ai/core/session/revert-history"
 import * as SessionExecutionLocal from "@stodex-ai/core/session/execution/local"
 import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
 import { Hook } from "@stodex-ai/core/hook"
@@ -76,6 +78,11 @@ export function fromRow(row: SessionRow): Info {
   const share = row.share_url ? { url: row.share_url } : undefined
   const revert = row.revert
     ? {
+        ...row.revert,
+        messageIDs: row.revert.messageIDs ? [...row.revert.messageIDs] : undefined,
+        partIDs: row.revert.partIDs ? [...row.revert.partIDs] : undefined,
+        restorePaths: row.revert.restorePaths ? [...row.revert.restorePaths] : undefined,
+        files: row.revert.files?.map((file) => ({ ...file })),
         messageID: MessageID.make(row.revert.messageID),
         partID: row.revert.partID ? PartID.make(row.revert.partID) : undefined,
         snapshot: row.revert.snapshot,
@@ -151,6 +158,7 @@ export function toRow(info: Info) {
     tokens_cache_write: (info.tokens ?? EmptyTokens).cache.write,
     revert: info.revert
       ? {
+          ...info.revert,
           messageID: SessionMessage.ID.make(info.revert.messageID),
           partID: info.revert.partID,
           snapshot: info.revert.snapshot,
@@ -214,6 +222,7 @@ const Time = Schema.Struct({
 })
 
 const Revert = Schema.Struct({
+  ...State.fields,
   messageID: MessageID,
   partID: optional(PartID),
   snapshot: optional(Schema.String),
@@ -429,7 +438,10 @@ export const RecentActivity = Schema.Struct({ sessionID: SessionID, prompt: Sche
 
 export interface Interface {
   readonly recentActivity: () => Effect.Effect<(typeof RecentActivity.Type)[]>
-  readonly usage: (sessionIDs: readonly SessionID[], mode?: "context") => Effect.Effect<Record<string, { tokenCount: number; toolCount: number }>>
+  readonly usage: (
+    sessionIDs: readonly SessionID[],
+    mode?: "context",
+  ) => Effect.Effect<Record<string, { tokenCount: number; toolCount: number }>>
   readonly list: (input?: ListInput) => Effect.Effect<Info[]>
   readonly listGlobal: (input?: GlobalListInput) => Effect.Effect<GlobalInfo[]>
   readonly create: (input?: {
@@ -442,7 +454,11 @@ export interface Interface {
     permission?: PermissionV1.Ruleset
     workspaceID?: WorkspaceV2.ID
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; id?: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: {
+    sessionID: SessionID
+    id?: SessionID
+    messageID?: MessageID
+  }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
   readonly setTitle: (input: { sessionID: SessionID; title: string; automatic?: boolean }) => Effect.Effect<void>
@@ -561,7 +577,7 @@ const layer: Layer.Layer<
     const get = Effect.fn("Session.get")(function* (id: SessionID) {
       const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, id)).get().pipe(Effect.orDie)
       if (!row) return yield* Effect.fail(new NotFoundError({ message: `Session not found: ${id}` }))
-      return fromRow(row)
+      return fromRow({ ...row, revert: yield* RevertHistory.project(db, id, row.revert) })
     })
 
     const list = Effect.fn("Session.list")(function* (input?: ListInput) {
@@ -577,10 +593,11 @@ const layer: Layer.Layer<
       const ctx = yield* InstanceState.context
       // Select only the first visible user text from each store. Tool output and
       // fork transcripts must not be loaded just to paint the welcome screen.
-      const candidates = db.select({
-        sessionID: SessionTable.id,
-        updated: SessionTable.time_updated,
-        prompt: sql<string | null>`(select text from (
+      const candidates = db
+        .select({
+          sessionID: SessionTable.id,
+          updated: SessionTable.time_updated,
+          prompt: sql<string | null>`(select text from (
           select * from (select substr(json_extract(${SessionMessageTable}."data", '$.text'), 1, 256) as text,
             ${SessionMessageTable}."time_created" as created, ${SessionMessageTable}."id" as id, 0 as priority
             from ${SessionMessageTable}
@@ -605,17 +622,27 @@ const layer: Layer.Layer<
                   and ${SessionMessageTable}."id" = ${MessageTable}."id")
             order by ${MessageTable}."time_created", ${MessageTable}."id", ${PartTable}."id" limit 1)
         ) order by created, id, priority limit 1)`.as("prompt"),
-      }).from(SessionTable).where(and(
-        eq(SessionTable.project_id, ctx.project.id),
-        eq(SessionTable.directory, ctx.directory),
-        isNull(SessionTable.parent_id),
-        isNull(SessionTable.time_archived),
-        sql`json_extract(${SessionTable.metadata}, '$.memoryInternal') is null`,
-      )).as("recent_activity")
-      const rows = yield* db.select({ sessionID: candidates.sessionID, prompt: candidates.prompt })
-        .from(candidates).where(isNotNull(candidates.prompt))
-        .orderBy(desc(candidates.updated), desc(candidates.sessionID)).limit(3).all().pipe(Effect.orDie)
-      return rows.flatMap((row) => row.prompt === null ? [] : [{ sessionID: row.sessionID, prompt: row.prompt }])
+        })
+        .from(SessionTable)
+        .where(
+          and(
+            eq(SessionTable.project_id, ctx.project.id),
+            eq(SessionTable.directory, ctx.directory),
+            isNull(SessionTable.parent_id),
+            isNull(SessionTable.time_archived),
+            sql`json_extract(${SessionTable.metadata}, '$.memoryInternal') is null`,
+          ),
+        )
+        .as("recent_activity")
+      const rows = yield* db
+        .select({ sessionID: candidates.sessionID, prompt: candidates.prompt })
+        .from(candidates)
+        .where(isNotNull(candidates.prompt))
+        .orderBy(desc(candidates.updated), desc(candidates.sessionID))
+        .limit(3)
+        .all()
+        .pipe(Effect.orDie)
+      return rows.flatMap((row) => (row.prompt === null ? [] : [{ sessionID: row.sessionID, prompt: row.prompt }]))
     })
 
     const usage = Effect.fn("Session.usage")(function* (sessionIDs: readonly SessionID[], mode?: "context") {
@@ -627,9 +654,12 @@ const layer: Layer.Layer<
       // Session ledger counters, which remain the default accounting response.
       // Qualify correlated columns explicitly: Drizzle strips column prefixes in
       // select expressions, which would bind them to the inner table/json_each.
-      const rows = yield* db.select({
-        id: SessionTable.id,
-        tokenCount: mode === "context" ? sql<number>`coalesce((select
+      const rows = yield* db
+        .select({
+          id: SessionTable.id,
+          tokenCount:
+            mode === "context"
+              ? sql<number>`coalesce((select
           coalesce(json_extract(recent.data, '$.tokens.input'), 0)
           + coalesce(json_extract(recent.data, '$.tokens.output'), 0)
           + coalesce(json_extract(recent.data, '$.tokens.reasoning'), 0)
@@ -654,7 +684,8 @@ const layer: Layer.Layer<
               + coalesce(json_extract(recent.data, '$.tokens.cache.read'), 0)
               + coalesce(json_extract(recent.data, '$.tokens.cache.write'), 0) > 0
           )
-          order by recent.ordinal desc limit 1), 0)` : sql<number>`case when exists (
+          order by recent.ordinal desc limit 1), 0)`
+              : sql<number>`case when exists (
           select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
         ) then ${SessionTable}."tokens_input" + ${SessionTable}."tokens_output" + ${SessionTable}."tokens_reasoning"
           + ${SessionTable}."tokens_cache_read" + ${SessionTable}."tokens_cache_write"
@@ -666,17 +697,17 @@ const layer: Layer.Layer<
           + coalesce(json_extract(${MessageTable}."data", '$.tokens.cache.write'), 0)
         ) from ${MessageTable} where ${MessageTable}."session_id" = ${SessionTable}."id"
           and json_extract(${MessageTable}."data", '$.role') = 'assistant'), 0) end`,
-        toolCount: sql<number>`case when exists (
+          toolCount: sql<number>`case when exists (
           select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
         ) then (select count(*) from ${SessionMessageTable}, json_each(${SessionMessageTable}."data", '$.content') as content
           where ${SessionMessageTable}."session_id" = ${SessionTable}."id" and ${SessionMessageTable}."type" = 'assistant'
           and json_extract(content.value, '$.type') = 'tool' and json_extract(content.value, '$.name') != 'todowrite')
         else (select count(*) from ${PartTable} where ${PartTable}."session_id" = ${SessionTable}."id"
           and json_extract(${PartTable}."data", '$.type') = 'tool' and json_extract(${PartTable}."data", '$.tool') != 'todowrite') end`,
-      }).from(SessionTable).where(and(
-        inArray(SessionTable.id, [...sessionIDs]),
-        eq(SessionTable.project_id, ctx.project.id),
-      )).pipe(Effect.orDie)
+        })
+        .from(SessionTable)
+        .where(and(inArray(SessionTable.id, [...sessionIDs]), eq(SessionTable.project_id, ctx.project.id)))
+        .pipe(Effect.orDie)
       return Object.fromEntries(rows.map((row) => [row.id, { tokenCount: row.tokenCount, toolCount: row.toolCount }]))
     })
 
@@ -721,7 +752,10 @@ const layer: Layer.Layer<
       return rows.map((row) => ({ ...fromRow(row), project: projects.get(row.project_id) ?? null }))
     })
 
-    const children = Effect.fn("Session.children")(function* (parentID: SessionID, input?: { includeForkTranscript?: boolean }) {
+    const children = Effect.fn("Session.children")(function* (
+      parentID: SessionID,
+      input?: { includeForkTranscript?: boolean },
+    ) {
       const rows = yield* db
         .select({
           ...getTableColumns(SessionTable),
@@ -766,52 +800,49 @@ const layer: Layer.Layer<
         )
 
         const deletedID = EventV2.ID.create()
-        const project =
-          yield *
-          db
-            .select({ worktree: ProjectTable.worktree })
-            .from(ProjectTable)
-            .where(eq(ProjectTable.id, session.projectID))
-            .get()
-            .pipe(Effect.orDie)
-        yield *
-          events.publishComputed(
-            SessionV1.Event.Deleted,
-            Effect.gen(function* () {
-              const share = yield* db
-                .select({
-                  share_id: SessionShareTable.id,
-                  secret: SessionShareTable.secret,
-                  url: SessionShareTable.url,
-                  destination: SessionShareTable.destination,
-                  project_id: SessionTable.project_id,
-                  directory: SessionTable.directory,
-                  workspace_id: SessionTable.workspace_id,
-                })
-                .from(SessionShareTable)
-                .innerJoin(SessionTable, eq(SessionShareTable.session_id, SessionTable.id))
-                .where(eq(SessionShareTable.session_id, sessionID))
-                .get()
+        const project = yield* db
+          .select({ worktree: ProjectTable.worktree })
+          .from(ProjectTable)
+          .where(eq(ProjectTable.id, session.projectID))
+          .get()
+          .pipe(Effect.orDie)
+        yield* events.publishComputed(
+          SessionV1.Event.Deleted,
+          Effect.gen(function* () {
+            const share = yield* db
+              .select({
+                share_id: SessionShareTable.id,
+                secret: SessionShareTable.secret,
+                url: SessionShareTable.url,
+                destination: SessionShareTable.destination,
+                project_id: SessionTable.project_id,
+                directory: SessionTable.directory,
+                workspace_id: SessionTable.workspace_id,
+              })
+              .from(SessionShareTable)
+              .innerJoin(SessionTable, eq(SessionShareTable.session_id, SessionTable.id))
+              .where(eq(SessionShareTable.session_id, sessionID))
+              .get()
+              .pipe(Effect.orDie)
+            if (share)
+              yield* db
+                .insert(SessionShareDeleteTable)
+                .values({ id: deletedID, session_id: sessionID, ...share })
+                .run()
                 .pipe(Effect.orDie)
-              if (share)
-                yield* db
-                  .insert(SessionShareDeleteTable)
-                  .values({ id: deletedID, session_id: sessionID, ...share })
-                  .run()
-                  .pipe(Effect.orDie)
-              return { sessionID, info: session }
-            }),
-            {
-              id: deletedID,
-              location: project
-                ? new Location.Info({
-                    directory: AbsolutePath.make(session.directory),
-                    workspaceID: session.workspaceID,
-                    project: { id: session.projectID, directory: AbsolutePath.make(project.worktree) },
-                  })
-                : { directory: AbsolutePath.make(session.directory), workspaceID: session.workspaceID },
-            },
-          )
+            return { sessionID, info: session }
+          }),
+          {
+            id: deletedID,
+            location: project
+              ? new Location.Info({
+                  directory: AbsolutePath.make(session.directory),
+                  workspaceID: session.workspaceID,
+                  project: { id: session.projectID, directory: AbsolutePath.make(project.worktree) },
+                })
+              : { directory: AbsolutePath.make(session.directory), workspaceID: session.workspaceID },
+          },
+        )
         yield* events.remove(sessionID)
       } catch (error) {
         yield* Effect.logError("failed to remove session", { sessionID, error })
@@ -949,9 +980,16 @@ const layer: Layer.Layer<
       yield* patch(sessionID, { time: { updated: Date.now() } }).pipe(Effect.orDie)
     })
 
-    const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string; automatic?: boolean }) {
+    const setTitle = Effect.fn("Session.setTitle")(function* (input: {
+      sessionID: SessionID
+      title: string
+      automatic?: boolean
+    }) {
       const current = yield* get(input.sessionID).pipe(Effect.orDie)
-      yield* patch(input.sessionID, { title: input.title, ...(!input.automatic ? { metadata: { ...current.metadata, manualTitle: input.title } } : {}) }).pipe(Effect.orDie)
+      yield* patch(input.sessionID, {
+        title: input.title,
+        ...(!input.automatic ? { metadata: { ...current.metadata, manualTitle: input.title } } : {}),
+      }).pipe(Effect.orDie)
     })
 
     const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {

@@ -7,9 +7,21 @@ import { SessionRunner } from "./runner/index"
 import { SessionSchema } from "./schema"
 import { ModelV2 } from "../model"
 import { SessionShell } from "./shell"
+import { SessionRevert } from "./revert"
+import { Revert } from "@stodex-ai/schema/revert"
+import { Snapshot } from "../snapshot"
 import type { Tool } from "../tool/tool"
 
+export type RevertOperation = { readonly sessionID: SessionSchema.ID } & (
+  | ({ readonly action: "stage" } & SessionRevert.StageInput)
+  | { readonly action: "clear" | "commit" }
+)
 export interface Interface {
+  /** Runs file/history maintenance under the existing Session owner, without starting a provider turn. */
+  readonly revert?: (
+    input: RevertOperation,
+  ) => Effect.Effect<Revert.State | undefined, SessionRevert.MessageNotFoundError | Snapshot.Error>
+
   /** Routes an ordinary agent message through the original task owner's Location. */
   readonly messageTask?: NonNullable<Tool.Context["sendAgentMessage"]>
   /** Register observation before admitting an ordinary Task's first input. Does not start execution. */

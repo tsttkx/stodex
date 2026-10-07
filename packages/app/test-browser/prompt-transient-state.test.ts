@@ -10,6 +10,7 @@ test("resets transient prompt input state when the prompt session changes", () =
       popover: "slash",
       slashMenu: true,
       slashMenuQuery: "compact",
+      slashRequest: Symbol("command-in-flight"),
       historyIndex: 2,
       savedPrompt: {
         prompt: [{ type: "text", content: "draft-A", start: 0, end: 7 }],
@@ -35,6 +36,9 @@ test("resets transient prompt input state when the prompt session changes", () =
       applyingHistory: false,
       variantOpen: false,
     })
+    expect(state.slashRequest).toBeUndefined()
+    setIdentity("A")
+    expect(state.slashRequest).toBeUndefined()
     dispose()
   })
 })

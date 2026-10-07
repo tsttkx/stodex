@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
 import { SessionProjector } from "@stodex-ai/core/session/projector"
 import fs from "fs/promises"
 import path from "path"
 import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
-import { Effect } from "effect"
+import { Effect, Exit } from "effect"
 import { Session } from "@/session/session"
 import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
 
@@ -13,7 +14,7 @@ import { SessionRevert } from "../../src/session/revert"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Snapshot } from "../../src/snapshot"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
-import { provideTmpdirInstance } from "../fixture/fixture"
+import { provideTmpdirInstance, provideInstanceEffect } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { ModelV2 } from "@stodex-ai/core/model"
@@ -637,3 +638,190 @@ describe("revert + compact workflow", () => {
     ),
   )
 })
+
+it.live(
+  "conversation-only stage leaves already reverted files unchanged and redo restores their original snapshot",
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const revert = yield* SessionRevert.Service
+        const snapshot = yield* Snapshot.Service
+        const info = yield* session.create({})
+        yield* write(path.join(dir, "a.txt"), "before")
+        const before = yield* snapshot.track()
+        if (!before) throw new Error("expected snapshot")
+        const first = yield* user(info.id)
+        yield* text(info.id, first.id, "edit file")
+        const reply = yield* assistant(info.id, first.id, dir)
+        yield* write(path.join(dir, "a.txt"), "after")
+        const patch = yield* snapshot.patch(before)
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          sessionID: info.id,
+          messageID: reply.id,
+          type: "patch",
+          hash: patch.hash,
+          files: patch.files,
+        })
+        const second = yield* user(info.id)
+        yield* text(info.id, second.id, "second turn")
+        yield* revert.revert({ sessionID: info.id, messageID: first.id })
+        expect(yield* read(path.join(dir, "a.txt"))).toBe("before")
+        const staged = (yield* session.get(info.id)).revert!
+        // An upgraded CLI session persisted only these four legacy fields.
+        yield* session.setRevert({ sessionID: info.id, summary: undefined, revert: {
+          messageID: first.id, snapshot: staged.snapshot, diff: staged.diff,
+        } })
+        yield* revert.revert({ sessionID: info.id, messageID: second.id, files: false })
+        expect(yield* read(path.join(dir, "a.txt"))).toBe("before")
+        expect((yield* session.get(info.id)).revert?.restoreFiles).toBe(false)
+        expect((yield* session.get(info.id)).revert?.restorePaths?.map(String)).toEqual(["a.txt"])
+        yield* revert.unrevert({ sessionID: info.id })
+        expect(yield* read(path.join(dir, "a.txt"))).toBe("after")
+      }),
+    { git: true },
+  ),
+  30000,
+)
+
+it.live(
+  "failed target snapshot does not publish a successful revert or lose current file contents",
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const revert = yield* SessionRevert.Service
+        const info = yield* session.create({})
+        const first = yield* user(info.id)
+        yield* text(info.id, first.id, "edit file")
+        const reply = yield* assistant(info.id, first.id, dir)
+        const snapshot = yield* Snapshot.Service
+        yield* write(path.join(dir, "already-restored.txt"), "old content")
+        const before = yield* snapshot.track()
+        if (!before) throw new Error("expected snapshot")
+        yield* write(path.join(dir, "already-restored.txt"), "preserve newer content")
+        yield* write(path.join(dir, "a.txt"), "keep current")
+        yield* session.updatePart({
+          id: PartID.ascending(), sessionID: info.id, messageID: reply.id,
+          type: "patch", hash: before, files: [path.join(dir, "already-restored.txt")],
+        })
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          sessionID: info.id,
+          messageID: reply.id,
+          type: "patch",
+          hash: "not-a-valid-tree",
+          files: [path.join(dir, "a.txt")],
+        })
+        const failed = yield* revert.revert({ sessionID: info.id, messageID: first.id }).pipe(Effect.exit)
+        expect(Exit.isFailure(failed)).toBe(true)
+        expect(yield* read(path.join(dir, "a.txt"))).toBe("keep current")
+        expect(yield* read(path.join(dir, "already-restored.txt"))).toBe("preserve newer content")
+        expect((yield* session.get(info.id)).revert).toBeUndefined()
+        expect((yield* session.get(info.id)).metadata?.revertPreparation).toBeUndefined()
+      }),
+    { git: true },
+  ),
+  30000,
+)
+
+it.live(
+  "disabled snapshots reject file rollback before mutation but still allow conversation-only rollback",
+  provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const revert = yield* SessionRevert.Service
+        const info = yield* session.create({})
+        const first = yield* user(info.id)
+        yield* text(info.id, first.id, "edit file")
+        const reply = yield* assistant(info.id, first.id, dir)
+        yield* write(path.join(dir, "a.txt"), "keep current")
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          sessionID: info.id,
+          messageID: reply.id,
+          type: "patch",
+          hash: "unavailable-tree",
+          files: [path.join(dir, "a.txt")],
+        })
+        const failed = yield* revert.revert({ sessionID: info.id, messageID: first.id }).pipe(Effect.exit)
+        expect(Exit.isFailure(failed)).toBe(true)
+        expect(yield* read(path.join(dir, "a.txt"))).toBe("keep current")
+        expect((yield* session.get(info.id)).revert).toBeUndefined()
+        yield* revert.revert({ sessionID: info.id, messageID: first.id, files: false })
+        expect((yield* session.get(info.id)).revert?.messageID).toBe(first.id)
+        expect(yield* read(path.join(dir, "a.txt"))).toBe("keep current")
+      }),
+    { git: true, config: { snapshot: false } },
+  ),
+  30000,
+)
+
+
+it.live("nested session redo preserves exact sibling file contents when moving the rollback boundary", provideTmpdirInstance((dir) => Effect.gen(function* () {
+  const sessions = yield* Session.Service
+  const revert = yield* SessionRevert.Service
+  const snapshot = yield* Snapshot.Service
+  const scope = path.join(dir, "nested")
+  yield* Effect.promise(() => fs.mkdir(scope, { recursive: true }))
+  const a = path.join(dir, "sibling [a].txt")
+  const b = path.join(dir, "sibling b.txt")
+  yield* write(a, "a0")
+  yield* write(b, "b0")
+  const beforeA = yield* snapshot.track()
+  if (!beforeA) throw new Error("expected snapshot")
+  const info = yield* sessions.create({}).pipe(provideInstanceEffect(scope))
+  const first = yield* user(info.id)
+  yield* text(info.id, first.id, "edit sibling a")
+  const assistantA = yield* assistant(info.id, first.id, scope)
+  yield* write(a, "a1")
+  yield* sessions.updatePart({ id: PartID.ascending(), sessionID: info.id, messageID: assistantA.id, type: "patch", hash: beforeA, files: [a] })
+  const beforeB = yield* snapshot.track()
+  if (!beforeB) throw new Error("expected snapshot")
+  const second = yield* user(info.id)
+  yield* text(info.id, second.id, "edit sibling b")
+  const assistantB = yield* assistant(info.id, second.id, scope)
+  yield* write(b, "b1")
+  yield* sessions.updatePart({ id: PartID.ascending(), sessionID: info.id, messageID: assistantB.id, type: "patch", hash: beforeB, files: [b] })
+  yield* write(a, "a external current")
+  yield* write(path.join(dir, "unrelated.txt"), "keep unrelated")
+  yield* revert.revert({ sessionID: info.id, messageID: second.id })
+  expect(yield* read(a)).toBe("a external current")
+  expect(yield* read(b)).toBe("b0")
+  yield* revert.revert({ sessionID: info.id, messageID: first.id })
+  expect(yield* read(a)).toBe("a0")
+  expect(yield* read(b)).toBe("b0")
+  yield* revert.unrevert({ sessionID: info.id })
+  expect(yield* read(a)).toBe("a external current")
+  expect(yield* read(b)).toBe("b1")
+  expect(yield* read(path.join(dir, "unrelated.txt"))).toBe("keep unrelated")
+}), { git: true }), 30000)
+
+
+it.live(
+  "legacy cleanup delegates to the supplied session maintenance owner before mutating history",
+  provideTmpdirInstance(() => Effect.gen(function* () {
+    const session = yield* Session.Service
+    const revert = yield* SessionRevert.Service
+    const info = yield* session.create({})
+    const first = yield* user(info.id)
+    yield* text(info.id, first.id, "retained until maintenance")
+    yield* revert.revert({ sessionID: info.id, messageID: first.id, files: false })
+    const staged = yield* session.get(info.id)
+    const operations: SessionExecution.RevertOperation[] = []
+    const recording = yield* SessionExecution.Service.pipe(Effect.provide(SessionExecution.noopLayer))
+    yield* revert.cleanup(staged).pipe(Effect.provideService(SessionExecution.Service, {
+      ...recording,
+      revert: (operation) => Effect.sync(() => { operations.push(operation); return undefined }),
+    }))
+    expect(operations).toEqual([{ sessionID: info.id, action: "commit" }])
+    expect((yield* session.get(info.id)).revert?.revision).toBe(staged.revert?.revision)
+    expect(yield* session.messages({ sessionID: info.id })).toHaveLength(1)
+    yield* revert.cleanup(staged)
+    expect((yield* session.get(info.id)).revert).toBeUndefined()
+    expect(yield* session.messages({ sessionID: info.id })).toHaveLength(0)
+  }), { git: true }),
+  30000,
+)

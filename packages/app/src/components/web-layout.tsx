@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, onCleanup, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { useLocation, useNavigate } from "@solidjs/router"
@@ -9,6 +9,10 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useCommand } from "@/context/command"
 import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
+import { useGlobal } from "@/context/global"
+import { ServerConnection, useServer } from "@/context/server"
+import { legacySessionServer, parseServerKey, sessionHref } from "@/utils/session-route"
+import { webAgentMain } from "@/utils/web-agent-main"
 import { Titlebar, type TitlebarUpdate } from "./titlebar"
 import { WebAgents } from "./web-agents"
 import "./web-layout.css"
@@ -19,6 +23,8 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
   const command = useCommand()
   const dialog = useDialog()
   const tabs = useTabs()
+  const global = useGlobal()
+  const server = useServer()
   const navigate = useNavigate()
   const location = useLocation()
   // Leave room for both the conversation and workbench before reserving a fixed sidebar.
@@ -38,6 +44,65 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
     navigate("/")
     close()
   }
+
+  const agentServer = createMemo(() => {
+    const current = server.current
+    const target = /^\/server\/([^/]+)/.exec(location.pathname)
+    if (location.pathname.startsWith("/server/")) {
+      const key = parseServerKey(target?.[1])
+      return key ? server.list.find((item) => ServerConnection.key(item) === key) : undefined
+    }
+    if (location.pathname === "/new-session") {
+      const id = new URLSearchParams(location.search).get("draftId")
+      const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === id)
+      return draft ? server.list.find((item) => ServerConnection.key(item) === draft.server) : undefined
+    }
+    const legacy = /^\/[^/]+\/session\/([^/]+)$/.exec(location.pathname)
+    if (!legacy || !current) return current
+    const key = legacySessionServer(
+      tabs.store.filter((tab) => tab.type === "session"),
+      legacy[1],
+      ServerConnection.key(current),
+    )
+    return server.list.find((item) => ServerConnection.key(item) === key)
+  })
+
+  command.register("web.agents.open", () => [
+    {
+      id: "web.agents.open",
+      title: language.t("web.agents.title"),
+      hidden: true,
+      onSelect: () => {
+        setState({ agents: true, collapsed: false })
+        if (compact()) setState("open", true)
+      },
+    },
+  ])
+
+  createEffect(() => {
+    if (!state.agents) return
+    setState("mainHref", undefined)
+    const pathname = location.pathname
+    const target = /^\/server\/([^/]+)\/session\/([^/]+)$/.exec(pathname)
+    const legacy = /^\/[^/]+\/session\/([^/]+)$/.exec(pathname)
+    const sessionID = target?.[2] ?? legacy?.[1]
+    const connection = agentServer()
+    if (!connection || !sessionID) return
+    const key = ServerConnection.key(connection)
+    const owner = { alive: true }
+    onCleanup(() => {
+      owner.alive = false
+    })
+    const sync = global.ensureServerCtx(connection).sync
+    void webAgentMain(sessionID, sync.session.resolve)
+      .then((main) => {
+        if (owner.alive && main && location.pathname === pathname) setState("mainHref", sessionHref(key, main.id))
+      })
+      .catch(() => {
+        // A removed or unreachable source has no valid return target. Reopening
+        // Agents retries the persisted lineage instead of linking to the child.
+      })
+  })
 
   createEffect(() => {
     if (!compact() || !state.open) return
@@ -109,7 +174,6 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             aria-label={language.t("web.agents.title")}
             aria-pressed={state.agents}
             onClick={() => {
-              if (!state.mainHref && location.pathname.includes("/session/")) setState("mainHref", location.pathname)
               setState("agents", !state.agents)
               setState("collapsed", false)
               if (compact()) setState("open", true)
@@ -184,7 +248,12 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           </Show>
         </div>
         <Show when={state.agents}>
-          <WebAgents mainHref={state.mainHref} visible={compact() ? state.open : !state.collapsed} onNavigate={close} />
+          <WebAgents
+            connection={agentServer()}
+            mainHref={state.mainHref}
+            visible={compact() ? state.open : !state.collapsed}
+            onNavigate={close}
+          />
         </Show>
       </aside>
       <div class="web-main" inert={compact() && state.open}>

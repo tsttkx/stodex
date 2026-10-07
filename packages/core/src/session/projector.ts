@@ -1,6 +1,6 @@
 export * as SessionProjector from "./projector"
 
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm"
+import { and, desc, eq, sql } from "drizzle-orm"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
@@ -11,11 +11,12 @@ import { WorkspaceTable } from "../control-plane/workspace.sql"
 import { SessionMessage } from "./message"
 import { SessionMessageUpdater } from "./message-updater"
 import { SessionInput } from "./input"
+import { RevertHistory } from "./revert-history"
 import { SessionAgentTask } from "./agent-task"
 import { Prompt } from "./prompt"
 import { WorkspaceV2 } from "../workspace"
 import { SessionContextEpoch } from "./context-epoch"
-import { MessageTable, PartTable, SessionInputTable, SessionMessageTable, SessionTable } from "./sql"
+import { MessageTable, PartTable, SessionMessageTable, SessionTable } from "./sql"
 import type { DeepMutable } from "../schema"
 
 type DatabaseService = Database.Interface["db"]
@@ -424,6 +425,8 @@ const layer = Layer.effectDiscard(
     yield* events.project(SessionEvent.Prompted, (event) =>
       Effect.gen(function* () {
         if (event.durable === undefined) return yield* Effect.die("Durable Session event is missing aggregate sequence")
+        if (event.data.revertRevision !== undefined)
+          yield* RevertHistory.commit(db, event.data.sessionID, event.data.timestamp, event.data.revertRevision)
         yield* SessionInput.projectPrompted(db, {
           id: event.data.messageID,
           sessionID: event.data.sessionID,
@@ -441,9 +444,14 @@ const layer = Layer.effectDiscard(
         // Persist the invoking client's mode with admission, including replay.
         // Synthetic task notifications have no client mode and cannot reset it.
         if (typeof event.data.interactive === "boolean")
-          yield* db.update(SessionTable).set({
-            metadata: sql`json_set(coalesce(${SessionTable.metadata}, '{}'), '$.interactive', json(${event.data.interactive ? "true" : "false"}))`,
-          }).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
+          yield* db
+            .update(SessionTable)
+            .set({
+              metadata: sql`json_set(coalesce(${SessionTable.metadata}, '{}'), '$.interactive', json(${event.data.interactive ? "true" : "false"}))`,
+            })
+            .where(eq(SessionTable.id, event.data.sessionID))
+            .run()
+            .pipe(Effect.orDie)
         if (event.data.agentTask) {
           if (
             event.data.agentTask.childID !== event.data.sessionID ||
@@ -519,9 +527,10 @@ const layer = Layer.effectDiscard(
         Effect.andThen(
           applyUsage(db, event.data.sessionID, {
             cost: event.data.costKnown === false ? 0 : event.data.cost,
-            tokens: event.data.usageKnown === false
-              ? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
-              : event.data.tokens,
+            tokens:
+              event.data.usageKnown === false
+                ? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+                : event.data.tokens,
           }),
         ),
       ),
@@ -538,67 +547,65 @@ const layer = Layer.effectDiscard(
     yield* events.project(SessionEvent.Reasoning.Started, (event) => run(db, event))
     yield* events.project(SessionEvent.Reasoning.Ended, (event) => run(db, event))
     yield* events.project(SessionEvent.Retried, (event) => run(db, event))
-    yield* events.project(SessionEvent.Compaction.Ended, (event) => run(db, event))
+    yield* events.project(SessionEvent.Compaction.Ended, (event) =>
+      RevertHistory.freeze(db, event.data.sessionID).pipe(Effect.andThen(run(db, event))),
+    )
     yield* events.project(SessionEvent.Compaction.Failed, (event) => run(db, event))
+    yield* events.project(SessionEvent.RevertEvent.Prepared, (event) =>
+      Effect.gen(function* () {
+        if (yield* RevertHistory.pending(db, event.data.sessionID))
+          return yield* Effect.die(
+            new RevertHistory.Conflict({
+              message: "Pending input must finish before changing the conversation boundary",
+            }),
+          )
+        yield* db
+          .update(SessionTable)
+          .set({
+            metadata: sql`json_set(coalesce(${SessionTable.metadata}, '{}'), '$.revertPreparation', json(${JSON.stringify(event.data.preparation)}))`,
+          })
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .run()
+          .pipe(Effect.orDie)
+      }),
+    )
+    yield* events.project(SessionEvent.RevertEvent.Recovered, (event) =>
+      RevertHistory.clearPreparation(db, event.data.sessionID),
+    )
     yield* events.project(SessionEvent.RevertEvent.Staged, (event) =>
       db
         .update(SessionTable)
         .set({
+          metadata: sql`json_remove(coalesce(${SessionTable.metadata}, '{}'), '$.revertPreparation')`,
           revert: { ...event.data.revert, files: event.data.revert.files ? [...event.data.revert.files] : undefined },
           time_updated: DateTime.toEpochMillis(event.data.timestamp),
         })
         .where(eq(SessionTable.id, event.data.sessionID))
         .run()
-        .pipe(Effect.orDie, Effect.asVoid),
+        .pipe(
+          Effect.orDie,
+          Effect.andThen(RevertHistory.discardSummaries(db, event.data.sessionID)),
+          Effect.andThen(SessionContextEpoch.reset(db, event.data.sessionID)),
+        ),
     )
     yield* events.project(SessionEvent.RevertEvent.Cleared, (event) =>
       db
         .update(SessionTable)
-        .set({ revert: null, time_updated: DateTime.toEpochMillis(event.data.timestamp) })
+        .set({
+          revert: null,
+          time_updated: DateTime.toEpochMillis(event.data.timestamp),
+          metadata: sql`json_remove(coalesce(${SessionTable.metadata}, '{}'), '$.revertPreparation')`,
+        })
         .where(eq(SessionTable.id, event.data.sessionID))
         .run()
-        .pipe(Effect.orDie, Effect.asVoid),
+        .pipe(
+          Effect.orDie,
+          Effect.andThen(RevertHistory.discardSummaries(db, event.data.sessionID)),
+          Effect.andThen(SessionContextEpoch.reset(db, event.data.sessionID)),
+        ),
     )
     yield* events.project(SessionEvent.RevertEvent.Committed, (event) =>
-      Effect.gen(function* () {
-        const boundary = yield* db
-          .select({ seq: SessionMessageTable.seq })
-          .from(SessionMessageTable)
-          .where(
-            and(
-              eq(SessionMessageTable.session_id, event.data.sessionID),
-              eq(SessionMessageTable.id, event.data.messageID),
-            ),
-          )
-          .get()
-          .pipe(Effect.orDie)
-        if (!boundary) return yield* Effect.die(`Revert boundary message not found: ${event.data.messageID}`)
-        yield* db
-          .delete(SessionMessageTable)
-          .where(
-            and(eq(SessionMessageTable.session_id, event.data.sessionID), gt(SessionMessageTable.seq, boundary.seq)),
-          )
-          .run()
-          .pipe(Effect.orDie)
-        yield* db
-          .delete(SessionInputTable)
-          .where(
-            and(
-              eq(SessionInputTable.session_id, event.data.sessionID),
-              isNull(SessionInputTable.agent_task_id),
-              or(gt(SessionInputTable.admitted_seq, boundary.seq), gt(SessionInputTable.promoted_seq, boundary.seq)),
-            ),
-          )
-          .run()
-          .pipe(Effect.orDie)
-        yield* db
-          .update(SessionTable)
-          .set({ revert: null, time_updated: DateTime.toEpochMillis(event.data.timestamp) })
-          .where(eq(SessionTable.id, event.data.sessionID))
-          .run()
-          .pipe(Effect.orDie)
-        yield* SessionContextEpoch.reset(db, event.data.sessionID)
-      }),
+      RevertHistory.commit(db, event.data.sessionID, event.data.timestamp),
     )
   }),
 )

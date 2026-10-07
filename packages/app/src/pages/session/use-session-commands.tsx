@@ -22,6 +22,9 @@ import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionOwnership } from "./session-ownership"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { Identifier } from "@/utils/id"
+import { createEffect, createSignal } from "solid-js"
+import { nextRevertedUser, revertedMessageIDs } from "@/utils/session-revert"
+import { formatServerError } from "@/utils/server-errors"
 
 export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
@@ -55,6 +58,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const navigate = useNavigate()
   const { params, sessionKey, tabs, view } = useSessionLayout()
   const sessionOwnership = createSessionOwnership(sessionKey)
+  const [reverting, setReverting] = createSignal(false)
+  createEffect(() => {
+    sessionKey()
+    setReverting(false)
+  })
   const openDialog = async <T,>(load: () => Promise<T>, show: (value: T) => void) => {
     const owner = sessionOwnership.capture()
     const value = await load()
@@ -99,12 +107,20 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (!id) return []
     return sync().data.message[id] ?? []
   }
-  const userMessages = () => messages().filter((m) => m.role === "user") as UserMessage[]
+  const userMessages = () =>
+    (messages().filter((m) => m.role === "user") as UserMessage[]).toSorted((a, b) => a.time.created - b.time.created)
   const visibleUserMessages = () => {
     const revert = info()?.revert?.messageID
     if (!revert) return userMessages()
+    if (platform.platform === "web") {
+      const hidden = revertedMessageIDs(messages(), info()?.revert)
+      return userMessages().filter((message) => !hidden.has(message.id))
+    }
     return userMessages().filter((m) => m.id < revert)
   }
+  const canRewind = () =>
+    visibleUserMessages().length > 0 ||
+    (platform.platform === "web" && !!params.id && sync().session.history.more(params.id))
 
   const showAllFiles = () => {
     if (layout.fileTree.tab() !== "changes") return
@@ -324,9 +340,101 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     })
   }
 
+  const loadHistory = async (sessionID: string, target = sync()) => {
+    await target.session.sync(sessionID)
+    while (target.session.history.more(sessionID)) {
+      if (target.session.history.loading(sessionID)) await new Promise((resolve) => setTimeout(resolve, 25))
+      if (!target.session.history.loading(sessionID)) await target.session.history.loadMore(sessionID)
+    }
+  }
+
+  const webRevert = async (messageID?: string, files = true) => {
+    const sessionID = params.id
+    if (!sessionID || reverting()) return
+    const owner = sessionOwnership.capture()
+    const client = sdk()
+    const target = sync()
+    const promptSession = prompt.capture()
+    const previous = JSON.stringify(promptSession.current())
+    const restored = messageID
+      ? extractPromptFromParts(target.data.part[messageID] ?? [], { directory: client.directory })
+      : undefined
+    setReverting(true)
+    await webSessionRuntime(client.client, client.scope)
+      .revert({ sessionID, messageID, files })
+      .then((revert) => {
+        const current = target.session.get(sessionID)
+        if (current) target.session.remember({ ...current, revert })
+        if (JSON.stringify(promptSession.current()) === previous) {
+          if (restored) promptSession.set(restored)
+          if (!restored) promptSession.reset()
+        }
+        owner.run(() => {
+          setActiveMessage(visibleUserMessages().at(-1))
+          focusInput()
+        })
+      })
+      .finally(() => {
+        if (owner.current()) setReverting(false)
+      })
+  }
+
+  const rewind = () => {
+    const sessionID = params.id
+    if (!sessionID) return
+    const owner = sessionOwnership.capture()
+    const target = sync()
+    void openDialog(
+      () => import("@/components/dialog-web-rewind"),
+      ({ DialogWebRewind }) =>
+        dialog.show(() => (
+          <DialogWebRewind
+            load={async () => {
+              await loadHistory(sessionID, target)
+              if (!owner.current()) return []
+              const hidden = revertedMessageIDs(
+                target.data.message[sessionID] ?? [],
+                target.session.get(sessionID)?.revert,
+              )
+              return (target.data.message[sessionID] ?? [])
+                .filter((message) => message.role === "user" && !hidden.has(message.id))
+                .toSorted((a, b) => a.time.created - b.time.created)
+                .flatMap((message) => {
+                  const parts = target.data.part[message.id] ?? []
+                  const text = parts
+                    .filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
+                    .map((part) => (part.type === "text" ? part.text : ""))
+                    .join("\n")
+                  return text.trim() ? [{ id: message.id, text, created: message.time.created }] : []
+                })
+            }}
+            restore={async (messageID) => {
+              if (!owner.current()) return
+              await webRevert(messageID, false)
+            }}
+          />
+        )),
+    )
+  }
+
+  const historyFailure = (error: unknown) =>
+    showToast({
+      title: language.t("common.requestFailed"),
+      description: formatServerError(error, language.t),
+      variant: "error",
+    })
+
   const undo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+    if (platform.platform === "web") {
+      const owner = sessionOwnership.capture()
+      await loadHistory(sessionID)
+      if (!owner.current()) return
+      const message = visibleUserMessages().at(-1)
+      if (message) await webRevert(message.id)
+      return
+    }
     const owner = sessionOwnership.capture()
     const client = sdk().client
     const directory = sdk().directory
@@ -338,8 +446,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const parts = sync().data.part[message.id]
 
     if (sync().data.session_working(sessionID)) {
-      if (platform.platform === "web") await webSessionRuntime(client, sdk().scope).interrupt(sessionID)
-      if (platform.platform !== "web") await client.session.abort({ sessionID }).catch(() => {})
+      await client.session.abort({ sessionID }).catch(() => {})
     }
 
     await runCommand({
@@ -356,6 +463,15 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const redo = async () => {
     const sessionID = params.id
     if (!sessionID) return
+    if (platform.platform === "web") {
+      const owner = sessionOwnership.capture()
+      await loadHistory(sessionID)
+      if (!owner.current()) return
+      const revert = info()?.revert
+      if (revert)
+        await webRevert(nextRevertedUser(userMessages(), revert, revert.messageID)?.id, revert.restoreFiles ?? true)
+      return
+    }
     const owner = sessionOwnership.capture()
     const client = sdk().client
     const messages = userMessages()
@@ -484,17 +600,32 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.session.undo"),
       description: language.t("command.session.undo.description"),
       slash: "undo",
-      disabled: !params.id || visibleUserMessages().length === 0,
-      onSelect: undo,
+      disabled: !params.id || reverting() || !canRewind(),
+      onSelect: () => {
+        void undo().catch(historyFailure)
+      },
     }),
     sessionCommand({
       id: "session.redo",
       title: language.t("command.session.redo"),
       description: language.t("command.session.redo.description"),
       slash: "redo",
-      disabled: !params.id || !info()?.revert?.messageID,
-      onSelect: redo,
+      disabled: !params.id || reverting() || !info()?.revert?.messageID,
+      onSelect: () => {
+        void redo().catch(historyFailure)
+      },
     }),
+    ...(platform.platform === "web"
+      ? [
+          sessionCommand({
+            id: "session.rewind",
+            title: language.t("web.rewind.title"),
+            slash: "rewind",
+            disabled: !params.id || reverting() || !canRewind(),
+            onSelect: rewind,
+          }),
+        ]
+      : []),
     sessionCommand({
       id: "session.compact",
       title: language.t("command.session.compact"),

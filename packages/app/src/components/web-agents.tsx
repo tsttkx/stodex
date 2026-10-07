@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/solid-query"
 import { useLocation, useNavigate } from "@solidjs/router"
 import type { AgentViewInfo } from "@stodex-ai/sdk/v2"
 import { useGlobal } from "@/context/global"
-import { ServerConnection, useServer } from "@/context/server"
+import { ServerConnection } from "@/context/server"
 import { useLanguage } from "@/context/language"
 import { useTabs } from "@/context/tabs"
 import { sessionHref } from "@/utils/session-route"
@@ -13,14 +13,18 @@ import "./web-agents.css"
 
 // CodeBuddy 2.155.0 index-C8TWZ3fZ.js: U$ (list), bY (row), E$ (menu), C$ (time).
 // The host boundary is Stodex AgentView; selecting a row opens its durable Session.
-export function WebAgents(props: { mainHref?: string; visible: boolean; onNavigate: () => void }) {
+export function WebAgents(props: {
+  connection: ServerConnection.Any | undefined
+  mainHref?: string
+  visible: boolean
+  onNavigate: () => void
+}) {
   const global = useGlobal()
-  const server = useServer()
   const language = useLanguage()
   const tabs = useTabs()
   const navigate = useNavigate()
   const location = useLocation()
-  const context = createMemo(() => server.current && global.ensureServerCtx(server.current))
+  const context = createMemo(() => props.connection && global.ensureServerCtx(props.connection))
   const [state, setState] = createStore({ search: "", searching: false, menu: "", stopping: "", error: "" })
   const list = useQuery(() => ({
     queryKey: [context()?.sdk.scope, "web-agent-view"],
@@ -74,11 +78,16 @@ export function WebAgents(props: { mainHref?: string; visible: boolean; onNaviga
     })
   }
   const select = (item: AgentViewInfo) => {
-    const connection = server.current
+    const connection = props.connection
     if (!connection) return
     const key = ServerConnection.key(connection)
     tabs.addSessionTab({ server: key, sessionId: item.sessionID })
     navigate(sessionHref(key, item.sessionID))
+    const target = context()
+    void target?.sync.session.sync(item.sessionID, { force: true }).catch((error: unknown) => {
+      if (context() !== target || !location.pathname.endsWith(`/session/${item.sessionID}`)) return
+      setState("error", error instanceof Error ? error.message : String(error))
+    })
     setState("menu", "")
     props.onNavigate()
   }

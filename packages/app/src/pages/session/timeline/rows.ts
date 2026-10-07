@@ -123,10 +123,32 @@ export namespace Timeline {
     })
 
     if (isActive && status === "busy" && !error && (showReasoning ? assistantPartRefs.length === 0 : true)) {
-      const heading = assistantMessages
-        .flatMap((message) => getMessageParts(message.id))
-        .map((part) => (part.type === "reasoning" && part.text ? reasoningHeading(part.text) : undefined))
-        .find((value): value is string => !!value)
+      const latest = groupProcess
+        ? assistantMessages.reduce<AssistantMessage | undefined>(
+            (previous, message) => (previous && previous.time.created > message.time.created ? previous : message),
+            undefined,
+          )
+        : undefined
+      const reasoning =
+        latest && typeof latest.time.completed !== "number" && !latest.error
+          ? getMessageParts(latest.id).reduce<Extract<Part, { type: "reasoning" }> | undefined>(
+              (previous, part) =>
+                part.type !== "reasoning" || typeof part.time.end === "number"
+                  ? previous
+                  : previous && previous.time.start > part.time.start
+                    ? previous
+                    : part,
+              undefined,
+            )
+          : undefined
+      // A busy turn may be executing tools or waiting for another provider step.
+      // Completed reasoning belongs to the transcript, not its current activity label.
+      const heading = groupProcess
+        ? reasoning && reasoningHeading(reasoning.text)
+        : assistantMessages
+            .flatMap((message) => getMessageParts(message.id))
+            .map((part) => (part.type === "reasoning" && part.text ? reasoningHeading(part.text) : undefined))
+            .find((value): value is string => !!value)
 
       rows.push(
         new TimelineRow.Thinking({

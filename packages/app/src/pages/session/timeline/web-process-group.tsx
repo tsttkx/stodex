@@ -30,7 +30,6 @@ export function WebProcessGroup(props: {
       ),
     ),
   )
-  const failed = createMemo(() => parts().some((part) => part.type === "tool" && part.state.status === "error"))
   const duration = createMemo(() =>
     Math.round(
       parts().reduce(
@@ -40,7 +39,9 @@ export function WebProcessGroup(props: {
       ) / 1000,
     ),
   )
-  const open = () => props.open ?? (props.busy || failed())
+  // A tool may fail and be retried successfully. Its error belongs to that step;
+  // this header reports whether the process is still running.
+  const open = () => props.open ?? props.busy
   const seconds = () => (props.busy ? Math.max(duration(), state.baseline + state.elapsed) : duration())
   createEffect(() => {
     if (open()) {
@@ -80,7 +81,7 @@ export function WebProcessGroup(props: {
         onClick={() => props.onOpenChange(!open())}
       >
         <span class="assistant-process-title">
-          {language.t(props.busy ? "web.thinking.active" : failed() ? "web.thinking.failed" : "web.thinking.done")}
+          {language.t(props.busy ? "web.thinking.active" : "web.thinking.done")}
         </span>
         <Show when={props.busy}>
           <span class="web-thinking-dot" aria-hidden="true" />
@@ -202,8 +203,25 @@ export function WebContextGroup(props: {
                     <div class="web-tool-output">
                       <WebToolActions input={part.state.input} output={output()} />
                       <pre data-scrollable tabIndex={0}>
-                        {output() || JSON.stringify(part.state.input, null, 2)}
+                        {part.state.status === "completed"
+                          ? output()
+                          : output() || JSON.stringify(part.state.input, null, 2)}
                       </pre>
+                      <Show when={part.state.status === "completed" && part.state.metadata.type === "text-page"}>
+                        <pre data-component="tool-output-metadata">
+                          {JSON.stringify(
+                            part.state.status === "completed"
+                              ? {
+                                  offset: part.state.metadata.offset,
+                                  truncated: part.state.metadata.truncated,
+                                  next: part.state.metadata.next,
+                                }
+                              : {},
+                            null,
+                            2,
+                          )}
+                        </pre>
+                      </Show>
                     </div>
                   </Show>
                 </div>
@@ -255,6 +273,13 @@ export function WebToolStep(props: {
             }
           />
           {props.children}
+          <Show when={props.part.tool === "task" && props.part.state.status === "completed" && props.part.state.output}>
+            {(output) => (
+              <div class="web-tool-output" data-component="tool-output">
+                <pre data-scrollable>{output()}</pre>
+              </div>
+            )}
+          </Show>
         </div>
       </Show>
     </div>

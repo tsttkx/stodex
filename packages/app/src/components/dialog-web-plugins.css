@@ -1,0 +1,77 @@
+.web-plugins {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 24px 24px;
+  max-height: min(75vh, 720px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--text-base);
+}
+.web-plugins [role="tablist"],
+.web-plugins-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.web-plugins button,
+.web-plugins input,
+.web-plugins select {
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: var(--background-base);
+  color: inherit;
+}
+.web-plugins button {
+  cursor: pointer;
+  text-align: left;
+}
+.web-plugins button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.web-plugins button:hover:not(:disabled),
+.web-plugins [role="tab"][aria-selected="true"] {
+  background: var(--surface-raised-base);
+}
+.web-plugins :focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.web-plugins-list,
+.web-plugin-row,
+.web-plugins-detail,
+.web-plugins form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.web-plugin-row {
+  width: 100%;
+}
+.web-plugin-source,
+.web-plugins-directory {
+  color: var(--text-weak);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.web-plugins strong,
+.web-plugins pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.web-plugins pre {
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+}
+.web-plugins [role="alert"] {
+  color: var(--text-critical-base);
+  white-space: pre-wrap;
+}
+.web-plugins-checkbox {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

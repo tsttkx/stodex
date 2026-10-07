@@ -3,6 +3,8 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.workflow.permission.start": "啟動 Dynamic Workflow",
+  "web.workflow.permission.scope": "授權僅限此 Workflow 的發起對話。",
   "web.tool.copyParameters": "複製參數",
   "web.tool.copyResult": "複製結果",
   "web.thinking.note": "阶段说明",
@@ -1133,4 +1135,23 @@ export const dict = {
   "session.workbench.expand": "展开工作台",
   "session.workbench.restore": "还原工作台",
   "session.workbench.close": "收起工作台",
+  "web.subagents.title": "子 Agent",
+  "web.subagents.count": "{{active}} 個進行中 · {{done}} 個已結束",
+  "web.subagents.active": "進行中",
+  "web.subagents.done": "已結束",
+  "web.subagents.emptyActive": "沒有正在執行的子 Agent。",
+  "web.subagents.emptyDone": "還沒有已結束的子 Agent。",
+  "web.subagents.duration": "{{seconds}} 秒",
+  "web.subagents.updated": "更新於 {{time}}",
+  "web.subagents.result": "結果",
+  "web.subagents.status.preparing": "準備中",
+  "web.subagents.status.running": "執行中",
+  "web.subagents.status.closing": "收尾中",
+  "web.subagents.status.settled": "已結束",
+  "web.subagents.status.completed": "已完成",
+  "web.subagents.status.failed": "失敗",
+  "web.subagents.status.cancelled": "已停止",
+  "web.subagents.status.waiting_permission": "等待權限",
+  "web.subagents.status.waiting_question": "等待回答",
+  "web.subagents.status.retrying": "重試中",
 } satisfies Partial<Record<Keys, string>>

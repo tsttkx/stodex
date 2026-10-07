@@ -9,7 +9,8 @@ import { SessionEvent } from "./event"
 import { SessionMessage } from "./message"
 import { Prompt } from "./prompt"
 import { SessionSchema } from "./schema"
-import { SessionInputTable, SessionMessageTable } from "./sql"
+import { SessionInputTable, SessionMessageTable, SessionTable } from "./sql"
+import { RevertHistory } from "./revert-history"
 import { EventTable } from "../event/sql"
 
 type DatabaseService = Database.Interface["db"]
@@ -55,6 +56,7 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
     readonly provenance?: Record<string, unknown>
     readonly interactive?: boolean
     readonly held?: boolean
+    readonly continueRevert?: boolean
   },
 ) {
   const existing = yield* find(db, input.id)
@@ -72,6 +74,7 @@ export const admit = Effect.fn("SessionInput.admit")(function* (
         ...(input.provenance ? { metadata: input.provenance } : {}),
         ...(input.interactive === undefined ? {} : { interactive: input.interactive }),
         ...(input.held ? { held: true } : {}),
+        ...(input.continueRevert ? { continueRevert: true } : {}),
       },
       { metadata: input.metadata },
     )
@@ -117,6 +120,7 @@ export const projectAdmitted = Effect.fn("SessionInput.projectAdmitted")(functio
     .get()
     .pipe(Effect.orDie)
   if (message !== undefined) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  yield* RevertHistory.freeze(db, input.sessionID)
   const stored = yield* db
     .insert(SessionInputTable)
     .values({
@@ -231,29 +235,51 @@ export const cancelPendingInteractive = Effect.fn("SessionInput.cancelPendingInt
   // list keeps ordinary interruption limited to the caller's submitted inputs.
   inputIDs?: ReadonlyArray<SessionMessage.ID>,
 ) {
-  const ids = inputIDs ?? (yield* db
-    .select({ id: SessionInputTable.id })
-    .from(SessionInputTable)
-    .where(and(
-      eq(SessionInputTable.session_id, sessionID),
-      isNull(SessionInputTable.promoted_seq),
-      isNull(SessionInputTable.cancelled_seq),
-      eq(SessionInputTable.held, false),
-    ))
-    .all()
-    .pipe(Effect.orDie)).map(row => SessionMessage.ID.make(row.id))
-  const cancelled = yield* Effect.forEach([...new Set(ids)], (id) => Effect.gen(function* () {
-    // Recheck under event publication's transaction in case promotion won the race.
-    yield* events.publishComputed(SessionEvent.PromptDecided, Effect.gen(function* () {
+  const ids =
+    inputIDs ??
+    (yield* db
+      .select({ id: SessionInputTable.id })
+      .from(SessionInputTable)
+      .where(
+        and(
+          eq(SessionInputTable.session_id, sessionID),
+          isNull(SessionInputTable.promoted_seq),
+          isNull(SessionInputTable.cancelled_seq),
+          eq(SessionInputTable.held, false),
+        ),
+      )
+      .all()
+      .pipe(Effect.orDie)).map((row) => SessionMessage.ID.make(row.id))
+  const cancelled = yield* Effect.forEach([...new Set(ids)], (id) =>
+    Effect.gen(function* () {
+      // Recheck under event publication's transaction in case promotion won the race.
+      yield* events.publishComputed(
+        SessionEvent.PromptDecided,
+        Effect.gen(function* () {
+          const current = yield* find(db, id)
+          if (
+            !current ||
+            current.sessionID !== sessionID ||
+            current.promotedSeq !== undefined ||
+            current.cancelledSeq !== undefined ||
+            current.held ||
+            current.agentTaskID ||
+            current.prompt.execution?.interactive !== true
+          )
+            return
+          return {
+            sessionID,
+            messageID: id,
+            timestamp: yield* DateTime.now,
+            decision: "cancel" as const,
+            reason: "Interrupted by user",
+          }
+        }),
+      )
       const current = yield* find(db, id)
-      if (!current || current.sessionID !== sessionID || current.promotedSeq !== undefined ||
-        current.cancelledSeq !== undefined || current.held || current.agentTaskID ||
-        current.prompt.execution?.interactive !== true) return
-      return { sessionID, messageID: id, timestamp: yield* DateTime.now, decision: "cancel" as const, reason: "Interrupted by user" }
-    }))
-    const current = yield* find(db, id)
-    return current?.sessionID === sessionID && current.cancelledSeq !== undefined ? id : undefined
-  }))
+      return current?.sessionID === sessionID && current.cancelledSeq !== undefined ? id : undefined
+    }),
+  )
   return cancelled.filter((id): id is SessionMessage.ID => id !== undefined)
 })
 
@@ -365,26 +391,23 @@ const publish = Effect.fn("SessionInput.publish")(function* (
     const id = SessionMessage.ID.make(row.id)
     // Agent and Team admissions carry trusted sender metadata. Read the
     // durable event; prompt text and process-local event metadata are not provenance.
-    const admission =
-      id.startsWith("msg_agent_progress_") || id.startsWith("msg_team_") || id.startsWith("msg_cross_") ||
-      id.startsWith("msg_workflow_notification_")
-        ? yield* db
-          .select({ data: EventTable.data })
-          .from(EventTable)
-          .where(
-            and(
-              eq(EventTable.aggregate_id, sessionID),
-              eq(EventTable.seq, row.admitted_seq),
-              eq(
-                EventTable.type,
-              `${SessionEvent.PromptAdmitted.type}.${SessionEvent.PromptAdmitted.durable?.version}`,
-              ),
-            ),
-          )
-          .get()
-          .pipe(Effect.orDie)
-        : undefined
+    const admission = yield* db
+      .select({ data: EventTable.data })
+      .from(EventTable)
+      .where(
+        and(
+          eq(EventTable.aggregate_id, sessionID),
+          eq(EventTable.seq, row.admitted_seq),
+          eq(EventTable.type, `${SessionEvent.PromptAdmitted.type}.${SessionEvent.PromptAdmitted.durable?.version}`),
+        ),
+      )
+      .get()
+      .pipe(Effect.orDie)
     const metadata =
+      (id.startsWith("msg_agent_progress_") ||
+        id.startsWith("msg_team_") ||
+        id.startsWith("msg_cross_") ||
+        id.startsWith("msg_workflow_notification_")) &&
       admission?.data.messageID === id &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata) &&
       Schema.is(Schema.Record(Schema.String, Schema.Unknown))(admission.data.metadata.origin) &&
@@ -393,8 +416,8 @@ const publish = Effect.fn("SessionInput.publish")(function* (
         admission.data.metadata.taskNotification === true &&
         admission.data.metadata.origin.kind === "task-notification") ||
         (id.startsWith("msg_cross_") &&
-        (admission.data.metadata.origin.kind === "cross-session-message" ||
-          admission.data.metadata.origin.kind === "cross-session-status")) ||
+          (admission.data.metadata.origin.kind === "cross-session-message" ||
+            admission.data.metadata.origin.kind === "cross-session-status")) ||
         (admission.data.metadata.ordinaryTaskProgress === true &&
           admission.data.metadata.origin.kind === "agent-message") ||
         (id.startsWith("msg_team_") &&
@@ -405,14 +428,30 @@ const publish = Effect.fn("SessionInput.publish")(function* (
         ? admission.data.metadata
         : undefined
     yield* events
-      .publish(SessionEvent.Prompted, {
-        sessionID,
-        timestamp: DateTime.makeUnsafe(row.time_created),
-        messageID: id,
-        prompt: decodePrompt(row.prompt),
-        delivery: row.delivery,
-        ...(metadata ? { metadata } : {}),
-      })
+      .publishComputed(
+        SessionEvent.Prompted,
+        Effect.gen(function* () {
+          const session = yield* db
+            .select({ revert: SessionTable.revert, metadata: SessionTable.metadata })
+            .from(SessionTable)
+            .where(eq(SessionTable.id, sessionID))
+            .get()
+            .pipe(Effect.orDie)
+          if (session?.metadata?.revertPreparation)
+            return yield* Effect.die(new Error("File restoration must finish before continuing"))
+          return {
+            sessionID,
+            timestamp: DateTime.makeUnsafe(row.time_created),
+            messageID: id,
+            prompt: decodePrompt(row.prompt),
+            delivery: row.delivery,
+            ...(metadata ? { metadata } : {}),
+            ...(admission?.data.continueRevert === true && session?.revert
+              ? { revertRevision: RevertHistory.summaryScope(session.revert) }
+              : {}),
+          }
+        }),
+      )
       .pipe(
         Effect.catchDefect((defect) =>
           defect instanceof LifecycleConflict

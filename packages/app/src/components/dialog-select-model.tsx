@@ -308,14 +308,13 @@ export function ModelSelectorPopoverV2(props: {
     }
     setStore({ open: false, search: "", active: "" })
   }
-  const select = (item: ModelItem) => {
-    model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
-    props.onClose?.()
-  }
   const selectModel = (item: ModelItem) => {
+    // Commit the selection before closing. Hidden pages may suspend animation
+    // frames indefinitely; only focus restoration may depend on that animation.
+    void model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
     restoreTrigger = false
     setOpen(false)
-    afterClose(() => select(item))
+    afterClose(() => props.onClose?.())
   }
   const manage = () => {
     restoreTrigger = false

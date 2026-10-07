@@ -47,7 +47,8 @@ export interface Interface {
    * tree. Returns `undefined` when snapshots are disabled, unsupported, or the
    * best-effort capture fails.
    */
-  readonly capture: () => Effect.Effect<ID | undefined>
+  /** Additional known files outside the Location directory, still relative to this project. */
+  readonly capture: (paths?: readonly RelativePath[]) => Effect.Effect<ID | undefined>
 
   /**
    * List project-relative paths changed between two captured trees without
@@ -144,14 +145,17 @@ const layer = Layer.effect(
       return Config.latest(yield* config.entries(), "snapshots") !== false
     })
 
-    const capture = Effect.fn("Snapshot.capture")(function* () {
+    const capture = Effect.fn("Snapshot.capture")(function* (paths?: readonly RelativePath[]) {
       if (!(yield* enabled())) return undefined
       return yield* Effect.gen(function* () {
         const repo = yield* repository()
         return ID.make(
           yield* git.tree.capture({
             repository: repo,
-            scopes: [yield* scope()],
+            // Recorded filenames are literal, including brackets and other Git pathspec characters.
+            scopes: Array.from(
+              new Set([yield* scope(), ...(paths ?? []).map((file) => RelativePath.make(`:(top,literal)${file}`))]),
+            ),
             ignores: (yield* state).source,
             maximumUntrackedFileBytes: 2 * 1024 * 1024,
             exclude: SnapshotFiles.exclude,

@@ -17,6 +17,7 @@ import { ExperimentalApi } from "./groups/experimental"
 import { FileApi } from "./groups/file"
 import { InstanceApi } from "./groups/instance"
 import { McpApi } from "./groups/mcp"
+import { PluginsApi } from "./groups/plugins"
 import { PermissionApi } from "./groups/permission"
 import { ProjectApi } from "./groups/project"
 import { ProjectCopyApi } from "./groups/project-copy"
@@ -28,6 +29,8 @@ import { SyncApi } from "./groups/sync"
 import { TuiApi } from "./groups/tui"
 import { TeamApi } from "./groups/team"
 import { WorkspaceApi } from "./groups/workspace"
+import { WebInsightsApi } from "./groups/web-insights"
+import { WebSessionContextPlanApi } from "./groups/web-session-context-plan"
 import { makeApi } from "@stodex-ai/protocol/api"
 import { LocationMiddleware } from "@stodex-ai/server/location"
 import { SessionLocationMiddleware } from "@stodex-ai/server/middleware/session-location"
@@ -71,6 +74,7 @@ export const InstanceHttpApi = HttpApi.make("stodex-instance")
   .addHttpApi(FileApi)
   .addHttpApi(InstanceApi)
   .addHttpApi(McpApi)
+  .addHttpApi(PluginsApi)
   .addHttpApi(ProjectApi)
   .addHttpApi(ProjectCopyApi)
   .addHttpApi(PtyApi)
@@ -82,6 +86,8 @@ export const InstanceHttpApi = HttpApi.make("stodex-instance")
   .addHttpApi(TuiApi)
   .addHttpApi(TeamApi)
   .addHttpApi(WorkspaceApi)
+  .addHttpApi(WebInsightsApi)
+  .addHttpApi(WebSessionContextPlanApi)
   .middleware(SchemaErrorMiddleware)
 
 export const StodexHttpApi = HttpApi.make("stodex")

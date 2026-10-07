@@ -24,6 +24,7 @@ import { Revert } from "@stodex-ai/schema/revert"
 import { SessionEvent } from "@stodex-ai/schema/session-event"
 import { TaskList } from "@stodex-ai/schema/task-list"
 import { SessionWorktree } from "@stodex-ai/schema/session-worktree"
+import { SessionAgentTask } from "@stodex-ai/schema/session-agent-task"
 
 const SessionsQueryFields = {
   workspace: Workspace.ID.pipe(Schema.optional),
@@ -185,6 +186,22 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         ),
     )
     .add(
+      HttpApiEndpoint.get("session.agentTasks", "/api/session/:sessionID/agent-tasks", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Array(SessionAgentTask.Member) }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.agentTasks",
+            summary: "List ordinary session agent tasks",
+            description:
+              "Read the latest durable Task per child in this session's ordinary descendant tree, excluding Workflow and unrelated fork sessions. Does not resume or control execution.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.post("session.switchAgent", "/api/session/:sessionID/agent", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ agent: Agent.ID }),
@@ -342,7 +359,12 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.post("session.revert.stage", "/api/session/:sessionID/revert/stage", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({ messageID: SessionMessage.ID, files: Schema.Boolean.pipe(Schema.optional) }),
+        payload: Schema.Struct({
+          messageID: SessionMessage.ID,
+          boundary: Schema.Literals(["before", "after"]).pipe(Schema.optional),
+          partID: Schema.String.pipe(Schema.optional),
+          files: Schema.Boolean.pipe(Schema.optional),
+        }),
         success: Schema.Struct({ data: Revert.State }),
         error: [MessageNotFoundError, SessionNotFoundError, UnknownError],
       })
@@ -397,7 +419,12 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.backgroundTasks", summary: "Move foreground tasks to the background" })),
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.backgroundTasks",
+            summary: "Move foreground tasks to the background",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.get("session.shells", "/api/session/:sessionID/shell", {
@@ -406,7 +433,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.shells", summary: "List session background shells" })),
+        .annotateMerge(
+          OpenApi.annotations({ identifier: "v2.session.shells", summary: "List session background shells" }),
+        ),
     )
     .add(
       HttpApiEndpoint.get("session.shellOutput", "/api/session/:sessionID/shell/:taskID/output", {
@@ -415,7 +444,12 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         error: [SessionNotFoundError, InvalidRequestError, UnknownError],
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.shellOutput", summary: "Read the last 8KB of background shell output" })),
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.shellOutput",
+            summary: "Read the last 8KB of background shell output",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.post("session.stopShell", "/api/session/:sessionID/shell/:taskID/stop", {
@@ -424,7 +458,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         error: [SessionNotFoundError, InvalidRequestError],
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.stopShell", summary: "Stop a session background shell" })),
+        .annotateMerge(
+          OpenApi.annotations({ identifier: "v2.session.stopShell", summary: "Stop a session background shell" }),
+        ),
     )
     .add(
       HttpApiEndpoint.get("session.tasks", "/api/session/:sessionID/task", {
@@ -433,9 +469,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({ identifier: "v2.session.tasks", summary: "Get the session task list" }),
-        ),
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.tasks", summary: "Get the session task list" })),
     )
     .add(
       HttpApiEndpoint.post("session.clearCompletedTasks", "/api/session/:sessionID/task/clear-completed", {
@@ -445,7 +479,12 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.clearCompletedTasks", summary: "Clear the task list only when every task is completed" })),
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.clearCompletedTasks",
+            summary: "Clear the task list only when every task is completed",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.get("session.contextRequest", "/api/session/:sessionID/context/request", {
@@ -512,7 +551,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.interrupt",
             summary: "Interrupt session execution",
-            description: "Interrupt active execution and cancel only the specified pending interactive inputs. Returns the IDs confirmed cancelled.",
+            description:
+              "Interrupt active execution and cancel only the specified pending interactive inputs. Returns the IDs confirmed cancelled.",
           }),
         ),
     )

@@ -8266,6 +8266,63 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  for (const mode of ["auto", "overflow"] as const)
+    it.effect(`preserves redo history while internal notifications ${mode} compact the staged view`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* SessionV2.Service
+        const events = yield* EventV2.Service
+        const database = yield* Database.Service
+        const first = SessionMessage.ID.create()
+        const hidden = SessionMessage.ID.create()
+        for (const [messageID, text] of [[first, "Visible investigation ".repeat(180)], [hidden, "RESTORE_HIDDEN_REDO_TAIL"]] as const)
+          yield* events.publish(SessionEvent.Prompted, { sessionID, messageID, timestamp: yield* DateTime.now, prompt: Prompt.make({ text }), delivery: "steer" })
+        yield* events.publish(SessionEvent.RevertEvent.Staged, {
+          sessionID, timestamp: yield* DateTime.now,
+          revert: { messageID: hidden, boundary: "before", revision: "notification-scope", messageIDs: [hidden], restoreFiles: false },
+        })
+        currentModel = mode === "auto"
+          ? Model.make({ ...compactModel, route: OpenAIChat.route.with({ limits: { context: 4_000, output: 50, autoCompactTokens: 1_500 } }) })
+          : recoveryModel
+        const notifications: SessionMessage.ID[] = []
+        for (const round of [1, 2]) {
+          requests.length = 0
+          responses = [
+            ...(mode === "overflow" ? [[LLMEvent.stepStart({ index: 0 }), LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })]] : []),
+            fragmentFixture("text", `staged-summary-${round}`, [`## Objective\n- Visible notification ${round}`]).completeEvents,
+            fragmentFixture("text", `staged-final-${round}`, [`Notification ${round} handled`]).completeEvents,
+          ]
+          const id = SessionMessage.ID.make(`msg_task_notification_revert_${round}`)
+          notifications.push(id)
+          yield* SessionInput.admit(database.db, events, { id, sessionID,
+            prompt: Prompt.make({ text: `<task-notification>${"Background progress ".repeat(180)}</task-notification>` }),
+            delivery: "steer", metadata: { taskNotification: true, origin: { kind: "task-notification" } },
+          })
+          yield* session.resume(sessionID)
+          expect(requests.filter((request) => request.querySource === "compact")).toHaveLength(1)
+          expect(JSON.stringify(requests)).not.toContain("RESTORE_HIDDEN_REDO_TAIL")
+          expect((yield* session.get(sessionID)).revert?.revision).toBe("notification-scope")
+          expect((yield* session.context(sessionID)).find((message) => message.type === "compaction")?.metadata).toMatchObject({ revertContext: { sessionID, scope: "notification-scope" } })
+        }
+        yield* events.publish(SessionEvent.RevertEvent.Cleared, { sessionID, timestamp: yield* DateTime.now })
+        const restored = yield* session.context(sessionID)
+        expect(restored.some((message) => message.id === hidden)).toBe(true)
+        expect(restored.filter((message) => message.type === "compaction")).toHaveLength(0)
+        for (const id of notifications) expect(restored.some((message) => message.id === id)).toBe(true)
+        yield* replaySessionProjection(sessionID)
+        expect(yield* session.context(sessionID)).toEqual(restored)
+        currentModel = model
+        requests.length = 0
+        responses = [fragmentFixture("text", "after-redo-notification", ["Restored history used"]).completeEvents]
+        yield* SessionInput.admit(database.db, events, { id: SessionMessage.ID.create(), sessionID,
+          prompt: Prompt.make({ text: "<task-notification>Report using restored history</task-notification>" }), delivery: "steer",
+          metadata: { taskNotification: true, origin: { kind: "task-notification" } },
+        })
+        yield* session.resume(sessionID)
+        expect(JSON.stringify(requests.at(-1)?.messages)).toContain("RESTORE_HIDDEN_REDO_TAIL")
+        expect(requests.at(-1)?.system.filter((part) => part.text === "Initial context")).toHaveLength(1)
+      }), 30_000)
+
   it.effect("uses provider usage as the OMP compaction floor and resets it at the summary boundary", () =>
     Effect.gen(function* () {
       yield* setup

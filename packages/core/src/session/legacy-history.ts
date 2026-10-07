@@ -2,12 +2,14 @@ export * as LegacySessionHistory from "./legacy-history"
 
 import { and, asc, eq, notExists } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
+import type { Revert } from "@stodex-ai/schema/revert"
 import { Database } from "../database/database"
 import { SessionV1 } from "../v1/session"
 import { MessageDecodeError } from "./error"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
-import { MessageTable, PartTable, SessionMessageTable } from "./sql"
+import { MessageTable, PartTable, SessionMessageTable, SessionTable } from "./sql"
+import { RevertHistory } from "./revert-history"
 import { toLLMMessages } from "./runner/to-llm-message"
 
 /** Read legacy records on demand; never rewrite their IDs, usage, or transcript. */
@@ -61,7 +63,19 @@ export const context = Effect.fn("LegacySessionHistory.context")(function* (
   db: Database.Interface["db"],
   sessionID: SessionSchema.ID,
 ) {
-  return yield* Effect.forEach(filterCompacted((yield* load(db, sessionID)).toReversed()), (message) =>
+  const session = yield* db
+    .select({ revert: SessionTable.revert })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  const revert = yield* RevertHistory.project(db, sessionID, session?.revert ?? null)
+  const hidden = new Set<string>(revert?.messageIDs ?? [])
+  const parts = new Set(revert?.partIDs ?? [])
+  const visible = (yield* load(db, sessionID))
+    .filter((message) => !hidden.has(message.info.id))
+    .map((message) => ({ ...message, parts: message.parts.filter((part) => !parts.has(part.id)) }))
+  return yield* Effect.forEach(filterCompacted(visible.toReversed()), (message) =>
     Schema.decodeUnknownEffect(Schema.toType(SessionMessage.Message))(convert(message)).pipe(
       Effect.mapError(() => new MessageDecodeError({ sessionID, messageID: SessionMessage.ID.make(message.info.id) })),
     ),
@@ -72,8 +86,14 @@ export const context = Effect.fn("LegacySessionHistory.context")(function* (
 export const messages = Effect.fn("LegacySessionHistory.messages")(function* (
   db: Database.Interface["db"],
   sessionID: SessionSchema.ID,
+  revert?: Revert.State | null,
 ) {
-  const history = yield* load(db, sessionID)
+  const hidden = new Set<string>(revert?.messageIDs ?? [])
+  const parts = new Set(revert?.partIDs ?? [])
+  // Filter original part IDs before conversion: tool parts become call IDs in V2.
+  const history = (yield* load(db, sessionID))
+    .filter((message) => !hidden.has(message.info.id))
+    .map((message) => ({ ...message, parts: message.parts.filter((part) => !parts.has(part.id)) }))
   const converted = yield* Effect.forEach(history, (message) =>
     Schema.decodeUnknownEffect(Schema.toType(SessionMessage.Message))(convert(message)).pipe(
       Effect.mapError(() => new MessageDecodeError({ sessionID, messageID: SessionMessage.ID.make(message.info.id) })),
@@ -160,7 +180,8 @@ function convert(message: SessionV1.WithParts) {
           name: part.tool,
           time: {
             created: DateTime.makeUnsafe(time?.start ?? info.time.created),
-            completed: time && "end" in time && typeof time.end === "number" ? DateTime.makeUnsafe(time.end) : undefined,
+            completed:
+              time && "end" in time && typeof time.end === "number" ? DateTime.makeUnsafe(time.end) : undefined,
           },
           state:
             state.status === "pending"

@@ -3,14 +3,14 @@ import { TimelineRow } from "./timeline-row"
 
 export function webProcessRows(rows: TimelineRow.TimelineRow[], parts: { part: Part }[]) {
   // Keep the final answer visible; prior narration belongs to CodeBuddy's process steps.
-  const answer = parts.findLast((ref) => ref.part.type === "text")?.part.id
+  const answer = parts.findLast((ref) => ref.part.type === "text" && !isWebMemoryNotification(ref.part))?.part.id
   const ids = new Set(
     parts
       .filter(
         (ref) =>
           ref.part.type === "reasoning" ||
           ref.part.type === "tool" ||
-          (ref.part.type === "text" && ref.part.id !== answer),
+          (ref.part.type === "text" && ref.part.id !== answer && !isWebMemoryNotification(ref.part)),
       )
       .map((ref) => ref.part.id),
   )
@@ -34,4 +34,18 @@ export function webProcessRows(rows: TimelineRow.TimelineRow[], parts: { part: P
   })
   flush()
   return result
+}
+
+export function isWebMemoryNotification(part: Part) {
+  if (part.type !== "text" || part.synthetic !== true) return false
+  const metadata = part.metadata
+  // These durable sidechain notices arrive after the answer; they are not a
+  // replacement answer or intermediate model narration.
+  return (
+    metadata?.modelVisible === false &&
+    (metadata.memorySavedVerb === "Saved" || metadata.memorySavedVerb === "Improved") &&
+    Array.isArray(metadata.memorySavedPaths) &&
+    metadata.memorySavedPaths.length > 0 &&
+    metadata.memorySavedPaths.every((path: unknown) => typeof path === "string" && path.length > 0)
+  )
 }

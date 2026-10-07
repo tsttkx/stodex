@@ -1,19 +1,26 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
-import { Effect, Layer, Context, Schema } from "effect"
+import { Effect, Layer, Context, Schema, Option } from "effect"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
+import { SessionSchema } from "@stodex-ai/core/session/schema"
+import { SessionStore } from "@stodex-ai/core/session/store"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
+import { stage, clear, commit } from "@stodex-ai/core/session/revert"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
+import { EventV2 } from "@stodex-ai/core/event"
+import { SessionMessage } from "@stodex-ai/core/session/message"
+import { RevertHistory } from "@stodex-ai/core/session/revert-history"
+import { Database } from "@stodex-ai/core/database/database"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Snapshot } from "../snapshot"
-import { Storage } from "@/storage/storage"
 import { Session } from "./session"
-import { MessageV2 } from "./message-v2"
 import { SessionID, MessageID, PartID } from "./schema"
 import { SessionRunState } from "./run-state"
-import { SessionSummary } from "./summary"
 
 export const RevertInput = Schema.Struct({
   sessionID: SessionID,
   messageID: MessageID,
   partID: Schema.optional(PartID),
+  files: Schema.optional(Schema.Boolean),
 })
 export type RevertInput = Schema.Schema.Type<typeof RevertInput>
 
@@ -31,10 +38,10 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const sessions = yield* Session.Service
-    const snap = yield* Snapshot.Service
-    const storage = yield* Storage.Service
+    const store = yield* SessionStore.Service
+    const locations = yield* LocationServiceMap.Service
+    const database = yield* Database.Service
     const events = yield* EventV2Bridge.Service
-    const summary = yield* SessionSummary.Service
     const state = yield* SessionRunState.Service
 
     const revert = Effect.fn("SessionRevert.revert")(function* (input: RevertInput) {
@@ -44,18 +51,16 @@ const layer = Layer.effect(
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
 
       let rev: Session.Info["revert"]
-      const patches: Snapshot.Patch[] = []
       for (const msg of all) {
         if (msg.info.role === "user") lastUser = msg.info
         const remaining = []
         for (const part of msg.parts) {
           if (rev) {
-            if (part.type === "patch") patches.push(part)
             continue
           }
 
           if (!rev) {
-            if ((msg.info.id === input.messageID && !input.partID) || part.id === input.partID) {
+            if ((String(msg.info.id) === input.messageID && !input.partID) || part.id === input.partID) {
               const partID = remaining.some((item) => ["text", "tool"].includes(item.type)) ? input.partID : undefined
               rev = {
                 messageID: !partID && lastUser ? lastUser.id : msg.info.id,
@@ -67,72 +72,83 @@ const layer = Layer.effect(
         }
       }
 
+      if (!input.partID) {
+        const history = yield* RevertHistory.load(database.db, SessionSchema.ID.make(input.sessionID))
+        const index = history.ids.findIndex((id) => String(id) === input.messageID)
+        if (index < 0) return session
+        const users = new Set<string>([
+          ...history.legacy.filter((message) => message.info.role === "user").map((message) => message.info.id),
+          ...history.native.filter((message) => message.type === "user").map((message) => message.id),
+        ])
+        rev = {
+          messageID: MessageID.make(history.ids.slice(0, index + 1).findLast((id) => users.has(id)) ?? input.messageID),
+        }
+      }
       if (!rev) return session
-
-      rev.snapshot = session.revert?.snapshot ?? (yield* snap.track())
-      if (session.revert?.snapshot) yield* snap.restore(session.revert.snapshot)
-      yield* snap.revert(patches)
-      if (rev.snapshot) rev.diff = yield* snap.diff(rev.snapshot)
-      const range = all.filter((msg) => msg.info.id >= rev.messageID)
-      const diffs = yield* summary.computeDiff({ messages: range })
-      yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore)
-      yield* events.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
-      yield* sessions.setRevert({
-        sessionID: input.sessionID,
-        revert: rev,
-        summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
-        },
-      })
+      const current = yield* store.get(SessionSchema.ID.make(input.sessionID))
+      if (!current) return session
+      const execution = Option.getOrUndefined(yield* Effect.serviceOption(SessionExecution.Service))
+      const request = {
+        sessionID: SessionSchema.ID.make(input.sessionID),
+        messageID: SessionMessage.ID.make(rev.messageID),
+        boundary: "before" as const,
+        partID: rev.partID,
+        files: input.files !== false,
+      }
+      yield* (
+        execution?.revert
+          ? execution.revert({ ...request, action: "stage" })
+          : stage({ ...request, session: current }).pipe(
+              Effect.provideService(Database.Service, database),
+              Effect.provideService(EventV2.Service, events),
+              Effect.provide(locations.get(current.location).pipe(Layer.orDie)),
+            )
+      ).pipe(
+        Effect.mapError(
+          (error) =>
+            new Snapshot.RestoreError({
+              snapshot: session.revert?.snapshot ?? "",
+              message: "message" in error ? String(error.message) : String(error),
+            }),
+        ),
+      )
       return yield* sessions.get(input.sessionID).pipe(Effect.orDie)
     })
 
     const unrevert = Effect.fn("SessionRevert.unrevert")(function* (input: { sessionID: SessionID }) {
-      yield* Effect.logInfo("unreverting", { sessionID: input.sessionID })
       yield* state.assertNotBusy(input.sessionID)
-      const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-      if (!session.revert) return session
-      if (session.revert.snapshot) yield* snap.restore(session.revert.snapshot)
-      yield* sessions.clearRevert(input.sessionID)
+      const current = yield* store.get(SessionSchema.ID.make(input.sessionID))
+      if (current) {
+        const execution = Option.getOrUndefined(yield* Effect.serviceOption(SessionExecution.Service))
+        yield* (
+          execution?.revert
+            ? execution.revert({ sessionID: current.id, action: "clear" })
+            : clear(current).pipe(
+                Effect.provideService(Database.Service, database),
+                Effect.provideService(EventV2.Service, events),
+                Effect.provide(locations.get(current.location).pipe(Layer.orDie)),
+              )
+        ).pipe(
+          Effect.mapError(
+            (error) =>
+              new Snapshot.RestoreError({
+                snapshot: "",
+                message: "message" in error ? String(error.message) : String(error),
+              }),
+          ),
+        )
+      }
       return yield* sessions.get(input.sessionID).pipe(Effect.orDie)
     })
 
     const cleanup = Effect.fn("SessionRevert.cleanup")(function* (session: Session.Info) {
       if (!session.revert) return
-      const sessionID = session.id
-      const msgs = yield* sessions.messages({ sessionID }).pipe(Effect.orDie)
-      const messageID = session.revert.messageID
-      const remove = [] as SessionV1.WithParts[]
-      let target: SessionV1.WithParts | undefined
-      for (const msg of msgs) {
-        if (msg.info.id < messageID) continue
-        if (msg.info.id > messageID) {
-          remove.push(msg)
-          continue
-        }
-        if (session.revert.partID) {
-          target = msg
-          continue
-        }
-        remove.push(msg)
-      }
-      for (const msg of remove) {
-        yield* sessions.removeMessage({ sessionID, messageID: msg.info.id })
-      }
-      if (session.revert.partID && target) {
-        const partID = session.revert.partID
-        const idx = target.parts.findIndex((part) => part.id === partID)
-        if (idx >= 0) {
-          const removeParts = target.parts.slice(idx)
-          target.parts = target.parts.slice(0, idx)
-          for (const part of removeParts) {
-            yield* sessions.removePart({ sessionID, messageID: target.info.id, partID: part.id })
-          }
-        }
-      }
-      yield* sessions.clearRevert(sessionID)
+      const current = yield* store.get(SessionSchema.ID.make(session.id))
+      if (!current) return
+      const execution = Option.getOrUndefined(yield* Effect.serviceOption(SessionExecution.Service))
+      yield* execution?.revert
+        ? execution.revert({ sessionID: current.id, action: "commit" }).pipe(Effect.orDie)
+        : commit(current).pipe(Effect.provideService(EventV2.Service, events))
     })
 
     return Service.of({ revert, unrevert, cleanup })
@@ -142,7 +158,14 @@ const layer = Layer.effect(
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [Session.node, Snapshot.node, Storage.node, EventV2Bridge.node, SessionSummary.node, SessionRunState.node],
+  deps: [
+    Database.node,
+    SessionStore.node,
+    LocationServiceMap.node,
+    Session.node,
+    EventV2Bridge.node,
+    SessionRunState.node,
+  ],
 })
 
 export * as SessionRevert from "./revert"

@@ -16,6 +16,10 @@ import { AgentMessage } from "../agent-message"
 import { Database } from "../../database/database"
 import { TeamStore } from "../../team-store"
 import { SessionInput } from "../input"
+import { SessionRevert } from "../revert"
+import { Revert } from "@stodex-ai/schema/revert"
+import { Snapshot } from "../../snapshot"
+import { Location } from "../../location"
 
 /** Current-process routing for implicit-local Locations. Future remote placement belongs here. */
 const layer = Layer.effect(
@@ -45,6 +49,15 @@ const layer = Layer.effect(
     const isPromptAdmitted = Schema.is(SessionEvent.PromptAdmitted)
     const isTaskSettled = Schema.is(SessionEvent.AgentTask.Settled)
     type Operation =
+      | {
+          readonly type: "revert"
+          readonly input: SessionExecution.RevertOperation
+          readonly result: Deferred.Deferred<
+            Revert.State | undefined,
+            SessionRevert.MessageNotFoundError | Snapshot.Error
+          >
+          readonly done: Deferred.Deferred<void, SessionRunner.RunError>
+        }
       | { readonly type: "summary"; readonly done: Deferred.Deferred<void, SessionRunner.RunError> }
       | {
           readonly type: "compact"
@@ -83,7 +96,11 @@ const layer = Layer.effect(
         cancel?: () => Effect.Effect<void>
       }
     >()
-    const publishStatus = (sessionID: SessionSchema.ID, status: SessionStatusEvent.Info, location: SessionSchema.Info["location"]) =>
+    const publishStatus = (
+      sessionID: SessionSchema.ID,
+      status: SessionStatusEvent.Info,
+      location: SessionSchema.Info["location"],
+    ) =>
       Effect.suspend(() =>
         typeof events.publish === "function"
           ? events.publish(SessionStatusEvent.Status, { sessionID, status }, { location })
@@ -94,15 +111,15 @@ const layer = Layer.effect(
         owner: (sessionID) => tasks.get(sessionID)?.taskID,
         drain: Effect.fnUntraced(
           function* (sessionID: SessionSchema.ID, force) {
-        const registered = tasks.get(sessionID)
-        if (registered && !registered.ready) return
-        if (registered) registered.started = true
-        const operationWakeup = operationWakeups.delete(sessionID)
-        const advisoryWakeup = advisoryWakeups.delete(sessionID)
+            const registered = tasks.get(sessionID)
+            if (registered && !registered.ready) return
+            if (registered) registered.started = true
+            const operationWakeup = operationWakeups.delete(sessionID)
+            const advisoryWakeup = advisoryWakeups.delete(sessionID)
             const userWakeup = userWakeups.delete(sessionID)
-        if (!force && operationWakeup && !advisoryWakeup && !operations.has(sessionID)) return
-        const session = yield* store.get(sessionID)
-        if (!session) return yield* Effect.die(`Session not found: ${sessionID}`)
+            if (!force && operationWakeup && !advisoryWakeup && !operations.has(sessionID)) return
+            const session = yield* store.get(sessionID)
+            if (!session) return yield* Effect.die(`Session not found: ${sessionID}`)
             const copied = session.metadata?.copiedSession
             if (copied && typeof copied === "object" && "complete" in copied && copied.complete === false)
               return yield* new SessionRunner.TaskExecutionError({
@@ -127,7 +144,7 @@ const layer = Layer.effect(
                   message: "This session belongs to another local host",
                 })
             }
-        yield* publishStatus(sessionID, { type: "busy" }, session.location)
+            yield* publishStatus(sessionID, { type: "busy" }, session.location)
             return yield* Effect.gen(function* () {
               const binding = session.metadata?.teamTaskBinding
               const member =
@@ -197,88 +214,142 @@ const layer = Layer.effect(
                         userWakeups.add(sessionID)
                     })
                   if (!task.run && !runner.task)
-                    return Effect.fail(new SessionRunner.TaskExecutionError({ message: "Ordinary Task execution is unavailable in this Location" }))
+                    return Effect.fail(
+                      new SessionRunner.TaskExecutionError({
+                        message: "Ordinary Task execution is unavailable in this Location",
+                      }),
+                    )
                   return (task.run ? task.run(runner) : runner.task!({ sessionID, taskID: task.taskID })).pipe(
-                    Effect.tap((result) => Effect.sync(() => {
-              task.result = result
-            })),
+                    Effect.tap((result) =>
+                      Effect.sync(() => {
+                        task.result = result
+                      }),
+                    ),
                     Effect.asVoid,
                   )
                 }
                 const next: (
-            initial: boolean,
-          ) => Effect.Effect<void, SessionRunner.RunError, SessionShell.Service> = (initial) =>
-            Effect.suspend(() => {
-              const queued = operations.get(sessionID)?.shift()
-              if (operations.get(sessionID)?.length === 0) operations.delete(sessionID)
-              const current = queued
-                ? queued.type === "summary" ? runner.summarize(sessionID) : queued.type === "compact"
-                  ? runner
-                      .compact({
-                        sessionID,
-                        requestID: queued.requestID,
-                        customInstructions: queued.customInstructions,
-                        model: queued.model,
-                        reason: queued.reason,
-                      })
-                      .pipe(Effect.andThen(runner.run({ sessionID, force: false })))
-                  : SessionShell.Service.use((shell) => shell.run(queued.input)).pipe(
-                      Effect.andThen(queued.resume ? runner.run({ sessionID, force: false }) : Effect.void),
+                  initial: boolean,
+                ) => Effect.Effect<
+                  void,
+                  SessionRunner.RunError,
+                  SessionShell.Service | Snapshot.Service | Location.Service
+                > = (initial) =>
+                  Effect.suspend(() => {
+                    const queued = operations.get(sessionID)?.shift()
+                    if (operations.get(sessionID)?.length === 0) operations.delete(sessionID)
+                    const current: Effect.Effect<
+                      void,
+                      SessionRunner.RunError,
+                      SessionShell.Service | Snapshot.Service | Location.Service
+                    > = queued
+                      ? queued.type === "revert"
+                        ? Effect.gen(function* () {
+                            const fresh = yield* store.get(sessionID)
+                            if (!fresh) return yield* Effect.die(`Session not found: ${sessionID}`)
+                            return yield* queued.input.action === "stage"
+                              ? SessionRevert.stage({ ...queued.input, session: fresh })
+                              : queued.input.action === "clear"
+                                ? SessionRevert.clear(fresh).pipe(Effect.as(undefined))
+                                : SessionRevert.commit(fresh).pipe(Effect.as(undefined))
+                          }).pipe(
+                            Effect.provideService(Database.Service, database),
+                            Effect.provideService(EventV2.Service, events),
+                            Effect.exit,
+                            Effect.flatMap((exit) => Deferred.done(queued.result, exit)),
+                            Effect.asVoid,
+                          )
+                        : queued.type === "summary"
+                          ? runner.summarize(sessionID)
+                          : queued.type === "compact"
+                            ? Effect.gen(function* () {
+                                // Manual compaction continues the selected history, as legacy summarize does.
+                                // Commit inline under this owner; enqueuing another operation would deadlock.
+                                const fresh = yield* store.get(sessionID)
+                                if (fresh?.revert)
+                                  yield* SessionRevert.commit(fresh).pipe(
+                                    Effect.provideService(EventV2.Service, events),
+                                  )
+                                yield* runner.compact({
+                                  sessionID,
+                                  requestID: queued.requestID,
+                                  customInstructions: queued.customInstructions,
+                                  model: queued.model,
+                                  reason: queued.reason,
+                                })
+                                yield* runner.run({ sessionID, force: false })
+                              })
+                            : SessionShell.Service.use((shell) => shell.run(queued.input)).pipe(
+                                Effect.andThen(queued.resume ? runner.run({ sessionID, force: false }) : Effect.void),
+                              )
+                      : runner.run({ sessionID, force: initial })
+                    return current.pipe(
+                      Effect.onExit((exit) =>
+                        queued ? Deferred.done(queued.done, exit).pipe(Effect.asVoid) : Effect.void,
+                      ),
+                      Effect.andThen(Effect.suspend(() => (operations.has(sessionID) ? next(false) : Effect.void))),
                     )
-                : runner.run({ sessionID, force: initial })
-              return current.pipe(
-                Effect.onExit((exit) =>
-                  queued ? Deferred.done(queued.done, exit).pipe(Effect.asVoid) : Effect.void,
-                ),
-                Effect.andThen(
-                  Effect.suspend(() => (operations.has(sessionID) ? next(false) : Effect.void)),
-                ),
-              )
-            })
-          return next(force)
+                  })
+                return next(force)
               })
             }).pipe(
               Effect.provideService(SessionExecution.Service, execution),
               Effect.provideService(LocationServiceMap.Service, locations),
               Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
-              Effect.tapCause((cause) => Effect.gen(function* () {
-            if (Cause.hasInterruptsOnly(cause)) return
-            yield* Effect.logError("Failed to drain Session", cause).pipe(Effect.annotateLogs({ sessionID }))
-            // Pre-provider failures have no assistant step to carry an error.
-            // Advisory wakes have no HTTP waiter either, so notify the owning UI.
-            if (typeof events.publish !== "function") return
-            const error = Cause.squash(cause)
-            yield* events.publish(SessionV1.Event.Error, {
-              sessionID,
-              error: { name: "UnknownError", data: { message: error instanceof Error ? error.message : String(error) } },
-            }, { location: session.location })
-          })),
-              Effect.ensuring(
-            publishStatus(sessionID, { type: "idle" }, session.location).pipe(Effect.asVoid),
-          ),
+              Effect.tapCause((cause) =>
+                Effect.gen(function* () {
+                  if (Cause.hasInterruptsOnly(cause)) return
+                  yield* Effect.logError("Failed to drain Session", cause).pipe(Effect.annotateLogs({ sessionID }))
+                  // Pre-provider failures have no assistant step to carry an error.
+                  // Advisory wakes have no HTTP waiter either, so notify the owning UI.
+                  if (typeof events.publish !== "function") return
+                  const error = Cause.squash(cause)
+                  yield* events.publish(
+                    SessionV1.Event.Error,
+                    {
+                      sessionID,
+                      error: {
+                        name: "UnknownError",
+                        data: { message: error instanceof Error ? error.message : String(error) },
+                      },
+                    },
+                    { location: session.location },
+                  )
+                }),
+              ),
+              Effect.ensuring(publishStatus(sessionID, { type: "idle" }, session.location).pipe(Effect.asVoid)),
             )
           },
-          (effect, sessionID) => effect.pipe(
-        Effect.onExit((exit) => {
-          const task = tasks.get(sessionID)
-          if (task?.started && !task.finished) {
-            task.finished = true
-            Deferred.doneUnsafe(task.done, Exit.isFailure(exit)
-              ? Exit.failCause(exit.cause)
-              : task.result ? Exit.succeed(task.result)
-                : Exit.fail(new SessionRunner.TaskExecutionError({ message: "Task execution ended without an outcome" })))
-          }
-          // Initialization can fail before an operation is shifted from the queue.
-          // Settle all waiters on failure; interruption still preserves queued work.
-          if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return Effect.void
-          return Effect.sync(() => {
-            const queued = operations.get(sessionID) ?? []
-            operations.delete(sessionID)
-            operationWakeups.delete(sessionID)
-            for (const operation of queued) Deferred.doneUnsafe(operation.done, exit)
-          })
-        }),
-      ),
+          (effect, sessionID) =>
+            effect.pipe(
+              Effect.onExit((exit) => {
+                const task = tasks.get(sessionID)
+                if (task?.started && !task.finished) {
+                  task.finished = true
+                  Deferred.doneUnsafe(
+                    task.done,
+                    Exit.isFailure(exit)
+                      ? Exit.failCause(exit.cause)
+                      : task.result
+                        ? Exit.succeed(task.result)
+                        : Exit.fail(
+                            new SessionRunner.TaskExecutionError({
+                              message: "Task execution ended without an outcome",
+                            }),
+                          ),
+                  )
+                }
+                // Initialization can fail before an operation is shifted from the queue.
+                // Settle all waiters on failure; interruption still preserves queued work.
+                if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+                return Effect.sync(() => {
+                  const queued = operations.get(sessionID) ?? []
+                  operations.delete(sessionID)
+                  operationWakeups.delete(sessionID)
+                  for (const operation of queued) Deferred.doneUnsafe(operation.done, exit)
+                })
+              }),
+            ),
         ),
       })
     const wake = (sessionID: SessionSchema.ID) =>
@@ -287,12 +358,12 @@ const layer = Layer.effect(
       isTaskSettled(event) && event.data.notification
         ? wake(event.data.notification.parentSessionID)
         : isPromptAdmitted(event) &&
-      (event.metadata?.hookAsyncRewake === true ||
-        event.metadata?.taskNotification === true ||
-        event.metadata?.ordinaryTaskProgress === true ||
-        event.data.prompt.text.trimStart().startsWith("<task-notification>"))
-        ? wake(event.data.sessionID)
-        : Effect.void,
+            (event.metadata?.hookAsyncRewake === true ||
+              event.metadata?.taskNotification === true ||
+              event.metadata?.ordinaryTaskProgress === true ||
+              event.data.prompt.text.trimStart().startsWith("<task-notification>"))
+          ? wake(event.data.sessionID)
+          : Effect.void,
     )
     yield* Effect.addFinalizer(() => unsubscribe)
 
@@ -322,12 +393,15 @@ const layer = Layer.effect(
         return coordinator.active.pipe(
           Effect.flatMap((active) => {
             if (!previous && active.has(input.sessionID) && !adoption) {
-            if (tasks.get(input.sessionID) === task) tasks.delete(input.sessionID)
-            return Effect.fail(new SessionRunner.TaskExecutionError({ message: "The child Session already has an execution owner" }))
-          }
+              if (tasks.get(input.sessionID) === task) tasks.delete(input.sessionID)
+              return Effect.fail(
+                new SessionRunner.TaskExecutionError({ message: "The child Session already has an execution owner" }),
+              )
+            }
             return Effect.succeed({
               activate: Effect.sync(() => {
-                if (tasks.get(input.sessionID) === task && !task.finished) { task.ready = true
+                if (tasks.get(input.sessionID) === task && !task.finished) {
+                  task.ready = true
                   if (adoption) Deferred.doneUnsafe(adoption.ready, Effect.void)
                 }
               }),
@@ -393,14 +467,15 @@ const layer = Layer.effect(
           )
         }),
       prepareTask,
-      summarize: (sessionID) => Effect.uninterruptibleMask((restore) => {
-        const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
-        const queued = operations.get(sessionID) ?? []
-        queued.push({ type: "summary", done })
-        operations.set(sessionID, queued)
-        operationWakeups.add(sessionID)
-        return coordinator.wake(sessionID).pipe(Effect.andThen(restore(Deferred.await(done))))
-      }),
+      summarize: (sessionID) =>
+        Effect.uninterruptibleMask((restore) => {
+          const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
+          const queued = operations.get(sessionID) ?? []
+          queued.push({ type: "summary", done })
+          operations.set(sessionID, queued)
+          operationWakeups.add(sessionID)
+          return coordinator.wake(sessionID).pipe(Effect.andThen(restore(Deferred.await(done))))
+        }),
       active: coordinator.active,
       interrupt: (sessionID) =>
         Effect.suspend(() => {
@@ -414,7 +489,9 @@ const layer = Layer.effect(
             .pipe(
               Effect.andThen(Effect.suspend(() => task?.cancel?.() ?? Effect.void)),
               Effect.andThen(maintenance(sessionID, true)),
-              Effect.andThen(Effect.suspend(() => (operations.has(sessionID) ? coordinator.wake(sessionID) : Effect.void))),
+              Effect.andThen(
+                Effect.suspend(() => (operations.has(sessionID) ? coordinator.wake(sessionID) : Effect.void)),
+              ),
             )
         }),
       compact: (input) =>
@@ -432,6 +509,33 @@ const layer = Layer.effect(
           operations.set(input.sessionID, queued)
           operationWakeups.add(input.sessionID)
           return coordinator.wake(input.sessionID).pipe(Effect.andThen(restore(Deferred.await(done))))
+        }),
+      revert: (input) =>
+        Effect.uninterruptibleMask((restore) => {
+          if (tasks.has(input.sessionID))
+            return Effect.fail(
+              new Snapshot.Error({
+                operation: "restore",
+                message: "An agent task owns this session; stop it before changing its history",
+              }),
+            )
+          const done = Deferred.makeUnsafe<void, SessionRunner.RunError>()
+          const result = Deferred.makeUnsafe<
+            Revert.State | undefined,
+            SessionRevert.MessageNotFoundError | Snapshot.Error
+          >()
+          const queued = operations.get(input.sessionID) ?? []
+          queued.push({ type: "revert", input, result, done })
+          operations.set(input.sessionID, queued)
+          operationWakeups.add(input.sessionID)
+          return coordinator.wake(input.sessionID).pipe(
+            Effect.andThen(restore(Deferred.await(done))),
+            Effect.mapError(
+              (cause) =>
+                new Snapshot.Error({ operation: "restore", message: "Session maintenance did not complete", cause }),
+            ),
+            Effect.andThen(Deferred.await(result)),
+          )
         }),
       shell: (input) =>
         Effect.uninterruptibleMask((restore) => {

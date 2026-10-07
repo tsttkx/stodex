@@ -84,6 +84,29 @@ export const Task = Schema.Struct({
 })
 export type Task = typeof Task.Type
 
+/** Read-only ordinary Task tree entry. Execution authorization and prompts stay private. */
+export interface Member extends Schema.Schema.Type<typeof Member> {}
+export const Member = Schema.Struct({
+  taskID: Task.fields.taskID,
+  childID: Task.fields.childID,
+  parentID: SessionID,
+  name: Task.fields.name,
+  description: Task.fields.description,
+  agent: Task.fields.agent,
+  state: Task.fields.state,
+  background: Task.fields.query.fields.background,
+  contextMode: Task.fields.query.fields.contextMode,
+  timeCreated: Task.fields.timeCreated,
+  timeUpdated: Task.fields.timeUpdated,
+  outcome: Schema.Struct({
+    status: Outcome.fields.status,
+    reason: Outcome.fields.reason,
+    resultMessageID: Outcome.fields.resultMessageID,
+    cancellationSource: Outcome.fields.cancellationSource,
+    durationMs: Schema.Finite.pipe(optional),
+  }).pipe(optional),
+}).annotate({ identifier: "SessionAgentTask.Member" })
+
 export const Receipt = Schema.Struct({
   inputID: SessionMessage.ID,
   taskID: Schema.String,

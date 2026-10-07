@@ -36,7 +36,8 @@ import { EventTable } from "@stodex-ai/core/event/sql"
 import { SessionEvent } from "@stodex-ai/core/session/event"
 import { SessionProjector } from "@stodex-ai/core/session/projector"
 import { Prompt } from "@stodex-ai/core/session/prompt"
-import { SessionInputTable, SessionMessageTable, SessionTable } from "@stodex-ai/core/session/sql"
+import { SessionInput } from "@stodex-ai/core/session/input"
+import { PartTable, SessionInputTable, SessionMessageTable, SessionTable } from "@stodex-ai/core/session/sql"
 import { SessionMessage } from "@stodex-ai/core/session/message"
 import { Global } from "@stodex-ai/core/global"
 import { ModelV2 } from "@stodex-ai/core/model"
@@ -3346,3 +3347,197 @@ it.live(
     }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node))),
   { timeout: 60_000 },
 )
+
+
+for (const mode of ["native", "mixed", "legacy"] as const) {
+  it.instance(`foreground fork HTTP preserves ${mode} history and isolates child continuation`, () => Effect.gen(function* () {
+    const test = yield* TestInstance
+    const headers = { "x-stodex-directory": test.directory, "content-type": "application/json" }
+    const source = yield* createSession({ title: "Foreground branch source" })
+    const database = yield* Database.Service
+    const events = yield* EventV2.Service
+    if (mode !== "native") yield* createTextMessage(source.id, "legacy-source-marker")
+    if (mode !== "legacy") {
+      const timestamp = yield* DateTime.now
+      yield* events.publish(SessionEvent.Prompted, {
+        sessionID: source.id, messageID: SessionMessage.ID.create(), timestamp,
+        prompt: Prompt.make({ text: "native-source-marker" }), delivery: "steer",
+      })
+      yield* events.publish(SessionEvent.MessageCopied, {
+        sessionID: source.id, timestamp,
+        message: SessionMessage.Assistant.make({
+          id: SessionMessage.ID.create(), type: "assistant", agent: "general",
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+          content: [{ id: "answer", type: "text", text: "native-source-answer" }],
+          time: { created: timestamp, completed: timestamp }, finish: "stop",
+        }),
+      })
+    }
+    const before = yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, source.id)).all()
+    const sourceInfo = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, source.id)).get()
+    const child = yield* requestJson<Session.Info>(`/session/${source.id}/fork`, { method: "POST", headers })
+    expect(child.id).not.toBe(source.id)
+    expect(child.parentID).toBeUndefined()
+    expect(child.metadata?.agentView).toBeUndefined()
+    const rows = yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, child.id)).all()
+    if (mode !== "legacy") {
+      expect(rows.filter((row) => row.type === "user").map((row) => "text" in row.data ? row.data.text : "")).toContain("native-source-marker")
+      expect(rows.filter((row) => row.type === "assistant").flatMap((row) => "content" in row.data ? row.data.content : [])).toContainEqual({ id: "answer", type: "text", text: "native-source-answer" })
+      expect(rows.some((row) => before.some((message) => message.id === row.id))).toBe(false)
+      expect(child.metadata?.copiedSession).toEqual({ source: source.id, complete: true })
+      if (mode === "mixed") expect(rows.filter((row) => row.type === "user").map((row) => "text" in row.data ? row.data.text : "")).toContain("legacy-source-marker")
+    }
+    if (mode === "legacy") {
+      const copied = yield* requestJson<SessionV1.WithParts[]>(`/session/${child.id}/message`, { headers })
+      expect(copied.flatMap((message) => message.parts).filter((part) => part.type === "text").map((part) => part.text)).toEqual(["legacy-source-marker"])
+      expect(rows).toEqual([])
+    }
+    const admitted = yield* requestJson<{ data: { id: string; admittedSeq: number } }>(`/api/session/${child.id}/prompt`, {
+      method: "POST", headers,
+      body: JSON.stringify({ id: SessionMessage.ID.create(), prompt: { text: "child-only-continuation" }, resume: false }),
+    })
+    yield* SessionInput.promoteSteers(database.db, events, child.id, admitted.data.admittedSeq)
+    const continued = yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, child.id)).all()
+    expect(continued.some((row) => "text" in row.data && row.data.text === "child-only-continuation")).toBe(true)
+    expect(yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, source.id)).all()).toEqual(before)
+    expect(yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, source.id)).get()).toEqual(sourceInfo)
+  }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([EventV2.node, SessionProjector.node])))), { git: true, config: { formatter: false, lsp: false } }, 60000)
+}
+
+it.instance("shares native first-user undo and legacy redo while admission and exact retries preserve one history", () => Effect.gen(function* () {
+  const test = yield* TestInstance
+  const headers = { "x-stodex-directory": test.directory, "content-type": "application/json" }
+  const session = yield* createSession({ title: "shared native rollback" })
+  const events = yield* EventV2.Service
+  const database = yield* Database.Service
+  const first = SessionMessage.ID.make("msg_z_native_first")
+  const second = SessionMessage.ID.make("msg_a_native_second")
+  for (const messageID of [first, second]) yield* events.publish(SessionEvent.Prompted, {
+    sessionID: session.id, messageID, timestamp: yield* DateTime.now,
+    prompt: Prompt.make({ text: messageID }), delivery: "steer",
+  })
+  yield* database.db.update(SessionTable).set({ revert: { messageID: first } }).where(eq(SessionTable.id, session.id)).run()
+  const upgraded = yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })
+  expect(upgraded.revert?.boundary).toBe("after")
+  expect(upgraded.revert?.messageIDs).toEqual([second])
+  expect((yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, session.id)).get())?.revert).toEqual({ messageID: first })
+  const staged = yield* requestJson<{ data: { messageIDs: string[]; restoreFiles: boolean; revision: string } }>(`/api/session/${session.id}/revert/stage`, {
+    method: "POST", headers, body: JSON.stringify({ messageID: first, boundary: "before", files: false }),
+  })
+  expect(staged.data.messageIDs).toEqual([first, second])
+  expect(staged.data.restoreFiles).toBe(false)
+  const visible = yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })
+  expect(visible.revert?.messageIDs).toEqual([first, second])
+  expect(visible.revert?.revision).toBe(staged.data.revision)
+  const redo = yield* requestJson<Session.Info>(`/session/${session.id}/unrevert`, { method: "POST", headers })
+  expect(redo.revert).toBeUndefined()
+  const undone = yield* requestJson<Session.Info>(`/session/${session.id}/revert`, {
+    method: "POST", headers, body: JSON.stringify({ messageID: first }),
+  })
+  expect(undone.revert?.messageIDs).toEqual([first, second])
+  const next = yield* requestJson<{ data: { id: string; admittedSeq: number; promotedSeq?: number } }>(`/api/session/${session.id}/prompt`, {
+    method: "POST", headers, body: JSON.stringify({ id: "msg_native_continued", prompt: { text: "continue" }, resume: false }),
+  })
+  expect(next.data.promotedSeq).toBeUndefined()
+  expect(yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, session.id)).all()).toHaveLength(2)
+  yield* SessionInput.promoteSteers(database.db, events, session.id, next.data.admittedSeq)
+  expect((yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, session.id)).all()).map((message) => String(message.id))).toEqual([next.data.id])
+  const retry = yield* requestJson<{ data: { id: string; promotedSeq?: number } }>(`/api/session/${session.id}/prompt`, {
+    method: "POST", headers, body: JSON.stringify({ id: first, prompt: { text: first }, resume: false }),
+  })
+  expect(retry.data.promotedSeq).toBeDefined()
+  const after = yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })
+  expect(after.revert).toBeUndefined()
+  expect(yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, session.id)).all()).toHaveLength(1)
+}).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([EventV2.node, SessionProjector.node])))), { git: true, config: { formatter: false, lsp: false } }, 60000)
+
+
+for (const partial of [false, true]) {
+  it.live(`manual native compaction commits staged ${partial ? "legacy partial and native tail" : "native tail"} before summary and redo`, () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      yield* llm.text("summary of retained context", { usage: { input: 4, output: 3 } })
+      const directory = yield* tmpdirScoped({ git: true })
+      yield* writeV2TestProviderConfig(directory, llm.url, { autoMemoryEnabled: false })
+      const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+      const session = yield* createSession({ title: "rollback compaction", agent: "build", model: {
+        providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model"),
+      } }).pipe(provideInstanceEffect(directory))
+      const events = yield* EventV2.Service
+      const database = yield* Database.Service
+      const legacy = MessageID.ascending()
+      const retainedPart = PartID.ascending()
+      const removedPart = PartID.ascending()
+      if (partial) {
+        yield* events.publish(SessionV1.Event.MessageUpdated, { sessionID: session.id, info: {
+          id: legacy, sessionID: session.id, role: "user", agent: "build", time: { created: 1 },
+          model: { providerID: ProviderV2.ID.make("test"), modelID: ModelV2.ID.make("test-model") },
+        } })
+        for (const [id, text] of [[retainedPart, "KEEP_PARTIAL_CONTEXT"], [removedPart, "REMOVE_PARTIAL_CONTEXT"]] as const)
+          yield* events.publish(SessionV1.Event.PartUpdated, { sessionID: session.id, time: 1, part: {
+            id, messageID: legacy, sessionID: session.id, type: "text", text,
+          } })
+      }
+      const first = SessionMessage.ID.create()
+      const second = SessionMessage.ID.create()
+      for (const [messageID, text] of [[first, "KEEP_NATIVE_CONTEXT"], [second, "REMOVE_NATIVE_CONTEXT"]] as const)
+        yield* events.publish(SessionEvent.Prompted, { sessionID: session.id, messageID,
+          timestamp: yield* DateTime.now, prompt: Prompt.make({ text }), delivery: "steer",
+        })
+      yield* requestJson(`/api/session/${session.id}/revert/stage`, { method: "POST", headers,
+        body: JSON.stringify({ messageID: partial ? legacy : second, partID: partial ? removedPart : undefined, boundary: "before", files: false }),
+      })
+      const compact = yield* request(`/api/session/${session.id}/compact`, { method: "POST", headers })
+      expect(compact.status).toBe(204)
+      expect((yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })).revert).toBeUndefined()
+      const inputs = JSON.stringify(yield* llm.inputs)
+      expect(inputs).toContain(partial ? "KEEP_PARTIAL_CONTEXT" : "KEEP_NATIVE_CONTEXT")
+      expect(inputs).not.toContain("REMOVE_NATIVE_CONTEXT")
+      expect(inputs).not.toContain("REMOVE_PARTIAL_CONTEXT")
+      const rows = yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, session.id)).all()
+      expect(rows.some((row) => row.id === second)).toBe(false)
+      expect(rows.some((row) => row.id === first)).toBe(!partial)
+      expect(rows.some((row) => row.type === "compaction")).toBe(true)
+      if (partial) {
+        const parts = yield* database.db.select().from(PartTable).where(eq(PartTable.session_id, session.id)).all()
+        expect(parts.map((part) => part.id)).toEqual([retainedPart])
+      }
+      expect((yield* request(`/api/session/${session.id}/revert/clear`, { method: "POST", headers })).status).toBe(204)
+      const after = yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, session.id)).all()
+      expect(after.map((row) => row.id)).toEqual(rows.map((row) => row.id))
+      expect((yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })).revert).toBeUndefined()
+      expect(yield* llm.calls).toBe(1)
+    }).pipe(
+      Effect.provide(TestLLMServer.layer),
+      Effect.provide(AppNodeBuilder.build(LayerNode.group([CrossSpawnSpawner.node, EventV2.node, SessionProjector.node]))),
+    ), { timeout: 60000 })
+}
+
+
+it.instance("clear removes staged summaries durably and publishes existing message tombstones without deleting notifications", () => Effect.gen(function* () {
+  const test = yield* TestInstance
+  const headers = { "x-stodex-directory": test.directory, "content-type": "application/json" }
+  const session = yield* createSession({ title: "summary invalidation" })
+  const events = yield* EventV2.Service
+  const database = yield* Database.Service
+  const first = SessionMessage.ID.create()
+  const hidden = SessionMessage.ID.create()
+  for (const messageID of [first, hidden]) yield* events.publish(SessionEvent.Prompted, {
+    sessionID: session.id, messageID, timestamp: yield* DateTime.now, prompt: Prompt.make({ text: messageID }), delivery: "steer",
+  })
+  const staged = yield* requestJson<{ data: { revision: string } }>(`/api/session/${session.id}/revert/stage`, {
+    method: "POST", headers, body: JSON.stringify({ messageID: hidden, boundary: "before", files: false }),
+  })
+  const summaries = [SessionMessage.ID.create(), SessionMessage.ID.create()]
+  for (const messageID of summaries) yield* events.publish(SessionEvent.Compaction.Ended, {
+    sessionID: session.id, messageID, timestamp: yield* DateTime.now, reason: "auto", text: "summary of staged view", recent: "", revertContext: { sessionID: session.id, scope: staged.data.revision },
+  })
+  const notification = SessionMessage.ID.create()
+  yield* events.publish(SessionEvent.Synthetic, { sessionID: session.id, messageID: notification, timestamp: yield* DateTime.now, text: "preserve background completion" })
+  expect((yield* request(`/api/session/${session.id}/revert/clear`, { method: "POST", headers })).status).toBe(204)
+  const rows = yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, session.id)).all()
+  expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([first, hidden, notification]))
+  expect(rows.some((row) => summaries.includes(row.id))).toBe(false)
+  const removed = yield* database.db.select().from(EventTable).where(eq(EventTable.aggregate_id, session.id)).all()
+  expect(removed.filter((event) => event.type === "session.next.message.removed.1").map((event) => event.data.messageID)).toEqual(summaries)
+}).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([EventV2.node, SessionProjector.node])))), { git: true, config: { formatter: false, lsp: false } }, 60000)

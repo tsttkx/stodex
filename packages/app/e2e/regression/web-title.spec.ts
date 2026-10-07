@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture, pageMessages } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
+import { installSseTransport } from "../utils/sse-transport"
 
 const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session/${id}`
 const task = "实现库存预留、订单幂等和取消回滚，并补充并发集成测试与接口文档。".repeat(6)
@@ -59,7 +60,7 @@ async function setup(page: Page, delayed = false) {
     },
     { server: fixture.serverKey, ids: [fixture.sourceID, fixture.targetID] },
   )
-  return { reads, writes, release }
+  return { reads, writes, release, sessions }
 }
 
 test("default titles show the first task consistently in the tab, heading and unopened sidebar sessions", async ({
@@ -112,3 +113,75 @@ test("late titles from the previous session cannot replace the current task", as
   await expect(page).toHaveTitle("修复 CSV 流式导入")
   await expect(page.locator(".web-conversation-heading > span")).toHaveText("修复 CSV 流式导入")
 })
+
+for (const boundary of ["session", "assistant"] as const) {
+  test(`an empty native task title recovers at the ${boundary} boundary without reloading or using a later history page`, async ({
+    page,
+  }) => {
+    const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
+    const data = await setup(page)
+    const current = data.sessions.find((session) => session.id === fixture.targetID)!
+    const state = { durable: false, reads: 0 }
+    await page.route(/\/api\/session\/[^/]+\/message\?/, async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname !== `/api/session/${current.id}/message` || url.searchParams.get("order") !== "asc")
+        return route.fallback()
+      state.reads++
+      await route.fulfill({
+        json: {
+          data: [
+            {
+              id: "msg_native_model",
+              type: "model-switched",
+              time: { created: 1 },
+              model: { providerID: "stodex", id: "claude-opus-4-6" },
+            },
+            { id: "msg_native_agent", type: "agent-switched", time: { created: 2 }, agent: "general" },
+            ...(state.durable
+              ? [{ id: "msg_native_first_prompt", type: "user", time: { created: 3 }, text: task }]
+              : []),
+          ],
+          cursor: {},
+        },
+      })
+    })
+    // This session has more than one loaded history page. Its recent user
+    // message must never become the task title while the earliest read is empty.
+    await page.goto(href(current.id))
+    await transport.waitForConnection()
+    await expect(page.locator('[data-component="user-message"]').first()).toBeVisible()
+    await expect.poll(() => state.reads).toBeGreaterThanOrEqual(2)
+    await expect(page).not.toHaveTitle(expected)
+    state.durable = true
+    if (boundary === "session") {
+      current.time.updated++
+      await transport.send({
+        directory: fixture.directory,
+        payload: { type: "session.updated", properties: { info: current } },
+      })
+    } else {
+      await transport.send({
+        directory: fixture.directory,
+        payload: {
+          id: "evt_title_assistant_started",
+          type: "session.next.text.started",
+          properties: {
+            sessionID: current.id,
+            assistantMessageID: "msg_zz_title_assistant",
+            textID: "prt_title_response",
+            timestamp: current.time.updated + 1,
+          },
+        },
+      })
+    }
+    await expect(page).toHaveTitle(expected)
+    await expect(page.locator(".web-conversation-heading > span")).toHaveText(expected)
+    await expect(page.locator(`.web-session-sidebar a[href="${href(current.id)}"] [data-slot="tab-title"]`)).toHaveText(
+      expected,
+    )
+    expect(data.writes).toEqual([])
+    await page.reload()
+    await expect(page).toHaveTitle(expected)
+    expect(data.writes).toEqual([])
+  })
+}

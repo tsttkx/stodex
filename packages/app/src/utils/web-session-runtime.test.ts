@@ -82,13 +82,101 @@ const prompt = (id: string, modelID = "luna") => ({
 })
 
 describe("Web V2 runtime", () => {
+  test("rewind confirms interruption and history before admitting the next prompt", async () => {
+    const interrupted = Promise.withResolvers<Response>()
+    const staged = Promise.withResolvers<Response>()
+    using server = await fixture((request) =>
+      request.path.endsWith("/interrupt")
+        ? interrupted.promise
+        : request.path.endsWith("/revert/stage")
+          ? staged.promise
+          : undefined,
+    )
+    const rewind = server.runtime.revert({ sessionID: "ses_cli_existing", messageID: "msg_z_first", files: false })
+    const next = server.reconnect().prompt(prompt("msg_next"))
+    await until(() => server.requests.some((request) => request.path.endsWith("/interrupt")))
+    expect(server.requests.map((request) => request.path)).toEqual(["/api/session/ses_cli_existing/interrupt"])
+    interrupted.resolve(Response.json({ cancelled: [] }))
+    await until(() => server.requests.some((request) => request.path.endsWith("/revert/stage")))
+    expect(server.requests.some((request) => request.path.endsWith("/prompt"))).toBe(false)
+    const state = {
+      messageID: "msg_z_first",
+      boundary: "before" as const,
+      messageIDs: ["msg_z_first", "msg_a_last"],
+      restoreFiles: false,
+      files: [],
+    }
+    staged.resolve(Response.json({ data: state }))
+    expect(await rewind).toEqual(state)
+    expect(await next).toBe(true)
+    expect(server.requests.map((request) => request.path)).toEqual([
+      "/api/session/ses_cli_existing/interrupt",
+      "/api/session/ses_cli_existing/runtime/open",
+      "/api/session/ses_cli_existing/revert/stage",
+      "/api/session/ses_cli_existing/model",
+      "/api/session/ses_cli_existing/agent",
+      "/api/session/ses_cli_existing/prompt",
+    ])
+    expect(server.requests[2].body).toEqual({ messageID: "msg_z_first", boundary: "before", files: false })
+    expect(decodeURIComponent(server.requests[2].headers.get("x-stodex-directory") ?? "")).toBe("D:/project")
+    expect(server.requests.some((request) => request.path.endsWith("/revert/commit"))).toBe(false)
+  })
+
+  test("a staged rewind is isolated by server and Session and clear uses the shared undo boundary", async () => {
+    const staged = Promise.withResolvers<Response>()
+    using first = await fixture((request) => (request.path.endsWith("/revert/stage") ? staged.promise : undefined))
+    using second = await fixture()
+    const rewind = first.runtime.revert({ sessionID: "ses_cli_existing", messageID: "msg_old" })
+    await until(() => first.requests.some((request) => request.path.endsWith("/revert/stage")))
+    expect(await second.runtime.prompt(prompt("msg_other_server"))).toBe(true)
+    expect(await first.runtime.prompt({ ...prompt("msg_other_session"), sessionID: "ses_other" })).toBe(true)
+    expect(first.requests.some((request) => request.path === "/api/session/ses_cli_existing/prompt")).toBe(false)
+    staged.resolve(
+      Response.json({ data: { messageID: "msg_old", boundary: "before", messageIDs: ["msg_old"], files: [] } }),
+    )
+    await rewind
+    await first.runtime.revert({ sessionID: "ses_cli_existing" })
+    expect(first.requests.at(-1)?.path).toBe("/api/session/ses_cli_existing/revert/clear")
+    expect(
+      first.requests.filter((request) => request.path.endsWith("/revert/stage")).map((request) => request.body),
+    ).toEqual([{ messageID: "msg_old", boundary: "before", files: true }])
+    expect(second.requests.some((request) => request.path.includes("/revert/"))).toBe(false)
+  })
+
+  test("a refused interruption never changes history and a failed stage remains retryable", async () => {
+    using refused = await fixture((request) =>
+      request.path.endsWith("/interrupt") ? Response.json({ message: "Cannot stop" }, { status: 409 }) : undefined,
+    )
+    await expect(refused.runtime.revert({ sessionID: "ses_cli_existing", messageID: "msg_old" })).rejects.toBeDefined()
+    expect(refused.requests.some((request) => request.path.includes("/revert/"))).toBe(false)
+    const stages: string[] = []
+    using server = await fixture((request) => {
+      if (!request.path.endsWith("/revert/stage")) return
+      stages.push(String(request.body.messageID))
+      return stages.length === 1
+        ? Response.json({ message: "History changed" }, { status: 409 })
+        : Response.json({ data: { messageID: request.body.messageID } })
+    })
+    await expect(server.runtime.revert({ sessionID: "ses_cli_existing", messageID: "msg_old" })).rejects.toBeDefined()
+    expect(await server.reconnect().revert({ sessionID: "ses_cli_existing", messageID: "msg_old" })).toEqual({
+      messageID: "msg_old",
+    })
+    expect(stages).toEqual(["msg_old", "msg_old"])
+    expect(server.requests.some((request) => /\/(prompt|model|agent)$/.test(request.path))).toBe(false)
+  })
+
   test("model commands serialize confirmation and the next prompt sees the confirmed choice", async () => {
     const first = Promise.withResolvers<Response>()
     const confirmed: string[] = []
-    using server = await fixture((request) => request.path.endsWith("/model") && confirmed.length === 0 ? first.promise : undefined)
-    const change = server.runtime.switchModel({ sessionID: "ses_cli_existing", model: { providerID: "test", id: "new" } }, async () => {
-      confirmed.push("new")
-    })
+    using server = await fixture((request) =>
+      request.path.endsWith("/model") && confirmed.length === 0 ? first.promise : undefined,
+    )
+    const change = server.runtime.switchModel(
+      { sessionID: "ses_cli_existing", model: { providerID: "test", id: "new" } },
+      async () => {
+        confirmed.push("new")
+      },
+    )
     await until(() => server.requests.some((request) => request.path.endsWith("/model")))
     expect(server.reconnect().waitForModel("ses_cli_existing")).toBe(change)
     expect(confirmed).toEqual([])
@@ -96,22 +184,33 @@ describe("Web V2 runtime", () => {
     first.resolve(Response.json({}))
     await server.reconnect().waitForModel("ses_cli_existing")
     await server.runtime.prompt(prompt("msg_after_switch", confirmed[0]))
-    expect(server.requests.filter((request) => request.path.endsWith("/model")).map((request) => request.body.model)).toEqual([
-      { providerID: "test", id: "new" }, { providerID: "test", id: "new", variant: "high" },
+    expect(
+      server.requests.filter((request) => request.path.endsWith("/model")).map((request) => request.body.model),
+    ).toEqual([
+      { providerID: "test", id: "new" },
+      { providerID: "test", id: "new", variant: "high" },
     ])
     expect(server.runtime.waitForModel("ses_cli_existing")).toBeUndefined()
   })
 
   test("failed model writes do not confirm UI state and do not block another session", async () => {
-    using server = await fixture((request) => request.path === "/api/session/ses_fail/model"
-      ? Response.json({ message: "Model unavailable" }, { status: 409 }) : undefined)
+    using server = await fixture((request) =>
+      request.path === "/api/session/ses_fail/model"
+        ? Response.json({ message: "Model unavailable" }, { status: 409 })
+        : undefined,
+    )
     const confirmed: string[] = []
-    await expect(server.runtime.switchModel({ sessionID: "ses_fail", model: { providerID: "test", id: "bad" } }, async () => {
-      confirmed.push("bad")
-    })).rejects.toBeDefined()
-    await server.runtime.switchModel({ sessionID: "ses_other", model: { providerID: "test", id: "good" } }, async () => {
-      confirmed.push("good")
-    })
+    await expect(
+      server.runtime.switchModel({ sessionID: "ses_fail", model: { providerID: "test", id: "bad" } }, async () => {
+        confirmed.push("bad")
+      }),
+    ).rejects.toBeDefined()
+    await server.runtime.switchModel(
+      { sessionID: "ses_other", model: { providerID: "test", id: "good" } },
+      async () => {
+        confirmed.push("good")
+      },
+    )
     expect(confirmed).toEqual(["good"])
     expect(server.requests.some((request) => /\/(prompt|interrupt|config)$/.test(request.path))).toBe(false)
   })

@@ -115,6 +115,7 @@ function setup(directory: string) {
     const memory = SessionMemoryMaintenance.make(dependencies)
     const calls: string[] = []
     const paths: string[] = []
+    const seeds: string[] = []
     const released: SessionSchema.ID[] = []
     let active = 0
     let maxActive = 0
@@ -181,6 +182,7 @@ function setup(directory: string) {
               if (!prompt?.startsWith("NOTES=")) return yield* Effect.die("Missing memory notes prompt")
               const target = prompt.split("\n")[0]!.slice("NOTES=".length)
               paths.push(target)
+              seeds.push(yield* fs.readFileString(target))
               const entry = yield* readState.get({
                 sessionID: query.sessionID,
                 agent: AgentV2.ID.make("build"),
@@ -279,6 +281,7 @@ function setup(directory: string) {
       input,
       calls,
       paths,
+      seeds,
       released,
       fs,
       store,
@@ -619,3 +622,31 @@ test.each([false, true])(
       }),
     ),
 )
+
+test("memory seeds require a current-generation cursor and never reuse unverified disk history after reset or restart", () =>
+  fixture((ctx) =>
+    Effect.gen(function* () {
+      const target = ctx.memory.memoryPath(ctx.parent.id)
+      yield* ctx.fs.writeWithDirs(target, notes("unverified-old-tail"))
+      const first = ctx.input("first-verified", 12_000)
+      yield* ctx.memory.extract(first)
+      expect(ctx.seeds[0]).not.toContain("unverified-old-tail")
+      const second = ctx.input("second-verified", 20_000)
+      yield* ctx.memory.extract({ ...second, messages: [...first.messages, ...second.messages] })
+      expect(ctx.seeds[1]).toBe(notes("first-verified"))
+      yield* ctx.memory.resetLastSummarizedMessageID(ctx.parent.id)
+      expect(yield* ctx.fs.readFileString(target)).toBe(notes("second-verified"))
+      const restored = ctx.input("restored-full-tail", 30_000)
+      yield* ctx.memory.extract({
+        ...restored,
+        messages: [...first.messages, ...second.messages, ...restored.messages],
+      })
+      expect(ctx.seeds[2]).not.toContain("second-verified")
+      const fresh = ctx.fresh()
+      yield* fresh.extract(ctx.input("after-restart", 40_000))
+      expect(ctx.seeds[3]).not.toContain("restored-full-tail")
+      yield* fresh.extract(ctx.input("cursor-not-in-view", 50_000))
+      expect(ctx.seeds[4]).not.toContain("after-restart")
+      expect(yield* fresh.memory(ctx.parent.id)).toBe(notes("cursor-not-in-view"))
+    }),
+  ))

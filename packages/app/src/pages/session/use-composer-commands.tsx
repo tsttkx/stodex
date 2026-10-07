@@ -9,6 +9,9 @@ import { useSessionLayout } from "./session-layout"
 import { createSessionOwnership } from "./session-ownership"
 import { useWebManagementCommands } from "./use-web-management-commands"
 import { useTargetSettingsCommand } from "./use-target-settings-command"
+import { useWebCopyBackgroundCommands } from "./use-web-copy-background-commands"
+import { useWebContextPlanEffortCommands } from "./use-web-context-plan-effort-commands"
+import { useWebAnalysisCommands } from "./use-web-analysis-commands"
 
 const withCategory = (category: string) => {
   return (option: Omit<CommandOption, "category">): CommandOption => ({
@@ -20,13 +23,16 @@ const withCategory = (category: string) => {
 export const useComposerCommands = () => {
   useWebManagementCommands()
   useTargetSettingsCommand()
+  useWebCopyBackgroundCommands()
+  useWebContextPlanEffortCommands()
+  useWebAnalysisCommands()
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
   const local = useLocal()
   const settings = useSettings()
   const platform = usePlatform()
-  const { sessionKey } = useSessionLayout()
+  const { params, sessionKey } = useSessionLayout()
   const sessionOwnership = createSessionOwnership(sessionKey)
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))
@@ -54,6 +60,15 @@ export const useComposerCommands = () => {
   }
 
   command.register("composer", () => [
+    ...(platform.platform === "web" && !params.id
+      ? (["compact", "undo", "redo", "rewind"] as const).map((slash) => ({
+          id: `session.${slash}`,
+          title: slash === "rewind" ? language.t("web.rewind.title") : language.t(`command.session.${slash}`),
+          category: language.t("command.category.session"),
+          slash,
+          disabled: true,
+        }))
+      : []),
     modelCommand({
       id: "model.choose",
       title: language.t("command.model.choose"),

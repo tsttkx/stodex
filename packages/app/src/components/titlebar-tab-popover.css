@@ -4,6 +4,11 @@
   min-width: 0;
 }
 
+/* The positioning wrapper also covers adjacent rows in the vertical sidebar. */
+[data-popper-positioner]:has(> [data-component="session-tab-popover"]) {
+  pointer-events: none;
+}
+
 [data-component="session-tab-popover"] {
   z-index: 50;
   box-sizing: border-box;
@@ -20,7 +25,9 @@
   color: var(--v2-text-text-base);
   font-variant-numeric: tabular-nums;
   user-select: none;
-  pointer-events: none;
+  /* Kobalte's layer stack writes inline pointer-events:auto on every layer
+     update. This read-only preview must remain transparent to pointer input. */
+  pointer-events: none !important;
 
   transform-origin: var(--kb-hovercard-content-transform-origin);
   /* Entrance: instant (trying no animation — may revert to 120ms ease-out). */

@@ -11,6 +11,15 @@ export function SessionPermissionDock(props: {
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
+  const workflow = () => props.request.permission === "workflow.start"
+  const workflowDescription = () => {
+    const description = props.request.metadata.description
+    return typeof description === "string" ? description.trim() : ""
+  }
+  const workflowSessionScope = () =>
+    props.request.metadata.approvalScope === "dynamic-workflow-session" &&
+    typeof props.request.metadata.approvalSessionID === "string" &&
+    props.request.metadata.approvalSessionID.length > 0
 
   const toolDescription = () => {
     const key = `settings.permissions.tool.${props.request.permission}.description`
@@ -27,7 +36,9 @@ export function SessionPermissionDock(props: {
           <span data-slot="permission-icon">
             <Icon name="warning" size="normal" />
           </span>
-          <div data-slot="permission-header-title">{language.t("notification.permission.title")}</div>
+          <div data-slot="permission-header-title">
+            {language.t(workflow() ? "web.workflow.permission.start" : "notification.permission.title")}
+          </div>
         </div>
       }
       footer={
@@ -52,14 +63,21 @@ export function SessionPermissionDock(props: {
         </>
       }
     >
-      <Show when={toolDescription()}>
+      <Show when={workflow() ? workflowDescription() : toolDescription()}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />
-          <div data-slot="permission-hint">{toolDescription()}</div>
+          <div data-slot="permission-hint">{workflow() ? workflowDescription() : toolDescription()}</div>
         </div>
       </Show>
 
-      <Show when={props.request.patterns.length > 0}>
+      <Show when={workflow() && workflowSessionScope()}>
+        <div data-slot="permission-row">
+          <span data-slot="permission-spacer" aria-hidden="true" />
+          <div data-slot="permission-hint">{language.t("web.workflow.permission.scope")}</div>
+        </div>
+      </Show>
+
+      <Show when={!workflow() && props.request.patterns.length > 0}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-patterns">

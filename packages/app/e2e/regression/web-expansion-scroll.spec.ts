@@ -48,20 +48,35 @@ for (const settled of [false, true]) {
       ),
     )
     await trigger.click()
+    await expect(trigger).toHaveAttribute("data-click-top", /^-?\d/)
+    const clicked = Number(await trigger.getAttribute("data-click-top"))
+    expect(Number.isFinite(clicked)).toBe(true)
     console.log(
       JSON.stringify({
         settled,
         before,
-        clicked: await trigger.getAttribute("data-click-top"),
+        clicked,
         after: await top(trigger),
       }),
     )
     await expect(trigger).toHaveAttribute("aria-expanded", "true")
     await expect(process.locator('[data-tool-part-id="prt_command_3"] [data-slot="bash-pre"]')).toContainText("3")
-    await expectPosition(trigger, before)
+    // Playwright may scroll or wait for layout between its trial click and the
+    // actual gesture. Preserve the position the user clicked, not the earlier sample.
+    await expectPosition(trigger, clicked)
+    await trigger.evaluate((element) =>
+      element.addEventListener(
+        "keydown",
+        () => element.setAttribute("data-keydown-top", String(element.getBoundingClientRect().top)),
+        { once: true },
+      ),
+    )
     await trigger.press("Enter")
+    await expect(trigger).toHaveAttribute("data-keydown-top", /^-?\d/)
+    const collapsed = Number(await trigger.getAttribute("data-keydown-top"))
+    expect(Number.isFinite(collapsed)).toBe(true)
     await expect(trigger).toHaveAttribute("aria-expanded", "false")
-    await expectPosition(trigger, before)
+    await expectPosition(trigger, collapsed)
   })
 }
 

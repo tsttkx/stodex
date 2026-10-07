@@ -137,9 +137,14 @@ export function make(input: {
       const path = join(dirname(destination), `summary-${SessionMessage.ID.create()}.md`)
       yield* input.fs.ensureDir(dirname(destination)).pipe(Effect.orDie)
       yield* input.fs.chmod(dirname(destination), 0o700).pipe(Effect.ignore)
+      // A file on disk has no verified coverage cursor. Reuse only this generation's
+      // published notes while their covered message still belongs to the current view.
       const currentMemory =
-        (yield* input.fs.readFileStringSafe(destination).pipe(Effect.orDie)) ??
-        (yield* Effect.promise(() => SessionMemoryPrompt.template(input.global.config)))
+        state.memory &&
+        state.lastMemoryMessageID &&
+        current.messages.some((message) => message.id === state.lastMemoryMessageID)
+          ? state.memory
+          : yield* Effect.promise(() => SessionMemoryPrompt.template(input.global.config))
       // Tools edit a private draft. Compaction never reads a partially updated file.
       return yield* Effect.acquireUseRelease(
         input.fs.writeWithDirs(path, currentMemory, 0o600).pipe(Effect.orDie, Effect.as(path)),
@@ -171,12 +176,15 @@ export function make(input: {
                 querySource: "session_memory",
                 forkLabel: "session_memory",
                 runStopHooks: false,
-                onMessage: (message) => Effect.sync(() => {
-                  if (message.type !== "assistant") return
-                  invalid ||= Boolean(message.error) || message.content.some((part) =>
-                    part.type === "tool" && (part.name !== "edit" || part.state.status !== "completed"),
-                  )
-                }),
+                onMessage: (message) =>
+                  Effect.sync(() => {
+                    if (message.type !== "assistant") return
+                    invalid ||=
+                      Boolean(message.error) ||
+                      message.content.some(
+                        (part) => part.type === "tool" && (part.name !== "edit" || part.state.status !== "completed"),
+                      )
+                  }),
                 // A failed edit invalidates the entire draft. Finish the current
                 // tool batch, then stop before paying for another provider turn.
                 shouldStop: () => invalid,
@@ -323,7 +331,8 @@ export function make(input: {
     lastSummarizedMessageID: (sessionID: SessionSchema.ID) => get(sessionID).lastSummarizedMessageID,
     resetLastSummarizedMessageID: (sessionID: SessionSchema.ID) =>
       Effect.suspend(() => {
-        const state = get(sessionID)
+        const state = states.get(sessionID)
+        if (!state) return Effect.void
         return state.publication.withPermit(
           Effect.sync(() => {
             state.generation++

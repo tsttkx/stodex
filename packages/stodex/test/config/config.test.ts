@@ -1106,6 +1106,28 @@ it.instance("config persistence updates the effective local JSONC and preserves 
   }),
 )
 
+it.live("copyFullResponse persists both values in global JSONC without discarding shared fields", () =>
+  withGlobalConfig({ name: "stodex.jsonc" }, ({ dir }) =>
+    Effect.gen(function* () {
+      const file = path.join(dir, "stodex.jsonc")
+      yield* FSUtil.use.writeWithDirs(
+        file,
+        '{\n  // keep copy preference explanation\n  "providers": {},\n  "hooks": {},\n  "copyFullResponse": false\n}',
+      )
+      expect((yield* Config.use.getGlobal()).copyFullResponse).toBe(false)
+      for (const copyFullResponse of [true, false]) {
+        const result = yield* Config.use.updateGlobal({ copyFullResponse })
+        expect(result.info.copyFullResponse).toBe(copyFullResponse)
+        const saved = yield* FSUtil.use.readFileString(file)
+        expect(saved).toContain("// keep copy preference explanation")
+        expect(ConfigParse.jsonc(saved, file)).toMatchObject({ providers: {}, hooks: {}, copyFullResponse })
+        yield* clearEffect(true)
+        expect((yield* Config.use.getGlobal()).copyFullResponse).toBe(copyFullResponse)
+      }
+    }),
+  ),
+)
+
 it.live("config persistence rejects a malformed global source without replacing it", () =>
   withGlobalConfig({ name: "stodex.jsonc" }, ({ dir }) =>
     Effect.gen(function* () {

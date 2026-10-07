@@ -1949,6 +1949,12 @@ export type SessionsListOutput = {
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly revert?: {
       readonly messageID: string
+      readonly boundary?: "before" | "after"
+      readonly revision?: string
+      readonly messageIDs?: ReadonlyArray<string>
+      readonly partIDs?: ReadonlyArray<string>
+      readonly restoreFiles?: boolean
+      readonly restorePaths?: ReadonlyArray<string>
       readonly partID?: string
       readonly snapshot?: string
       readonly diff?: string
@@ -2012,6 +2018,12 @@ export type SessionsCreateOutput = {
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly revert?: {
       readonly messageID: string
+      readonly boundary?: "before" | "after"
+      readonly revision?: string
+      readonly messageIDs?: ReadonlyArray<string>
+      readonly partIDs?: ReadonlyArray<string>
+      readonly restoreFiles?: boolean
+      readonly restorePaths?: ReadonlyArray<string>
       readonly partID?: string
       readonly snapshot?: string
       readonly diff?: string
@@ -2051,6 +2063,12 @@ export type SessionsGetOutput = {
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly revert?: {
       readonly messageID: string
+      readonly boundary?: "before" | "after"
+      readonly revision?: string
+      readonly messageIDs?: ReadonlyArray<string>
+      readonly partIDs?: ReadonlyArray<string>
+      readonly restoreFiles?: boolean
+      readonly restorePaths?: ReadonlyArray<string>
       readonly partID?: string
       readonly snapshot?: string
       readonly diff?: string
@@ -2063,6 +2081,31 @@ export type SessionsGetOutput = {
       }>
     }
   }
+}["data"]
+
+export type SessionsAgentTasksInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionsAgentTasksOutput = {
+  readonly data: ReadonlyArray<{
+    readonly taskID: string
+    readonly childID: string
+    readonly parentID: string
+    readonly name: string
+    readonly description: string
+    readonly agent: string
+    readonly state: "preparing" | "running" | "closing" | "settled"
+    readonly background?: boolean
+    readonly contextMode?: "fresh" | "fork"
+    readonly timeCreated: number
+    readonly timeUpdated: number
+    readonly outcome?: {
+      readonly status: "completed" | "failed" | "cancelled"
+      readonly reason: string
+      readonly resultMessageID?: string
+      readonly cancellationSource?: "agent" | "user"
+      readonly durationMs?: number
+    }
+  }>
 }["data"]
 
 export type SessionsSwitchAgentInput = {
@@ -2396,13 +2439,41 @@ export type SessionsWaitOutput = void
 
 export type SessionsStageInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
-  readonly messageID: { readonly messageID: string; readonly files?: boolean | undefined }["messageID"]
-  readonly files?: { readonly messageID: string; readonly files?: boolean | undefined }["files"]
+  readonly messageID: {
+    readonly messageID: string
+    readonly boundary?: "before" | "after" | undefined
+    readonly partID?: string | undefined
+    readonly files?: boolean | undefined
+  }["messageID"]
+  readonly boundary?: {
+    readonly messageID: string
+    readonly boundary?: "before" | "after" | undefined
+    readonly partID?: string | undefined
+    readonly files?: boolean | undefined
+  }["boundary"]
+  readonly partID?: {
+    readonly messageID: string
+    readonly boundary?: "before" | "after" | undefined
+    readonly partID?: string | undefined
+    readonly files?: boolean | undefined
+  }["partID"]
+  readonly files?: {
+    readonly messageID: string
+    readonly boundary?: "before" | "after" | undefined
+    readonly partID?: string | undefined
+    readonly files?: boolean | undefined
+  }["files"]
 }
 
 export type SessionsStageOutput = {
   readonly data: {
     readonly messageID: string
+    readonly boundary?: "before" | "after"
+    readonly revision?: string
+    readonly messageIDs?: ReadonlyArray<string>
+    readonly partIDs?: ReadonlyArray<string>
+    readonly restoreFiles?: boolean
+    readonly restorePaths?: ReadonlyArray<string>
     readonly partID?: string
     readonly snapshot?: string
     readonly diff?: string
@@ -2765,6 +2836,26 @@ export type SessionsHistoryOutput = {
     | {
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
+        readonly type: "session.next.revert.prepared"
+        readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
+        readonly location?: { readonly directory: string; readonly workspaceID?: string }
+        readonly data: {
+          readonly timestamp: number
+          readonly sessionID: string
+          readonly preparation: { readonly snapshot?: string; readonly paths: ReadonlyArray<string> }
+        }
+      }
+    | {
+        readonly id: string
+        readonly metadata?: { readonly [x: string]: JsonValue }
+        readonly type: "session.next.revert.recovered"
+        readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
+        readonly location?: { readonly directory: string; readonly workspaceID?: string }
+        readonly data: { readonly timestamp: number; readonly sessionID: string }
+      }
+    | {
+        readonly id: string
+        readonly metadata?: { readonly [x: string]: JsonValue }
         readonly type: "session.next.agent.switched"
         readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
         readonly location?: { readonly directory: string; readonly workspaceID?: string }
@@ -3117,6 +3208,7 @@ export type SessionsHistoryOutput = {
             }
           }
           readonly delivery: "steer" | "queue"
+          readonly revertRevision?: string
           readonly metadata?: { readonly [x: string]: JsonValue }
         }
       }
@@ -3179,6 +3271,7 @@ export type SessionsHistoryOutput = {
             }
           }
           readonly delivery: "steer" | "queue"
+          readonly revertRevision?: string
           readonly metadata?: { readonly [x: string]: JsonValue }
           readonly agentTask?: {
             readonly inputID: string
@@ -3242,6 +3335,7 @@ export type SessionsHistoryOutput = {
           }
           readonly interactive?: boolean
           readonly held?: boolean
+          readonly continueRevert?: boolean
         }
       }
     | {
@@ -3904,6 +3998,7 @@ export type SessionsHistoryOutput = {
           readonly tokenEstimate?: { readonly before: number; readonly after: number }
           readonly transcriptPath?: string | null
           readonly discoveredTools?: ReadonlyArray<string> | null
+          readonly revertContext?: { readonly sessionID: string; readonly scope: string } | null
         }
       }
     | {
@@ -3933,6 +4028,12 @@ export type SessionsHistoryOutput = {
           readonly sessionID: string
           readonly revert: {
             readonly messageID: string
+            readonly boundary?: "before" | "after"
+            readonly revision?: string
+            readonly messageIDs?: ReadonlyArray<string>
+            readonly partIDs?: ReadonlyArray<string>
+            readonly restoreFiles?: boolean
+            readonly restorePaths?: ReadonlyArray<string>
             readonly partID?: string
             readonly snapshot?: string
             readonly diff?: string
@@ -3972,6 +4073,26 @@ export type SessionsEventsInput = {
 }
 
 export type SessionsEventsOutput =
+  | {
+      readonly id: string
+      readonly metadata?: { readonly [x: string]: unknown }
+      readonly type: "session.next.revert.prepared"
+      readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
+      readonly location?: { readonly directory: string; readonly workspaceID?: string }
+      readonly data: {
+        readonly timestamp: number
+        readonly sessionID: string
+        readonly preparation: { readonly snapshot?: string; readonly paths: ReadonlyArray<string> }
+      }
+    }
+  | {
+      readonly id: string
+      readonly metadata?: { readonly [x: string]: unknown }
+      readonly type: "session.next.revert.recovered"
+      readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
+      readonly location?: { readonly directory: string; readonly workspaceID?: string }
+      readonly data: { readonly timestamp: number; readonly sessionID: string }
+    }
   | {
       readonly id: string
       readonly metadata?: { readonly [x: string]: unknown }
@@ -4323,6 +4444,7 @@ export type SessionsEventsOutput =
           }
         }
         readonly delivery: "steer" | "queue"
+        readonly revertRevision?: string
         readonly metadata?: { readonly [x: string]: unknown }
       }
     }
@@ -4385,6 +4507,7 @@ export type SessionsEventsOutput =
           }
         }
         readonly delivery: "steer" | "queue"
+        readonly revertRevision?: string
         readonly metadata?: { readonly [x: string]: unknown }
         readonly agentTask?: {
           readonly inputID: string
@@ -4448,6 +4571,7 @@ export type SessionsEventsOutput =
         }
         readonly interactive?: boolean
         readonly held?: boolean
+        readonly continueRevert?: boolean
       }
     }
   | {
@@ -5106,6 +5230,7 @@ export type SessionsEventsOutput =
         readonly tokenEstimate?: { readonly before: number; readonly after: number }
         readonly transcriptPath?: string | undefined
         readonly discoveredTools?: ReadonlyArray<string> | undefined
+        readonly revertContext?: { readonly sessionID: string; readonly scope: string } | undefined
       }
     }
   | {
@@ -5135,6 +5260,12 @@ export type SessionsEventsOutput =
         readonly sessionID: string
         readonly revert: {
           readonly messageID: string
+          readonly boundary?: "before" | "after"
+          readonly revision?: string
+          readonly messageIDs?: ReadonlyArray<string>
+          readonly partIDs?: ReadonlyArray<string>
+          readonly restoreFiles?: boolean
+          readonly restorePaths?: ReadonlyArray<string>
           readonly partID?: string
           readonly snapshot?: string
           readonly diff?: string

@@ -8,13 +8,27 @@ import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker"
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
 import { useTheme } from "@stodex-ai/ui/theme/context"
 import { Button } from "@stodex-ai/ui/button"
-import { useFile } from "@/context/file"
+import { useFile, type FileState, type SelectedLineRange } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import "./web-file-editor.css"
 
 // CodeBuddy EditorView 2.155: Monaco options, Ctrl+S and persistent per-file drafts.
-export default function WebFileEditor(props: { path: string; active: boolean }) {
-  const file = useFile()
+export type WebEditorFile = {
+  get: (path: string) => Pick<FileState, "draft" | "content" | "saving" | "saveError"> | undefined
+  edit: (path: string, content: string) => void
+  save: (path: string) => unknown
+  discard: (path: string) => unknown
+  setSelectedLines: (path: string, range: SelectedLineRange | null) => unknown
+}
+
+export default function WebFileEditor(props: {
+  path: string
+  active: boolean
+  file?: WebEditorFile
+  readOnly?: boolean
+}) {
+  const workspace = useFile()
+  const file = props.file ?? workspace
   const theme = useTheme()
   const language = useLanguage()
   const [state, setState] = createStore({ ready: false, error: "", line: 1, column: 1 })
@@ -116,6 +130,9 @@ export default function WebFileEditor(props: { path: string; active: boolean }) 
   createEffect(() => {
     if (props.active && state.ready) instance?.layout()
   })
+  createEffect(() => {
+    if (state.ready) instance?.updateOptions({ readOnly: props.readOnly ?? false })
+  })
   onCleanup(() => {
     disposed = true
     instance?.dispose()
@@ -138,7 +155,7 @@ export default function WebFileEditor(props: { path: string; active: boolean }) 
         <Button
           size="small"
           variant="secondary"
-          disabled={current()?.draft === undefined || current()?.saving}
+          disabled={props.readOnly || current()?.draft === undefined || current()?.saving}
           onClick={() => void file.save(props.path)}
         >
           {language.t("common.save")}
@@ -147,7 +164,7 @@ export default function WebFileEditor(props: { path: string; active: boolean }) 
           <Button
             size="small"
             variant="ghost"
-            disabled={current()?.saving}
+            disabled={props.readOnly || current()?.saving}
             onClick={() => {
               if (window.confirm(language.t("web.editor.discardConfirm"))) void file.discard(props.path)
             }}

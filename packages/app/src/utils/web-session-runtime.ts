@@ -90,10 +90,37 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
 
   return {
     open,
+    revert(input: { sessionID: string; messageID?: string; files?: boolean }) {
+      const interrupted = webSessionRuntime(client, scope).interrupt(input.sessionID)
+      void interrupted.catch(() => undefined)
+      // Reserve the existing submission queue immediately so a following prompt cannot
+      // be admitted before this history edit is confirmed.
+      return serial(input.sessionID, async () => {
+        await interrupted
+        await open(input.sessionID)
+        if (input.messageID) {
+          return (
+            await client.v2.session.revert.stage(
+              {
+                sessionID: input.sessionID,
+                messageID: input.messageID,
+                boundary: "before",
+                files: input.files ?? true,
+              },
+              { throwOnError: true },
+            )
+          ).data.data
+        }
+        await client.v2.session.revert.clear({ sessionID: input.sessionID }, { throwOnError: true })
+      })
+    },
     waitForModel(sessionID: string) {
       return session(scope, sessionID).selection
     },
-    switchModel(input: { sessionID: string; model: { providerID: string; id: string; variant?: string } }, confirmed: () => Promise<void>) {
+    switchModel(
+      input: { sessionID: string; model: { providerID: string; id: string; variant?: string } },
+      confirmed: () => Promise<void>,
+    ) {
       const runtime = session(scope, input.sessionID)
       const pending = serial(input.sessionID, async () => {
         await open(input.sessionID)

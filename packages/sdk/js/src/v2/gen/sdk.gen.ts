@@ -188,6 +188,12 @@ import type {
   PermissionRuleset,
   PermissionV2Reply,
   PermissionV2Source,
+  PluginInstallErrors,
+  PluginInstallResponses,
+  PluginListErrors,
+  PluginListResponses,
+  PluginUninstallErrors,
+  PluginUninstallResponses,
   ProjectCommands,
   ProjectCurrentErrors,
   ProjectCurrentResponses,
@@ -434,6 +440,8 @@ import type {
   V2ReferenceListResponses,
   V2SessionActiveErrors,
   V2SessionActiveResponses,
+  V2SessionAgentTasksErrors,
+  V2SessionAgentTasksResponses,
   V2SessionBackgroundTasksErrors,
   V2SessionBackgroundTasksResponses,
   V2SessionClearCompletedTasksErrors,
@@ -520,6 +528,16 @@ import type {
   VcsGetResponses,
   VcsStatusErrors,
   VcsStatusResponses,
+  WebInsightsGenerateErrors,
+  WebInsightsGenerateResponses,
+  WebInsightsReportErrors,
+  WebInsightsReportResponses,
+  WebSessionContextErrors,
+  WebSessionContextResponses,
+  WebSessionPlanErrors,
+  WebSessionPlanResponses,
+  WebSessionSavePlanErrors,
+  WebSessionSavePlanResponses,
   WorkflowSavePayload,
   WorktreeCreateErrors,
   WorktreeCreateInput,
@@ -3595,6 +3613,112 @@ export class Mcp extends HeyApiClient {
   }
 }
 
+export class Plugin extends HeyApiClient {
+  /**
+   * List configured plugins by exact source
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<PluginListResponses, PluginListErrors, ThrowOnError>({
+      url: "/plugin",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Install a plugin using the CLI installer
+   */
+  public install<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      spec?: string
+      scope?: "project" | "global"
+      force?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "spec" },
+            { in: "body", key: "scope" },
+            { in: "body", key: "force" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginInstallResponses, PluginInstallErrors, ThrowOnError>({
+      url: "/plugin/install",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Remove a plugin from its exact configuration source
+   */
+  public uninstall<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      source?: string
+      spec?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "source" },
+            { in: "body", key: "spec" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PluginUninstallResponses, PluginUninstallErrors, ThrowOnError>({
+      url: "/plugin/uninstall",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Project extends HeyApiClient {
   /**
    * List all projects
@@ -5526,6 +5650,7 @@ export class Session3 extends HeyApiClient {
       workspace?: string
       messageID?: string
       partID?: string
+      files?: boolean
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5539,6 +5664,7 @@ export class Session3 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "partID" },
+            { in: "body", key: "files" },
           ],
         },
       ],
@@ -6314,6 +6440,181 @@ export class Team extends HeyApiClient {
   }
 }
 
+export class WebInsights extends HeyApiClient {
+  /**
+   * Generate the shared CLI insights report
+   *
+   * Analyze this server's session history using the selected session's existing side-question model boundary.
+   */
+  public generate<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<WebInsightsGenerateResponses, WebInsightsGenerateErrors, ThrowOnError>(
+      {
+        url: "/session/{sessionID}/insights",
+        ...options,
+        ...params,
+      },
+    )
+  }
+
+  /**
+   * Read a generated insights report
+   *
+   * Read only a report generated for this session; arbitrary filesystem paths are not accepted.
+   */
+  public report<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      reportID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "reportID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebInsightsReportResponses, WebInsightsReportErrors, ThrowOnError>({
+      url: "/session/{sessionID}/insights/{reportID}",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class WebSession extends HeyApiClient {
+  /**
+   * Read the same context report as the CLI without creating a session
+   */
+  public context<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      sessionID?: string
+      providerID?: string
+      modelID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "sessionID" },
+            { in: "query", key: "providerID" },
+            { in: "query", key: "modelID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebSessionContextResponses, WebSessionContextErrors, ThrowOnError>({
+      url: "/web/session/context",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read the current session's canonical plan
+   */
+  public plan<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<WebSessionPlanResponses, WebSessionPlanErrors, ThrowOnError>({
+      url: "/web/session/{sessionID}/plan",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Save only this session's plan with a content conflict check
+   */
+  public savePlan<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      content?: string
+      expectedContent?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "content" },
+            { in: "body", key: "expectedContent" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<WebSessionSavePlanResponses, WebSessionSavePlanErrors, ThrowOnError>({
+      url: "/web/session/{sessionID}/plan",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Health extends HeyApiClient {
   /**
    * Check server health
@@ -6709,6 +7010,8 @@ export class Revert extends HeyApiClient {
     parameters: {
       sessionID: string
       messageID?: string
+      boundary?: "before" | "after"
+      partID?: string
       files?: boolean
     },
     options?: Options<never, ThrowOnError>,
@@ -6720,6 +7023,8 @@ export class Revert extends HeyApiClient {
           args: [
             { in: "path", key: "sessionID" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "boundary" },
+            { in: "body", key: "partID" },
             { in: "body", key: "files" },
           ],
         },
@@ -7151,6 +7456,25 @@ export class Session4 extends HeyApiClient {
     const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
     return (options?.client ?? this.client).get<V2SessionGetResponses, V2SessionGetErrors, ThrowOnError>({
       url: "/api/session/{sessionID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List ordinary session agent tasks
+   *
+   * Read the latest durable Task per child in this session's ordinary descendant tree, excluding Workflow and unrelated fork sessions. Does not resume or control execution.
+   */
+  public agentTasks<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<V2SessionAgentTasksResponses, V2SessionAgentTasksErrors, ThrowOnError>({
+      url: "/api/session/{sessionID}/agent-tasks",
       ...options,
       ...params,
     })
@@ -9191,6 +9515,11 @@ export class StodexClient extends HeyApiClient {
     return (this._mcp ??= new Mcp({ client: this.client }))
   }
 
+  private _plugin?: Plugin
+  get plugin(): Plugin {
+    return (this._plugin ??= new Plugin({ client: this.client }))
+  }
+
   private _project?: Project
   get project(): Project {
     return (this._project ??= new Project({ client: this.client }))
@@ -9239,6 +9568,16 @@ export class StodexClient extends HeyApiClient {
   private _team?: Team
   get team(): Team {
     return (this._team ??= new Team({ client: this.client }))
+  }
+
+  private _webInsights?: WebInsights
+  get webInsights(): WebInsights {
+    return (this._webInsights ??= new WebInsights({ client: this.client }))
+  }
+
+  private _webSession?: WebSession
+  get webSession(): WebSession {
+    return (this._webSession ??= new WebSession({ client: this.client }))
   }
 
   private _v2?: V2

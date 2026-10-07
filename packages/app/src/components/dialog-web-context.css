@@ -1,0 +1,46 @@
+[data-component="web-context-report"] {
+  padding: 20px;
+  max-height: 75vh;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  [data-slot="context-overview"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+  }
+  [data-slot="context-grid"] {
+    flex-shrink: 0;
+    white-space: pre;
+    font-family: monospace;
+  }
+  [data-color="cyan_FOR_SUBAGENTS_ONLY"] {
+    color: var(--text-interactive-base, #087c98);
+  }
+  [data-color="permission"] {
+    color: #a77f21;
+  }
+  [data-color="claude"] {
+    color: #bf6848;
+  }
+  [data-color="warning"] {
+    color: #ac7e21;
+  }
+  [data-color="purple_FOR_SUBAGENTS_ONLY"] {
+    color: #956ec4;
+  }
+  [data-color="inactive"] {
+    color: var(--text-weak);
+  }
+  section {
+    margin-top: 18px;
+    overflow-wrap: anywhere;
+  }
+  h3 {
+    font-weight: 600;
+  }
+  h4 {
+    margin-top: 6px;
+    color: var(--text-weak);
+  }
+}

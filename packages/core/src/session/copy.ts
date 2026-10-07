@@ -2,6 +2,7 @@ export * as SessionCopy from "./copy"
 
 import { createHash } from "node:crypto"
 import path from "node:path"
+import { and, eq } from "drizzle-orm"
 import { DateTime, Effect, Schema } from "effect"
 import { Database } from "../database/database"
 import { EventV2 } from "../event"
@@ -16,6 +17,8 @@ import { SessionSchema } from "./schema"
 import { SessionStore } from "./store"
 import { LegacySessionHistory } from "./legacy-history"
 import { TaskIsolation } from "./task-isolation"
+import { RevertHistory } from "./revert-history"
+import { SessionMessageTable, SessionTable } from "./sql"
 
 export class Error extends Schema.TaggedErrorClass<Error>()("SessionCopy.Error", { message: Schema.String }) {}
 
@@ -75,12 +78,44 @@ export const copy = Effect.fn("SessionCopy.copy")(function* (
       : input.source.location
   const sourceDirectory = managed ? isolation.directory : main ? repository!.worktree : undefined
   const timestamp = yield* DateTime.now
+  const visible = snapshot?.messages
+    ? []
+    : yield* database.db
+        .transaction(() =>
+          Effect.gen(function* () {
+            const current = yield* database.db
+              .select({ revert: SessionTable.revert })
+              .from(SessionTable)
+              .where(eq(SessionTable.id, input.source.id))
+              .get()
+              .pipe(Effect.orDie)
+            const revert = yield* RevertHistory.project(database.db, input.source.id, current?.revert ?? null)
+            const hidden = new Set<string>(revert?.messageIDs ?? [])
+            const valid = new Set(
+              (yield* database.db
+                .select({ id: SessionMessageTable.id })
+                .from(SessionMessageTable)
+                .where(
+                  and(
+                    eq(SessionMessageTable.session_id, input.source.id),
+                    RevertHistory.visibleSummary(input.source.id, current?.revert),
+                  ),
+                )
+                .all()
+                .pipe(Effect.orDie)).map((message) => String(message.id)),
+            )
+            return [
+              ...(yield* LegacySessionHistory.messages(database.db, input.source.id, revert)),
+              ...(yield* sessions.messages({ sessionID: input.source.id, order: "asc" })).filter(
+                (message) => !hidden.has(message.id) && valid.has(message.id),
+              ),
+            ]
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die))
   const messages =
     snapshot?.messages ??
-    [
-      ...(yield* LegacySessionHistory.messages(database.db, input.source.id)),
-      ...(yield* sessions.messages({ sessionID: input.source.id, order: "asc" })),
-    ].map((message) => {
+    visible.map((message) => {
       const id = SessionMessage.ID.make(
         "msg_" + createHash("sha256").update(`${input.id}:${message.id}`).digest("hex").slice(0, 32),
       )

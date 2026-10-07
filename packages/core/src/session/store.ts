@@ -6,6 +6,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { Database } from "../database/database"
 import { makeGlobalNode } from "../effect/app-node"
 import { SessionHistory } from "./history"
+import { RevertHistory } from "./revert-history"
 import { ContextSnapshotDecodeError, MessageDecodeError } from "./error"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
@@ -86,7 +87,7 @@ const layer = Layer.effect(
     return Service.of({
       get: Effect.fn("SessionStore.get")(function* (sessionID) {
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
-        return row ? fromRow(row) : undefined
+        return row ? fromRow({ ...row, revert: yield* RevertHistory.project(db, sessionID, row.revert) }) : undefined
       }),
       permissions: Effect.fn("SessionStore.permissions")(function* (sessionID) {
         const row = yield* db

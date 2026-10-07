@@ -37,6 +37,8 @@ import type {
   SessionsActiveOutput,
   SessionsGetInput,
   SessionsGetOutput,
+  SessionsAgentTasksInput,
+  SessionsAgentTasksOutput,
   SessionsSwitchAgentInput,
   SessionsSwitchAgentOutput,
   SessionsSwitchModelInput,
@@ -577,6 +579,17 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
+      agentTasks: (input: SessionsAgentTasksInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsAgentTasksOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/agent-tasks`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
       switchAgent: (input: SessionsSwitchAgentInput, requestOptions?: RequestOptions) =>
         request<SessionsSwitchAgentOutput>(
           {
@@ -699,7 +712,12 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/revert/stage`,
-            body: { messageID: input["messageID"], files: input["files"] },
+            body: {
+              messageID: input["messageID"],
+              boundary: input["boundary"],
+              partID: input["partID"],
+              files: input["files"],
+            },
             successStatus: 200,
             declaredStatuses: [404, 500, 400, 401],
             empty: false,

@@ -252,7 +252,10 @@ export interface Interface {
   readonly clearCompletedTasks: (sessionID: SessionSchema.ID, listID: string) => Effect.Effect<boolean, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
-  readonly interrupt: (sessionID: SessionSchema.ID, inputIDs?: ReadonlyArray<SessionMessage.ID>) => Effect.Effect<ReadonlyArray<SessionMessage.ID>>
+  readonly interrupt: (
+    sessionID: SessionSchema.ID,
+    inputIDs?: ReadonlyArray<SessionMessage.ID>,
+  ) => Effect.Effect<ReadonlyArray<SessionMessage.ID>>
   /** Explicit interactive attachment; never executes saved input. */
   readonly openRuntime: (
     sessionID: SessionSchema.ID,
@@ -274,6 +277,8 @@ export interface Interface {
     readonly stage: (input: {
       sessionID: SessionSchema.ID
       messageID: SessionMessage.ID
+      boundary?: "before" | "after"
+      partID?: string
       files?: boolean
     }) => Effect.Effect<Revert.State, NotFoundError | MessageNotFoundError | Snapshot.Error>
     readonly clear: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | Snapshot.Error>
@@ -317,9 +322,7 @@ const layer = Layer.effect(
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
     const shellMutex = KeyedMutex.makeUnsafe<EventV2.ID>()
     const runtimeMutex = KeyedMutex.makeUnsafe<SessionSchema.ID>()
-    const cancelBackgroundJobs = Effect.fn("V2Session.cancelBackgroundJobs")(function* (
-      sessionID: SessionSchema.ID,
-    ) {
+    const cancelBackgroundJobs = Effect.fn("V2Session.cancelBackgroundJobs")(function* (sessionID: SessionSchema.ID) {
       const jobs = yield* background.list()
       const descendants = new Set<string>([sessionID])
       const selected = new Set<string>()
@@ -655,6 +658,7 @@ ${input.question}`,
               prompt,
               delivery,
               interactive: prompt.execution?.interactive === true,
+              continueRevert: true,
             }).pipe(
               Effect.catchDefect((defect) =>
                 defect instanceof SessionInput.LifecycleConflict
@@ -851,20 +855,23 @@ ${input.question}`,
             yield* updateMetadata(database, events, sessionID, (metadata) => ({
               ...metadata,
               interactive: false,
-              agentViewCommandEpoch: typeof metadata.agentViewCommandEpoch === "number" ? metadata.agentViewCommandEpoch + 1 : 1,
+              agentViewCommandEpoch:
+                typeof metadata.agentViewCommandEpoch === "number" ? metadata.agentViewCommandEpoch + 1 : 1,
             }))
             // Command expansion precedes the Session runner, but belongs to the
             // same runtime. Stop it even when the runtime has a Team owner.
             yield* Effect.forEach(
-              (yield* background.list()).filter(job =>
-                job.status === "running" && job.metadata?.agentViewCommand === true &&
-                job.metadata.sessionID === sessionID,
+              (yield* background.list()).filter(
+                (job) =>
+                  job.status === "running" &&
+                  job.metadata?.agentViewCommand === true &&
+                  job.metadata.sessionID === sessionID,
               ),
-              job => background.cancel(job.id, "user"),
+              (job) => background.cancel(job.id, "user"),
               { concurrency: "unbounded", discard: true },
             )
             // Admission is atomic and can finish while command cancellation waits.
-            yield* updateMetadata(database, events, sessionID, metadata => ({ ...metadata, interactive: false }))
+            yield* updateMetadata(database, events, sessionID, (metadata) => ({ ...metadata, interactive: false }))
             yield* SessionInput.cancelPendingInteractive(database.db, events, sessionID)
             yield* crossSession.close(sessionID)
             if (!team) {
@@ -945,7 +952,12 @@ ${input.question}`,
       revert: {
         stage: Effect.fn("V2Session.revert.stage")(function* (input) {
           const session = yield* result.get(input.sessionID)
-          return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
+          if (execution.revert) {
+            const staged = yield* execution.revert({ ...input, action: "stage" })
+            if (!staged) return yield* Effect.die("Session revert did not return its staged boundary")
+            return staged
+          }
+          return yield* SessionRevert.stage({ ...input, session }).pipe(
             Effect.provideService(Database.Service, database),
             Effect.provideService(EventV2.Service, events),
             Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
@@ -953,13 +965,24 @@ ${input.question}`,
         }),
         clear: Effect.fn("V2Session.revert.clear")(function* (sessionID) {
           const session = yield* result.get(sessionID)
+          if (execution.revert) {
+            yield* execution
+              .revert({ sessionID, action: "clear" })
+              .pipe(Effect.catchTag("Session.MessageNotFoundError", Effect.die))
+            return
+          }
           yield* SessionRevert.clear(session).pipe(
+            Effect.provideService(Database.Service, database),
             Effect.provideService(EventV2.Service, events),
             Effect.provide(locations.get(session.location).pipe(Layer.orDie)),
           )
         }),
         commit: Effect.fn("V2Session.revert.commit")(function* (sessionID) {
           const session = yield* result.get(sessionID)
+          if (execution.revert) {
+            yield* execution.revert({ sessionID, action: "commit" }).pipe(Effect.orDie)
+            return
+          }
           yield* SessionRevert.commit(session).pipe(Effect.provideService(EventV2.Service, events))
         }),
       },

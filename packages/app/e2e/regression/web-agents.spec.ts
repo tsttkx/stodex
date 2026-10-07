@@ -6,7 +6,10 @@ import { mockStodexServer } from "../utils/mock-server"
 
 const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session/${id}`
 
-async function setup(page: Page, options: { failStop?: boolean; failList?: boolean } = {}) {
+async function setup(
+  page: Page,
+  options: { failStop?: boolean; failList?: boolean; backgroundCopy?: boolean; secondMain?: boolean } = {},
+) {
   const item: AgentViewInfo = {
     sessionID: fixture.targetID,
     title: "Inventory integration reviewer",
@@ -22,7 +25,22 @@ async function setup(page: Page, options: { failStop?: boolean; failList?: boole
   const requests: { method: string; path: string }[] = []
   await page.setViewportSize({ width: 1600, height: 1000 })
   await mockStodexServer(page, {
-    sessions: fixture.sessions,
+    sessions: [
+      ...fixture.sessions.map((item) =>
+        options.backgroundCopy !== false && item.id === fixture.targetID
+          ? {
+              ...item,
+              metadata: {
+                agentView: { background: true },
+                copiedSession: { source: fixture.sourceID, complete: true },
+              },
+            }
+          : item,
+      ),
+      ...(options.secondMain
+        ? [{ ...fixture.sessions[0], id: "ses_agent_other_main", title: "Another independent main conversation" }]
+        : []),
+    ],
     directory: fixture.directory,
     project: fixture.project,
     provider: fixture.provider,
@@ -45,12 +63,15 @@ async function setup(page: Page, options: { failStop?: boolean; failList?: boole
     return route.fulfill({ json: { data: item } })
   })
   await page.addInitScript(
-    ({ server, id }) =>
+    ({ server, id, secondMain }) =>
       localStorage.setItem(
         "stodex.window.browser.dat:tabs",
-        JSON.stringify([{ type: "session", server, sessionId: id }]),
+        JSON.stringify([
+          { type: "session", server, sessionId: id },
+          ...(secondMain ? [{ type: "session", server, sessionId: "ses_agent_other_main" }] : []),
+        ]),
       ),
-    { server: fixture.serverKey, id: fixture.sourceID },
+    { server: fixture.serverKey, id: fixture.sourceID, secondMain: options.secondMain },
   )
   await page.goto(href(fixture.sourceID))
   await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
@@ -69,6 +90,104 @@ test("Agent list opens the durable transcript and returns to the original main c
   await page.getByRole("button", { name: "Main conversation", exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`${fixture.sourceID}$`))
   expect(data.requests.filter((r) => r.method !== "GET")).toEqual([])
+})
+
+test("reopening a cached background conversation reads its new durable reply without an SSE event", async ({
+  page,
+}) => {
+  await setup(page)
+  const original = pageMessages(fixture.targetID, Number.MAX_SAFE_INTEGER).items
+  const lastUser = original.findLast((item) => item.info.role === "user")!
+  const lastAssistant = original.findLast((item) => item.info.role === "assistant")!
+  const marker = "FORK_ONLY_completed_while_background"
+  const added = [
+    {
+      info: { ...lastUser.info, id: "msg_background_new_user", time: { created: Date.now() } },
+      parts: [
+        {
+          id: "prt_background_new_user",
+          type: "text",
+          text: "Inspect the completed background result",
+          sessionID: fixture.targetID,
+          messageID: "msg_background_new_user",
+        },
+      ],
+    },
+    {
+      info: {
+        ...lastAssistant.info,
+        id: "msg_background_new_assistant",
+        parentID: "msg_background_new_user",
+        time: { created: Date.now() + 1, completed: Date.now() + 2 },
+      },
+      parts: [
+        {
+          id: "prt_background_new_assistant",
+          type: "text",
+          text: marker,
+          sessionID: fixture.targetID,
+          messageID: "msg_background_new_assistant",
+        },
+      ],
+    },
+  ]
+  const backend = { completed: false }
+  const heads: string[] = []
+  await page.route(`**/session/${fixture.targetID}/message?*`, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.startsWith("/api/")) return route.fallback()
+    const messages = backend.completed ? [...original, ...added] : original
+    const before = url.searchParams.get("before")
+    if (!before) heads.push(url.href)
+    const end = before
+      ? Math.max(
+          0,
+          messages.findIndex((item) => item.info.id === before),
+        )
+      : messages.length
+    const start = Math.max(0, end - Number(url.searchParams.get("limit") ?? 2))
+    await route.fulfill({
+      json: messages.slice(start, end),
+      headers: start ? { "x-next-cursor": messages[start].info.id } : {},
+    })
+  })
+  const row = page.locator(`[data-agent-job-id="${fixture.targetID}"]`)
+  await row.click()
+  await expect(page).toHaveURL(new RegExp(`${fixture.targetID}$`))
+  await expect.poll(() => heads.length).toBeGreaterThan(0)
+  await expect(page.locator('[data-component="session-timeline"]')).toContainText(
+    lastUser.parts.find((part) => part.type === "text")!.text!.slice(0, 40),
+  )
+  await expect(page.locator('[data-component="session-timeline"]')).not.toContainText(marker)
+  await page.getByRole("button", { name: "Main conversation", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`${fixture.sourceID}$`))
+  backend.completed = true
+  const previous = heads.length
+  await row.click()
+  await expect(page).toHaveURL(new RegExp(`${fixture.targetID}$`))
+  await expect.poll(() => heads.length).toBeGreaterThan(previous)
+  await expect(page.locator('[data-component="session-timeline"]')).toContainText(marker)
+})
+
+test("Refreshing a background fork restores Main conversation from persisted provenance", async ({ page }) => {
+  await setup(page, { backgroundCopy: true })
+  await page.locator(`[data-agent-job-id="${fixture.targetID}"]`).click()
+  await expect(page).toHaveURL(new RegExp(`${fixture.targetID}$`))
+  await page.reload()
+  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await page.getByRole("button", { name: "Main conversation", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`${fixture.sourceID}$`))
+})
+
+test("Switching main conversations on the same server updates the Agent return destination", async ({ page }) => {
+  await setup(page, { secondMain: true })
+  await expect(page.getByRole("button", { name: "Main conversation", exact: true })).toBeVisible()
+  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await page.locator(`.web-session-list a[href="${href("ses_agent_other_main")}"]`).click()
+  await expect(page).toHaveURL(new RegExp("ses_agent_other_main$"))
+  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await page.getByRole("button", { name: "Main conversation", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp("ses_agent_other_main$"))
 })
 
 test("Agent search and Stop target only the chosen background session and confirm actual state", async ({ page }) => {

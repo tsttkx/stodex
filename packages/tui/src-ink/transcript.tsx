@@ -18,6 +18,7 @@ import {
 import type { MessageActionsNav, MessageActionsState } from './message-actions.js'
 import { useAppState, type MessageBundle, type SessionHookActivity } from './state.js'
 import { Welcome } from './welcome.js'
+import { visibleSessionMessages } from './session-revert.js'
 
 const emptyMessages: MessageBundle[] = []
 const emptyHookActivities: SessionHookActivity[] = []
@@ -126,10 +127,12 @@ export const Transcript = React.memo(function Transcript({
   const currentScreen = screen ?? (expanded ? 'transcript' : 'prompt')
   // CCB only enables detailed tool output in its transcript branch.
   const currentVerbose = currentScreen === 'transcript'
-  const sessionMessages = useAppState(state => {
+  const rawSessionMessages = useAppState(state => {
     const target = sessionID ?? state.sessionID
     return target ? (state.messages[target] ?? emptyMessages) : emptyMessages
   })
+  const revert = useAppState(state => state.sessions.find(session => session.id === (sessionID ?? state.sessionID))?.revert)
+  const sessionMessages = React.useMemo(() => visibleSessionMessages(rawSessionMessages, revert), [rawSessionMessages, revert])
   const transcriptMessages = frozenMessagesLength === undefined
     ? sessionMessages
     : sessionMessages.slice(0, frozenMessagesLength)

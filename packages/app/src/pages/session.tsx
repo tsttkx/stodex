@@ -39,6 +39,7 @@ import { base64Encode, checksum } from "@stodex-ai/core/util/encode"
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
+import { WebSubagents } from "@/components/web-subagents"
 import { ErrorPage } from "@/pages/error"
 import { CommentsProvider, useComments } from "@/context/comments"
 import { DirectoryDataProvider } from "@/pages/directory-layout"
@@ -99,6 +100,7 @@ import { createSessionOwnership } from "./session/session-ownership"
 import { createSessionLineage } from "./session/session-lineage"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
+import { nextRevertedUser, revertedMessageIDs } from "@/utils/session-revert"
 
 type FollowupItem = FollowupDraft & { id: string }
 type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
@@ -379,6 +381,7 @@ export default function Page() {
     reviewSnap: false,
     workbenchExpanded: false,
     workbenchWidth: 0,
+    workbenchElement: undefined as HTMLDivElement | undefined,
     scrollGesture: 0,
     scroll: {
       overflow: false,
@@ -459,9 +462,8 @@ export default function Page() {
   createEffect(() => {
     if (!webWorkbench()) setUi("workbenchExpanded", false)
   })
-  let workbench: HTMLDivElement | undefined
   createResizeObserver(
-    () => workbench,
+    () => ui.workbenchElement,
     ({ width }) => setUi("workbenchWidth", width),
   )
   let panelRow: HTMLDivElement | undefined
@@ -547,7 +549,7 @@ export default function Page() {
   const activeTab = tabState.activeTab
   const activeFileTab = tabState.activeFileTab
   const revertMessageID = createMemo(() => info()?.revert?.messageID)
-  const timeline = createTimelineModel({ sessionID: () => params.id, revertMessageID })
+  const timeline = createTimelineModel({ sessionID: () => params.id, revertMessageID, revert: () => info()?.revert })
   const historyLoading = timeline.history.loading
   const historyMore = timeline.history.more
   const lastUserMessage = timeline.lastUserMessage
@@ -1745,7 +1747,15 @@ export default function Page() {
   const roll = (sessionID: string, next: NonNullable<ReturnType<typeof info>>["revert"], target = sync()) => {
     const session = target.session.get(sessionID)
     if (!session) return
-    target.session.remember({ ...session, revert: next })
+    const revert =
+      platform.platform === "web" && next && !next.messageIDs
+        ? {
+            ...next,
+            boundary: "before" as const,
+            messageIDs: [...revertedMessageIDs(target.data.message[sessionID] ?? [], next)],
+          }
+        : next
+    target.session.remember({ ...session, revert })
   }
 
   const busy = (sessionID: string) => sync().data.session_working(sessionID)
@@ -1896,6 +1906,7 @@ export default function Page() {
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
       const client = sdk().client
+      const scope = sdk().scope
       const target = sync()
       const last = target.session.get(input.sessionID)?.revert
       const value = draft(input.messageID)
@@ -1905,7 +1916,12 @@ export default function Page() {
           roll(input.sessionID, { messageID: input.messageID }, target)
           prompt.set(value)
         },
-        request: () => halt(input.sessionID).then(() => client.session.revert(input)),
+        request: async () => {
+          if (platform.platform !== "web") return halt(input.sessionID).then(() => client.session.revert(input))
+          const revert = await webSessionRuntime(client, scope).revert(input)
+          const current = target.session.get(input.sessionID)
+          return { data: current ? { ...current, revert } : undefined }
+        },
         complete: (result) => {
           if (result.data) merge(result.data, target)
         },
@@ -1921,9 +1937,13 @@ export default function Page() {
       if (!sessionID) return
 
       const client = sdk().client
+      const scope = sdk().scope
       const target = sync()
-      const next = userMessages().find((item) => item.id > id)
       const last = target.session.get(sessionID)?.revert
+      const next =
+        platform.platform === "web"
+          ? nextRevertedUser(userMessages(), last, id)
+          : userMessages().find((item) => item.id > id)
 
       await runPromptRollbackMutation({
         capturePrompt: prompt.capture,
@@ -1935,10 +1955,20 @@ export default function Page() {
           }
           promptSession.reset()
         },
-        request: () =>
-          !next
+        request: async () => {
+          if (platform.platform === "web") {
+            const revert = await webSessionRuntime(client, scope).revert({
+              sessionID,
+              messageID: next?.id,
+              files: last?.restoreFiles ?? true,
+            })
+            const current = target.session.get(sessionID)
+            return { data: current ? { ...current, revert } : undefined }
+          }
+          return !next
             ? halt(sessionID).then(() => client.session.unrevert({ sessionID }))
-            : halt(sessionID).then(() => client.session.revert({ sessionID, messageID: next.id })),
+            : halt(sessionID).then(() => client.session.revert({ sessionID, messageID: next.id }))
+        },
         complete: (result) => {
           if (result.data) merge(result.data, target)
         },
@@ -1964,8 +1994,9 @@ export default function Page() {
   const rolled = createMemo(() => {
     const id = revertMessageID()
     if (!id) return []
+    const hidden = platform.platform === "web" ? revertedMessageIDs(timeline.messages(), info()?.revert) : undefined
     return userMessages()
-      .filter((item) => item.id >= id)
+      .filter((item) => (hidden ? hidden.has(item.id) : item.id >= id))
       .map((item) => ({ id: item.id, text: line(item.id) }))
   })
 
@@ -2252,6 +2283,9 @@ export default function Page() {
         </Switch>
       </div>
 
+      <Show when={platform.platform === "web" && params.id && !mobileChanges()}>
+        <WebSubagents sdk={sdk()} sync={serverSync()} sessionID={params.id!} />
+      </Show>
       <Show when={(params.id || !newSessionDesign()) && !mobileChanges()}>{(_) => composerRegion()}</Show>
       <Show when={!!params.id && mobileTabsBottom()}>{mobileTabs(true, true)}</Show>
     </>
@@ -2344,7 +2378,16 @@ export default function Page() {
         </Show>
         <Show when={newSessionDesign()}>
           <Show when={isDesktop() ? desktopV2PanelLayout().visible : terminalOpen()}>
-            <div ref={workbench} data-component="session-workbench" class="min-w-0 h-full flex flex-1 flex-col">
+            <div
+              ref={(element) => {
+                setUi("workbenchElement", element)
+                onCleanup(() => {
+                  if (ui.workbenchElement === element) setUi("workbenchElement", undefined)
+                })
+              }}
+              data-component="session-workbench"
+              class="min-w-0 h-full flex flex-1 flex-col"
+            >
               <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
                 <div class="min-h-0 flex-1">
                   <SessionSidePanel

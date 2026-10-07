@@ -47,6 +47,7 @@ import { InstructionContext } from "../../instruction-context"
 import { Location } from "../../location"
 import { LocationServiceMap } from "../../location-service-map"
 import { AgentViewWorktree } from "../agent-view-worktree"
+import { RevertHistory } from "../revert-history"
 import { SessionCwd } from "../cwd"
 import { AgentMemory } from "../../memory/agent"
 import { MCPInstructions } from "../../mcp-instructions"
@@ -423,6 +424,8 @@ const layer = Layer.effect(
       llm,
       config: configEntries,
       sessionMemory: sessionMemoryMaintenance,
+      revertScope: (sessionID) => database.db.select({ revert: SessionTable.revert }).from(SessionTable)
+        .where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie, Effect.map((row) => RevertHistory.summaryScope(row?.revert))),
     })
     const autoDreamMaintenance = AutoDreamMaintenance.make({
       config,
@@ -3523,6 +3526,15 @@ const layer = Layer.effect(
         instructionsLoadedSessions.delete(sessionID)
         instructionsLoadedReasons.delete(sessionID)
       }).pipe(Effect.andThen(mcpTools.release?.(sessionID) ?? Effect.void))
+
+    const unsubscribeHistory = yield* events.listen((event) => {
+      if (!(Schema.is(SessionEvent.RevertEvent.Staged)(event) || Schema.is(SessionEvent.RevertEvent.Cleared)(event) ||
+        Schema.is(SessionEvent.RevertEvent.Committed)(event) ||
+        (Schema.is(SessionEvent.Prompted)(event) && event.data.revertRevision !== undefined))) return Effect.void
+      return sessionMemoryMaintenance.resetLastSummarizedMessageID(event.data.sessionID)
+        .pipe(Effect.andThen(releaseCacheSafeParams(event.data.sessionID)))
+    })
+    yield* Effect.addFinalizer(() => unsubscribeHistory)
 
     const evaluateSubagentStop = (
       input: Hook.SubagentStopInput,

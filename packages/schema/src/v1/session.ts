@@ -11,6 +11,7 @@ import { ascending } from "../identifier"
 import { SessionID } from "../session-id"
 import { WorkspaceID } from "../workspace-id"
 import { PermissionV1 } from "./permission"
+import { Revert } from "../revert"
 
 const Timestamp = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 
@@ -528,6 +529,7 @@ const SessionShare = Schema.Struct({
 })
 
 const SessionRevert = Schema.Struct({
+  ...Revert.State.fields,
   messageID: MessageID,
   partID: optional(PartID),
   snapshot: optional(Schema.String),

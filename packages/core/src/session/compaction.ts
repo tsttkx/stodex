@@ -101,6 +101,7 @@ type Settings = {
 }
 
 type Dependencies = {
+  readonly revertScope?: (sessionID: SessionSchema.ID) => Effect.Effect<string | undefined>
   readonly events: EventV2.Interface
   readonly hooks: Hook.Interface
   readonly llm: {
@@ -118,6 +119,7 @@ type Dependencies = {
 }
 
 type Input = {
+  readonly revertScope?: string
   readonly sessionID: SessionSchema.ID
   readonly requestID?: string
   readonly entries: readonly Entry[]
@@ -970,6 +972,7 @@ export const make = (dependencies: Dependencies) => {
       tokenEstimate,
       transcriptPath: input.transcriptPath,
       discoveredTools: discovered.length > 0 ? discovered : undefined,
+      ...(input.revertScope === undefined ? {} : { revertContext: { sessionID: input.sessionID, scope: input.revertScope } }),
     })
     onCommitted()
     yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
@@ -1168,6 +1171,7 @@ export const make = (dependencies: Dependencies) => {
       tokenEstimate,
       transcriptPath: input.transcriptPath,
       discoveredTools: discovered.length > 0 ? discovered : undefined,
+      ...(input.revertScope === undefined ? {} : { revertContext: { sessionID: input.sessionID, scope: input.revertScope } }),
     })
     onCommitted()
     yield* dependencies.sessionMemory.resetLastSummarizedMessageID(input.sessionID)
@@ -1210,6 +1214,7 @@ export const make = (dependencies: Dependencies) => {
   })
   const compact = Effect.fn("SessionCompaction.compact")(function* (input: Input, useSessionMemory: boolean) {
     if (input.request.messages.length === 0) return false
+    const scopedInput = { ...input, revertScope: yield* (dependencies.revertScope?.(input.sessionID) ?? Effect.succeed(undefined)) }
     const messageID = SessionMessage.ID.create()
     let committed = false
     const onCommitted = () => {
@@ -1244,10 +1249,10 @@ export const make = (dependencies: Dependencies) => {
       if (
         useSessionMemory &&
         !input.customInstructions?.trim() &&
-        (yield* compactWithSessionMemory(input, messageID, onCommitted, sessionStart, start))
+        (yield* compactWithSessionMemory(scopedInput, messageID, onCommitted, sessionStart, start))
       )
         return true
-      return yield* compactWithModel(input, messageID, onCommitted, sessionStart, start)
+      return yield* compactWithModel(scopedInput, messageID, onCommitted, sessionStart, start)
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.gen(function* () {

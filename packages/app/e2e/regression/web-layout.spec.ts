@@ -215,6 +215,58 @@ test("desktop workbench actions share one header row and open the existing panel
   await expect(page.getByRole("region", { name: "Terminal", exact: true })).toBeVisible()
 })
 
+test("workbench header observes first opening, viewport resizing and the replacement panel after reopening", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await setup(page)
+  const header = page.locator(".web-workbench-header")
+  const panel = page.locator('[data-component="session-workbench"]')
+  const open = page.locator("#stodex-titlebar-right").getByRole("button", { name: "All files", exact: true })
+  await expect(header).toHaveCount(0)
+  await open.click()
+  await expect(panel).toBeVisible()
+  const original = await panel.elementHandle()
+  for (const width of [1280, 800, 1600]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(async () => {
+      const body = await panel.boundingBox()
+      const bounds = await header.boundingBox()
+      expect(body).not.toBeNull()
+      expect(bounds).not.toBeNull()
+      expect(body!.width).toBeGreaterThanOrEqual(300)
+      expect(Math.abs(bounds!.width - body!.width)).toBeLessThanOrEqual(1)
+      expect(Math.abs(bounds!.x - body!.x)).toBeLessThanOrEqual(1)
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
+      expect(await header.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+      for (const control of await header.getByRole("button").all()) {
+        const button = await control.boundingBox()
+        expect(button).not.toBeNull()
+        expect(button!.x).toBeGreaterThanOrEqual(bounds!.x)
+        expect(button!.x + button!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width)
+      }
+    }).toPass()
+  }
+  await header.getByRole("button", { name: "Collapse workbench", exact: true }).click()
+  await expect(header).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
+  expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await open.click()
+  await expect(panel).toBeVisible()
+  await expect(async () => {
+    const body = await panel.boundingBox()
+    const bounds = await header.boundingBox()
+    expect(body).not.toBeNull()
+    expect(bounds).not.toBeNull()
+    expect(Math.abs(bounds!.width - body!.width)).toBeLessThanOrEqual(1)
+    expect(Math.abs(bounds!.x - body!.x)).toBeLessThanOrEqual(1)
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1280)
+    expect(await header.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  }).toPass()
+  await expect(header.getByRole("button", { name: "Collapse workbench", exact: true })).toBeVisible()
+})
+
 test("Web session actions remain usable without a duplicate transcript header", async ({ page }) => {
   await setup(page)
   await expect(page.locator("[data-session-title]")).toHaveCount(0)

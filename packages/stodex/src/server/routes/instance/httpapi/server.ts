@@ -3,6 +3,7 @@ import { HttpApiBuilder, OpenApi } from "effect/unstable/httpapi"
 import { HttpClient, HttpMiddleware, HttpRouter, HttpServer, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { EffectFlock } from "@stodex-ai/core/util/effect-flock"
 import { Global } from "@stodex-ai/core/global"
 import * as Observability from "@stodex-ai/core/observability"
 import { Account } from "@/account/account"
@@ -16,6 +17,7 @@ import { Env } from "@/env"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Format } from "@/format"
 import { Git } from "@/git"
+import { node } from "@stodex-ai/core/git"
 import { Installation } from "@/installation"
 import { LSP } from "@/lsp/lsp"
 import { MCP } from "@/mcp"
@@ -109,6 +111,7 @@ import { nativeHandlers } from "./handlers/native"
 import { NativeDirectoryPicker } from "@/server/native-directory-picker"
 import { instanceHandlers } from "./handlers/instance"
 import { mcpHandlers } from "./handlers/mcp"
+import { pluginHandlers } from "./handlers/plugins"
 import { permissionHandlers } from "./handlers/permission"
 import { projectHandlers } from "./handlers/project"
 import { projectCopyHandlers } from "./handlers/project-copy"
@@ -126,6 +129,8 @@ import { sessionLocationLayer } from "@stodex-ai/server/middleware/session-locat
 import { PtyEnvironment } from "@stodex-ai/server/pty-environment"
 import { schemaErrorLayer as v2SchemaErrorLayer } from "@stodex-ai/server/middleware/schema-error"
 import { workspaceHandlers } from "./handlers/workspace"
+import { webInsightsHandlers } from "./handlers/web-insights"
+import { webSessionContextPlanHandlers } from "./handlers/web-session-context-plan"
 import { instanceContextLayer } from "./middleware/instance-context"
 import { workspaceRoutingLayer } from "./middleware/workspace-routing"
 import { disposeMiddleware } from "./lifecycle"
@@ -181,6 +186,9 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     fileHandlers,
     instanceHandlers,
     mcpHandlers,
+    pluginHandlers,
+    webInsightsHandlers,
+    webSessionContextPlanHandlers,
     projectHandlers,
     projectCopyHandlers,
     ptyHandlers,
@@ -237,6 +245,7 @@ const app = LayerNode.group([
   Npm.node,
   AppProcess.node,
   FSUtil.node,
+  EffectFlock.node,
   Global.node,
   Database.node,
   SessionStore.node,
@@ -245,6 +254,8 @@ const app = LayerNode.group([
   Config.node,
   Env.node,
   Git.node,
+  // The native full-copy adapter uses Core Git, alongside the legacy Git facade.
+  node,
   Ripgrep.node,
   Storage.node,
   Snapshot.node,
@@ -372,7 +383,13 @@ export function createRoutes(
         Layer.provide(PtyEnvironment.layer),
         Layer.provide(
           AppNodeBuilderV1.build(
-            LayerNode.group([SessionV2.node, AgentView.node, AgentViewCommand.node, CrossSession.node, SessionExecution.node]),
+            LayerNode.group([
+              SessionV2.node,
+              AgentView.node,
+              AgentViewCommand.node,
+              CrossSession.node,
+              SessionExecution.node,
+            ]),
             [
               [AgentHost.node, SessionHost.node],
               [AgentView.activityNode, AgentViewActivity.node(existingJobs)],

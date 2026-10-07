@@ -84,6 +84,8 @@ export interface CommandOption {
   hidden?: boolean
   when?: (event: KeyboardEvent) => boolean
   onSelect?: (source?: "palette" | "keybind" | "slash") => void
+  // A returned prompt continues through the composer's normal submission path.
+  onSlash?: (args: string) => void | string | Promise<void | string>
   onHighlight?: () => (() => void) | void
 }
 

@@ -32,6 +32,7 @@ import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { Icon } from "@stodex-ai/ui/icon"
 import { IconButton } from "@stodex-ai/ui/icon-button"
+import { Mark } from "@stodex-ai/ui/logo"
 import { Icon as IconV2 } from "@stodex-ai/ui/v2/icon"
 import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
 import { DropdownMenu } from "@stodex-ai/ui/dropdown-menu"
@@ -60,6 +61,8 @@ import { normalize } from "@stodex-ai/session-ui/session-diff"
 import { useFileComponent } from "@stodex-ai/ui/context/file"
 import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/message-gesture"
 import { SessionContextUsage } from "@/components/session-context-usage"
+import { WebTaskNotification } from "@/components/web-task-notification"
+import { webTaskNotification } from "@/utils/web-task-notification"
 import { useTitlebarRightMount } from "@/components/titlebar"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
@@ -76,9 +79,11 @@ import { notifySessionTabsRemoved } from "@/components/titlebar-session-events"
 import { sessionTitle } from "@/utils/session-title"
 import { scheduleConnectedMeasure } from "./measure"
 import { createTimelineProjection } from "./projection"
+import { revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import { MessageComment, SummaryDiff, TimelineRow, TimelineRowMap } from "./rows"
 import { filterVirtualIndexes } from "./virtual-items"
 import { WebContextGroup, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
+import { isWebMemoryNotification } from "./web-process-rows"
 
 const emptyMessages: MessageType[] = []
 const emptyTools: ToolPart[] = []
@@ -87,6 +92,9 @@ const idle = { type: "idle" as const }
 
 type FramedTimelineRow = Exclude<TimelineRow.TimelineRow, { _tag: "TurnGap" }>
 type TimelineRowByTag<T extends TimelineRow.TimelineRow["_tag"]> = Extract<TimelineRow.TimelineRow, { _tag: T }>
+
+const isAssistantRow = (row: TimelineRow.TimelineRow) =>
+  row._tag !== "TurnGap" && row._tag !== "CommentStrip" && row._tag !== "UserMessage" && row._tag !== "TurnDivider"
 
 const timelineFallbackItemSize = 60
 const timelineCache = new Map<string, { measurements: VirtualItem[]; toolOpen: Record<string, boolean | undefined> }>()
@@ -282,7 +290,15 @@ export function MessageTimeline(props: {
     if (!id) return idle
     return sync().data.session_status[id] ?? idle
   })
-  const sessionMessages = createMemo(() => (sessionID() ? (sync().data.message[sessionID()!] ?? []) : []))
+  const sessionMessages = createMemo(() => {
+    const id = sessionID()
+    if (!id) return emptyMessages
+    const messages = sync().data.message[id] ?? emptyMessages
+    const revert = sync().session.get(id)?.revert
+    if (!revert) return messages
+    const hidden = revertedMessageIDs(messages, revert)
+    return messages.filter((message) => !hidden.has(message.id))
+  })
   const info = createMemo(() => {
     const id = sessionID()
     if (!id) return
@@ -304,7 +320,7 @@ export function MessageTimeline(props: {
     return sync().data.message[id] ?? emptyMessages
   })
   const parentTitle = createMemo(() => sessionTitle(parent()?.title) ?? language.t("command.session.new"))
-  const getMsgParts = (msgId: string) => sync().session.parts(msgId)
+  const getMsgParts = (msgId: string) => visibleRevertParts(sync().session.parts(msgId), msgId, info()?.revert)
   const getMsgPart = (messageID: string, partID: string) => getMsgParts(messageID).find((part) => part.id === partID)
   const childTaskDescription = createMemo(() => {
     const id = sessionID()
@@ -340,6 +356,15 @@ export function MessageTimeline(props: {
   const messageRowIndex = projection.messageRowIndex
   const timelineRowByKey = projection.rowByKey
   const timelineRows = projection.rows
+  const firstAssistantRowKey = createMemo(() => {
+    const result = new Map<string, string>()
+    if (!webLayout()) return result
+    timelineRows().forEach((row) => {
+      if (!isAssistantRow(row) || !("userMessageID" in row) || result.has(row.userMessageID)) return
+      result.set(row.userMessageID, TimelineRow.key(row))
+    })
+    return result
+  })
 
   let prependAnchor: { key: string; offset: number } | undefined
   let prependAnchorFrame: number | undefined
@@ -1033,7 +1058,7 @@ export function MessageTimeline(props: {
       const parts = getMsgParts(message.id)
       for (let j = parts.length - 1; j >= 0; j--) {
         const part = parts[j]
-        if (!part || part.type !== "text" || !part.text?.trim()) continue
+        if (!part || part.type !== "text" || !part.text?.trim() || isWebMemoryNotification(part)) continue
         return part.id
       }
     }
@@ -1125,7 +1150,7 @@ export function MessageTimeline(props: {
                 const value = part()
                 return process &&
                   value.type === "tool" &&
-                  (["write", "edit", "apply_patch", "bash", "skill"].includes(value.tool) ||
+                  (["write", "edit", "apply_patch", "bash", "skill", "task"].includes(value.tool) ||
                     !ToolRegistry.render(value.tool))
                   ? value
                   : undefined
@@ -1184,9 +1209,18 @@ export function MessageTimeline(props: {
           "md:max-w-200 2xl:max-w-[1000px]": props.centered,
           "md:mx-auto": props.centered,
           "pt-3": previousAssistantPart(),
+          "web-assistant-row": webLayout() && isAssistantRow(input.row()),
+          "web-assistant-row-centered": webLayout() && props.centered && isAssistantRow(input.row()),
         }}
       >
         <div data-component="session-turn" class="min-w-0 w-full relative" style={{ height: "auto" }}>
+          <Show
+            when={webLayout() && firstAssistantRowKey().get(input.row().userMessageID) === TimelineRow.key(input.row())}
+          >
+            <div data-component="assistant-avatar" data-user-message-id={input.row().userMessageID}>
+              <Mark />
+            </div>
+          </Show>
           {input.children}
         </div>
       </div>
@@ -1247,18 +1281,29 @@ export function MessageTimeline(props: {
           const m = messageByID().get(userMessageRow().userMessageID)
           if (m?.role === "user") return m
         })
+        const notification = createMemo(() => {
+          const current = message()
+          return webLayout() && current ? webTaskNotification(current, getMsgParts(current.id)) : undefined
+        })
         return (
           <TimelineRowFrame row={userMessageRow}>
             <Show when={message()}>
               {(message) => (
                 <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
                   <div data-slot="session-turn-message-content" aria-live="off">
-                    <Message
-                      message={message()}
-                      parts={getMsgParts(userMessageRow().userMessageID)}
-                      actions={props.actions}
-                      useV2Actions={settings.general.newLayoutDesigns()}
-                    />
+                    <Show
+                      when={notification()}
+                      fallback={
+                        <Message
+                          message={message()}
+                          parts={getMsgParts(userMessageRow().userMessageID)}
+                          actions={props.actions}
+                          useV2Actions={settings.general.newLayoutDesigns()}
+                        />
+                      }
+                    >
+                      {(value) => <WebTaskNotification notification={value()} />}
+                    </Show>
                   </div>
                 </div>
               )}

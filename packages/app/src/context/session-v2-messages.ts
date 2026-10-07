@@ -30,7 +30,46 @@ function isInterruptedMessage(text: string) {
   )
 }
 
-function adaptClaudeFileReadResult(tool: string, structured: Record<string, unknown>) {
+function adaptToolMetadata(tool: string, structured: Record<string, unknown>) {
+  if (tool.toLowerCase() === "apply_patch" && Array.isArray(structured.files)) {
+    const applied = Array.isArray(structured.applied) ? structured.applied.filter(isRecord) : []
+    const original = structured.files
+    const files = original.map((file: unknown) => {
+      if (!isRecord(file) || typeof file.file !== "string" || !file.file || "filePath" in file) return file
+      const type =
+        file.status === "added"
+          ? "add"
+          : file.status === "deleted"
+            ? "delete"
+            : file.status === "modified"
+              ? "update"
+              : undefined
+      if (!type) return file
+      const operation = applied.find((item) => item.resource === file.file)
+      // Native FileDiff records already contain the durable patch. Adapt their
+      // display fields to the existing file accordion without rereading disk.
+      return {
+        ...file,
+        filePath: typeof operation?.target === "string" && operation.target ? operation.target : file.file,
+        relativePath: file.file,
+        type,
+      }
+    })
+    return files.every((file, index) => file === original[index]) ? structured : { ...structured, files }
+  }
+  if (tool.toLowerCase() === "task") {
+    // Native Task results identify the child session as agentId; legacy cards
+    // consume sessionId. Preserve explicit legacy metadata when restoring it.
+    return {
+      ...structured,
+      ...(typeof structured.sessionId === "string" && structured.sessionId
+        ? {}
+        : typeof structured.agentId === "string" && structured.agentId
+          ? { sessionId: structured.agentId }
+          : {}),
+      ...(structured.status === "async_launched" && structured.background === undefined ? { background: true } : {}),
+    }
+  }
   if (tool.toLowerCase() !== "read" || structured.encoding !== "base64") return structured
   const base64 = structured.content
   const mime = structured.mime
@@ -47,6 +86,40 @@ function adaptClaudeFileReadResult(tool: string, structured: Record<string, unkn
       type: mime,
       originalSize: Math.floor((base64.length * 3) / 4) - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0),
     },
+  }
+}
+
+/** Snapshot and live events must expose the same durable tool result. */
+export function adaptSessionToolResult(
+  tool: string,
+  state: {
+    structured: Record<string, unknown>
+    content: ReadonlyArray<{ type: string; text?: string }>
+    result?: unknown
+  },
+) {
+  const metadata = adaptToolMetadata(tool, state.structured)
+  const content = state.content
+    .flatMap((item) => (item.type === "text" && typeof item.text === "string" ? [item.text] : []))
+    .join("\n")
+  if (metadata.type === "image") return { metadata, output: content || "Image read successfully" }
+  if (typeof state.result === "string") return { metadata, output: state.result }
+  if (content) return { metadata, output: content }
+  if (state.result !== undefined && state.result !== null)
+    return { metadata, output: JSON.stringify(state.result, null, 2) }
+  if (
+    tool.toLowerCase() === "read" &&
+    (metadata.type === "text-page" || metadata.encoding === "utf8") &&
+    typeof metadata.content === "string"
+  )
+    return { metadata, output: metadata.content }
+  return {
+    metadata,
+    output: Object.keys(state.structured).length
+      ? JSON.stringify(state.structured, null, 2)
+      : state.content.length
+        ? JSON.stringify(state.content, null, 2)
+        : "",
   }
 }
 
@@ -280,7 +353,8 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
               state: { status: "pending", input: {}, raw: part.state.input },
             },
           ]
-        if (part.state.status === "running")
+        if (part.state.status === "running") {
+          const result = adaptSessionToolResult(part.name, part.state)
           return [
             {
               id: part.id,
@@ -293,14 +367,14 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
                 status: "running",
                 input: part.state.input,
                 title: part.name,
-                metadata: part.state.structured,
+                metadata: { ...result.metadata, output: result.output },
                 time: { start: started },
               },
             },
           ]
+        }
         if (part.state.status === "completed") {
-          const content = part.state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
-          const metadata = adaptClaudeFileReadResult(part.name, part.state.structured)
+          const result = adaptSessionToolResult(part.name, part.state)
           return [
             {
               id: part.id,
@@ -312,14 +386,9 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
               state: {
                 status: "completed",
                 input: part.state.input,
-                output:
-                  metadata.type === "image"
-                    ? content || "Image read successfully"
-                    : typeof part.state.result === "string"
-                      ? part.state.result
-                      : content || JSON.stringify(part.state.result ?? part.state.content),
+                output: result.output,
                 title: part.name,
-                metadata,
+                metadata: result.metadata,
                 time: { start: started, end: part.time.completed ?? Date.now() },
                 ...(part.state.attachments
                   ? {

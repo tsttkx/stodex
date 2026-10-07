@@ -3,6 +3,8 @@ import { createMemo, createResource, onCleanup, untrack, type Accessor } from "s
 import { useServerSync } from "@/context/server-sync"
 import { useSync } from "@/context/sync"
 import { same } from "@/utils/same"
+import { revertedMessageIDs } from "@/utils/session-revert"
+import type { Session } from "@stodex-ai/sdk/v2/client"
 
 const emptyUserMessages: UserMessage[] = []
 const sessionFreshness = 15_000
@@ -10,6 +12,7 @@ const sessionFreshness = 15_000
 export function createTimelineModel(input: {
   sessionID: Accessor<string | undefined>
   revertMessageID: Accessor<string | undefined>
+  revert?: Accessor<Session["revert"]>
 }) {
   const serverSync = useServerSync()
   const sync = useSync()
@@ -50,7 +53,10 @@ export function createTimelineModel(input: {
   const userMessages = createMemo(() => selectUserMessages(messages()), emptyUserMessages, { equals: same })
   const visibleUserMessages = createMemo(
     () => {
-      return selectVisibleUserMessages(userMessages(), input.revertMessageID())
+      const revert = input.revert?.()
+      if (!revert) return selectVisibleUserMessages(userMessages(), input.revertMessageID())
+      const hidden = revertedMessageIDs(messages(), revert)
+      return userMessages().filter((message) => !hidden.has(message.id))
     },
     emptyUserMessages,
     { equals: same },
@@ -95,7 +101,9 @@ export function createTimelineModel(input: {
 }
 
 export function selectUserMessages(messages: Message[]) {
-  return messages.filter((message): message is UserMessage => message.role === "user")
+  return messages
+    .filter((message): message is UserMessage => message.role === "user")
+    .toSorted((a, b) => a.time.created - b.time.created)
 }
 
 export function isTimelineReady(messages: Message[] | undefined, loading: boolean) {

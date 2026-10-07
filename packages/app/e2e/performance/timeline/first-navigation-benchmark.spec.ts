@@ -59,7 +59,11 @@ benchmark.describe("performance: first navigation paint", () => {
     for (const header of await page.locator('.assistant-process-header[aria-expanded="false"]').all()) {
       await header.click()
     }
+    await page.locator(".web-tool-row").filter({ hasText: "Inspect child navigation" }).click()
     const href = stressSessionHref(fixture.childID)
+    await expect(
+      page.locator(`a[href="${href}"]`, { has: page.locator('[data-component="task-tool-card"]') }),
+    ).toBeVisible()
     const result = await measureFirstNavigation(page, {
       href,
       destinationPath: href,

@@ -2,6 +2,7 @@ import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { useSpring } from "@stodex-ai/ui/motion-spring"
 import {
   createEffect,
+  createComputed,
   on,
   Component,
   Show,
@@ -75,6 +76,7 @@ import { SessionContextUsage } from "@/components/session-context-usage"
 import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
+import { parseWebSessionCopy } from "@/utils/web-session-copy"
 import { formatServerError } from "@/utils/server-errors"
 
 export type PromptInputState = ReturnType<typeof usePrompt>
@@ -350,6 +352,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const [store, setStore] = createPromptInputTransientState(
     () => prompt.capture(),
     Math.floor(Math.random() * EXAMPLES.length),
+  )
+  onCleanup(() => setStore("slashRequest", undefined))
+  createComputed(
+    on(
+      () => [sdk().scope, sdk().directory, store.mode],
+      () => setStore("slashRequest", undefined),
+      { defer: true },
+    ),
   )
   const buttonsSpring = useSpring(() => (store.mode === "normal" ? 1 : 0), { visualDuration: 0.2, bounce: 0 })
   const motion = (value: number) => ({
@@ -704,9 +714,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     onSelect: handleAtSelect,
   })
 
-  const slashCommands = createMemo<SlashCommand[]>(() => {
-    const builtin = command.options
-      .filter((opt) => !opt.disabled && !opt.id.startsWith("suggested.") && opt.slash)
+  // Disabled commands retain their identity when typed, even while omitted from completion.
+  const builtinSlashCommands = createMemo(() =>
+    command.options
+      .filter((opt) => !opt.id.startsWith("suggested.") && opt.slash)
       .map((opt) => ({
         id: opt.id,
         trigger: opt.slash!,
@@ -714,23 +725,59 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         description: opt.description,
         keybind: opt.keybind,
         type: "builtin" as const,
-      }))
+        disabled: opt.disabled,
+        onSlash: opt.onSlash,
+      })),
+  )
+  const builtinSlashCommand = (text: string) => {
+    const trigger = text.match(/^\/(\S+)(?:\s|$)/)?.[1]
+    return builtinSlashCommands().find(
+      (item) =>
+        text === `/${item.trigger}` ||
+        ((item.disabled || item.onSlash) && trigger?.toLowerCase() === item.trigger.toLowerCase()),
+    )
+  }
+  const catalogPending = () => {
+    if (platform.platform !== "web" || stopping()) return false
+    // Query completion can precede projecting the catalog into the directory's
+    // selected agent/model. Do not expose Send during that bootstrap handoff.
+    const projecting =
+      sync().data.status !== "complete" && (!props.controls.agents.current || !props.controls.model.selection.current())
+    if (!props.controls.agents.loading && !props.controls.model.loading && !projecting) return false
+    const text = prompt
+      .current()
+      .map((part) => ("content" in part ? part.content : ""))
+      .join("")
+      .trim()
+    if (store.mode !== "normal") return true
+    if (builtinSlashCommand(text)) return false
+    const command = parseWebLocalCommand(text)
+    return !command || !["skills", "skill", "doctor", "reload-plugins", "cost"].includes(command.name)
+  }
 
-    const custom = sync().data.command.filter((cmd) => cmd.name !== "skills" || !builtin.some((item) => item.trigger === "skills")).map((cmd) => ({
-      id: `custom.${cmd.name}`,
-      trigger: cmd.name,
-      title: cmd.name,
-      description: cmd.description,
-      type: "custom" as const,
-      source: cmd.source,
-    }))
+  const slashCommands = createMemo<SlashCommand[]>(() => {
+    const builtin = builtinSlashCommands().filter((opt) => !opt.disabled)
+
+    const custom = sync()
+      .data.command.filter((cmd) => cmd.name !== "skills" || !builtin.some((item) => item.trigger === "skills"))
+      .map((cmd) => ({
+        id: `custom.${cmd.name}`,
+        trigger: cmd.name,
+        title: cmd.name,
+        description: cmd.description,
+        type: "custom" as const,
+        source: cmd.source,
+      }))
 
     return [
       ...custom,
       ...(platform.platform === "web"
         ? [
             { trigger: "skill", description: "List the skills available in this directory" },
-            { trigger: "cost", description: "Show recorded cost, duration, code changes, and per-model usage for this session" },
+            {
+              trigger: "cost",
+              description: "Show recorded cost, duration, code changes, and per-model usage for this session",
+            },
             { trigger: "doctor", description: "Diagnose and verify your Stodex installation and settings" },
             { trigger: "goal", description: "Set, view, pause, resume, or clear the session goal" },
             { trigger: "btw", description: "Ask a side question without interrupting the main conversation" },
@@ -1288,6 +1335,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const abort = submission.abort
   const handleSubmit = (event: Event) => {
+    if (catalogPending()) {
+      event.preventDefault()
+      showToast({ title: language.t("common.loading") })
+      return
+    }
+    if (store.slashRequest) {
+      event.preventDefault()
+      return
+    }
     const text = prompt
       .current()
       .map((part) => ("content" in part ? part.content : ""))
@@ -1308,7 +1364,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
       const preview = selection.preview(resolved.selection)
       if (!preview) {
-        showToast({ title: language.t("common.requestFailed"), description: "No configured model is available", variant: "error" })
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: "No configured model is available",
+          variant: "error",
+        })
         return
       }
       const owner = prompt.capture()
@@ -1322,21 +1382,37 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         if (prompt.capture() !== owner) return
         await selection.set(resolved.selection, { recent: true })
         if (prompt.capture() !== owner) return
-        showToast({ title: modelCommand.arguments === "default" ? "Using the configured default model" : `Set model to ${preview.model.name}` })
+        showToast({
+          title:
+            modelCommand.arguments === "default"
+              ? "Using the configured default model"
+              : `Set model to ${preview.model.name}`,
+        })
       }
       const request = sessionID
-        ? webSessionRuntime(client.client, client.scope).switchModel({
-            sessionID,
-            model: { providerID: preview.model.provider.id, id: preview.model.id, variant: preview.variant },
-          }, confirmed)
+        ? webSessionRuntime(client.client, client.scope).switchModel(
+            {
+              sessionID,
+              model: { providerID: preview.model.provider.id, id: preview.model.id, variant: preview.variant },
+            },
+            confirmed,
+          )
         : confirmed()
       return request.catch((error: unknown) => {
-        showToast({ title: language.t("common.requestFailed"), description: formatServerError(error, language.t, language.t("common.requestFailed")), variant: "error" })
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: formatServerError(error, language.t, language.t("common.requestFailed")),
+          variant: "error",
+        })
       })
     }
     if (platform.platform === "web" && store.mode === "normal" && /^\/stop\s+\S/i.test(text)) {
       event.preventDefault()
-      showToast({ title: language.t("common.requestFailed"), description: "/stop does not accept arguments", variant: "error" })
+      showToast({
+        title: language.t("common.requestFailed"),
+        description: "/stop does not accept arguments",
+        variant: "error",
+      })
       return
     }
     if (platform.platform === "web" && store.mode === "normal" && /^\/mcp(?:\s|$)/i.test(text)) {
@@ -1351,9 +1427,67 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         dialog.show(() => <DialogSelectMcp args={text.slice(4).trim()} />)
       })
     }
-    const selected = store.mode === "normal" ? slashCommands().find((item) => text === `/${item.trigger}`) : undefined
-    if (selected?.type === "builtin") {
+    const selected = store.mode === "normal" ? builtinSlashCommand(text) : undefined
+    if (selected) {
       event.preventDefault()
+      if (selected.disabled) {
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: language.t("web.command.unavailable", { command: `/${selected.trigger}` }),
+          variant: "error",
+        })
+        return
+      }
+      if (selected.onSlash) {
+        const owner = prompt.capture()
+        const original = prompt.current()
+        const target = sdk()
+        const scope = target.scope
+        const directory = target.directory
+        const context = JSON.stringify(prompt.context.items())
+        const request = Symbol(selected.id)
+        setStore("slashRequest", request)
+        closePopover()
+        const current = () =>
+          store.slashRequest === request &&
+          store.mode === "normal" &&
+          sdk().scope === scope &&
+          sdk().directory === directory &&
+          prompt.capture() === owner &&
+          prompt.current() === original &&
+          JSON.stringify(prompt.context.items()) === context
+        return Promise.resolve()
+          .then(() => (current() ? selected.onSlash!(text.slice(selected.trigger.length + 1).trim()) : undefined))
+          .then((next) => {
+            // Switching away and back, or editing the draft while an API responds,
+            // must not submit or clear a different prompt.
+            if (!current()) return
+            if (typeof next !== "string") {
+              clearEditor()
+              prompt.set([...DEFAULT_PROMPT, ...imageAttachments()], 0)
+              return
+            }
+            prompt.set(
+              [
+                { type: "text", content: next, start: 0, end: next.length },
+                ...original.filter((part) => part.type !== "text"),
+              ],
+              next.length,
+            )
+            return submission.handleSubmit(event)
+          })
+          .catch((error: unknown) => {
+            if (!current()) return
+            showToast({
+              title: language.t("common.requestFailed"),
+              description: formatServerError(error, language.t, language.t("common.requestFailed")),
+              variant: "error",
+            })
+          })
+          .finally(() => {
+            if (store.slashRequest === request) setStore("slashRequest", undefined)
+          })
+      }
       handleSlashSelect(selected)
       return
     }
@@ -1445,9 +1579,19 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     const ctrl = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
 
-    if (platform.platform === "web" && store.mode === "normal" && store.popover === "slash" && !store.slashMenu && event.key === "Enter") {
-      const text = prompt.current().map((part) => ("content" in part ? part.content : "")).join("").trim()
-      if (parseWebLocalCommand(text) || slashCommands().some((item) => item.type === "builtin" && text === `/${item.trigger}`)) {
+    if (
+      platform.platform === "web" &&
+      store.mode === "normal" &&
+      store.popover === "slash" &&
+      !store.slashMenu &&
+      event.key === "Enter"
+    ) {
+      const text = prompt
+        .current()
+        .map((part) => ("content" in part ? part.content : ""))
+        .join("")
+        .trim()
+      if (parseWebLocalCommand(text) || parseWebSessionCopy(text) || builtinSlashCommand(text)) {
         event.preventDefault()
         if (!event.repeat) void handleSubmit(event)
         return
@@ -1870,7 +2014,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   <IconButton
                     data-action="prompt-submit"
                     type="submit"
-                    disabled={!working() && blank()}
+                    disabled={catalogPending() || !!store.slashRequest || (!working() && blank())}
                     tabIndex={store.mode === "normal" ? undefined : -1}
                     icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                     variant="primary"
@@ -2006,7 +2150,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <IconButton
                       data-action="prompt-submit"
                       type="submit"
-                      disabled={!working() && blank()}
+                      disabled={catalogPending() || !!store.slashRequest || (!working() && blank())}
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                       variant="primary"

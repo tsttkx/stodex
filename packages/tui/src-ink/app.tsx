@@ -42,6 +42,7 @@ import { selectAgent, selectModel, selectSession, useAppActions, useAppState, us
 import { captureTransientError, clearTransientError, setTransientErrorView } from "./transient-error"
 import type { AppState, MessageBundle } from "./state"
 import { Transcript, messagesForAgentTranscript } from "./transcript"
+import { visibleSessionMessages } from "./session-revert"
 import type { TranscriptLocalOutput } from "./transcript"
 import { webUrl } from "./web-url"
 import type { JumpHandle } from "../src-claude/components/VirtualMessageList"
@@ -390,7 +391,8 @@ function TuiAppView({
   const commands = useAppState((state) => state.commands)
   const currentSessionMessages = useCallback(() => {
     const state = store.getState()
-    return state.messages[viewingAgentID ?? state.sessionID ?? ""] ?? []
+    const id = viewingAgentID ?? state.sessionID ?? ""
+    return visibleSessionMessages(state.messages[id] ?? [], state.sessions.find(session => session.id === id)?.revert)
   }, [store, viewingAgentID])
   const session = useAppState(selectSession)
   const displaySessionTitle = useMemo(() => {

@@ -11,7 +11,7 @@ import type {
   SnapshotFileDiff,
   Todo,
 } from "@stodex-ai/sdk/v2/client"
-import { batch } from "solid-js"
+import { batch, untrack } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { diffs as cleanDiffs, message as cleanMessage } from "@/utils/diffs"
 import { sessionNotFoundError } from "@/utils/server-errors"
@@ -163,8 +163,20 @@ export function createServerSession(
       return (this.session_status[id]?.type ?? "idle") !== "idle"
     },
   })
-  const requests = new Map<string, Promise<Session>>()
+  const requests = new Map<string, { promise: Promise<Session>; update: { received: boolean } }>()
+  const hydratedReverts = new WeakMap<Session, string>()
   const inflight = new Map<string, Promise<void>>()
+  const forcedSync = new Map<
+    string,
+    {
+      phase: "waiting" | "reading"
+      again: boolean
+      limit: number
+      promise: Promise<void>
+    }
+  >()
+  const messageRequests = new Map<string, Promise<void>>()
+  const queuedHeads = new Map<string, Promise<void>>()
   const inflightDiff = new Map<string, Promise<void>>()
   const inflightTodo = new Map<string, Promise<void>>()
   const optimistic = new Map<string, Map<string, OptimisticItem>>()
@@ -209,6 +221,11 @@ export function createServerSession(
   })
 
   const remember = (session: Session) => {
+    const pending = requests.get(session.id)
+    if (pending) pending.update.received = true
+    const previous = data.info[session.id]
+    if (previous && hydratedReverts.has(previous) && hydratedReverts.get(previous) !== JSON.stringify(session.revert))
+      hydratedReverts.delete(previous)
     setData("info", session.id, reconcile(session))
     options?.onSession?.(session)
     infoSeen.delete(session.id)
@@ -258,15 +275,34 @@ export function createServerSession(
 
   const resolve = (sessionID: string, options?: { force?: boolean }) => {
     const cached = data.info[sessionID]
-    if (cached && !options?.force) return Promise.resolve(cached)
+    // Session lists may contain a historical unprojected revert. Fetch its
+    // canonical boundary before reusing it as the visible conversation state.
+    if (
+      cached &&
+      !options?.force &&
+      (!cached.revert ||
+        (cached.revert.boundary && cached.revert.messageIDs) ||
+        hydratedReverts.get(cached) === JSON.stringify(cached.revert))
+    )
+      return Promise.resolve(cached)
     const pending = requests.get(sessionID)
-    if (pending) return pending
+    if (pending) return pending.promise
     const active = generation(sessionID)
-    const request = client.session.get({ sessionID }).then((result) => {
+    const update = { received: false }
+    const promise = client.session.get({ sessionID }).then((result) => {
       if (!result.data) throw sessionNotFoundError(sessionID)
       if (generations.get(sessionID) !== active) return result.data
-      return remember(result.data)
+      const current = data.info[sessionID]
+      if (update.received && current) return current
+      const received = remember(result.data)
+      const cached = data.info[sessionID]
+      // Older servers cannot project this boundary. Retry only after it changes
+      // or an explicit force refresh, rather than on every history page load.
+      if (cached?.revert && (!cached.revert.boundary || !cached.revert.messageIDs))
+        hydratedReverts.set(cached, JSON.stringify(cached.revert))
+      return received
     })
+    const request = { promise, update }
     requests.set(sessionID, request)
     const cleanup = () => {
       if (requests.get(sessionID) === request) requests.delete(sessionID)
@@ -281,8 +317,8 @@ export function createServerSession(
       )
         generations.delete(sessionID)
     }
-    void request.then(cleanup, cleanup)
-    return request
+    void promise.then(cleanup, cleanup)
+    return promise
   }
 
   const peekLineage = (sessionID: string) => {
@@ -439,6 +475,9 @@ export function createServerSession(
       clearOptimistic(sessionID)
       requests.delete(sessionID)
       inflight.delete(sessionID)
+      forcedSync.delete(sessionID)
+      messageRequests.delete(sessionID)
+      queuedHeads.delete(sessionID)
       inflightDiff.delete(sessionID)
       inflightTodo.delete(sessionID)
       messageLoads.delete(sessionID)
@@ -472,6 +511,9 @@ export function createServerSession(
       ...pinned.keys(),
       ...requests.keys(),
       ...inflight.keys(),
+      ...forcedSync.keys(),
+      ...messageRequests.keys(),
+      ...queuedHeads.keys(),
       ...inflightDiff.keys(),
       ...inflightTodo.keys(),
       ...messageLoads.keys(),
@@ -488,8 +530,10 @@ export function createServerSession(
     ])
 
   const touch = (sessionID: string) =>
-    evict(
-      pickSessionCacheEvictions({ seen, keep: sessionID, limit: SESSION_CACHE_LIMIT, preserve: protectedSessions() }),
+    untrack(() =>
+      evict(
+        pickSessionCacheEvictions({ seen, keep: sessionID, limit: SESSION_CACHE_LIMIT, preserve: protectedSessions() }),
+      ),
     )
 
   const fetchMessages = async (sessionID: string, limit: number, before?: string, onAttempt?: () => void) => {
@@ -657,11 +701,11 @@ export function createServerSession(
       setMeta("limit", sessionID, messages.length)
       setMeta("cursor", sessionID, merged.cursor)
       setMeta("complete", sessionID, merged.complete)
-      setMeta("at", sessionID, Date.now())
+      if (cleanupOrphans) setMeta("at", sessionID, Date.now())
     })
   }
 
-  const loadMessages = async (sessionID: string, limit: number, before?: string, mode?: "replace" | "prepend") => {
+  const loadMessagePage = async (sessionID: string, limit: number, before?: string, mode?: "replace" | "prepend") => {
     if (meta.loading[sessionID]) return
     const active = generation(sessionID)
     const load: MessageLoadState = {
@@ -756,8 +800,26 @@ export function createServerSession(
     }
   }
 
-  const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number }) => {
-    touch(sessionID)
+  const loadMessages = (
+    sessionID: string,
+    limit: number,
+    before?: string,
+    mode?: "replace" | "prepend",
+  ): Promise<void> => {
+    const pending = messageRequests.get(sessionID)
+    if (pending && mode !== "prepend") {
+      const active = generation(sessionID)
+      return runInflight(queuedHeads, sessionID, async () => {
+        await pending.catch(() => {})
+        while (messageRequests.has(sessionID)) await messageRequests.get(sessionID)!.catch(() => {})
+        if (generations.get(sessionID) !== active) return
+        await runInflight(messageRequests, sessionID, () => loadMessagePage(sessionID, limit, before, mode))
+      })
+    }
+    return runInflight(messageRequests, sessionID, () => loadMessagePage(sessionID, limit, before, mode))
+  }
+
+  const syncHead = (sessionID: string, options?: { force?: boolean; messageLimit?: number }) => {
     return runInflight(inflight, sessionID, async () => {
       const cached = data.message[sessionID] !== undefined && meta.limit[sessionID] !== undefined
       if (cached && data.info[sessionID] && !options?.force) return
@@ -769,6 +831,49 @@ export function createServerSession(
       ])
     })
   }
+
+  // Callers track their selection, not the cache reads performed by this command.
+  // Keep execution synchronous so SSE tracking is installed before returning.
+  const sync = (sessionID: string, options?: { force?: boolean; messageLimit?: number }): Promise<void> =>
+    untrack(() => {
+      touch(sessionID)
+      if (!options?.force) return syncHead(sessionID, options)
+      const limit = Math.max(options.messageLimit ?? 0, meta.limit[sessionID] || initialMessagePageSize)
+      const pending = forcedSync.get(sessionID)
+      if (pending) {
+        pending.limit = Math.max(pending.limit, limit)
+        if (pending.phase === "reading") pending.again = true
+        return pending.promise
+      }
+      const active = generation(sessionID)
+      const request = { phase: "waiting" as "waiting" | "reading", again: false, limit, promise: Promise.resolve() }
+      // Install message-load tracking before sync() returns so immediate SSE
+      // removals, re-adds and optimistic parts belong to this refresh generation.
+      request.promise = (async () => {
+        do {
+          request.phase = "waiting"
+          // Calls waiting on the same old read can share one fresh head. Once that
+          // head starts, another force can represent a later copy/commit boundary.
+          while (inflight.has(sessionID) || messageRequests.has(sessionID) || queuedHeads.has(sessionID)) {
+            await Promise.allSettled([
+              inflight.get(sessionID),
+              messageRequests.get(sessionID),
+              queuedHeads.get(sessionID),
+            ])
+          }
+          if (generations.get(sessionID) !== active) return
+          request.phase = "reading"
+          request.again = false
+          await syncHead(sessionID, { force: true, messageLimit: request.limit }).catch((error: unknown) => {
+            if (!request.again) throw error
+          })
+        } while (request.again)
+      })().finally(() => {
+        if (forcedSync.get(sessionID) === request) forcedSync.delete(sessionID)
+      })
+      forcedSync.set(sessionID, request)
+      return request.promise
+    })
 
   const prefetch = async (sessionID: string, limit: number) => {
     touch(sessionID)
@@ -1141,6 +1246,7 @@ export function createServerSession(
     apply,
     permissions: () => data.permission,
     questions: () => data.question,
+    peek: (id) => data.info[id],
     resolve,
     setPermissions: (id, items) => setData("permission", id, items),
     setQuestions: (id, items) => setData("question", id, items),

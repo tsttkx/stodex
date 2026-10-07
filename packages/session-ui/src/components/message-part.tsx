@@ -464,6 +464,11 @@ function webSearchProviderLabel(provider: unknown) {
   return "Web Search"
 }
 
+function readToolFilename(input: Record<string, unknown>) {
+  if (typeof input.filePath === "string" && input.filePath) return getFilename(input.filePath)
+  return typeof input.path === "string" ? getFilename(input.path) : ""
+}
+
 export function getToolInfo(
   tool: string,
   input: any = {},
@@ -475,7 +480,7 @@ export function getToolInfo(
       return {
         icon: "glasses",
         title: i18n.t("ui.tool.read"),
-        subtitle: input.filePath ? getFilename(input.filePath) : undefined,
+        subtitle: readToolFilename(input) || undefined,
       }
     case "list":
       return {
@@ -862,7 +867,6 @@ function contextToolDetail(part: ToolPart): string | undefined {
 function contextToolTrigger(part: ToolPart, i18n: ReturnType<typeof useI18n>) {
   const input = (part.state.input ?? {}) as Record<string, unknown>
   const path = typeof input.path === "string" ? input.path : "/"
-  const filePath = typeof input.filePath === "string" ? input.filePath : undefined
   const pattern = typeof input.pattern === "string" ? input.pattern : undefined
   const include = typeof input.include === "string" ? input.include : undefined
   const offset = typeof input.offset === "number" ? input.offset : undefined
@@ -875,7 +879,7 @@ function contextToolTrigger(part: ToolPart, i18n: ReturnType<typeof useI18n>) {
       if (limit !== undefined) args.push("limit=" + limit)
       return {
         title: i18n.t("ui.tool.read"),
-        subtitle: filePath ? getFilename(filePath) : "",
+        subtitle: readToolFilename(input),
         args,
       }
     }
@@ -1745,10 +1749,24 @@ ToolRegistry.register({
           icon="glasses"
           trigger={{
             title: i18n.t("ui.tool.read"),
-            subtitle: props.input.filePath ? getFilename(props.input.filePath) : "",
+            subtitle: readToolFilename(props.input),
             args,
           }}
-        />
+          defer={props.deferContent}
+        >
+          <Show when={props.output}>
+            <div
+              data-component="tool-output"
+              data-scrollable
+              tabIndex={0}
+              role="region"
+              aria-label={i18n.t("ui.scrollView.ariaLabel")}
+              class="max-h-80 w-full overflow-auto"
+            >
+              <pre class="m-0 w-full font-mono text-12-regular">{props.output}</pre>
+            </div>
+          </Show>
+        </BasicTool>
         <For each={loaded()}>
           {(filepath) => (
             <div data-component="tool-loaded-file">
@@ -1951,7 +1969,12 @@ ToolRegistry.register({
       if (props.metadata.background === true) return `${value} (background)`
       return value
     })
-    const running = createMemo(() => props.status === "pending" || props.status === "running")
+    const running = createMemo(() => {
+      if (props.status === "pending" || props.status === "running") return true
+      const id = childSessionId()
+      const status = id ? data.store.session_status[id] : undefined
+      return props.status === "completed" && (status?.type === "busy" || status?.type === "retry")
+    })
 
     const href = createMemo(() => sessionLink(childSessionId(), location.pathname, data.sessionHref))
     const clickable = createMemo(() => !!(childSessionId() && (data.navigateToSession || href())))

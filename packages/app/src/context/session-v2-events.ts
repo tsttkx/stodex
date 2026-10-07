@@ -1,5 +1,10 @@
 import type { Event, Message, Part, Session } from "@stodex-ai/sdk/v2/client"
-import { adaptSessionMessages, adaptV2PermissionRequest, adaptV2QuestionRequest } from "./session-v2-messages"
+import {
+  adaptSessionMessages,
+  adaptSessionToolResult,
+  adaptV2PermissionRequest,
+  adaptV2QuestionRequest,
+} from "./session-v2-messages"
 
 type Change = { type: string; properties?: unknown }
 
@@ -279,10 +284,7 @@ export function createSessionV2Events(input: {
         })
       if (event.type === "session.next.tool.progress" || event.type === "session.next.tool.success") {
         const props = event.properties
-        const output =
-          "result" in props && typeof props.result === "string"
-            ? props.result
-            : props.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+        const result = adaptSessionToolResult(part.tool, props)
         updatePart({
           ...part,
           state:
@@ -291,15 +293,15 @@ export function createSessionV2Events(input: {
                   status: "running",
                   input: part.state.input,
                   title: part.tool,
-                  metadata: { ...props.structured, output },
+                  metadata: { ...result.metadata, output: result.output },
                   time: { start },
                 }
               : {
                   status: "completed",
                   input: part.state.input,
                   title: part.tool,
-                  metadata: props.structured,
-                  output,
+                  metadata: result.metadata,
+                  output: result.output,
                   time: { start, end: props.timestamp },
                 },
         })

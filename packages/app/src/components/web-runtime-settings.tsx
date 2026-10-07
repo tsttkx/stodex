@@ -6,7 +6,7 @@ import { useServerSync } from "@/context/server-sync"
 import { useSettings } from "@/context/settings"
 import "./web-runtime-settings.css"
 
-type Key = "autoCompact" | "checkpoint" | "autoMemory" | "busySend"
+type Key = "autoCompact" | "checkpoint" | "autoMemory" | "copyFullResponse" | "busySend"
 
 export function WebRuntimeSettings() {
   const language = useLanguage()
@@ -46,6 +46,7 @@ export function WebRuntimeSettings() {
   const checked = (key: Exclude<Key, "busySend">) => {
     if (key === "autoCompact") return current()?.compaction?.auto !== false
     if (key === "checkpoint") return current()?.snapshot !== false
+    if (key === "copyFullResponse") return current()?.copyFullResponse === true
     return current()?.autoMemoryEnabled !== false
   }
   const save = (key: Exclude<Key, "busySend">) => {
@@ -61,7 +62,9 @@ export function WebRuntimeSettings() {
             ? { compaction: { auto: value } }
             : key === "checkpoint"
               ? { snapshot: value }
-              : { autoMemoryEnabled: value },
+              : key === "copyFullResponse"
+                ? { copyFullResponse: value }
+                : { autoMemoryEnabled: value },
         )
         if (result.error) throw result.error
         const confirmed = await sdk.client.global.config.get({ throwOnError: true })
@@ -97,7 +100,11 @@ export function WebRuntimeSettings() {
         <Show when={key !== "autoCompact"}>
           <div class="web-settings-desc">
             {language.t(
-              key === "checkpoint" ? "web.settings.checkpoint.description" : "web.settings.autoMemory.description",
+              key === "checkpoint"
+                ? "web.settings.checkpoint.description"
+                : key === "copyFullResponse"
+                  ? "web.settings.copyFullResponse.description"
+                  : "web.settings.autoMemory.description",
             )}
           </div>
         </Show>
@@ -127,7 +134,7 @@ export function WebRuntimeSettings() {
       <section class="web-settings-group">
         <h3 class="web-settings-group-title">{language.t("web.settings.behavior")}</h3>
         <div class="web-settings-card">
-          <For each={["autoCompact", "checkpoint"] as const}>{toggle}</For>
+          <For each={["autoCompact", "checkpoint", "copyFullResponse"] as const}>{toggle}</For>
           <div class="web-settings-row" data-web-setting="busySend">
             <div class="min-w-0 flex-1">
               <span class="web-settings-label">{language.t("web.settings.busySend")}</span>

@@ -158,6 +158,217 @@ function setup(sessions: Record<string, Session>) {
 }
 
 describe("server session", () => {
+  test("coalesces a fresh head after an in-flight empty copy prefetch", async () => {
+    const pending = deferredResponse()
+    const user = userMessage("message-1")
+    const assistant = assistantMessage("message-2", user.id)
+    const answer = textPart(assistant.id, { text: "Copied conversation is ready" })
+    const client = messageClient(
+      pending.promise,
+      response([
+        { info: user, parts: [] },
+        { info: assistant, parts: [answer] },
+      ]),
+    )
+    const store = createServerSession(client)
+    const preload = store.sync("child")
+    await client.requested(1)
+    const first = store.sync("child", { force: true })
+    const second = store.sync("child", { force: true })
+    expect(first).toBe(second)
+    expect(client.requests).toHaveLength(1)
+    pending.resolve(response())
+    await Promise.all([preload, first, second])
+    expect(client.requests).toHaveLength(2)
+    expect(store.data.message.child).toEqual([user, assistant])
+    expect(store.data.part[assistant.id]).toEqual([answer])
+  })
+
+  test("a copy completion after a forced head starts triggers another read instead of joining its stale snapshot", async () => {
+    const prefetchResponse = deferredResponse()
+    const forcedResponse = deferredResponse()
+    const user = userMessage("message-1")
+    const assistant = assistantMessage("message-2", user.id)
+    const answer = textPart(assistant.id, { text: "Result committed after the first forced snapshot" })
+    const client = messageClient(
+      prefetchResponse.promise,
+      forcedResponse.promise,
+      response([
+        { info: user, parts: [] },
+        { info: assistant, parts: [answer] },
+      ]),
+    )
+    const store = createServerSession(client)
+    const preload = store.sync("child")
+    await client.requested(1)
+    const opening = store.sync("child", { force: true })
+    prefetchResponse.resolve(response())
+    await client.requested(2)
+
+    // The first forced request already captured the old empty head. A copy
+    // commits now, and its caller explicitly asks for the newer durable head.
+    const copied = store.sync("child", { force: true })
+    forcedResponse.resolve(response())
+    await Promise.all([preload, opening, copied])
+
+    expect(client.requests).toHaveLength(3)
+    expect(store.data.message.child).toEqual([user, assistant])
+    expect(store.data.part[assistant.id]).toEqual([answer])
+  })
+
+  test("a forced head waits for an older page and retains both the older page and new background result", async () => {
+    const pending = deferredResponse()
+    const older = userMessage("message-1")
+    const seed = userMessage("message-2", { time: { created: 2 } })
+    const latest = userMessage("message-3", { time: { created: 3 } })
+    const answer = assistantMessage("message-4", latest.id)
+    const part = textPart(answer.id, { text: "FORK_ONLY_background" })
+    const client = messageClient(
+      response([{ info: seed, parts: [] }], "older"),
+      pending.promise,
+      response(
+        [
+          { info: latest, parts: [] },
+          { info: answer, parts: [part] },
+        ],
+        "previous",
+      ),
+    )
+    const store = createServerSession(client)
+    await store.sync("child")
+    const history = store.history.loadMore("child")
+    await client.requested(2)
+    const first = store.sync("child", { force: true })
+    const second = store.sync("child", { force: true })
+    expect(client.requests).toHaveLength(2)
+    pending.resolve(response([{ info: older, parts: [] }]))
+    await Promise.all([history, first, second])
+    expect(client.requests).toHaveLength(3)
+    expect(client.requests[2]).not.toHaveProperty("before", "older")
+    expect(store.data.message.child).toEqual([older, seed, latest, answer])
+    expect(store.data.part[answer.id]).toEqual([part])
+  })
+
+  test("loading an older page does not mark the cached head fresh", async () => {
+    const store = createServerSession(
+      messageClient(
+        response([{ info: userMessage("message-2"), parts: [] }], "older"),
+        response([{ info: userMessage("message-1"), parts: [] }]),
+      ),
+    )
+    await store.sync("child")
+    await Bun.sleep(5)
+    expect(store.fresh("child", 0)).toBe(false)
+    await store.history.loadMore("child")
+    expect(store.fresh("child", 0)).toBe(false)
+  })
+
+  for (const boundary of [undefined, "after"] as const) {
+    test(`hydrates a cached historical revert before reusing its ${boundary ?? "unknown"} boundary`, async () => {
+      const projected: Session = {
+        ...session("root"),
+        revert: { messageID: "kept", boundary: "after", messageIDs: ["hidden"] },
+      }
+      const ctx = setup({ root: projected })
+      ctx.store.remember({ ...projected, revert: { messageID: "kept", ...(boundary ? { boundary } : {}) } })
+
+      const [first, second] = await Promise.all([ctx.store.resolve("root"), ctx.store.resolve("root")])
+      expect(first.revert).toEqual(projected.revert)
+      expect(second.revert).toEqual(projected.revert)
+      expect((await ctx.store.resolve("root")).revert).toEqual(projected.revert)
+      expect(ctx.get).toEqual([{ sessionID: "root" }])
+    })
+  }
+
+  for (const force of [false, true]) {
+    for (const action of ["redo", "revision"] as const) {
+      test(`preserves ${action} received while ${force ? "forced" : "historical"} session resolution is pending`, async () => {
+        const pending = Promise.withResolvers<{ data: Session }>()
+        const reads: string[] = []
+        const store = createServerSession({
+          session: {
+            get: (input: { sessionID: string }) => {
+              reads.push(input.sessionID)
+              return pending.promise
+            },
+          },
+        } as unknown as StodexClient)
+        const original: Session = { ...session("root"), revert: { messageID: "old" } }
+        store.remember(original)
+        const first = store.resolve("root", { force })
+        const second = store.resolve("root", { force })
+        expect(second).toBe(first)
+        const fresh: Session = {
+          ...session("root"),
+          ...(action === "revision"
+            ? { revert: { messageID: "new", boundary: "before", messageIDs: ["new"], revision: "new" } }
+            : {}),
+        }
+        // Equal timestamps are intentional: client-owned mutations may retain
+        // the old timestamp, so wall-clock comparison cannot protect this race.
+        store.apply({ type: "session.updated", properties: { info: fresh } })
+        pending.resolve({
+          data: { ...original, revert: { messageID: "old", boundary: "after", messageIDs: ["tail"] } },
+        })
+        expect(await first).toEqual(fresh)
+        expect(await second).toEqual(fresh)
+        expect(store.data.info.root).toEqual(fresh)
+        expect(await store.resolve("root")).toEqual(fresh)
+        expect(reads).toEqual(["root"])
+      })
+    }
+  }
+
+  test("an evicted old metadata request cannot replace a new request or repopulate its cache", async () => {
+    const responses = [Promise.withResolvers<{ data: Session }>(), Promise.withResolvers<{ data: Session }>()]
+    const reads: string[] = []
+    const store = createServerSession({
+      session: {
+        get: (input: { sessionID: string }) => {
+          reads.push(input.sessionID)
+          return responses[reads.length - 1].promise
+        },
+      },
+    } as unknown as StodexClient)
+    store.remember({ ...session("root"), revert: { messageID: "old" } })
+    const old = store.resolve("root")
+    store.apply({ type: "session.deleted", properties: { info: session("root") } })
+    const current = store.resolve("root")
+    responses[0].resolve({ data: { ...session("root"), title: "stale" } })
+    await old
+    expect(store.data.info.root).toBeUndefined()
+    expect(store.resolve("root")).toBe(current)
+    responses[1].resolve({ data: { ...session("root"), title: "fresh" } })
+    expect((await current).title).toBe("fresh")
+    expect(store.data.info.root?.title).toBe("fresh")
+    expect(reads).toEqual(["root", "root"])
+  })
+
+  test("an old server's unprojected revert is hydrated once until force refresh or a new boundary", async () => {
+    const raw: Session = { ...session("root"), revert: { messageID: "old" } }
+    const sessions = { root: structuredClone(raw) }
+    const ctx = setup(sessions)
+    ctx.store.remember(structuredClone(raw))
+    await ctx.store.resolve("root")
+    await ctx.store.resolve("root")
+    ctx.store.remember({ ...raw, title: "renamed" })
+    expect((await ctx.store.resolve("root")).title).toBe("renamed")
+    expect(ctx.get).toHaveLength(1)
+    await ctx.store.resolve("root", { force: true })
+    expect(ctx.get).toHaveLength(2)
+    sessions.root = { ...raw, revert: { messageID: "next" } }
+    ctx.store.apply({ type: "session.updated", properties: { info: structuredClone(sessions.root) } })
+    await ctx.store.resolve("root")
+    await ctx.store.resolve("root")
+    expect(ctx.get).toHaveLength(3)
+    // Clearing and staging the same old boundary is a new hydration, even when
+    // an older backend has no revision or higher timestamp to distinguish it.
+    ctx.store.apply({ type: "session.updated", properties: { info: session("root") } })
+    ctx.store.apply({ type: "session.updated", properties: { info: structuredClone(sessions.root) } })
+    await ctx.store.resolve("root")
+    expect(ctx.get).toHaveLength(4)
+  })
+
   test("resolves lineage by session ID without directory", async () => {
     const ctx = setup({ child: session("child", "root"), root: session("root") })
 

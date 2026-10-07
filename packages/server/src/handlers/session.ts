@@ -14,6 +14,8 @@ import {
 } from "@stodex-ai/protocol/errors"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { BackgroundShell } from "../background-shell"
+import { Database } from "@stodex-ai/core/database/database"
+import { members } from "../session-agent-tasks"
 
 const DefaultSessionsLimit = 50
 const DefaultSessionHistoryLimit = 50
@@ -21,20 +23,33 @@ const DefaultSessionHistoryLimit = 50
 export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handlers) =>
   Effect.gen(function* () {
     const session = yield* SessionV2.Service
+    const database = yield* Database.Service
 
     return handlers
-      .handle("session.backgroundTasks", Effect.fn(function* (ctx) {
-        return { data: yield* BackgroundShell.backgroundTasks(ctx.params.sessionID) }
-      }))
-      .handle("session.shells", Effect.fn(function* (ctx) {
-        return { data: yield* BackgroundShell.list(ctx.params.sessionID) }
-      }))
-      .handle("session.shellOutput", Effect.fn(function* (ctx) {
-        return yield* BackgroundShell.output(ctx.params.sessionID, ctx.params.taskID)
-      }))
-      .handle("session.stopShell", Effect.fn(function* (ctx) {
-        return { data: yield* BackgroundShell.stop(ctx.params.sessionID, ctx.params.taskID) }
-      }))
+      .handle(
+        "session.backgroundTasks",
+        Effect.fn(function* (ctx) {
+          return { data: yield* BackgroundShell.backgroundTasks(ctx.params.sessionID) }
+        }),
+      )
+      .handle(
+        "session.shells",
+        Effect.fn(function* (ctx) {
+          return { data: yield* BackgroundShell.list(ctx.params.sessionID) }
+        }),
+      )
+      .handle(
+        "session.shellOutput",
+        Effect.fn(function* (ctx) {
+          return yield* BackgroundShell.output(ctx.params.sessionID, ctx.params.taskID)
+        }),
+      )
+      .handle(
+        "session.stopShell",
+        Effect.fn(function* (ctx) {
+          return { data: yield* BackgroundShell.stop(ctx.params.sessionID, ctx.params.taskID) }
+        }),
+      )
       .handle(
         "session.list",
         Effect.fn(function* (ctx) {
@@ -105,10 +120,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.tasks",
         Effect.fn(function* (ctx) {
           return yield* session.tasks(ctx.params.sessionID).pipe(
-            Effect.catchTag("Session.NotFoundError", (error) => new SessionNotFoundError({
-              sessionID: error.sessionID,
-              message: `Session not found: ${error.sessionID}`,
-            })),
+            Effect.catchTag(
+              "Session.NotFoundError",
+              (error) =>
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+            ),
           )
         }),
       )
@@ -116,10 +135,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.clearCompletedTasks",
         Effect.fn(function* (ctx) {
           return yield* session.clearCompletedTasks(ctx.params.sessionID, ctx.payload.listID).pipe(
-            Effect.catchTag("Session.NotFoundError", (error) => new SessionNotFoundError({
-              sessionID: error.sessionID,
-              message: `Session not found: ${error.sessionID}`,
-            })),
+            Effect.catchTag(
+              "Session.NotFoundError",
+              (error) =>
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+            ),
           )
         }),
       )
@@ -137,6 +160,16 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   }),
               ),
             ),
+          }
+        }),
+      )
+      .handle(
+        "session.agentTasks",
+        Effect.fn(function* (ctx) {
+          // The existing session middleware resolves this root's actual location
+          // and rejects missing sessions. The ledger owns tree membership/state.
+          return {
+            data: yield* members(database.db, ctx.params.sessionID),
           }
         }),
       )

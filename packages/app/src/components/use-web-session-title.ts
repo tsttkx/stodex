@@ -25,11 +25,17 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
   let refreshed = ""
   createEffect(() => {
     // An empty draft can be inspected before its first durable prompt arrives.
-    // Refresh that empty result once the transcript receives a user message.
+    // The optimistic user can arrive before that prompt is readable. Recheck
+    // an empty result at later durable session/message boundaries, even when
+    // promotion keeps the same user ID. Token/part deltas do not change this key.
     const message = firstUser()
-    if (!message || !title.isSuccess || title.data || title.isFetching || refreshed === message.id) return
-    refreshed = message.id
-    void title.refetch()
+    const value = session()
+    if (!message || !value || !title.isSuccess || title.data || title.isFetching) return
+    const last = context()?.sync.session.data.message[value.id]?.at(-1)?.id ?? ""
+    const revision = `${context()?.sdk.scope}:${value.id}:${message.id}:${last}:${value.time.updated}`
+    if (refreshed === revision) return
+    refreshed = revision
+    void title.refetch({ cancelRefetch: false })
   })
   return createMemo(() => {
     const value = session()

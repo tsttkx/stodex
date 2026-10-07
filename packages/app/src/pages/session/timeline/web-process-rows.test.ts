@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { Part } from "@stodex-ai/sdk/v2"
 import { TimelineRow } from "./timeline-row"
-import { webProcessRows } from "./web-process-rows"
+import { isWebMemoryNotification, webProcessRows } from "./web-process-rows"
+import { adaptSessionMessages } from "@/context/session-v2-messages"
 
 const parts: Part[] = [
   {
@@ -42,6 +43,73 @@ const rows = parts.map(
 )
 
 describe("CodeBuddy Web process projection", () => {
+  test.each(["Saved", "Improved"])(
+    "keeps the final answer and a durable %s memory notice independently visible",
+    (verb) => {
+      const notice = adaptSessionMessages(
+        [
+          {
+            id: "memory-notice",
+            sessionID: "session",
+            type: "synthetic",
+            text: `${verb} 2 memories`,
+            time: { created: 10 },
+            metadata: {
+              modelVisible: false,
+              memorySavedPaths: ["D:/project/memory/feedback.md", "D:/project/memory/review.md"],
+              memorySavedVerb: verb,
+            },
+          },
+        ],
+        undefined,
+      )[0].parts[0]
+      const row = new TimelineRow.AssistantPart({
+        userMessageID: "user",
+        previousAssistantPart: true,
+        group: { type: "part", key: `part:${notice.id}`, ref: { messageID: notice.messageID, partID: notice.id } },
+      })
+      const result = webProcessRows([...rows, row], [...refs, { part: notice }])
+      expect(isWebMemoryNotification(notice)).toBe(true)
+      expect(result.map((item) => item._tag)).toEqual(["Process", "AssistantPart", "AssistantPart"])
+      expect(result.slice(1)).toEqual([rows[3], row])
+      const process = result[0]
+      if (process._tag !== "Process") throw new Error("Process row missing")
+      expect(process.groups.map((group) => group.key)).toEqual(["part:reason", "part:read", "part:note"])
+      expect(webProcessRows([row], [{ part: notice }])).toEqual([row])
+    },
+  )
+
+  test("does not classify ordinary answers, local commands, task notifications or malformed metadata as memory notices", () => {
+    const text = {
+      id: "text",
+      sessionID: "session",
+      messageID: "assistant",
+      type: "text" as const,
+      text: "Saved 2 memories",
+    }
+    const metadata = { modelVisible: false, memorySavedVerb: "Saved", memorySavedPaths: ["D:/memory/a.md"] }
+    const candidates: Part[] = [
+      { ...text, metadata },
+      { ...text, synthetic: true },
+      { ...text, synthetic: true, metadata: { memoryCommandOutput: true } },
+      { ...text, synthetic: true, metadata: { taskNotification: true } },
+      { ...text, synthetic: true, metadata: { ...metadata, modelVisible: true } },
+      { ...text, synthetic: true, metadata: { ...metadata, memorySavedVerb: "Other" } },
+      { ...text, synthetic: true, metadata: { ...metadata, memorySavedPaths: [] } },
+      { ...text, synthetic: true, metadata: { ...metadata, memorySavedPaths: [1] } },
+      { ...text, synthetic: true, metadata: { ...metadata, memorySavedPaths: [""] } },
+    ]
+    candidates.forEach((part) => {
+      expect(isWebMemoryNotification(part)).toBe(false)
+      const row = new TimelineRow.AssistantPart({
+        userMessageID: "user",
+        previousAssistantPart: true,
+        group: { type: "part", key: `part:${part.id}`, ref: { messageID: part.messageID, partID: part.id } },
+      })
+      expect(webProcessRows([...rows, row], [...refs, { part }]).at(-1)).toBe(row)
+    })
+  })
+
   test("folds reasoning, tool output and intermediate notes while keeping the final answer visible", () => {
     const result = webProcessRows(rows, refs)
     expect(result.map((row) => row._tag)).toEqual(["Process", "AssistantPart"])

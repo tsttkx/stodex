@@ -34,6 +34,7 @@ const PromptFields = {
   messageID: SessionMessage.ID,
   prompt: Prompt,
   delivery: Delivery,
+  revertRevision: Schema.String.pipe(optional),
   metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
 }
 
@@ -135,6 +136,7 @@ export const PromptAdmitted = Event.define({
     agentTask: SessionAgentTask.Receipt.pipe(optional),
     interactive: Schema.Boolean.pipe(optional),
     held: Schema.Boolean.pipe(optional),
+    continueRevert: Schema.Boolean.pipe(optional),
   },
 })
 export type PromptAdmitted = typeof PromptAdmitted.Type
@@ -599,6 +601,8 @@ export namespace Compaction {
       tokenEstimate: SessionMessage.Compaction.fields.tokenEstimate,
       transcriptPath: Schema.String.pipe(Schema.optional),
       discoveredTools: Schema.Array(Schema.String).pipe(Schema.optional),
+      /** A summary of a temporarily staged view must not survive restoring a different view. */
+      revertContext: Schema.Struct({ sessionID: SessionID, scope: Schema.String }).pipe(Schema.optional),
     },
   })
   export type Ended = typeof Ended.Type
@@ -620,6 +624,12 @@ export namespace Compaction {
 }
 
 export namespace RevertEvent {
+  export const Prepared = Event.define({
+    type: "session.next.revert.prepared",
+    ...options,
+    schema: { ...Base, preparation: Revert.Preparation },
+  })
+  export const Recovered = Event.define({ type: "session.next.revert.recovered", ...options, schema: Base })
   export const Staged = Event.define({
     type: "session.next.revert.staged",
     ...options,
@@ -634,6 +644,8 @@ export namespace RevertEvent {
 }
 
 export const DurableDefinitions = Event.inventory(
+  RevertEvent.Prepared,
+  RevertEvent.Recovered,
   AgentSwitched,
   ModelSwitched,
   MessageRemoved,
@@ -718,6 +730,8 @@ export const Definitions = Event.inventory(
   Compaction.Delta,
   Compaction.Ended,
   Compaction.Failed,
+  RevertEvent.Prepared,
+  RevertEvent.Recovered,
   RevertEvent.Staged,
   RevertEvent.Cleared,
   RevertEvent.Committed,

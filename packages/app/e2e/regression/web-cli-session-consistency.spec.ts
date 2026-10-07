@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import { createStodexClient } from "@stodex-ai/sdk/v2/client"
+import { createStodexClient, type SessionMessage } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -36,7 +36,11 @@ test.describe("Real CLI and Web session continuity", () => {
         { sessionID, prompt: { text: `请记住短语 ${marker}。本轮仅回复“已记住 ${marker}”。不要调用工具或修改文件。` } },
         options(),
       )
-      await completed(sessionID, [], marker)
+      await completed(
+        sessionID,
+        before.map((message) => message.id),
+        marker,
+      )
     }
 
     const requests: { method: string; path: string }[] = []
@@ -197,26 +201,70 @@ async function openRuntime(sessionID: string) {
 }
 
 async function messages(sessionID: string) {
-  const response = await client.v2.session.messages({ sessionID, order: "asc", limit: 200 }, options())
-  return response.data?.data ?? []
+  const result: SessionMessage[] = []
+  const cursors = new Set<string>()
+  const ids = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const response = await client.v2.session.messages(
+      { sessionID, limit: 200, ...(cursor ? { cursor } : { order: "asc" as const }) },
+      options(),
+    )
+    if (!response.data) throw new Error(`CLI/Web history response missing for ${sessionID}`)
+    response.data.data.forEach((message) => {
+      if (ids.has(message.id)) throw new Error(`CLI/Web history repeated message ${message.id} in ${sessionID}`)
+      ids.add(message.id)
+      result.push(message)
+    })
+    cursor = response.data.cursor.next
+    if (cursor && cursors.has(cursor)) throw new Error(`CLI/Web history repeated pagination cursor in ${sessionID}`)
+    if (cursor) cursors.add(cursor)
+  } while (cursor)
+  return result
 }
 
 async function completed(sessionID: string, previous: string[], marker: string) {
   await expect
     .poll(
-      async () =>
-        (await messages(sessionID)).some(
-          (message) =>
-            message.type === "assistant" &&
-            message.model.providerID === providerID &&
-            message.model.id === modelID &&
-            !previous.includes(message.id) &&
-            message.time.completed !== undefined &&
-            message.content.some((part) => part.type === "text" && part.text.includes(marker)),
-        ),
-      { timeout: 90_000, intervals: [250, 500, 1_000] },
+      async () => {
+        const assistants = (await messages(sessionID))
+          .filter((message): message is Extract<SessionMessage, { type: "assistant" }> => message.type === "assistant")
+          .filter((message) => !previous.includes(message.id))
+        const status = (await client.session.status({}, options())).data?.[sessionID]?.type ?? "idle"
+        return {
+          status,
+          validReply: assistants.some(
+            (message) =>
+              message.model.providerID === providerID &&
+              message.model.id === modelID &&
+              !message.error &&
+              message.time.completed !== undefined &&
+              message.content.some((part) => part.type === "text" && part.text.includes(marker)),
+          ),
+          pendingAssistants: assistants
+            .filter((message) => message.time.completed === undefined)
+            .map((message) => message.id),
+          assistantErrors: assistants.flatMap((message) =>
+            message.error
+              ? [
+                  {
+                    messageID: message.id,
+                    model: `${message.model.providerID}/${message.model.id}`,
+                    type: message.error.type,
+                    message: message.error.message,
+                  },
+                ]
+              : [],
+          ),
+        }
+      },
+      {
+        timeout: 90_000,
+        intervals: [250, 500, 1_000],
+        message: `CLI/Web ${sessionID} must become idle with an error-free ${providerID}/${modelID} reply containing ${marker}; assistantErrors preserves provider failures such as 429, quota or gateway_concurrency_limit`,
+      },
     )
-    .toBe(true)
+    .toEqual({ status: "idle", validReply: true, pendingAssistants: [], assistantErrors: [] })
 }
 
 async function openWeb(page: Page, sessionID: string) {

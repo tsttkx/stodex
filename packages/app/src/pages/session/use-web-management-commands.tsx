@@ -69,6 +69,47 @@ export function useWebManagementCommands() {
               )
             },
           })),
+          ...["plugin", "plugins", "marketplace"].map((slash) => ({
+            id: `web.${slash}`,
+            title: language.t("web.plugins.title"),
+            description: language.t("web.plugins.command"),
+            category: language.t("command.category.session"),
+            slash,
+            onSelect: () => {
+              const currentSDK = sdk()
+              const currentSync = serverSync()
+              void openDialog(
+                () => import("@/components/dialog-web-plugins"),
+                (mod) =>
+                  dialog.show(() => (
+                    <mod.DialogWebPlugins
+                      sdk={currentSDK}
+                      sync={currentSync}
+                      initialTab={slash === "marketplace" ? "marketplaces" : "discover"}
+                    />
+                  )),
+              )
+            },
+          })),
+          {
+            id: "web.workflow",
+            title: language.t("web.workflow.title"),
+            description: language.t("web.workflow.command"),
+            category: language.t("command.category.session"),
+            slash: "workflow",
+            onSelect: () => {
+              const currentSDK = sdk()
+              const currentSync = serverSync()
+              const sessionID = params.id
+              void openDialog(
+                () => import("@/components/dialog-web-workflows"),
+                (mod) =>
+                  dialog.show(() => (
+                    <mod.DialogWebWorkflows sdk={currentSDK} sync={currentSync} sessionID={sessionID} />
+                  )),
+              )
+            },
+          },
           {
             id: "web.status",
             title: language.t("web.status.title"),

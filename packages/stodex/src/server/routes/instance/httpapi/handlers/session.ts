@@ -2,6 +2,7 @@ import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { SessionV2 } from "@stodex-ai/core/session"
+import { SessionExecution } from "@stodex-ai/core/session/execution"
 import { SessionGoal } from "@stodex-ai/core/session/goal"
 import { SkillV2 } from "@stodex-ai/core/skill"
 import { Global } from "@stodex-ai/core/global"
@@ -21,6 +22,12 @@ import { AgentViewCommand } from "@/session/agent-view-command"
 import { SessionMessageCompat } from "@/session/message-compat"
 import { LegacySessionHistory } from "@stodex-ai/core/session/legacy-history"
 import { Database } from "@stodex-ai/core/database/database"
+import { EventV2 } from "@stodex-ai/core/event"
+import { Git } from "@stodex-ai/core/git"
+import { SessionCopy } from "@stodex-ai/core/session/copy"
+import { SessionStore } from "@stodex-ai/core/session/store"
+import { SessionMessageTable } from "@stodex-ai/core/session/sql"
+import { eq } from "drizzle-orm"
 import { content } from "@/memory/session-memory"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
@@ -65,7 +72,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
   Effect.gen(function* () {
     const session = yield* Session.Service
     const sessionV2 = yield* SessionV2.Service
+    const execution = yield* SessionExecution.Service
     const database = yield* Database.Service
+    const durableEvents = yield* EventV2.Service
+    const git = yield* Git.Service
+    const store = yield* SessionStore.Service
     const locations = yield* LocationServiceMap.Service
     const goals = yield* SessionGoal.Service
     const shareSvc = yield* SessionShare.Service
@@ -242,6 +253,31 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload?: typeof ForkPayload.Type
     }) {
+      yield* requireSession(ctx.params.sessionID)
+      // Foreground full-copy requests also serve native Web conversations. Their
+      // durable messages do not live in the legacy message/part tables.
+      const native = !ctx.payload?.messageID && (yield* database.db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, ctx.params.sessionID))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie))
+      if (native) {
+        const source = yield* sessionV2.get(ctx.params.sessionID).pipe(
+          Effect.catchTag("Session.NotFoundError", () => notFound(`Session not found: ${ctx.params.sessionID}`)),
+        )
+        const copied = yield* SessionCopy.copy({ source, id: ctx.payload?.id ?? SessionID.create() }, sessionV2).pipe(
+          Effect.provideService(Database.Service, database),
+          Effect.provideService(EventV2.Service, durableEvents),
+          Effect.provideService(SessionStore.Service, store),
+          Effect.provideService(Git.Service, git),
+          Effect.catchTag("SessionCopy.Error", () => new HttpApiError.BadRequest({})),
+          Effect.catchTag("Session.NotFoundError", (error) => notFound(`Session not found: ${error.sessionID}`)),
+          Effect.catchTag("Session.MessageDecodeError", Effect.die),
+        )
+        return yield* requireSession(copied.id)
+      }
       return yield* SessionError.mapStorageNotFound(
         session.fork({
           sessionID: ctx.params.sessionID,
@@ -311,7 +347,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof SummarizePayload.Type
     }) {
-      yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
+      yield* revertSvc
+        .cleanup(yield* requireSession(ctx.params.sessionID))
+        .pipe(Effect.provideService(SessionExecution.Service, execution))
       yield* sessionV2
         .compact({
           sessionID: SessionV2.ID.make(ctx.params.sessionID),
@@ -549,6 +587,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       yield* requireSession(ctx.params.sessionID)
       return yield* revertSvc.revert({ sessionID: ctx.params.sessionID, ...ctx.payload }).pipe(
+        Effect.provideService(SessionExecution.Service, execution),
         Effect.catchTag("SessionBusyError", (error) => SessionError.mapBusy(Effect.fail(error))),
         Effect.catchTag("Snapshot.RestoreError", (error) => Effect.fail(new UnknownError({ message: error.message }))),
       )
@@ -557,6 +596,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const unrevert = Effect.fn("SessionHttpApi.unrevert")(function* (ctx: { params: { sessionID: SessionID } }) {
       yield* requireSession(ctx.params.sessionID)
       return yield* revertSvc.unrevert({ sessionID: ctx.params.sessionID }).pipe(
+        Effect.provideService(SessionExecution.Service, execution),
         Effect.catchTag("SessionBusyError", (error) => SessionError.mapBusy(Effect.fail(error))),
         Effect.catchTag("Snapshot.RestoreError", (error) => Effect.fail(new UnknownError({ message: error.message }))),
       )

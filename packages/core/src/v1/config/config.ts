@@ -63,6 +63,9 @@ export const Info = Schema.Struct({
     description:
       "Enable or disable snapshot tracking. When false, filesystem snapshots are not recorded and undoing or reverting will not undo/redo file changes. Defaults to true.",
   }),
+  copyFullResponse: Schema.optional(Schema.Boolean).annotate({
+    description: "Copy the complete assistant response instead of selecting a code block",
+  }),
   autoMemoryEnabled: Schema.optional(Schema.Boolean).annotate({
     description: "Enable CCB-compatible automatic project memory",
   }),

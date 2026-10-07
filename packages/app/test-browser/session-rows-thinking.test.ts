@@ -1,0 +1,155 @@
+import { describe, expect, test } from "bun:test"
+import { plugin } from "bun"
+import type { AssistantMessage, Part, ReasoningPart, UserMessage } from "@stodex-ai/sdk/v2"
+import { reuseTimelineRows } from "../src/pages/session/timeline/row-reconciliation"
+
+// Bun does not implement Vite's URL-only worker imports. These row tests load
+// the real renderability/grouping code but never instantiate either worker.
+await plugin({
+  name: "timeline-worker-url-assets",
+  setup(build) {
+    build.onResolve({ filter: /^(\.\/markdown-shiki\.worker\.ts|@pierre\/diffs\/worker\/worker\.js)\?worker&url$/ }, (args) => ({
+      path: args.path,
+      namespace: "timeline-worker-url-assets",
+    }))
+    build.onLoad({ filter: /.*/, namespace: "timeline-worker-url-assets" }, (args) => ({
+      contents: `export default ${JSON.stringify(args.path)}`,
+      loader: "js",
+    }))
+  },
+})
+
+const { Timeline } = await import("../src/pages/session/timeline/rows")
+
+const user: UserMessage = {
+  id: "user",
+  sessionID: "session",
+  role: "user",
+  time: { created: 1 },
+  agent: "general",
+  model: { providerID: "codemao", modelID: "gpt-5.6-luna" },
+}
+const assistant = (id: string, created: number, completed?: number): AssistantMessage => ({
+  id,
+  sessionID: "session",
+  role: "assistant",
+  parentID: user.id,
+  time: { created, completed },
+  agent: "general",
+  mode: "general",
+  modelID: "gpt-5.6-luna",
+  providerID: "codemao",
+  path: { cwd: "/project", root: "/project" },
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+})
+const reasoning = (messageID: string, id: string, text: string, start: number, end?: number): ReasoningPart => ({
+  id,
+  sessionID: "session",
+  messageID,
+  type: "reasoning",
+  text,
+  time: { start, end },
+})
+
+function rows(
+  messages: AssistantMessage[],
+  parts: Part[],
+  input: { active?: boolean; status?: "busy" | "idle"; show?: boolean; web?: boolean } = {},
+) {
+  return Timeline.constructMessageRows(
+    user,
+    (id) => parts.filter((part) => part.messageID === id),
+    messages,
+    0,
+    input.show ?? false,
+    input.status ?? "busy",
+    input.active ?? true,
+    input.web ?? true,
+  )
+}
+
+describe("Web current reasoning activity", () => {
+  test("completed multi-step reasoning does not reuse the first or last historical heading", () => {
+    const messages = [assistant("old", 2, 3), assistant("middle", 4, 5), assistant("last", 6, 7)]
+    const parts = [
+      reasoning("old", "a", "**Planning AGENTS project inspection**", 2, 3),
+      reasoning("middle", "b", "**Locating SDK in packages directory**", 4, 5),
+      reasoning("last", "c", "**Exploring SDK health check methods**", 6, 7),
+    ]
+    expect(rows(messages, parts).find((row) => row._tag === "Thinking")?.reasoningHeading).toBeUndefined()
+    expect(rows(messages, parts).filter((row) => row._tag === "Thinking")).toHaveLength(1)
+  })
+
+  test("the current assistant and open reasoning use time order rather than lexical IDs or the first match", () => {
+    const messages = [assistant("msg_a_current", 8), assistant("msg_z_old", 2)]
+    const parts = [
+      reasoning("msg_z_old", "prt_z_old", "**Old unclosed title**", 2),
+      reasoning("msg_a_current", "prt_a_new", "**Current task**", 10),
+      reasoning("msg_a_current", "prt_z_previous", "**Previous block**", 9),
+    ]
+    expect(rows(messages, parts).find((row) => row._tag === "Thinking")?.reasoningHeading).toBe("Current task")
+  })
+
+  test("a tool-running assistant does not claim its completed reasoning is still running", () => {
+    const parts: Part[] = [
+      reasoning("current", "reason", "**Finished thinking**", 2, 3),
+      {
+        id: "tool",
+        sessionID: "session",
+        messageID: "current",
+        type: "tool",
+        callID: "call_read",
+        tool: "read",
+        state: { status: "running", input: { filePath: "src/server.ts" }, time: { start: 4 } },
+      },
+    ]
+    expect(
+      rows([assistant("current", 2)], parts).find((row) => row._tag === "Thinking")?.reasoningHeading,
+    ).toBeUndefined()
+  })
+
+  test("a completed assistant cannot keep an unterminated reasoning part active", () => {
+    expect(
+      rows([assistant("current", 2, 4)], [reasoning("current", "reason", "**Stale open block**", 2)]).find(
+        (row) => row._tag === "Thinking",
+      )?.reasoningHeading,
+    ).toBeUndefined()
+  })
+
+  test("a new empty reasoning block does not fall back to an earlier open title", () => {
+    const parts = [reasoning("current", "older", "**Earlier title**", 2), reasoning("current", "newer", "", 4)]
+    expect(
+      rows([assistant("current", 2)], parts).find((row) => row._tag === "Thinking")?.reasoningHeading,
+    ).toBeUndefined()
+  })
+
+  test("ending the current reasoning replaces the reconciled activity heading", () => {
+    const messages = [assistant("current", 2)]
+    const parts = [reasoning("current", "reason", "**Current work**", 2)]
+    const previous = rows(messages, parts)
+    expect(previous.find((row) => row._tag === "Thinking")?.reasoningHeading).toBe("Current work")
+    const updated = reuseTimelineRows(previous, rows(messages, [{ ...parts[0], time: { start: 2, end: 3 } }]))
+    expect(updated.find((row) => row._tag === "Thinking")?.reasoningHeading).toBeUndefined()
+    expect(updated.find((row) => row._tag === "Thinking")).not.toBe(previous.find((row) => row._tag === "Thinking"))
+  })
+
+  test.each([{ active: false }, { status: "idle" as const }, { show: true }])(
+    "inactive, idle and expanded reasoning retain their existing row behavior (%j)",
+    (input) => {
+      expect(
+        rows([assistant("current", 2)], [reasoning("current", "reason", "**Title**", 2)], input).filter(
+          (row) => row._tag === "Thinking",
+        ),
+      ).toEqual([])
+    },
+  )
+
+  test("the existing non-Web heading behavior stays unchanged", () => {
+    expect(
+      rows([assistant("old", 2, 3)], [reasoning("old", "reason", "**Previous title**", 2, 3)], { web: false }).find(
+        (row) => row._tag === "Thinking",
+      )?.reasoningHeading,
+    ).toBe("Previous title")
+  })
+})

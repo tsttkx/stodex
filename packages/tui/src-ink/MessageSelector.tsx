@@ -100,7 +100,7 @@ export function MessageSelector({ messages, onPreRestore, onRestoreMessage, onCl
             >
               <UserMessageOption message={messageToRestore} color="text" />
             </Box>
-            <Text dimColor>The conversation will be forked.</Text>
+            <Text dimColor>The conversation will be restored in this session.</Text>
             <Text dimColor>The code will be unchanged.</Text>
             {isRestoring ? (
               <Text>Rewinding…</Text>
@@ -126,7 +126,7 @@ export function MessageSelector({ messages, onPreRestore, onRestoreMessage, onCl
         ) : null}
         {!error && !messageToRestore && hasMessagesToSelect ? (
           <>
-            <Text>Restore and fork the conversation to the point before…</Text>
+            <Text>Restore the conversation to the point before…</Text>
             <Box width="100%" flexDirection="column">
               {messageOptions.slice(firstVisibleIndex, firstVisibleIndex + MAX_VISIBLE_MESSAGES).map((message, visibleIndex) => {
                 const index = firstVisibleIndex + visibleIndex

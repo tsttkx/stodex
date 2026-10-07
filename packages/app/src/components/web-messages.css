@@ -5,8 +5,80 @@
   --web-chat-body: light-dark(#24272c, #e4e4e7);
   --web-chat-muted: light-dark(#6b7280, #a1a1aa);
   --web-chat-subtle: light-dark(#8e949f, #8e8e93);
+  container: web-chat-timeline / inline-size;
   font-family: var(--font-family-sans);
   letter-spacing: 0;
+
+  [data-component="web-task-notification"] {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding-block: 4px;
+    color: var(--web-chat-muted);
+    font-size: 13px;
+    line-height: 22px;
+    [data-slot="notification-status"] {
+      flex: none;
+    }
+    [data-slot="notification-summary"] {
+      flex: 1;
+      min-width: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    &[data-status="completed"] [data-slot="notification-status"] {
+      color: var(--text-success-base);
+    }
+    &[data-status="failed"] [data-slot="notification-status"] {
+      color: var(--text-critical-base);
+    }
+    &[data-status="killed"] [data-slot="notification-status"] {
+      color: var(--text-warning-base);
+    }
+  }
+
+  .web-assistant-row > [data-component="session-turn"] {
+    > [data-slot="session-turn-message-container"] {
+      padding-inline-start: 60px;
+    }
+    > [data-component="assistant-avatar"] {
+      position: absolute;
+      inset-inline-start: 16px;
+      top: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 28px;
+      pointer-events: none;
+      [data-component="logo-mark"] {
+        width: 20px;
+        height: 24px;
+      }
+    }
+  }
+  @media (min-width: 768px) {
+    .web-assistant-row > [data-component="session-turn"] {
+      > [data-slot="session-turn-message-container"] {
+        padding-inline-start: 64px;
+      }
+      > [data-component="assistant-avatar"] {
+        inset-inline-start: 20px;
+      }
+    }
+  }
+  /* The centered 820px row needs 24px for an outside avatar and another
+     16px to keep it clear of the scroll viewport's edge on either side. */
+  @container web-chat-timeline (min-width: 900px) {
+    .web-assistant-row-centered > [data-component="session-turn"] {
+      > [data-slot="session-turn-message-container"] {
+        padding-inline-start: 20px;
+      }
+      > [data-component="assistant-avatar"] {
+        inset-inline-start: -24px;
+      }
+    }
+  }
 
   [data-component="user-message"] {
     font-size: 14px;
@@ -233,7 +305,7 @@
   .web-tool-detail {
     min-width: 0;
     padding-left: 20px;
-    .tool-collapsible > [data-slot="collapsible-trigger"] {
+    .tool-collapsible > [data-slot="collapsible-trigger"]:not(:has([data-component="task-tool-card"])) {
       display: none;
     }
     .tool-collapsible > [data-slot="collapsible-content"] {

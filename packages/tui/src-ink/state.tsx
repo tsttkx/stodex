@@ -4,6 +4,7 @@ import { Goal } from "@stodex-ai/schema/goal"
 import type { TimestampedHistoryEntry } from "../src-claude/history"
 import { switchedEffort } from "./effort-display"
 import { createStodexClient } from "@stodex-ai/sdk/v2"
+import { visibleSessionMessages } from "./session-revert"
 import { Buffer } from "node:buffer"
 import path from "node:path"
 import { stat } from "node:fs/promises"
@@ -1681,8 +1682,11 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     async (messageID: string, targetSessionID?: string) => {
       const sessionID = targetSessionID ?? store.getState().sessionID
       if (!sessionID) return
-      await client.session.revert({ sessionID, messageID }, { throwOnError: true })
-      await loadSession(sessionID)
+      const staged = await client.v2.session.revert.stage({ sessionID, messageID, boundary: "before", files: false }, { throwOnError: true })
+      store.setState(current => ({ ...current, sessions: current.sessions.map(session => session.id === sessionID ? { ...session, revert: staged.data.data } : session) }))
+      const current = await client.session.get({ sessionID }, { throwOnError: true })
+      store.setState(state => ({ ...state, sessions: upsertSession(state.sessions, current.data) }))
+      await loadSession(sessionID, true)
       await refreshSessions()
     },
     [client, loadSession, refreshSessions, store],
@@ -2391,14 +2395,23 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       if (event.type === "session.next.prompted") {
         const request = sessionPromptRequests.current.get(event.properties.messageID)
         if (request?.sessionID === event.properties.sessionID) request.executionObserved.resolve()
-        store.setState((current) => ({
-          ...current,
-          pendingInputs: removePendingInput(
-            current.pendingInputs,
-            event.properties.sessionID,
-            event.properties.messageID,
-          ),
-        }))
+        store.setState((current) => {
+          const id = event.properties.sessionID
+          const previous = current.sessions.find(session => session.id === id)?.revert
+          const committed = previous && typeof event.properties.revertRevision === "string" &&
+            (previous.revision ?? "") === event.properties.revertRevision
+          return {
+            ...current,
+            pendingInputs: removePendingInput(current.pendingInputs, id, event.properties.messageID),
+            ...(committed ? {
+              sessions: current.sessions.map(session => session.id === id ? { ...session, revert: undefined } : session),
+              messages: { ...current.messages, [id]: [
+                ...visibleSessionMessages(current.messages[id] ?? [], previous).filter(message => message.info.id !== event.properties.messageID),
+                ...(current.messages[id] ?? []).filter(message => message.info.id === event.properties.messageID),
+              ].toSorted((left, right) => left.info.time.created - right.info.time.created) },
+            } : {}),
+          }
+        })
         ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
         const metadata = event.properties.metadata
         const origin = metadata?.origin
@@ -2879,6 +2892,21 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             : "Compaction failed: ")
         }
         void loadSession(event.properties.sessionID, true).catch(() => undefined)
+        return
+      }
+      if (event.type === "session.next.revert.staged" || event.type === "session.next.revert.cleared" || event.type === "session.next.revert.committed") {
+        const id = event.properties.sessionID
+        store.setState(current => {
+          const previous = current.sessions.find(session => session.id === id)?.revert
+          return {
+            ...current,
+            sessions: current.sessions.map(session => session.id === id ? { ...session, revert: event.type === "session.next.revert.staged" ? event.properties.revert : undefined } : session),
+            // Commit removes durable history; clear only restores visibility from the intact cache.
+            ...(event.type === "session.next.revert.committed" && previous && current.messages[id]
+              ? { messages: { ...current.messages, [id]: visibleSessionMessages(current.messages[id], previous) } }
+              : {}),
+          }
+        })
         return
       }
       if (

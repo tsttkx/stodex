@@ -107,6 +107,9 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   })
     .pipe(Schema.optional)
     .annotate({ description: "Custom status line display configuration" }),
+  copyFullResponse: Schema.Boolean.pipe(Schema.optional).annotate({
+    description: "Copy the complete assistant response instead of selecting a code block",
+  }),
   autoMemoryEnabled: Schema.Boolean.pipe(Schema.optional).annotate({
     description: "Enable CCB-compatible automatic project memory",
   }),

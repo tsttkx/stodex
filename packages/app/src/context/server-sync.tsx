@@ -246,6 +246,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     onDispose: (directory) => {
       const key = directoryKey(directory)
       queue.clear(key)
+      session.requests.clear(key)
       vcs.clear(key)
       sessionMeta.delete(key)
       sdkCache.delete(key)
@@ -452,6 +453,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   onCleanup(unsub)
   onCleanup(() => {
     queue.dispose()
+    session.requests.dispose()
     vcs.dispose()
   })
   onCleanup(() => {

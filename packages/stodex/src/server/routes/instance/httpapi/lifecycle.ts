@@ -1,6 +1,7 @@
 import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance-context"
 import { InstanceStore } from "@/project/instance-store"
+import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { Effect } from "effect"
 import { HttpEffect, HttpMiddleware, HttpServerRequest } from "effect/unstable/http"
 
@@ -8,6 +9,7 @@ type MarkedInstance = {
   ctx: InstanceContext
   store: InstanceStore.Interface
   bridge: EffectBridge.Shape
+  global?: boolean
 }
 
 // Disposal is requested by an endpoint handler, but must run from the outer
@@ -32,6 +34,17 @@ export const markInstanceForDisposal = (ctx: InstanceContext) =>
     )
   })
 
+export const markAllInstancesForDisposal = (ctx: InstanceContext) =>
+  Effect.gen(function* () {
+    const marked = yield* mark(ctx)
+    return yield* HttpEffect.appendPreResponseHandler((request, response) =>
+      Effect.sync(() => {
+        disposeAfterResponse.set(request.source, { ...marked, global: true })
+        return response
+      }),
+    )
+  })
+
 export const markInstanceForReload = (ctx: InstanceContext, next: InstanceStore.LoadInput) =>
   Effect.gen(function* () {
     const marked = yield* mark(ctx)
@@ -47,8 +60,12 @@ export const disposeMiddleware: HttpMiddleware.HttpMiddleware = (effect) =>
     const marked = disposeAfterResponse.get(request.source)
     if (!marked) return response
     disposeAfterResponse.delete(request.source)
-    yield* Effect.uninterruptible(marked.bridge.run(marked.store.dispose(marked.ctx))).pipe(
-      Effect.catchCause((cause) => Effect.logWarning("instance disposal failed", { cause })),
-    )
+    yield* Effect.uninterruptible(
+      marked.bridge.run(
+        marked.global
+          ? disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })
+          : marked.store.dispose(marked.ctx),
+      ),
+    ).pipe(Effect.catchCause((cause) => Effect.logWarning("instance disposal failed", { cause })))
     return response
   })

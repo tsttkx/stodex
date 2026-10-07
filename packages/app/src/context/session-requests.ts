@@ -1,4 +1,6 @@
 import type { PermissionRequest, QuestionRequest, Session, StodexClient } from "@stodex-ai/sdk/v2/client"
+import { retry } from "@stodex-ai/core/util/retry"
+import { pathKey } from "@/utils/path-key"
 import { adaptV2PermissionRequest, adaptV2QuestionRequest } from "./session-v2-messages"
 
 export function createSessionRequests(input: {
@@ -7,6 +9,7 @@ export function createSessionRequests(input: {
   apply: (event: { type: string; properties?: unknown }) => void
   permissions: () => Record<string, PermissionRequest[]>
   questions: () => Record<string, QuestionRequest[]>
+  peek: (id: string) => Session | undefined
   resolve: (id: string) => Promise<Session>
   setPermissions: (id: string, items: PermissionRequest[]) => void
   setQuestions: (id: string, items: QuestionRequest[]) => void
@@ -14,7 +17,8 @@ export function createSessionRequests(input: {
   const permissions = new Set<string>()
   const questions = new Set<string>()
   const loads = new Set<Map<string, PermissionRequest | QuestionRequest | null>>()
-  const pending = new Map<string, Promise<void>>()
+  const pending = new Map<string, { abort: AbortController; promise: Promise<void> }>()
+  const lifetime = { alive: true }
   const observe = (event: { type: string; properties?: unknown }) => {
     const value = event.properties
     if (!value || typeof value !== "object") return
@@ -40,27 +44,43 @@ export function createSessionRequests(input: {
     }
   }
   const load = (directory: string) => {
-    const active = pending.get(directory)
-    if (active) return active
+    if (!lifetime.alive) return Promise.resolve()
+    const key = pathKey(directory)
+    const active = pending.get(key)
+    if (active) return active.promise
+    const owner = { abort: new AbortController(), promise: Promise.resolve() }
     const changes = new Map<string, PermissionRequest | QuestionRequest | null>()
     loads.add(changes)
-    const request = Promise.all([
-      input.client.permission.list({ directory }, { throwOnError: true }),
-      input.client.question.list({ directory }, { throwOnError: true }),
-      input.v2
-        ? input.client.v2.permission.request.list({ location: { directory } }, { throwOnError: true })
-        : undefined,
-      input.v2 ? input.client.v2.question.request.list({ location: { directory } }, { throwOnError: true }) : undefined,
+    const options = { throwOnError: false as const, signal: owner.abort.signal }
+    const read = <T extends { response?: Response; error?: unknown }>(request: () => Promise<T>) => {
+      const attempt = { status: 0 }
+      return retry(
+        async () => {
+          owner.abort.signal.throwIfAborted()
+          attempt.status = 0
+          const result = await request()
+          attempt.status = result.response?.status ?? 0
+          if (result.error) throw result.error
+          return result
+        },
+        {
+          attempts: 3,
+          retryIf: () =>
+            !owner.abort.signal.aborted &&
+            (attempt.status === 0 || attempt.status === 408 || attempt.status === 429 || attempt.status >= 500),
+        },
+      )
+    }
+    owner.promise = Promise.all([
+      read(() => input.client.permission.list({ directory }, options)),
+      read(() => input.client.question.list({ directory }, options)),
+      input.v2 ? read(() => input.client.v2.permission.request.list({ location: { directory } }, options)) : undefined,
+      input.v2 ? read(() => input.client.v2.question.request.list({ location: { directory } }, options)) : undefined,
     ])
       .then(async ([legacyPermissions, legacyQuestions, v2Permissions, v2Questions]) => {
+        if (owner.abort.signal.aborted) return
         const fetchedPermissions = v2Permissions?.data?.data?.map(adaptV2PermissionRequest) ?? []
         const fetchedQuestions = v2Questions?.data?.data?.map(adaptV2QuestionRequest) ?? []
-        fetchedPermissions.forEach((item) => {
-          if (changes.get(item.id) !== null) permissions.add(item.id)
-        })
-        fetchedQuestions.forEach((item) => {
-          if (changes.get(item.id) !== null) questions.add(item.id)
-        })
         const items = new Map<string, PermissionRequest | QuestionRequest>(
           [
             ...(legacyPermissions.data ?? []),
@@ -77,9 +97,24 @@ export function createSessionRequests(input: {
                 ...Object.keys(input.permissions()),
                 ...Object.keys(input.questions()),
               ]),
-            ].map(async (id) => [id, await input.resolve(id)] as const),
+            ].map(async (id) => {
+              const cached = input.peek(id)
+              if (cached) return [id, cached] as const
+              // Keep the HTTP status and this owner's abort signal rather than
+              // passing transient lookup failures through the resolver's not-found fallback.
+              const result = await read(() => input.client.session.get({ sessionID: id }, options))
+              if (!result.data) throw new Error(`Session response is missing data: ${id}`)
+              return [id, result.data] as const
+            }),
           ),
         )
+        if (owner.abort.signal.aborted) return
+        fetchedPermissions.forEach((item) => {
+          if (changes.get(item.id) !== null) permissions.add(item.id)
+        })
+        fetchedQuestions.forEach((item) => {
+          if (changes.get(item.id) !== null) questions.add(item.id)
+        })
         changes.forEach((item, id) => {
           if (item) {
             items.set(id, item)
@@ -88,7 +123,7 @@ export function createSessionRequests(input: {
           items.delete(id)
         })
         sessions.forEach((session, id) => {
-          if (session.directory !== directory) return
+          if (pathKey(session.directory) !== key) return
           const values = [...items.values()]
             .filter((item) => item.sessionID === id)
             .sort((a, b) => a.id.localeCompare(b.id))
@@ -102,17 +137,31 @@ export function createSessionRequests(input: {
           )
         })
       })
-      .finally(() => {
-        loads.delete(changes)
-        pending.delete(directory)
+      .catch((error: unknown) => {
+        if (!owner.abort.signal.aborted) throw error
       })
-    pending.set(directory, request)
-    return request
+      .finally(() => {
+        owner.abort.abort()
+        loads.delete(changes)
+        if (pending.get(key) === owner) pending.delete(key)
+      })
+    pending.set(key, owner)
+    return owner.promise
   }
   return {
     enabled: input.v2,
     observe,
     load,
+    clear(directory: string) {
+      const key = pathKey(directory)
+      pending.get(key)?.abort.abort()
+      pending.delete(key)
+    },
+    dispose() {
+      lifetime.alive = false
+      pending.forEach((owner) => owner.abort.abort())
+      pending.clear()
+    },
     async permission(sessionID: string, requestID: string, reply: "once" | "always" | "reject") {
       await (permissions.has(requestID)
         ? input.client.v2.session.permission.reply({ sessionID, requestID, reply }, { throwOnError: true })

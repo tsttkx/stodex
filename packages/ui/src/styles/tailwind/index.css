@@ -6,6 +6,9 @@
 
 @import "../index.css";
 
+/* Historical build artifacts are not application templates. */
+@source not "../../../../**/.tmp/**";
+
 @theme {
   --*: initial;
 

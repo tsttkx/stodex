@@ -6,6 +6,8 @@
     "types": ["node", "bun"]
   },
   "include": [
+    "../src/context/session-v2-messages.ts",
+    "../src/context/session-v2-tool.fixture.ts",
     "./performance/timeline-stability/**/*.spec.ts",
     "./performance/timeline-stability/fixture.test.ts",
     "./performance/timeline-stability/fixture.ts",
