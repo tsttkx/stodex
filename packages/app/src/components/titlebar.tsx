@@ -270,21 +270,62 @@ export function Titlebar(props: {
             const tabs = useTabs()
             const tabsStore = tabs.store
             const tabsStoreActions = tabs
-            const [session] = createResource(
+            const [sessionRequest] = createResource(
               () => {
                 const route = layout.route()
                 if (route.type !== "session") return undefined
                 const conn = global.servers
                   .list()
                   .find((item) => ServerConnection.key(item) === (route.server ?? server.key))
-                return conn ? { route, sdk: global.ensureServerCtx(conn).sdk } : undefined
+                return conn
+                  ? {
+                      server: ServerConnection.key(conn),
+                      sessionID: route.sessionId,
+                      sdk: global.ensureServerCtx(conn).sdk,
+                    }
+                  : undefined
               },
-              ({ route, sdk }) =>
+              ({ server, sessionID, sdk }) =>
                 sdk.client.session
-                  .get({ sessionID: route.sessionId })
-                  .then((x) => x.data)
-                  .catch(() => undefined),
+                  .get({ sessionID })
+                  .then((x) => ({ server, sessionID, data: x.data }))
+                  .catch(() => ({ server, sessionID, data: undefined })),
             )
+            const session = createMemo(() => {
+              const route = layout.route()
+              const response = sessionRequest()
+              if (route.type !== "session" || !response) return
+              if (response.server !== (route.server ?? server.key) || response.sessionID !== route.sessionId) return
+              return response.data?.id === route.sessionId ? response.data : undefined
+            })
+            const [pendingDraft, setPendingDraft] = createStore<{
+              request?: { server: ServerConnection.Key; sessionID: string; path: string }
+            }>({})
+            createEffect(() => {
+              const pending = pendingDraft.request
+              if (!pending) return
+              const route = layout.route()
+              if (
+                path() !== pending.path ||
+                route.type !== "session" ||
+                route.sessionId !== pending.sessionID ||
+                (route.server ?? server.key) !== pending.server
+              ) {
+                setPendingDraft("request", undefined)
+                return
+              }
+              const response = sessionRequest()
+              if (
+                sessionRequest.loading ||
+                response?.server !== pending.server ||
+                response.sessionID !== pending.sessionID
+              )
+                return
+              const activeSession = session()
+              setPendingDraft("request", undefined)
+              if (!activeSession?.directory) return
+              untrack(() => tabs.newDraft({ server: pending.server, directory: activeSession.directory }, ""))
+            })
             const headingContext = createMemo(() => {
               const route = layout.route()
               if (route.type !== "session") return
@@ -357,6 +398,18 @@ export function Titlebar(props: {
 
             const openNewTab = () => {
               const route = layout.route()
+              // A session deep link already has an intended project. Keep one
+              // click until its own metadata loads instead of falling back to
+              // another project or opening the first-use directory picker.
+              if (web() && route.type === "session") {
+                if (pendingDraft.request?.path === path()) return
+                setPendingDraft("request", {
+                  server: route.server ?? server.key,
+                  sessionID: route.sessionId,
+                  path: path(),
+                })
+                return
+              }
               const activeSession = session()
               if (route.type === "session" && activeSession) {
                 tabs.newDraft({ server: route.server ?? server.key, directory: activeSession.directory }, "")
