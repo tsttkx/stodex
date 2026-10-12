@@ -116,7 +116,7 @@ test.describe("smoke: session timeline", () => {
       .toBeLessThanOrEqual(1)
   })
 
-  test("paints cached session tabs at the latest message", async ({ page }) => {
+  test("paints cached history sessions at the latest message", async ({ page }) => {
     await mockStodexServer(page, {
       sessions: fixture.sessions,
       provider: fixture.provider,
@@ -144,7 +144,7 @@ test.describe("smoke: session timeline", () => {
 
     await page.goto(`/${base64Encode(fixture.directory)}/session/${fixture.targetID}`)
     await expectSessionTitle(page, fixture.expected.targetTitle)
-    await switchTitlebarSession(page, fixture.sourceID, fixture.expected.sourceTitle)
+    await switchHistorySession(page, fixture.sourceID, fixture.expected.sourceTitle)
 
     const destination = fixture.messages[fixture.targetID].map((message) => message.info.id)
     const last = fixture.expected.targetMessageIDs.at(-1)!
@@ -217,7 +217,7 @@ test.describe("smoke: session timeline", () => {
       { destination, last },
     )
 
-    await switchTitlebarSession(page, fixture.targetID, fixture.expected.targetTitle)
+    await switchHistorySession(page, fixture.targetID, fixture.expected.targetTitle)
     await page.waitForFunction(() =>
       (
         window as Window & { __sessionTabPaint?: { samples: Array<{ ids: string[] }> } }
@@ -242,7 +242,7 @@ test.describe("smoke: session timeline", () => {
     expect(first.removed).toBe(0)
   })
 
-  test("paints a cold session tab at the latest message", async ({ page }) => {
+  test("paints a cold history session at the latest message", async ({ page }) => {
     await mockStodexServer(page, {
       sessions: fixture.sessions,
       provider: fixture.provider,
@@ -302,7 +302,7 @@ test.describe("smoke: session timeline", () => {
       { destination, last },
     )
 
-    await switchTitlebarSession(page, fixture.targetID, fixture.expected.targetTitle)
+    await switchHistorySession(page, fixture.targetID, fixture.expected.targetTitle)
     await page.waitForFunction(() =>
       (window as Window & { __coldTabSamples?: Array<{ destination: boolean }> }).__coldTabSamples?.some(
         (sample) => sample.destination,
@@ -340,17 +340,18 @@ test.describe("smoke: session timeline", () => {
     await expectSessionTimelineReady(page, expectedPartIDs, expectedMessageIDs, errors)
     await expectCanScrollToStart(page, expectedPartIDs, expectedMessageIDs, errors)
 
-    const shell = page.locator(`[data-timeline-part-id="${fixture.expected.expandedShellPartID}"]`)
-    const shellTrigger = shell.locator('[data-slot="collapsible-trigger"]')
-    const shellSubtitle = shell.locator('[data-slot="basic-tool-tool-subtitle"]')
-    await expect(shellSubtitle).toHaveCount(0)
+    const shell = page.locator(`[data-tool-part-id="${fixture.expected.expandedShellPartID}"]`)
+    const shellTrigger = shell.locator(":scope > .web-tool-row")
+    await expect(shellTrigger).toContainText("bun typecheck")
+    await expect(shellTrigger).toHaveAttribute("aria-expanded", "true")
     await expect(shell.locator('[data-slot="bash-pre"]')).toContainText("$ bun typecheck")
     await shellTrigger.click()
     await expect(shellTrigger).toHaveAttribute("aria-expanded", "false")
-    await expect(shellSubtitle).toHaveText("bun typecheck")
+    await expect(shellTrigger).toContainText("bun typecheck")
+    await expect(shell.locator('[data-slot="bash-pre"]')).toBeHidden()
     await shellTrigger.click()
     await expect(shellTrigger).toHaveAttribute("aria-expanded", "true")
-    await expect(shellSubtitle).toHaveCount(0)
+    await expect(shell.locator('[data-slot="bash-pre"]')).toContainText("$ bun typecheck")
   })
 })
 
@@ -512,6 +513,33 @@ async function expectCanScrollToStart(
     expectOrderedIDs(expectedPartIDs, current.visibleIds, "visible part")
     expectOrderedIDs(expectedMessageIDs, unique(current.messageIds), "mounted message")
     expectOrderedIDs(expectedMessageIDs, unique(current.visibleMessageIds), "visible message")
+
+    // Inspect the newest mounted process first while traversing backward. Web
+    // intentionally folds finished steps; every seeded part must still be
+    // reached through its actual disclosure before this traversal can pass.
+    const disclosure = timelineScroller(page).locator('.assistant-process-header[aria-expanded="false"]').last()
+    if (await disclosure.count()) {
+      const key = await disclosure.evaluate(
+        (element) => element.closest<HTMLElement>("[data-timeline-key]")?.dataset.timelineKey,
+      )
+      expect(key).toBeTruthy()
+      await disclosure.click()
+      const process = timelineScroller(page).locator(`[data-timeline-key=${JSON.stringify(key)}]`)
+      const steps = process.locator(
+        '.assistant-process-step-label[aria-expanded="false"], .web-context-group > .web-tool-row[aria-expanded="false"], [data-component="web-tool-step"] > .web-tool-row[aria-expanded="false"]',
+      )
+      while (await steps.count()) {
+        await steps.last().click()
+        const expanded = await timelineState(page)
+        collectSeen(expanded, seenParts, seenMessages)
+        expectNoSmokeErrors(errors, expanded.errorToasts, expanded.forbiddenText)
+        expectOrderedIDs(expectedPartIDs, expanded.ids, "expanded process part")
+      }
+      await waitForTimelineStable(page)
+      current = await timelineState(page)
+      unchangedAtTop = 0
+      continue
+    }
 
     if (
       current.scrollTop <= 1 &&
@@ -728,11 +756,11 @@ async function navigateToSession(page: Page, directory: string, sessionId: strin
   await expectSessionTitle(page, expectedTitle)
 }
 
-async function switchTitlebarSession(page: Page, sessionID: string, title: string) {
+async function switchHistorySession(page: Page, sessionID: string, title: string) {
   const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
-  const tab = page.locator(`[data-slot="titlebar-tabs"] a[href="${href}"]`).first()
-  await expect(tab).toBeVisible()
-  await tab.click()
+  const link = page.locator(`a[data-action="history-session-select"][href="${href}"]`)
+  await expect(link).toBeVisible()
+  await link.click()
   await expectSessionTitle(page, title)
 }
 

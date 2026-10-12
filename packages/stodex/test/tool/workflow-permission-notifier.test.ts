@@ -10,6 +10,7 @@ import { SessionStore } from "@stodex-ai/core/session/store"
 import { SessionEvent } from "@stodex-ai/core/session/event"
 import { AbsolutePath, RelativePath } from "@stodex-ai/core/schema"
 import { SessionInputTable } from "@stodex-ai/core/session/sql"
+import { SessionInput } from "@stodex-ai/core/session/input"
 import { PermissionV1 } from "@stodex-ai/schema/permission-v1"
 import { PermissionV2 } from "@stodex-ai/core/permission"
 import { Permission } from "@/permission"
@@ -24,7 +25,7 @@ const it = testEffect(AppNodeBuilder.build(LayerNode.group([
 ])))
 
 for (const isolated of [false, true]) for (const reply of ["once", "always", "reject"] as const) {
-  it.instance(`background permission ${reply} isolated=${isolated} leaves durable records and one progress input without changing the decision`, () =>
+  it.instance(`background permission ${reply} isolated=${isolated} retains records and cancels the stale input without changing the decision`, () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
       const permission = yield* Permission.Service
@@ -64,29 +65,53 @@ for (const isolated of [false, true]) for (const reply of ["once", "always", "re
         messages.filter(message => message.type === "synthetic").length === 2 ? messages : undefined)), "missing permission result record")
       expect(after.filter(message => message.type === "synthetic")).toHaveLength(2)
       expect(after.some(message => message.type === "synthetic" && message.text.includes(reply === "reject" ? "未授予权限" : "权限结果："))).toBe(true)
-      const inputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)
+      const inputs = yield* pollWithTimeout(database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie,
+        Effect.map((inputs) => inputs.length === 1 && inputs[0]!.cancelled_seq !== null ? inputs : undefined)), "Stale permission reminder was not cancelled")
       expect(inputs).toHaveLength(1)
       expect(inputs[0]?.delivery).toBe("queue")
       expect(inputs[0]?.prompt.system).toContain("Do not")
+      expect(yield* SessionInput.promoteNextQueuedInput(database.db, events, host.id)).toBeUndefined()
       expect(yield* permission.list()).toEqual([])
       expect(yield* store.context(other.id)).toEqual([])
     }), 30_000)
 }
 
-it.instance("V2 workflow launch permission on Main records the request and rejection without approving it", () =>
+for (const legacy of [false, true]) for (const description of ["检查 retry-lab 的源文件与测试", undefined, 123]) {
+it.instance(`workflow launch legacy=${legacy} description=${typeof description} hides approval keys without changing rejection`, () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const events = yield* EventV2.Service
     const store = yield* SessionStore.Service
     const database = yield* Database.Service
     const host = yield* sessions.create({ title: "Workflow launch", agent: "general" })
-    const request = { id: PermissionV2.ID.create(), sessionID: host.id, action: "workflow.start", resources: ["inventory-build"] }
-    yield* events.publish(PermissionV2.Event.Asked, request)
-    yield* events.publish(PermissionV2.Event.Replied, { sessionID: host.id, requestID: request.id, reply: "reject" })
+    const approvalKey = `dynamic:${"a1".repeat(32)}`
+    const request = { id: PermissionV2.ID.create(), sessionID: host.id, action: "workflow.start", resources: [approvalKey],
+      metadata: { ...(description === undefined ? {} : { description }), sourceHash: "a1".repeat(32), workflowID: approvalKey } }
+    if (legacy) {
+      yield* events.publish(PermissionV1.Event.Asked, { id: PermissionV1.ID.make(request.id), sessionID: host.id,
+        permission: request.action, patterns: request.resources, always: request.resources, metadata: request.metadata })
+      yield* events.publish(PermissionV1.Event.Replied, { sessionID: host.id, requestID: PermissionV1.ID.make(request.id), reply: "reject" })
+    }
+    if (!legacy) {
+      yield* events.publish(PermissionV2.Event.Asked, request)
+      yield* events.publish(PermissionV2.Event.Replied, { sessionID: host.id, requestID: request.id, reply: "reject" })
+    }
     const messages = yield* pollWithTimeout(store.context(host.id).pipe(Effect.map(messages =>
       messages.filter(message => message.type === "synthetic").length === 2 ? messages : undefined)), "missing workflow launch interaction")
-    expect(messages.some(message => message.type === "synthetic" && message.text.includes("inventory-build"))).toBe(true)
+    const visible = messages.filter(message => message.type === "synthetic").map(message => message.text).join("\n")
+    expect(visible).toContain("待授权操作：启动 Dynamic Workflow")
+    expect(visible.includes("检查 retry-lab 的源文件与测试")).toBe(typeof description === "string")
+    expect(visible).not.toContain(approvalKey)
+    expect(visible).not.toContain("a1".repeat(32))
+    expect(visible).not.toContain("说明：123")
     expect(messages.some(message => message.type === "synthetic" && message.text.includes("未授予权限"))).toBe(true)
-    const inputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)
+    const inputs = yield* pollWithTimeout(database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie,
+      Effect.map((inputs) => inputs.length === 1 && inputs[0]!.cancelled_seq !== null ? inputs : undefined)), "Rejected workflow launch reminder was not cancelled")
     expect(inputs).toHaveLength(1)
+    expect(inputs[0]?.prompt.text).toContain("待授权操作：启动 Dynamic Workflow")
+    expect(inputs[0]?.prompt.text).not.toContain(approvalKey)
+    expect(inputs[0]?.prompt.text).not.toContain("a1".repeat(32))
+    expect(request.resources).toEqual([approvalKey])
+    expect(yield* SessionInput.promoteNextQueuedInput(database.db, events, host.id)).toBeUndefined()
   }), 30_000)
+}

@@ -1,12 +1,23 @@
 import { beforeAll, expect, mock, test } from "bun:test"
 import { createRoot } from "solid-js"
+import type { Path } from "@stodex-ai/sdk/v2/client"
 import { ServerScope } from "../src/utils/server-scope"
 
 type Created = { data: { id: string; title: string } }
 const creates: ReturnType<typeof Promise.withResolvers<Created>>[] = []
 const updates: ReturnType<typeof Promise.withResolvers<void>>[] = []
 const removed: string[] = []
-const context = { init: (): unknown => undefined, directory: "" }
+const context: {
+  init: () => unknown
+  directory: string
+  pathDirectory: string
+  directoryStatus: Path["directoryStatus"]
+} = {
+  init: (): unknown => undefined,
+  directory: "",
+  pathDirectory: "",
+  directoryStatus: "available",
+}
 let terminals: typeof import("../src/context/terminal")
 
 beforeAll(async () => {
@@ -17,6 +28,22 @@ beforeAll(async () => {
     },
   }))
   mock.module("@/context/platform", () => ({ usePlatform: () => ({ platform: "web" }) }))
+  mock.module("@/context/sync", () => ({
+    useSync: () => () => ({
+      data: {
+        path: {
+          directory: context.pathDirectory,
+          directoryStatus: context.directoryStatus,
+          worktree: context.directory,
+          home: "/fixture-home",
+          state: "/fixture-state",
+          config: "/fixture-config",
+          plans: "/fixture-plans",
+          data: "/fixture-data",
+        } satisfies Path,
+      },
+    }),
+  }))
   mock.module("@solidjs/router", () => ({
     useParams: () => ({}),
     useLocation: () => ({ pathname: "", query: {} }),
@@ -52,6 +79,8 @@ beforeAll(async () => {
 
 async function fixture() {
   context.directory = `/terminal-state-${crypto.randomUUID()}`
+  context.pathDirectory = context.directory
+  context.directoryStatus = "available"
   creates.length = 0
   updates.length = 0
   removed.length = 0
@@ -66,6 +95,31 @@ async function fixture() {
   }
   return state
 }
+
+test.each(["missing", "pending"])(
+  "terminal creation and cloning wait for an available directory (%s)",
+  async (status) => {
+    const state = await fixture()
+    try {
+      context.pathDirectory = status === "pending" ? "" : context.directory
+      context.directoryStatus = status === "pending" ? undefined : "missing"
+      state.terminal.new()
+      await state.terminal.clone("a")
+      expect(creates).toHaveLength(0)
+      expect(removed).toEqual([])
+      expect(state.terminal.all().map((pty) => pty.id)).toEqual(["a", "b"])
+      context.pathDirectory = context.directory
+      context.directoryStatus = "available"
+      state.terminal.new()
+      expect(creates).toHaveLength(1)
+      creates.shift()!.resolve({ data: { id: "available-again", title: "available" } })
+      await Promise.resolve()
+      expect(state.terminal.all().map((pty) => pty.id)).toEqual(["a", "b", "available-again"])
+    } finally {
+      state.dispose()
+    }
+  },
+)
 
 test("a delayed terminal clone replaces its source after reordering", async () => {
   const state = await fixture()

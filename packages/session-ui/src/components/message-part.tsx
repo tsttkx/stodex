@@ -61,31 +61,46 @@ import { patchFiles } from "./apply-patch-file"
 import { animate } from "motion"
 import { useLocation } from "@solidjs/router"
 import { attached, inline, kind } from "./message-file"
-import { readPartText } from "./message-part-text"
+import { partTextKey, readPartText } from "./message-part-text"
 import { SessionProgressIndicatorV2 } from "../v2/components/session-progress-indicator-v2"
 
-async function writeClipboard(text: string): Promise<boolean> {
-  const body = typeof document === "undefined" ? undefined : document.body
-  if (body) {
-    const textarea = document.createElement("textarea")
-    textarea.value = text
-    textarea.setAttribute("readonly", "")
-    textarea.style.position = "fixed"
-    textarea.style.opacity = "0"
-    textarea.style.pointerEvents = "none"
-    body.appendChild(textarea)
-    textarea.select()
-    const copied = document.execCommand("copy")
-    body.removeChild(textarea)
+async function writeClipboard(text: string, target: HTMLElement): Promise<boolean> {
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard
+  if (clipboard?.writeText) {
+    const copied = await clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    )
     if (copied) return true
   }
 
-  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard
-  if (!clipboard?.writeText) return false
-  return clipboard.writeText(text).then(
-    () => true,
-    () => false,
-  )
+  if (!target.isConnected || typeof document.execCommand !== "function") return false
+  const focused = document.activeElement
+  const textarea = document.createElement("textarea")
+  textarea.value = text
+  textarea.setAttribute("readonly", "")
+  textarea.style.position = "fixed"
+  textarea.style.opacity = "0"
+  textarea.style.pointerEvents = "none"
+  // A dialog's focus trap must contain the selection used by the fallback.
+  const container = target.closest('[role="dialog"], [role="alertdialog"]') ?? document.body
+  container.appendChild(textarea)
+  try {
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    if (
+      document.activeElement !== textarea ||
+      textarea.selectionStart !== 0 ||
+      textarea.selectionEnd !== textarea.value.length
+    )
+      return false
+    return document.execCommand("copy")
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+    if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true })
+  }
 }
 
 function ShellSubmessage(props: { text: string; animate?: boolean }) {
@@ -685,7 +700,7 @@ export function groupParts(parts: { messageID: string; part: PartType }[]) {
       return
     }
     result.push({
-      key: `context:${first.part.id}`,
+      key: `context:${partTextKey(first.part)}`,
       type: "context",
       refs: parts.slice(start, end + 1).map((item) => ({
         messageID: item.messageID,
@@ -1234,10 +1249,10 @@ export function UserMessageDisplay(props: {
     dialog.show(() => <ImagePreview src={url} alt={alt} />)
   }
 
-  const handleCopy = async () => {
+  const handleCopy = async (target: HTMLElement) => {
     const content = text()
     if (!content) return
-    if (await writeClipboard(content)) {
+    if (await writeClipboard(content, target)) {
       setState("copied", true)
       setTimeout(() => setState("copied", false), 2000)
     }
@@ -1341,7 +1356,7 @@ export function UserMessageDisplay(props: {
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 event.stopPropagation()
-                void handleCopy()
+                void handleCopy(event.currentTarget)
               }}
               aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyMessage")}
             />
@@ -1670,10 +1685,10 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
   })
   const [copied, setCopied] = createSignal(false)
 
-  const handleCopy = async () => {
+  const handleCopy = async (target: HTMLElement) => {
     const content = text()
     if (!content) return
-    if (await writeClipboard(content)) {
+    if (await writeClipboard(content, target)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     }
@@ -1683,8 +1698,11 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
     <Show when={text()}>
       <div data-component="text-part" data-timeline-part-id={part().id}>
         <div data-slot="text-part-body">
-          <Show when={streaming()} fallback={<Markdown text={text()} cacheKey={part().id} streaming={false} />}>
-            <PacedMarkdown text={text()} cacheKey={part().id} streaming={streaming()} />
+          <Show
+            when={streaming()}
+            fallback={<Markdown text={text()} cacheKey={partTextKey(part())} streaming={false} />}
+          >
+            <PacedMarkdown text={text()} cacheKey={partTextKey(part())} streaming={streaming()} />
           </Show>
         </div>
         <Show when={showCopy()}>
@@ -1694,7 +1712,7 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
               label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
               useV2={props.useV2Actions}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={handleCopy}
+              onClick={(event) => void handleCopy(event.currentTarget)}
               aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
             />
             <Show when={meta()}>
@@ -1720,8 +1738,8 @@ PART_MAPPING["reasoning"] = function ReasoningPartDisplay(props) {
   return (
     <Show when={text()}>
       <div data-component="reasoning-part" data-timeline-part-id={part().id}>
-        <Show when={streaming()} fallback={<Markdown text={text()} cacheKey={part().id} streaming={false} />}>
-          <PacedMarkdown text={text()} cacheKey={part().id} streaming={streaming()} />
+        <Show when={streaming()} fallback={<Markdown text={text()} cacheKey={partTextKey(part())} streaming={false} />}>
+          <PacedMarkdown text={text()} cacheKey={partTextKey(part())} streaming={streaming()} />
         </Show>
       </div>
     </Show>
@@ -2067,10 +2085,10 @@ ToolRegistry.register({
     })
     const [copied, setCopied] = createSignal(false)
 
-    const handleCopy = async () => {
+    const handleCopy = async (target: HTMLElement) => {
       const content = text()
       if (!content) return
-      if (await writeClipboard(content)) {
+      if (await writeClipboard(content, target)) {
         setCopied(true)
         setTimeout(() => setCopied(false), 2000)
       }
@@ -2101,7 +2119,7 @@ ToolRegistry.register({
                 size="normal"
                 variant="ghost-muted"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={handleCopy}
+                onClick={(event) => void handleCopy(event.currentTarget)}
                 aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copy")}
               />
             </TooltipV2>

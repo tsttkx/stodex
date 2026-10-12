@@ -91,6 +91,8 @@ async function openChildFromParent(page: Page) {
   await page.goto(sessionHref(parentID))
   await expectSessionTitle(page, parentTitle)
 
+  await page.locator(".assistant-process-header").click()
+  await page.locator('[data-tool-part-id="prt_tool_task_0001"] > .web-tool-row').click()
   const card = page.locator(`a[href="${sessionHref(childID)}"]`)
   await expect(card).toBeVisible()
   await card.click()

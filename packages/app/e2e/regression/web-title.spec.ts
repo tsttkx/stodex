@@ -13,6 +13,7 @@ async function setup(page: Page, delayed = false) {
     ...session,
     title: `New session - 2026-10-06T05:54:58.981Z`,
   }))
+  const metadata = { ready: true, titles: { [fixture.sourceID]: expected, [fixture.targetID]: "修复 CSV 流式导入" } }
   const reads: string[] = []
   const writes: unknown[] = []
   const release = Promise.withResolvers<void>()
@@ -23,6 +24,17 @@ async function setup(page: Page, delayed = false) {
     provider: fixture.provider,
     pageMessages,
   })
+  await page.route(
+    (url) => url.pathname === "/experimental/session",
+    (route) =>
+      route.fulfill({
+        json: sessions.map((session) => ({
+          ...session,
+          title:
+            metadata.ready && session.title.startsWith("New session - ") ? metadata.titles[session.id] : session.title,
+        })),
+      }),
+  )
   await page.route(/\/api\/session\/[^/]+\/message\?/, async (route) => {
     const url = new URL(route.request().url())
     if (url.searchParams.get("order") !== "asc") return route.fallback()
@@ -60,7 +72,7 @@ async function setup(page: Page, delayed = false) {
     },
     { server: fixture.serverKey, ids: [fixture.sourceID, fixture.targetID] },
   )
-  return { reads, writes, release, sessions }
+  return { reads, writes, release, sessions, metadata }
 }
 
 test("default titles show the first task consistently in the tab, heading and unopened sidebar sessions", async ({
@@ -70,14 +82,17 @@ test("default titles show the first task consistently in the tab, heading and un
   await page.goto(href(fixture.sourceID))
   await expect(page).toHaveTitle(expected)
   await expect(page.locator(".web-conversation-heading > span")).toHaveText(expected)
-  const title = page.locator(`.web-session-sidebar a[href="${href(fixture.sourceID)}"] [data-slot="tab-title"]`)
+  const title = page.locator(
+    `.web-session-sidebar a[data-action="history-session-select"][href="${href(fixture.sourceID)}"] span`,
+  )
   await expect(title).toHaveText(expected)
   await expect(title).toHaveCSS("text-overflow", "ellipsis")
-  await expect(page.locator(`.web-session-sidebar a[href="${href(fixture.targetID)}"]`)).toContainText(
-    "修复 CSV 流式导入",
-  )
+  await expect(
+    page.locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`),
+  ).toContainText("修复 CSV 流式导入")
   expect(data.reads.filter((id) => id === fixture.sourceID)).toHaveLength(1)
-  expect(data.reads.filter((id) => id === fixture.targetID)).toHaveLength(1)
+  // Unopened history titles come from metadata, without a transcript request.
+  expect(data.reads.filter((id) => id === fixture.targetID)).toHaveLength(0)
   expect(data.writes).toEqual([])
   await page.reload()
   await expect(page).toHaveTitle(expected)
@@ -89,11 +104,15 @@ test("manual titles immediately override task fallbacks and survive reload", asy
   const data = await setup(page)
   await page.goto(href(fixture.sourceID))
   await expect(page).toHaveTitle(expected)
-  const title = page.locator(`.web-session-sidebar a[href="${href(fixture.sourceID)}"] [data-slot="tab-title"]`)
-  await title.dblclick()
-  await expect(title).toHaveAttribute("contenteditable", "true")
-  await title.fill("库存服务验收")
-  await title.press("Enter")
+  const title = page.locator(
+    `.web-session-sidebar a[data-action="history-session-select"][href="${href(fixture.sourceID)}"] span`,
+  )
+  await page.locator("#stodex-titlebar-right").getByRole("button", { name: "More options", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("textbox", { name: "Rename", exact: true }).fill("库存服务验收")
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
   await expect(page).toHaveTitle("库存服务验收")
   await expect(page.locator(".web-conversation-heading > span")).toHaveText("库存服务验收")
   await expect.poll(() => data.writes).toEqual([{ title: "库存服务验收" }])
@@ -106,10 +125,14 @@ test("late titles from the previous session cannot replace the current task", as
   const data = await setup(page, true)
   await page.goto(href(fixture.sourceID))
   await expect.poll(() => data.reads.includes(fixture.sourceID)).toBe(true)
-  await page.locator(`.web-session-sidebar a[href="${href(fixture.targetID)}"]`).click()
+  await page
+    .locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`)
+    .click()
   await expect(page).toHaveTitle("修复 CSV 流式导入")
   data.release.resolve()
-  await expect(page.locator(`.web-session-sidebar a[href="${href(fixture.sourceID)}"]`)).toContainText(expected)
+  await expect(
+    page.locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(fixture.sourceID)}"]`),
+  ).toContainText(expected)
   await expect(page).toHaveTitle("修复 CSV 流式导入")
   await expect(page.locator(".web-conversation-heading > span")).toHaveText("修复 CSV 流式导入")
 })
@@ -122,6 +145,7 @@ for (const boundary of ["session", "assistant"] as const) {
     const data = await setup(page)
     const current = data.sessions.find((session) => session.id === fixture.targetID)!
     const state = { durable: false, reads: 0 }
+    data.metadata.ready = false
     await page.route(/\/api\/session\/[^/]+\/message\?/, async (route) => {
       const url = new URL(route.request().url())
       if (url.pathname !== `/api/session/${current.id}/message` || url.searchParams.get("order") !== "asc")
@@ -153,6 +177,8 @@ for (const boundary of ["session", "assistant"] as const) {
     await expect.poll(() => state.reads).toBeGreaterThanOrEqual(2)
     await expect(page).not.toHaveTitle(expected)
     state.durable = true
+    data.metadata.ready = true
+    data.metadata.titles[current.id] = expected
     if (boundary === "session") {
       current.time.updated++
       await transport.send({
@@ -175,10 +201,18 @@ for (const boundary of ["session", "assistant"] as const) {
       })
     }
     await expect(page).toHaveTitle(expected)
+    if (boundary === "assistant")
+      await transport.send({
+        directory: fixture.directory,
+        payload: {
+          type: "session.updated",
+          properties: { info: { ...current, time: { ...current.time, updated: current.time.updated + 2 } } },
+        },
+      })
     await expect(page.locator(".web-conversation-heading > span")).toHaveText(expected)
-    await expect(page.locator(`.web-session-sidebar a[href="${href(current.id)}"] [data-slot="tab-title"]`)).toHaveText(
-      expected,
-    )
+    await expect(
+      page.locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(current.id)}"] span`),
+    ).toHaveText(expected)
     expect(data.writes).toEqual([])
     await page.reload()
     await expect(page).toHaveTitle(expected)

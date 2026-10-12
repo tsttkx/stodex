@@ -1,6 +1,7 @@
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import type { ConfigPermissionSourceGetResponse, PermissionActionConfig, PermissionSavedInfo } from "@stodex-ai/sdk/v2"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { DirectorySDK } from "@/context/sdk"
@@ -29,14 +30,21 @@ type Data = {
 }
 
 // CCB PermissionRuleList/PermissionRuleInput/AddPermissionRules navigation, with exact Stodex source APIs.
-export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerSDK }) {
+export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerSDK; current: () => boolean }) {
   const sdk = props.sdk
   const server = props.server
   const language = useLanguage()
   const dialog = useDialog()
-  const lifetime = { alive: true }
+  const modal = useDialogContext()
+  const controller = new AbortController()
+  const options = { throwOnError: true as const, signal: controller.signal }
+  const current = () => !controller.signal.aborted && props.current() && modal.isOpen()
+  createEffect(() => {
+    if (!props.current() || !modal.isOpen()) controller.abort()
+    if (!props.current() && modal.isOpen()) modal.close()
+  })
   onCleanup(() => {
-    lifetime.alive = false
+    controller.abort()
   })
   const [state, setState] = createStore({
     data: undefined as Data | undefined,
@@ -56,39 +64,41 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
     state.page
     state.loading
     queueMicrotask(() => {
-      if (!lifetime.alive) return
+      if (!current()) return
       const target = content?.querySelector<HTMLElement>("[autofocus], input, button:not(:disabled):not([role=tab])")
       ;(target ?? content)?.focus()
     })
   })
   const sourceLabel = (source: WebPermissionRule["source"]) => language.t(`web.permissions.source.${source}`)
   const read = async () => {
-    const [local, project, user, current] = await Promise.all([
-      sdk.client.config.permissionSource.get({ source: "localSettings" }, { throwOnError: true }),
-      sdk.client.config.permissionSource.get({ source: "projectSettings" }, { throwOnError: true }),
-      sdk.client.config.permissionSource.get({ source: "userSettings" }, { throwOnError: true }),
-      sdk.client.project.current({}, { throwOnError: true }),
+    if (!current()) return
+    const [local, project, user, projectInfo] = await Promise.all([
+      sdk.client.config.permissionSource.get({ source: "localSettings" }, options),
+      sdk.client.config.permissionSource.get({ source: "projectSettings" }, options),
+      sdk.client.config.permissionSource.get({ source: "userSettings" }, options),
+      sdk.client.project.current({}, options),
     ])
-    const saved = await sdk.client.v2.permission.saved.list({ projectID: current.data.id }, { throwOnError: true })
-    if (lifetime.alive)
+    if (!current()) return
+    const saved = await sdk.client.v2.permission.saved.list({ projectID: projectInfo.data.id }, options)
+    if (current())
       setState(
         "data",
         reconcile({
           sources: { localSettings: local.data, projectSettings: project.data, userSettings: user.data },
           saved: saved.data.data,
-          projectID: current.data.id,
+          projectID: projectInfo.data.id,
         }),
       )
   }
   const reload = async () => {
-    if (state.saving) return
+    if (!current() || state.saving) return
     setState({ loading: true, error: "" })
     await read()
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", formatServerError(error))
+        if (current()) setState("error", formatServerError(error))
       })
       .finally(() => {
-        if (lifetime.alive) setState("loading", false)
+        if (current()) setState("loading", false)
       })
   }
   onMount(() => void reload())
@@ -117,62 +127,63 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
   const go = (page: typeof state.page) => setState({ page, error: "" })
   const back = () => {
     if (state.saving || state.picking) return
-    if (state.page === "list") return dialog.close()
+    if (state.page === "list") return modal.close()
     if (state.page === "source" && state.tab !== "workspace") return go("input")
     go("list")
   }
   const save = async (source: WebPermissionSource, remove?: WebPermissionRule) => {
     const rule = remove ?? state.draft
-    if (!rule || state.saving || !state.data) return
+    if (!current() || !rule || state.saving || !state.data) return
     setState({ saving: true, error: "" })
     await (async () => {
       // Re-read only the chosen source immediately before applying the delta. Preserve its current mode.
-      const current = await sdk.client.config.permissionSource.get({ source }, { throwOnError: true })
+      const sourceData = await sdk.client.config.permissionSource.get({ source }, options)
+      if (!current()) return
       await sdk.client.config.permissionSource.update(
         {
           source,
-          permission: editWebPermission(current.data.permission, rule, !!remove),
-          ...(current.data.permissionMode ? { permissionMode: current.data.permissionMode } : {}),
+          permission: editWebPermission(sourceData.data.permission, rule, !!remove),
+          ...(sourceData.data.permissionMode ? { permissionMode: sourceData.data.permissionMode } : {}),
         },
-        { throwOnError: true },
+        options,
       )
       await read()
-      if (lifetime.alive) go("list")
+      if (current()) go("list")
     })()
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", formatServerError(error))
+        if (current()) setState("error", formatServerError(error))
       })
       .finally(() => {
-        if (lifetime.alive) setState("saving", false)
+        if (current()) setState("saving", false)
       })
   }
   const remove = async () => {
     const rule = state.selected
-    if (!rule || state.saving) return
+    if (!current() || !rule || state.saving) return
     if (rule.source !== "saved") return save(rule.source, rule)
     if (!rule.id || !state.data?.saved.some((item) => item.id === rule.id && item.projectID === state.data?.projectID))
       return
     setState({ saving: true, error: "" })
     await sdk.client.v2.permission.saved
-      .remove({ id: rule.id }, { throwOnError: true })
+      .remove({ id: rule.id }, options)
       .then(read)
       .then(() => {
-        if (lifetime.alive) go("list")
+        if (current()) go("list")
       })
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", formatServerError(error))
+        if (current()) setState("error", formatServerError(error))
       })
       .finally(() => {
-        if (lifetime.alive) setState("saving", false)
+        if (current()) setState("saving", false)
       })
   }
   const acceptDirectory = (value: string | string[] | null) => {
-    if (!lifetime.alive || typeof value !== "string" || !value) return
+    if (!current() || typeof value !== "string" || !value) return
     setState("draft", { tool: "external_directory", pattern: workspacePermissionPattern(value), action: "allow" })
     go("source")
   }
   const chooseDirectory = async () => {
-    if (state.picking || state.saving) return
+    if (!current() || state.picking || state.saving) return
     setState({ picking: true, error: "" })
     await (async () => {
       const selected = localWebDirectoryPicker(server.server, window.location.href)
@@ -181,15 +192,16 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
             start: sdk.directory,
           })
         : undefined
-      if (!lifetime.alive) return
+      if (!current()) return
       if (selected !== undefined) {
         acceptDirectory(selected?.[0] ?? null)
         return
       }
       const { DialogSelectDirectoryV2 } = await import("@/components/dialog-select-directory-v2")
-      if (lifetime.alive)
+      if (current())
         dialog.push(() => (
           <DialogSelectDirectoryV2
+            current={props.current}
             title={language.t("web.permissions.addDirectory")}
             server={server.server}
             start={sdk.directory}
@@ -198,10 +210,10 @@ export function DialogWebPermissions(props: { sdk: DirectorySDK; server: ServerS
         ))
     })()
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", formatServerError(error))
+        if (current()) setState("error", formatServerError(error))
       })
       .finally(() => {
-        if (lifetime.alive) setState("picking", false)
+        if (current()) setState("picking", false)
       })
   }
   const submitRule = () => {

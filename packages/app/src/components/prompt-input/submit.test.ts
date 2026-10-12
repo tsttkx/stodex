@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import type { Prompt } from "@/context/prompt"
+import { createServer } from "node:http"
+import type { ServerScope } from "@/utils/server-scope"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
+let sendFollowupDraft: typeof import("./submit").sendFollowupDraft
 let sdk: typeof import("@stodex-ai/sdk/v2/client")
 
 const createdClients: string[] = []
@@ -23,6 +26,7 @@ const optimisticSeeded: boolean[] = []
 const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
+const abortedSessions: string[] = []
 const syncedDirectories: string[] = []
 const promotedDrafts: Array<{ draftID: string; server: string; sessionId: string }> = []
 
@@ -70,7 +74,10 @@ const clientFor = (directory: string) => {
       prompt: async () => ({ data: undefined }),
       promptAsync: async () => ({ data: undefined }),
       command: async () => ({ data: undefined }),
-      abort: async () => ({ data: undefined }),
+      abort: async (input: { sessionID: string }) => {
+        abortedSessions.push(input.sessionID)
+        return { data: undefined }
+      },
     },
     worktree: {
       create: async () => ({ data: { directory: `${directory}/new` } }),
@@ -79,7 +86,9 @@ const clientFor = (directory: string) => {
 }
 
 beforeAll(async () => {
-  sdk = { ...await import("@stodex-ai/sdk/v2/client") }
+  const serverSync = { ...(await import("@/context/server-sync")) }
+  sdk = { ...(await import("@stodex-ai/sdk/v2/client")) }
+  const encode = { ...(await import("@stodex-ai/core/util/encode")) }
   const rootClient = clientFor("/repo/main")
 
   mock.module("@solidjs/router", () => ({
@@ -88,6 +97,7 @@ beforeAll(async () => {
     useLocation: () => ({}),
     useSearchParams: () => [search, () => undefined],
   }))
+  const server = { ...(await import("@/context/server")) }
 
   mock.module("@stodex-ai/sdk/v2/client", () => ({
     createStodexClient: (input: { directory: string }) => {
@@ -102,6 +112,7 @@ beforeAll(async () => {
   }))
 
   mock.module("@stodex-ai/core/util/encode", () => ({
+    ...encode,
     base64Encode: (value: string) => value,
   }))
 
@@ -131,8 +142,11 @@ beforeAll(async () => {
   }))
 
   mock.module("@/context/server", () => ({
+    ...server,
     useServer: () => ({ key: "server-key" }),
   }))
+  mock.module("@/context/global", () => ({ useGlobal: () => undefined }))
+  mock.module("@/context/server-sdk", () => ({ useServerSDK: () => undefined }))
 
   mock.module("@/context/tabs", () => ({
     useTabs: () => ({
@@ -196,6 +210,7 @@ beforeAll(async () => {
   }))
 
   mock.module("@/context/server-sync", () => ({
+    ...serverSync,
     useServerSync: () => () => ({
       session: {
         remember: () => undefined,
@@ -236,6 +251,77 @@ beforeAll(async () => {
 
   const mod = await import("./submit")
   createPromptSubmit = mod.createPromptSubmit
+  sendFollowupDraft = mod.sendFollowupDraft
+})
+
+describe("saved Web prompt handoff", () => {
+  for (const connected of [true, false, "lost"] as const)
+    test(`admitted prompt survives handoff with connected=${connected}`, async () => {
+      const requests: string[] = []
+      const server = createServer(async (request, response) => {
+        response.setHeader("access-control-allow-origin", "*")
+        response.setHeader("access-control-allow-headers", "*")
+        if (request.method === "OPTIONS") {
+          response.writeHead(204).end()
+          return
+        }
+        for await (const _ of request) {
+        }
+        requests.push(request.url!)
+        if (connected === "lost") {
+          response.destroy()
+          return
+        }
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ data: { id: "msg_saved" } }))
+      })
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const address = server.address()
+      if (!address || typeof address === "string") throw new Error("Missing test address")
+      const client = sdk.createStodexClient({ baseUrl: `http://127.0.0.1:${address.port}`, throwOnError: true })
+      const projection = { added: 0, removed: 0 }
+      const optimistic = { add: () => projection.added++, remove: () => projection.removed++ }
+      const scope = `submit-${crypto.randomUUID()}` as ServerScope
+      const session = { set: () => undefined, optimistic }
+      const input = {
+        client,
+        serverSync: { session },
+        sync: { session: { optimistic }, data: { command: [] } },
+        draft: {
+          sessionID: "ses_saved",
+          sessionDirectory: "/project",
+          prompt: [{ type: "text", content: "Saved message", start: 0, end: 13 }],
+          context: [],
+          agent: "general",
+          model: { providerID: "test", modelID: "fixed" },
+        },
+        messageID: "msg_saved",
+        optimisticBusy: true,
+        web: {
+          scope,
+          connect: async () => {
+            expect(requests).toEqual(["/web/session/ses_saved/submit"])
+            if (!connected) throw new Error("Connection failed after admission")
+            return { client, serverSync: { session }, scope }
+          },
+        },
+        // Only the projection boundary is stubbed; submission uses the real SDK and HTTP transport.
+      } as unknown as Parameters<typeof sendFollowupDraft>[0]
+      try {
+        if (connected === true) expect(await sendFollowupDraft(input)).toBe(true)
+        else
+          await expect(sendFollowupDraft(input)).rejects.toMatchObject({
+            message: expect.stringContaining(connected === false ? "message was saved" : "could not be confirmed"),
+          })
+        expect(projection.added).toBeGreaterThan(0)
+        expect(projection.removed).toBe(0)
+        expect(requests).toEqual(["/web/session/ses_saved/submit"])
+      } finally {
+        server.closeAllConnections()
+        server.close()
+      }
+    })
 })
 
 beforeEach(() => {
@@ -249,6 +335,7 @@ beforeEach(() => {
   params = {}
   search = {}
   sentShell.length = 0
+  abortedSessions.length = 0
   syncedDirectories.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
@@ -256,6 +343,52 @@ beforeEach(() => {
 })
 
 describe("prompt submit worktree selection", () => {
+  test("does not create a replacement while an existing route's session is still loading", async () => {
+    params.id = "loading-session"
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => undefined,
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: () => 2,
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+    })
+    await submit.handleSubmit({ preventDefault: () => undefined } as unknown as Event)
+    expect(createdSessions).toEqual([])
+    expect(optimistic).toEqual([])
+  })
+
+  test("stops the displayed promoted draft even before the route id catches up", async () => {
+    const submit = createPromptSubmit({
+      prompt,
+      info: () => ({ id: "promoted-session" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: () => 0,
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+    })
+    await submit.abort()
+    params.id = "stale-route-session"
+    await submit.abort()
+    expect(abortedSessions).toEqual(["promoted-session", "promoted-session"])
+  })
+
   test("reads the latest worktree accessor value per submit", async () => {
     const submit = createPromptSubmit({
       prompt,

@@ -1,4 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createMemo, onCleanup, type JSX } from "solid-js"
+import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Tabs } from "@stodex-ai/ui/tabs"
@@ -23,7 +24,13 @@ import { useCommand } from "@/context/command"
 import { useFile, type SelectedLineRange } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
+import { useTerminal } from "@/context/terminal"
+import { TerminalPanelV2 } from "@/pages/session/terminal-panel-v2"
+import { terminalTabLabel } from "@/pages/session/terminal-label"
 import { useSettings } from "@/context/settings"
+import { usePlatform } from "@/context/platform"
+import { WebBrowserTab } from "@/components/session/web-workbench-content"
+import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { createFileTabListSync } from "@/pages/session/file-tab-scroll"
 import { FileTabContent } from "@/pages/session/file-tabs"
 import {
@@ -45,6 +52,9 @@ function renderDiff(value: SnapshotFileDiff | VcsFileDiff): value is RenderDiff 
 }
 
 export function SessionSidePanel(props: {
+  subagentsMount?: (element: HTMLDivElement | undefined) => void
+  workbenchTerminals?: boolean
+  tabMount?: HTMLDivElement
   canReview: () => boolean
   diffs: () => (SnapshotFileDiff | VcsFileDiff)[]
   diffsReady: () => boolean
@@ -62,8 +72,10 @@ export function SessionSidePanel(props: {
 }) {
   const layout = useLayout()
   const settings = useSettings()
+  const terminal = useTerminal()
   const file = useFile()
   const language = useLanguage()
+  const platform = usePlatform()
   const command = useCommand()
   const dialog = useDialog()
   const { sessionKey, tabs, view, params } = useSessionLayout()
@@ -164,6 +176,36 @@ export function SessionSidePanel(props: {
   const activeTab = tabState.activeTab
   const activeFileTab = tabState.activeFileTab
 
+  createEffect(() => {
+    if (!props.workbenchTerminals || !terminal.ready()) return
+    const ids = terminal.all().map((pty) => `terminal:${pty.id}`)
+    const previous = tabs().all()
+    const next = [
+      ...previous.filter((tab) => !tab.startsWith("terminal:") || ids.includes(tab)),
+      ...ids.filter((id) => !previous.includes(id)),
+    ]
+    if (next.length !== previous.length || next.some((tab, index) => tab !== previous[index])) tabs().setAll(next)
+    if (tabs().active()?.startsWith("terminal:") && !ids.includes(tabs().active()!))
+      tabs().setActive(next[0] ?? "review")
+  })
+  const closePanelTab = (tab: string) => {
+    if (tab.startsWith("terminal:")) {
+      if (terminal.all().length === 1) view().terminal.close()
+      void terminal.close(tab.slice("terminal:".length))
+    }
+    tabs().close(tab)
+  }
+  const terminalLabel = (tab: string) => {
+    const pty = terminal.all().find((item) => `terminal:${item.id}` === tab)
+    return pty
+      ? terminalTabLabel({
+          title: pty.title,
+          titleNumber: pty.titleNumber,
+          t: language.t as (key: string, vars?: Record<string, string | number | boolean>) => string,
+        })
+      : language.t("terminal.title")
+  }
+
   const fileTreeTab = () => layout.fileTree.tab()
 
   const setFileTreeTabValue = (value: string) => {
@@ -195,6 +237,10 @@ export function SessionSidePanel(props: {
   }
   const activateTab = (value: string) => {
     const next = normalizeTab(value)
+    if (next.startsWith("terminal:")) {
+      terminal.open(next.slice("terminal:".length))
+      view().terminal.open()
+    }
     const path = file.pathFromTab(next)
     if (path) void file.load(path)
     openReviewPanel()
@@ -248,6 +294,181 @@ export function SessionSidePanel(props: {
     })
   })
 
+  const tabHeader = () => (
+    <div class="sticky top-0 shrink-0 flex">
+      <Tabs.List
+        ref={(el: HTMLDivElement) => {
+          const stop = createFileTabListSync({ el, contextOpen })
+          onCleanup(stop)
+        }}
+      >
+        <Show when={reviewTab() && props.canReview()}>
+          <Tabs.Trigger
+            value="review"
+            id={reviewTabID}
+            aria-controls={activeTab() === "review" ? reviewTabPanelID : undefined}
+          >
+            <div class="flex items-center gap-1.5">
+              <Show when={platform.platform === "web"}>
+                <WebSessionCardIcon kind="changes" />
+              </Show>
+              <div>{language.t(platform.platform === "web" ? "web.sessionCard.changes" : "session.tab.review")}</div>
+              <Show when={props.hasReview()}>
+                <div>{props.reviewCount()}</div>
+              </Show>
+            </div>
+          </Tabs.Trigger>
+        </Show>
+        <Show when={contextOpen()}>
+          <Tabs.Trigger
+            value="context"
+            closeButton={
+              <TooltipKeybind
+                title={language.t("common.closeTab")}
+                keybind={command.keybind("tab.close")}
+                placement="bottom"
+                gutter={10}
+              >
+                <IconButton
+                  icon="close-small"
+                  variant="ghost"
+                  class="h-5 w-5"
+                  onClick={() => tabs().close("context")}
+                  aria-label={language.t("common.closeTab")}
+                />
+              </TooltipKeybind>
+            }
+            hideCloseButton
+            onMiddleClick={() => tabs().close("context")}
+          >
+            <div class="flex items-center gap-2">
+              <SessionContextUsage variant="indicator" />
+              <div>{language.t("session.tab.context")}</div>
+            </div>
+          </Tabs.Trigger>
+        </Show>
+        <SortableProvider ids={openedTabs()}>
+          <For each={panelTabs()}>
+            {(tab) => (
+              <Show
+                when={tab === SESSION_OPEN_FILE_TAB}
+                fallback={
+                  <Show
+                    when={
+                      tab === "subagents" ||
+                      tab.startsWith("browser:") ||
+                      tab.startsWith("terminal:")
+                    }
+                    fallback={
+                      <SortableTab
+                        tab={tab}
+                        temporary={temporaryTab() === tab}
+                        onTabClose={tabs().close}
+                        onTabDoubleClick={temporaryTab() === tab ? openTab : undefined}
+                      />
+                    }
+                  >
+                    <Tabs.Trigger
+                      value={tab}
+                      id={tab === "subagents" ? "session-subagents-tab" : undefined}
+                      aria-controls={tab === "subagents" ? "session-subagents-tabpanel" : undefined}
+                      onMiddleClick={() => closePanelTab(tab)}
+                      closeButton={
+                        <IconButton
+                          icon="close-small"
+                          variant="ghost"
+                          class="h-5 w-5"
+                          data-action={tab === "subagents" ? "subagents-close" : "workbench-tab-close"}
+                          aria-label={language.t("common.closeTab")}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => closePanelTab(tab)}
+                        />
+                      }
+                    >
+                      <span class="flex items-center gap-1.5">
+                        <WebSessionCardIcon
+                          kind={
+                            tab === "subagents"
+                              ? "subagents"
+                              : tab.startsWith("browser:")
+                                ? "preview"
+                                : tab.startsWith("terminal:")
+                                  ? "terminal"
+                                  : "changes"
+                          }
+                        />
+                        {tab.startsWith("terminal:")
+                          ? terminalLabel(tab)
+                          : language.t(
+                              tab === "subagents"
+                                ? "web.subagents.title"
+                                : "session.workbench.browser",
+                            )}
+                      </span>
+                    </Tabs.Trigger>
+                  </Show>
+                }
+              >
+                <Tabs.Trigger
+                  value={SESSION_OPEN_FILE_TAB}
+                  closeButton={
+                    <TooltipKeybind
+                      title={language.t("common.closeTab")}
+                      keybind={command.keybind("tab.close")}
+                      placement="bottom"
+                      gutter={10}
+                    >
+                      <IconButton
+                        icon="close-small"
+                        variant="ghost"
+                        class="h-5 w-5"
+                        onClick={() => tabs().close(SESSION_OPEN_FILE_TAB)}
+                        aria-label={language.t("common.closeTab")}
+                      />
+                    </TooltipKeybind>
+                  }
+                  hideCloseButton
+                  onMiddleClick={() => tabs().close(SESSION_OPEN_FILE_TAB)}
+                >
+                  <div class="flex items-center gap-1.5 italic">
+                    <Icon name="open-file" size="small" />
+                    <span>{language.t("command.file.open")}</span>
+                  </div>
+                </Tabs.Trigger>
+              </Show>
+            )}
+          </For>
+        </SortableProvider>
+        <Show when={!props.tabMount}>
+          <div class="bg-background-stronger h-full shrink-0 sticky right-0 z-10 flex items-center justify-center pr-3">
+            <TooltipKeybind
+              title={language.t("command.file.open")}
+              keybind={command.keybind("file.open")}
+              class="flex items-center"
+            >
+              <IconButton
+                icon="plus-small"
+                variant="ghost"
+                iconSize="large"
+                class="!rounded-md"
+                onClick={() => {
+                  if (props.fileBrowserState) {
+                    openFileBrowser()
+                    return
+                  }
+                  void import("@/components/dialog-select-file").then((x) => {
+                    dialog.show(() => <x.DialogSelectFile mode="files" onOpenFile={showAllFiles} />)
+                  })
+                }}
+                aria-label={language.t("command.file.open")}
+              />
+            </TooltipKeybind>
+          </div>
+        </Show>
+      </Tabs.List>
+    </div>
+  )
+
   return (
     <Show when={isDesktop() && !(settings.general.newLayoutDesigns() && !params.id)}>
       <aside
@@ -286,125 +507,15 @@ export function SessionSidePanel(props: {
                     <DragDropSensors />
                     <ConstrainDragYAxis />
                     <Tabs value={activeTab()} onChange={activateTab}>
-                      <div class="sticky top-0 shrink-0 flex">
-                        <Tabs.List
-                          ref={(el: HTMLDivElement) => {
-                            const stop = createFileTabListSync({ el, contextOpen })
-                            onCleanup(stop)
-                          }}
-                        >
-                          <Show when={reviewTab() && props.canReview()}>
-                            <Tabs.Trigger
-                              value="review"
-                              id={reviewTabID}
-                              aria-controls={activeTab() === "review" ? reviewTabPanelID : undefined}
-                            >
-                              <div class="flex items-center gap-1.5">
-                                <div>{language.t("session.tab.review")}</div>
-                                <Show when={props.hasReview()}>
-                                  <div>{props.reviewCount()}</div>
-                                </Show>
-                              </div>
-                            </Tabs.Trigger>
-                          </Show>
-                          <Show when={contextOpen()}>
-                            <Tabs.Trigger
-                              value="context"
-                              closeButton={
-                                <TooltipKeybind
-                                  title={language.t("common.closeTab")}
-                                  keybind={command.keybind("tab.close")}
-                                  placement="bottom"
-                                  gutter={10}
-                                >
-                                  <IconButton
-                                    icon="close-small"
-                                    variant="ghost"
-                                    class="h-5 w-5"
-                                    onClick={() => tabs().close("context")}
-                                    aria-label={language.t("common.closeTab")}
-                                  />
-                                </TooltipKeybind>
-                              }
-                              hideCloseButton
-                              onMiddleClick={() => tabs().close("context")}
-                            >
-                              <div class="flex items-center gap-2">
-                                <SessionContextUsage variant="indicator" />
-                                <div>{language.t("session.tab.context")}</div>
-                              </div>
-                            </Tabs.Trigger>
-                          </Show>
-                          <SortableProvider ids={openedTabs()}>
-                            <For each={panelTabs()}>
-                              {(tab) => (
-                                <Show
-                                  when={tab === SESSION_OPEN_FILE_TAB}
-                                  fallback={
-                                    <SortableTab
-                                      tab={tab}
-                                      temporary={temporaryTab() === tab}
-                                      onTabClose={tabs().close}
-                                      onTabDoubleClick={temporaryTab() === tab ? openTab : undefined}
-                                    />
-                                  }
-                                >
-                                  <Tabs.Trigger
-                                    value={SESSION_OPEN_FILE_TAB}
-                                    closeButton={
-                                      <TooltipKeybind
-                                        title={language.t("common.closeTab")}
-                                        keybind={command.keybind("tab.close")}
-                                        placement="bottom"
-                                        gutter={10}
-                                      >
-                                        <IconButton
-                                          icon="close-small"
-                                          variant="ghost"
-                                          class="h-5 w-5"
-                                          onClick={() => tabs().close(SESSION_OPEN_FILE_TAB)}
-                                          aria-label={language.t("common.closeTab")}
-                                        />
-                                      </TooltipKeybind>
-                                    }
-                                    hideCloseButton
-                                    onMiddleClick={() => tabs().close(SESSION_OPEN_FILE_TAB)}
-                                  >
-                                    <div class="flex items-center gap-1.5 italic">
-                                      <Icon name="open-file" size="small" />
-                                      <span>{language.t("command.file.open")}</span>
-                                    </div>
-                                  </Tabs.Trigger>
-                                </Show>
-                              )}
-                            </For>
-                          </SortableProvider>
-                          <div class="bg-background-stronger h-full shrink-0 sticky right-0 z-10 flex items-center justify-center pr-3">
-                            <TooltipKeybind
-                              title={language.t("command.file.open")}
-                              keybind={command.keybind("file.open")}
-                              class="flex items-center"
-                            >
-                              <IconButton
-                                icon="plus-small"
-                                variant="ghost"
-                                iconSize="large"
-                                class="!rounded-md"
-                                onClick={() => {
-                                  if (props.fileBrowserState) {
-                                    openFileBrowser()
-                                    return
-                                  }
-                                  void import("@/components/dialog-select-file").then((x) => {
-                                    dialog.show(() => <x.DialogSelectFile mode="files" onOpenFile={showAllFiles} />)
-                                  })
-                                }}
-                                aria-label={language.t("command.file.open")}
-                              />
-                            </TooltipKeybind>
-                          </div>
-                        </Tabs.List>
-                      </div>
+                      <Show when={props.tabMount} fallback={tabHeader()}>
+                        {(mount) => (
+                          <Portal mount={mount()}>
+                            <div data-component="tabs" data-variant="normal" data-orientation="horizontal">
+                              {tabHeader()}
+                            </div>
+                          </Portal>
+                        )}
+                      </Show>
 
                       <Show when={reviewTab() && props.canReview() && activeTab() === "review"}>
                         <div
@@ -416,6 +527,49 @@ export function SessionSidePanel(props: {
                           class="flex flex-col h-full overflow-hidden contain-strict"
                         >
                           {props.reviewPanel()}
+                        </div>
+                      </Show>
+
+                      <Show when={props.subagentsMount && panelTabs().includes("subagents")}>
+                        <div
+                          ref={(element) => {
+                            props.subagentsMount?.(element)
+                            onCleanup(() => props.subagentsMount?.(undefined))
+                          }}
+                          id="session-subagents-tabpanel"
+                          role="tabpanel"
+                          aria-labelledby="session-subagents-tab"
+                          data-slot="tabs-content"
+                          class="h-full min-h-0 overflow-hidden"
+                          style={{ display: activeTab() === "subagents" ? "flex" : "none" }}
+                        />
+                      </Show>
+
+                      <For
+                        each={panelTabs().filter((tab) => tab.startsWith("browser:"))}
+                      >
+                        {(tab) => (
+                          <div
+                            role="tabpanel"
+                            data-slot="tabs-content"
+                            data-workbench-tab={tab}
+                            class="h-full min-h-0 overflow-hidden"
+                            style={{ display: activeTab() === tab ? "block" : "none" }}
+                          >
+                            <WebBrowserTab />
+                          </div>
+                        )}
+                      </For>
+
+                      <Show when={props.workbenchTerminals}>
+                        <div
+                          data-slot="tabs-content"
+                          data-workbench-terminal
+                          role="tabpanel"
+                          class="h-full min-h-0 overflow-hidden"
+                          style={{ display: activeTab().startsWith("terminal:") ? "block" : "none" }}
+                        >
+                          <TerminalPanelV2 workbench active={activeTab().startsWith("terminal:")} />
                         </div>
                       </Show>
 

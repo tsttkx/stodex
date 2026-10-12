@@ -33,9 +33,12 @@ import { setCursorPosition } from "./editor-dom"
 import { formatServerError } from "@/utils/server-errors"
 import { ScopedKey, type ServerScope } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
-import { prepareWebPrompt, webSessionRuntime } from "@/utils/web-session-runtime"
+import { prepareWebPrompt, transferWebSessionInput, WebPromptUnconfirmedError, webSessionRuntime } from "@/utils/web-session-runtime"
 import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 import { webSubtaskPrompt } from "@/utils/web-subtask"
+import { useGlobal } from "@/context/global"
+import { useServerSDK } from "@/context/server-sdk"
+import { ServerConnection } from "@/context/server"
 
 type PendingPrompt = {
   abort: AbortController
@@ -62,7 +65,12 @@ type FollowupSendInput = {
   draft: FollowupDraft
   messageID?: string
   optimisticBusy?: boolean
-  web?: { scope: ServerScope; system?: string; delivery?: "steer" | "queue" }
+  web?: {
+    scope: ServerScope
+    system?: string
+    delivery?: "steer" | "queue"
+    connect?: () => Promise<{ client: DirectorySDK["client"]; serverSync: ServerSync; scope: ServerScope }>
+  }
   before?: () => Promise<boolean> | boolean
 }
 
@@ -70,19 +78,31 @@ const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? 
 
 const draftImages = (prompt: Prompt) => prompt.filter((part): part is ImageAttachmentPart => part.type === "image")
 
+export class WebPromptSavedError extends Error {
+  constructor(cause: unknown) {
+    super("Your message was saved, but connecting to its session failed. Reopen the session to continue.", { cause })
+  }
+}
+
 export async function sendFollowupDraft(input: FollowupSendInput) {
+  let destination = {
+    client: input.client,
+    serverSync: input.serverSync,
+    scope: input.web?.scope,
+    optimistic: input.sync.session.optimistic,
+  }
   const text = draftText(input.draft.prompt)
   const subtask = input.web ? text.trim().match(/^\/subtask(?:\s+([\s\S]*))?$/i) : undefined
   if (subtask && !subtask[1]?.trim()) throw new Error("Usage: /subtask <task>")
   const images = draftImages(input.draft.prompt)
   const setBusy = () => {
     if (!input.optimisticBusy) return
-    input.serverSync.session.set("session_status", input.draft.sessionID, { type: "busy" })
+    destination.serverSync.session.set("session_status", input.draft.sessionID, { type: "busy" })
   }
 
   const setIdle = () => {
     if (!input.optimisticBusy) return
-    input.serverSync.session.set("session_status", input.draft.sessionID, { type: "idle" })
+    destination.serverSync.session.set("session_status", input.draft.sessionID, { type: "idle" })
   }
 
   const wait = async () => {
@@ -117,7 +137,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         })),
       }
       if (input.web) {
-        return await webSessionRuntime(input.client, input.web.scope).command({
+        const connected = await input.web.connect?.()
+        if (connected) {
+          setIdle()
+          destination = { ...connected, optimistic: connected.serverSync.session.optimistic }
+          setBusy()
+        }
+        return await webSessionRuntime(destination.client, destination.scope!).command({
           ...command,
           id: input.messageID ?? Identifier.ascending("message"),
         })
@@ -154,19 +180,28 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   }
 
   const add = () =>
-    input.sync.session.optimistic.add({
+    destination.optimistic.add({
       directory: input.draft.sessionDirectory,
       sessionID: input.draft.sessionID,
       message,
       parts: optimisticParts,
     })
 
-  const remove = () =>
-    input.sync.session.optimistic.remove({
+  const remove = () => {
+    destination.optimistic.remove({
       directory: input.draft.sessionDirectory,
       sessionID: input.draft.sessionID,
       messageID,
     })
+    if (destination.serverSync !== input.serverSync) {
+      input.sync.session.optimistic.remove({
+        directory: input.draft.sessionDirectory,
+        sessionID: input.draft.sessionID,
+        messageID,
+      })
+      if (input.optimisticBusy) input.serverSync.session.set("session_status", input.draft.sessionID, { type: "idle" })
+    }
+  }
 
   batch(() => {
     setBusy()
@@ -183,23 +218,51 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     }
 
     if (input.web) {
-      const admitted = await webSessionRuntime(input.client, input.web.scope).prompt({
+      const sourceRuntime = webSessionRuntime(destination.client, destination.scope!)
+      const stops = sourceRuntime.stopped(input.draft.sessionID)
+      const submission = {
         sessionID: input.draft.sessionID,
         id: messageID,
         agent: input.draft.agent,
         model: input.draft.model,
         variant: input.draft.variant,
         prompt: async () => {
-          const prompt = await prepareWebPrompt(input.client, requestParts, input.web?.system)
+          const prompt = await prepareWebPrompt(destination.client, requestParts, input.web?.system)
           return subtask ? { ...prompt, ...webSubtaskPrompt(subtask[1]!.trim()) } : prompt
         },
         delivery: input.web.delivery,
+      }
+      const saved = input.web.connect
+        ? await sourceRuntime.submit(submission)
+        : undefined
+      if (saved === false) {
+        batch(() => { setIdle(); remove() })
+        return false
+      }
+      const connected = await input.web.connect?.().catch((error: unknown) => {
+        if (saved) throw new WebPromptSavedError(error)
+        throw error
       })
+      if (saved && sourceRuntime.stopped(input.draft.sessionID) !== stops) return false
+      if (connected && saved) transferWebSessionInput(input.web.scope, connected.scope, input.draft.sessionID, messageID)
+      if (connected && connected.serverSync !== destination.serverSync) {
+        batch(() => {
+          // Keep the source projection visible until the router has committed
+          // its replacement. Both stores reconcile the same durable message ID.
+          destination = { ...connected, optimistic: connected.serverSync.session.optimistic }
+          add()
+          setBusy()
+        })
+      }
+      const admitted = saved ?? await webSessionRuntime(destination.client, destination.scope!).prompt(submission)
       if (!admitted) {
         batch(() => {
           setIdle()
           remove()
         })
+      }
+      if (admitted && input.optimisticBusy && destination.serverSync !== input.serverSync) {
+        input.serverSync.session.set("session_status", input.draft.sessionID, { type: "idle" })
       }
       return admitted
     }
@@ -213,6 +276,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     })
     return true
   } catch (err) {
+    if (err instanceof WebPromptSavedError || err instanceof WebPromptUnconfirmedError) throw err
     batch(() => {
       setIdle()
       remove()
@@ -256,6 +320,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const local = useLocal()
   const permission = usePermission()
   const platform = usePlatform()
+  const global = platform.platform === "web" ? useGlobal() : undefined
+  const serverSDK = platform.platform === "web" ? useServerSDK() : undefined
   const dialog = platform.platform === "web" ? useDialog() : undefined
   const queryClient = platform.platform === "web" ? useQueryClient() : undefined
   const prompt = input.prompt
@@ -278,7 +344,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   let interruption = 0
   const abort = async () => {
     interruption++
-    const sessionID = params.id
+    // A promoted draft keeps its composer while the router catches up.
+    // The displayed session is already available through the composer controls.
+    const sessionID = input.info()?.id ?? params.id
     if (!sessionID) return Promise.resolve()
 
     serverSync().session.set("todo", sessionID, [])
@@ -351,6 +419,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const target = prompt.capture()
     const submittedBeforeInterruption = interruption
     const currentSDK = sdk()
+    const currentServerSDK = serverSDK?.()
     const currentSync = sync()
     const currentServerSync = serverSync()
     const initialSession = input.info()
@@ -429,7 +498,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const projectDirectory = currentSDK.directory
-    const isNewSession = !params.id
+    const isNewSession = !initialSession && !params.id
     const shouldAutoAccept = platform.platform !== "web" && isNewSession && input.autoAccept()
     const permissionSettings = platform.platform === "web" ? permission.creation(currentSDK.directory) : undefined
     const worktreeSelection = input.newSessionWorktree?.() || "main"
@@ -498,7 +567,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     let session = initialSession
     if (!session && isNewSession) {
       const created = await client.session
-        .create(permissionSettings)
+        .create(platform.platform === "web"
+          ? { ...permissionSettings, metadata: { ...permissionSettings?.metadata, webSession: true } }
+          : permissionSettings)
         .then((x) => x.data ?? undefined)
         .catch((err) => {
           showToast({
@@ -606,7 +677,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       modelID: currentModel.id,
       providerID: currentModel.provider.id,
     }
-    const agent = currentAgent.name
+    const permissionMode = platform.platform === "web" ? permission.mode(initialSession?.id, projectDirectory) : undefined
+    const agent = permissionMode === "plan" && local.agent.list().some(item => item.name === "plan")
+      ? "plan"
+      : permissionMode && permissionMode !== "plan" && currentAgent.name === "plan" && currentSync.session.get(session.id)?.agent === "general"
+        ? "general"
+        : currentAgent.name
     const draft: FollowupDraft = {
       sessionID: session.id,
       sessionDirectory,
@@ -854,9 +930,42 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           ? {
               scope: currentSDK.scope,
               system,
+              connect: isNewSession
+                ? async () => {
+                    const owner = await global!.webSessions.connect(currentServerSDK!, session.id)
+                    const info = currentServerSync.session.get(session.id)
+                    if (info) owner.sync.session.remember(info)
+                    // Start the configured tool connections alongside runtime setup.
+                    // The runner still awaits the authoritative catalog before execution.
+                    void owner.sync.mcp.preload(sessionDirectory).catch(() => undefined)
+                    if (owner.sdk.scope !== currentSDK.scope) {
+                      submission.retarget(
+                        createTabPromptState(
+                          tabs,
+                          { type: "session", server: ServerConnection.key(owner.sdk.server), sessionId: session.id },
+                          owner.sdk.scope,
+                          { dir: base64Encode(sessionDirectory), id: session.id },
+                        ).capture(),
+                      )
+                    }
+                    return {
+                      client: owner.sdk.createClient({ directory: sessionDirectory, throwOnError: true }),
+                      serverSync: owner.sync,
+                      scope: owner.sdk.scope,
+                    }
+                  }
+                : undefined,
             }
           : undefined,
     }).catch((err) => {
+      if (err instanceof WebPromptUnconfirmedError) {
+        showToast({ title: language.t("prompt.toast.promptUnconfirmed.title"), description: language.t("prompt.toast.promptUnconfirmed.description") })
+        return
+      }
+      if (err instanceof WebPromptSavedError) {
+        showToast({ title: language.t("prompt.toast.promptSaved.title"), description: language.t("prompt.toast.promptSaved.description") })
+        return
+      }
       if (sessionDirectory === projectDirectory) {
         currentSync.set("session_status", session.id, { type: "idle" })
       }

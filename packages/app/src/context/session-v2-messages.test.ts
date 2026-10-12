@@ -27,6 +27,96 @@ const message: SessionMessage = {
 }
 
 describe("V2 durable tool output", () => {
+  test("resumed Static Task envelope preserves its existing child for snapshot and live success", () => {
+    const output = '<task id="ses_existing_coordinator" state="running">Resumed in background</task>'
+    const structured = {
+      title: "Revise static audit contract",
+      metadata: {
+        sessionId: "ses_existing_coordinator",
+        parentSessionId: session.id,
+        background: true,
+        coordinator_execution: "exe_existing",
+        model: { providerID: "codemao", modelID: "gpt-5.6-luna" },
+      },
+      output,
+    }
+    const native: SessionMessage = {
+      ...message,
+      content: [
+        {
+          ...asyncTaskTool,
+          state: {
+            ...asyncTaskTool.state,
+            input: { task_id: "ses_existing_coordinator", description: structured.title, subagent_type: "coordinator" },
+            structured,
+            content: [{ type: "text", text: output }],
+          },
+        },
+      ],
+    }
+    const before = structuredClone(native)
+    const bundle = adaptSessionMessages([native], session)[0]
+    const tool = bundle.parts[0]
+    if (tool.type !== "tool") throw new Error("Expected Task tool")
+    expect(tool.state).toMatchObject({ status: "completed", output, metadata: structured.metadata })
+    const parts: Part[] = [
+      {
+        ...tool,
+        state: {
+          status: "running",
+          input: tool.state.input,
+          metadata: {},
+          time: { start: asyncTaskTool.time.created },
+        },
+      },
+    ]
+    const apply = createSessionV2Events({
+      session: () => session,
+      messages: () => [bundle.info],
+      parts: () => parts,
+      apply: (event) => {
+        if (event.type !== "message.part.updated") throw new Error(`Unexpected ${event.type}`)
+        parts[0] = (event.properties as { part: Part }).part
+      },
+      refresh: () => {},
+    })
+    expect(
+      apply({
+        type: "session.next.tool.success",
+        properties: {
+          sessionID: session.id,
+          assistantMessageID: native.id,
+          callID: tool.id,
+          timestamp: asyncTaskTool.time.completed,
+          structured,
+          content: [{ type: "text", text: output }],
+          provider: asyncTaskTool.provider,
+        },
+      }),
+    ).toBe(true)
+    expect(parts[0]).toEqual(tool)
+    expect(native).toEqual(before)
+    expect(
+      adaptSessionToolResult("Task", {
+        structured: { ...structured, sessionId: "ses_explicit", background: false },
+        content: [],
+      }).metadata,
+    ).toMatchObject({ sessionId: "ses_explicit", background: false })
+    expect(adaptSessionToolResult("read", { structured, content: [] }).metadata).toBe(structured)
+    expect(
+      adaptSessionToolResult("task", {
+        structured: { metadata: structured.metadata, output },
+        content: [],
+      }).metadata,
+    ).not.toHaveProperty("sessionId")
+    expect(
+      adaptSessionToolResult("task", {
+        structured: { title: structured.title, metadata: null, output },
+        content: [],
+      }).metadata,
+    ).not.toHaveProperty("sessionId")
+  })
+
   test("native Task success and refreshed snapshot expose the same child session and original result", () => {
     const native: SessionMessage = {
       ...message,

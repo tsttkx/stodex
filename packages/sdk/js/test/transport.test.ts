@@ -2,6 +2,46 @@ import { describe, expect, test } from "bun:test"
 import { patchSse } from "../script/patch-sse"
 
 describe.each(["v1", "v2"])("%s transport", (version) => {
+  test.each(["return", "handler", "validator", "http", "abort"])("SSE closes its source after %s", async (reason) => {
+    const module = await import(
+      version === "v1" ? "../src/gen/core/serverSentEvents.gen" : "../src/v2/gen/core/serverSentEvents.gen"
+    )
+    let cancelled = 0
+    const abort = new AbortController()
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"value":1}\n\n'))
+      },
+      cancel() { cancelled++ },
+    })
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: () => new Response(source, { status: reason === "http" ? 503 : 200 }),
+    })
+    try {
+      const result = module.createSseClient({
+        url: server.url.href,
+        signal: abort.signal,
+        sseMaxRetryAttempts: 1,
+        onSseEvent: reason === "handler" ? () => { throw new Error("handler failed") } : undefined,
+        responseValidator: reason === "validator" ? async () => { throw new Error("invalid event") } : undefined,
+      })
+      for await (const event of result.stream) {
+        expect(event).toEqual({ value: 1 })
+        if (reason === "abort") {
+          abort.abort()
+          continue
+        }
+        break
+      }
+      const deadline = Date.now() + 1000
+      while (cancelled === 0 && Date.now() < deadline) await Bun.sleep(10)
+      expect(cancelled).toBe(1)
+    } finally {
+      await server.stop(true)
+    }
+  })
+
   test("clients without location preserve tuple authorization", async () => {
     const module = await import(version === "v1" ? "../src/client" : "../src/v2/client")
     const headers: [string, string][] = [["Authorization", "Bearer local-test"]]

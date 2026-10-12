@@ -35,6 +35,10 @@ describe("Web task titles", () => {
     expect(isDefaultSessionTitle(" ")).toBe(true)
     expect(isDefaultSessionTitle("New session migration for billing")).toBe(false)
     expect(isDefaultSessionTitle("订单系统修复")).toBe(false)
+    expect(isDefaultSessionTitle("New session", "New session")).toBe(false)
+    expect(isDefaultSessionTitle("New session", "Other title")).toBe(true)
+    expect(isDefaultSessionTitle("New session", { title: "New session" })).toBe(true)
+    expect(isDefaultSessionTitle(undefined)).toBe(true)
   })
 
   test("normalizes whitespace and truncates without splitting surrogate pairs", () => {

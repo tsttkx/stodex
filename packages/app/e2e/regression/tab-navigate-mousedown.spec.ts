@@ -5,7 +5,7 @@ const server = `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${pr
 const sessionA = session("ses_tab_a", "Tab A session")
 const sessionB = session("ses_tab_b", "Tab B session")
 
-test("pressing mouse down on a tab navigates before mouse up", async ({ page }) => {
+test("history links navigate on click release, not mouse down", async ({ page }) => {
   await mockServer(page)
   await page.addInitScript(
     ({ server, sessionA, sessionB }) => {
@@ -26,17 +26,23 @@ test("pressing mouse down on a tab navigates before mouse up", async ({ page }) 
   await page.goto(hrefA)
   await expect(page.getByText(sessionA.title).first()).toBeVisible()
 
-  const linkB = page.locator(`a[data-titlebar-tab-link][href="${hrefB}"]`)
+  const linkB = page.locator(`a[data-action="history-session-select"][href="${hrefB}"]`)
   await expect(linkB).toBeVisible()
   const box = await linkB.boundingBox()
-  if (!box) throw new Error("tab link has no bounding box")
+  if (!box) throw new Error("history link has no bounding box")
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.down()
 
-  // Navigation must happen on mousedown, before the button is released.
-  await expect(page).toHaveURL(new RegExp(`${hrefB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`))
+  // Keep the normal anchor click contract; pressing alone must not leave A.
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  )
+  await expect(page).toHaveURL(hrefA)
+  await expect(page.locator(".web-conversation-heading")).toContainText(sessionA.title)
   await page.mouse.up()
-  await expect(page).toHaveURL(new RegExp(`${hrefB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`))
+  await expect(page).toHaveURL(hrefB)
+  await expect(page.locator(".web-conversation-heading")).toContainText(sessionB.title)
+  await expect(page.locator('[data-component="session-timeline"]')).toContainText(`Transcript ${sessionB.id}`)
 })
 
 function session(id: string, title: string) {
@@ -60,7 +66,19 @@ async function mockServer(page: Page) {
       return route.fallback()
     if (url.pathname === "/global/event" || url.pathname === "/event") return sse(route)
     if (url.pathname === "/global/health") return json(route, { healthy: true })
-    if (url.pathname === "/session") return json(route, sessions)
+    if (url.pathname === "/experimental/session" || url.pathname === "/session") return json(route, sessions)
+    const native = sessions.find((item) => url.pathname === `/api/session/${item.id}/message`)
+    if (native)
+      return json(route, {
+        data: [{ id: `msg_${native.id}`, type: "user", text: `Transcript ${native.id}`, time: { created: 1 } }],
+        cursor: {},
+      })
+    if (
+      url.pathname === "/api/permission/request" ||
+      url.pathname === "/api/question/request" ||
+      url.pathname.endsWith("/agent-tasks")
+    )
+      return json(route, { data: [] })
     const byId = sessions.find((item) => url.pathname === `/session/${item.id}`)
     if (byId) return json(route, byId)
     if (/^\/session\/[^/]+$/.test(url.pathname)) return json(route, { name: "NotFoundError" }, 404)

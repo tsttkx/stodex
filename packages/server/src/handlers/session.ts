@@ -239,6 +239,17 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.activateInput",
+        Effect.fn(function* (ctx) {
+          yield* session.activateInput({ sessionID: ctx.params.sessionID, id: ctx.params.inputID }).pipe(
+            Effect.catchTag("Session.NotFoundError", error => new SessionNotFoundError({ sessionID: error.sessionID, message: `Session not found: ${error.sessionID}` })),
+            Effect.catchTag("Session.PromptConflictError", error => new ConflictError({ resource: error.messageID, message: "No matching saved prompt belongs to this session" })),
+            Effect.catchTag("Session.OperationUnavailableError", () => new ServiceUnavailableError({ service: "session.activateInput", message: "The owning session runtime is unavailable" })),
+          )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
         "session.compact",
         Effect.fn(function* (ctx) {
           yield* session.compact({ sessionID: ctx.params.sessionID, requestID: ctx.query.requestID }).pipe(
@@ -556,6 +567,16 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.interrupt",
         Effect.fn(function* (ctx) {
+          yield* session.get(ctx.params.sessionID).pipe(
+            Effect.catchTag(
+              "Session.NotFoundError",
+              (error) =>
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+            ),
+          )
           return { cancelled: yield* session.interrupt(ctx.params.sessionID, ctx.query.inputIDs) }
         }),
       )

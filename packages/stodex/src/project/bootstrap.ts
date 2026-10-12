@@ -7,7 +7,8 @@ import * as Project from "./project"
 import * as Vcs from "./vcs"
 import { InstanceState } from "@/effect/instance-state"
 import { ShareNext } from "@/share/share-next"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Scope } from "effect"
+import { MCP } from "@/mcp"
 import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
 import { signalCoordinatorProject } from "@/tool/coordinator-signal"
@@ -31,6 +32,8 @@ const layer = Layer.effect(
     const shareNext = yield* ShareNext.Service
     const snapshot = yield* Snapshot.Service
     const vcs = yield* Vcs.Service
+    const mcp = yield* MCP.Service
+    const scope = yield* Scope.Scope
 
     const run = Effect.gen(function* () {
       const ctx = yield* InstanceState.context
@@ -42,6 +45,13 @@ const layer = Layer.effect(
       yield* config.get()
       // Plugin can mutate config so it has to be initialized before anything else.
       yield* plugin.init()
+      // Start approved tool connections while the UI loads its models/history.
+      // MCP's instance cache owns the clients and shares this in-flight load
+      // with the first prompt; slow tools must not delay opening the session.
+      yield* mcp.status().pipe(
+        Effect.catchCause((cause) => Effect.logWarning("MCP warmup failed", { cause })),
+        Effect.forkIn(scope),
+      )
       // Each service self-manages its own slow work via Effect.forkScoped against
       // its per-instance state scope. We just await materialization here.
       yield* Effect.forEach(
@@ -58,7 +68,7 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer: layer,
-  deps: [Config.node, Format.node, LSP.node, Plugin.node, Project.node, ShareNext.node, Snapshot.node, Vcs.node],
+  deps: [Config.node, Format.node, LSP.node, Plugin.node, Project.node, ShareNext.node, Snapshot.node, Vcs.node, MCP.node],
 })
 
 export * as InstanceBootstrap from "./bootstrap"

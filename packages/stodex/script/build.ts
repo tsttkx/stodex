@@ -174,7 +174,7 @@ for (const item of targets) {
       autoloadPackageJson: true,
       target: name.replace(pkg.name, "bun") as any,
       outfile: `dist/${name}/bin/stodex`,
-      execArgv: [`--user-agent=stodex/${Script.version}`, "--use-system-ca", "--"],
+      execArgv: [...(item.os === "win32" ? ["--smol"] : []), `--user-agent=stodex/${Script.version}`, "--use-system-ca", "--"],
       windows: {},
     },
     files: embeddedFileMap ? { "stodex-web-ui.gen.ts": embeddedFileMap } : {},

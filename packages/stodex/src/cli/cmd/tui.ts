@@ -43,7 +43,7 @@ export function createWorkerClient(file: string | URL, restartOnError = true) {
     reconnectStartTime = undefined
   }
   const connect = (reconnected = false) => {
-    const nextWorker = new Worker(file)
+    const nextWorker = new Worker(file, { smol: process.platform === "win32" })
     const nextClient = Rpc.client<typeof rpc>(nextWorker)
     worker = nextWorker
     client = nextClient

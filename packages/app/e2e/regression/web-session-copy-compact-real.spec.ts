@@ -1,3 +1,4 @@
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test, type Page } from "@playwright/test"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -9,7 +10,7 @@ const model = {
   providerID: process.env.STODEX_CAPABILITIES_PROVIDER ?? "codemao",
   id: process.env.STODEX_CAPABILITIES_MODEL ?? "gpt-5.6-luna",
 }
-const client = createStodexClient({ baseUrl: server, directory })
+const client = createStodexClient({ headers: realServerHeaders(), baseUrl: server, directory })
 const options = () => ({ throwOnError: true as const, signal: AbortSignal.timeout(30_000) })
 const history = async (sessionID: string) =>
   (await client.v2.session.messages({ sessionID, order: "asc" }, options())).data.data

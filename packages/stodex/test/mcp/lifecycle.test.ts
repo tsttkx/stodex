@@ -17,6 +17,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { AgentV2 } from "@stodex-ai/core/agent"
 import { Location } from "@stodex-ai/core/location"
@@ -38,12 +39,16 @@ import { MCP } from "../../src/mcp/index"
 import { MCPInstructionsAdapter } from "../../src/mcp/instructions-adapter"
 import { McpOAuthCallback } from "../../src/mcp/oauth-callback"
 import { InstanceStore } from "../../src/project/instance-store"
-import { TestInstance } from "../fixture/fixture"
+import { InstanceBootstrap } from "../../src/project/bootstrap"
+import { TestInstance, tmpdirScoped } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 import { SessionID } from "../../src/session/schema"
 import { Config } from "../../src/config/config"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([MCP.node, Config.node])))
+const startup = testEffect(AppNodeBuilder.build(LayerNode.group([InstanceStore.node, MCP.node, CrossSpawnSpawner.node]), [
+  [InstanceStore.bootstrapNode, InstanceBootstrap.node],
+]))
 const stdioFixture = path.join(import.meta.dir, "../fixture/mcp-lifecycle-stdio.ts")
 const headersHelperFixture = path.join(import.meta.dir, "../fixture/mcp-headers-helper.ts")
 
@@ -184,6 +189,66 @@ function lifecycleServer(input?: { capabilities?: ServerCapabilities; instructio
     (server) => Effect.promise(server.close),
   )
 }
+
+startup.live("session bootstrap starts MCP before the first prompt without waiting for slow tool discovery", () =>
+  Effect.gen(function* () {
+    const server = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const gate = Promise.withResolvers<void>()
+    server.state.toolListGate = gate.promise
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+    const directory = yield* tmpdirScoped({ config: {
+      mcp: { early: { type: "remote", url: server.url, oauth: false } },
+    } })
+    const instances = yield* InstanceStore.Service
+    const mcp = yield* MCP.Service
+    // A held tools/list must neither block opening nor require a UI status poll.
+    yield* instances.load({ directory }).pipe(Effect.timeout("5 seconds"))
+    yield* pollWithTimeout(
+      Effect.sync(() => server.state.toolListRequests === 1 ? true : undefined),
+      "bootstrap did not start MCP discovery",
+    )
+    const tools = yield* instances.provide({ directory }, mcp.tools()).pipe(Effect.forkScoped())
+    gate.resolve()
+    expect(Object.keys(yield* Fiber.join(tools))).toHaveLength(1)
+    expect(server.state.toolListRequests).toBe(1)
+    yield* instances.disposeDirectory(directory)
+  }),
+)
+
+startup.live("background MCP snapshots and selected waits do not block on unrelated servers", () =>
+  Effect.gen(function* () {
+    const fast = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const slow = yield* lifecycleServer({ capabilities: { tools: {} } })
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    fast.state.toolListGate = gates[0]!.promise
+    slow.state.toolListGate = gates[1]!.promise
+    yield* Effect.addFinalizer(() => Effect.sync(() => gates.forEach((gate) => gate.resolve())))
+    const directory = yield* tmpdirScoped({ config: { mcp: {
+      fast: { type: "remote", url: fast.url, oauth: false },
+      slow: { type: "remote", url: slow.url, oauth: false },
+    } } })
+    const instances = yield* InstanceStore.Service
+    const mcp = yield* MCP.Service
+    yield* instances.load({ directory })
+    const provide = <A, E>(effect: Effect.Effect<A, E>) => instances.provide({ directory }, effect)
+    yield* pollWithTimeout(Effect.sync(() => fast.state.toolListRequests && slow.state.toolListRequests ? true : undefined),
+      "both servers must start discovery")
+    expect(yield* provide(mcp.pending!())).toEqual(["fast", "slow"])
+    expect(yield* provide(mcp.tools(undefined, true)).pipe(Effect.timeout("1 second"))).toEqual({})
+    const blocked = yield* provide(mcp.tools()).pipe(Effect.forkScoped())
+    const cancelled = yield* provide(mcp.waitForServers!(["slow"])).pipe(Effect.forkScoped())
+    yield* Fiber.interrupt(cancelled)
+    gates[0]!.resolve()
+    yield* provide(mcp.waitForServers!(["fast"])).pipe(Effect.timeout("1 second"))
+    expect(Object.keys(yield* provide(mcp.tools(undefined, true)))).toEqual(["fast_test_tool"])
+    expect(yield* provide(mcp.pending!())).toEqual(["slow"])
+    expect(blocked.pollUnsafe()).toBeUndefined()
+    gates[1]!.resolve()
+    expect(Object.keys(yield* Fiber.join(blocked))).toHaveLength(2)
+    expect([fast.state.toolListRequests, slow.state.toolListRequests]).toEqual([1, 1])
+    yield* instances.disposeDirectory(directory)
+  }),
+)
 
 function hangingLifecycleServer() {
   return Effect.acquireRelease(

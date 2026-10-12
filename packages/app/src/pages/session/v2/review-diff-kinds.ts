@@ -2,7 +2,7 @@ import type { SnapshotFileDiff, VcsFileDiff } from "@stodex-ai/sdk/v2"
 import type { Kind } from "@/components/file-tree-v2"
 import { normalizeFileTreeV2Path } from "@/components/file-tree-v2-model"
 
-export type RenderDiff = (SnapshotFileDiff & { file: string }) | VcsFileDiff
+export type RenderDiff = ((SnapshotFileDiff & { file: string }) | VcsFileDiff) & { edits?: RenderDiff[] }
 
 export function normalizePath(p: string) {
   return normalizeFileTreeV2Path(p)
@@ -13,6 +13,7 @@ export function filterRenderableDiff(value: SnapshotFileDiff | VcsFileDiff): val
 }
 
 export function reviewDiffNeedsLoad(diff: RenderDiff) {
+  if (diff.edits?.length) return false
   if (diff.additions === 0 && diff.deletions === 0) return false
   return !diff.patch || !/^@@ /m.test(diff.patch)
 }

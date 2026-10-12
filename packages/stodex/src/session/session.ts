@@ -35,7 +35,13 @@ import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
 import { or } from "drizzle-orm"
 import type { SQL } from "drizzle-orm"
-import { MessageTable, PartTable, SessionMessageTable, SessionTable } from "@stodex-ai/core/session/sql"
+import {
+  MessageTable,
+  PartTable,
+  SessionInputTable,
+  SessionMessageTable,
+  SessionTable,
+} from "@stodex-ai/core/session/sql"
 import { ProjectTable } from "@stodex-ai/core/project/sql"
 import { MessageV2 } from "./message-v2"
 import type { InstanceContext } from "../project/instance-context"
@@ -53,6 +59,7 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { SessionMessage } from "@stodex-ai/schema/session-message"
+import { isDefaultSessionTitle, taskTitle } from "@stodex-ai/core/util/session-title"
 
 const parentTitlePrefix = "New session - "
 const childTitlePrefix = "Child session - "
@@ -334,9 +341,12 @@ export type GlobalListInput = {
   roots?: boolean
   start?: number
   cursor?: number
+  cursorID?: SessionID
   search?: string
   limit?: number
   archived?: boolean
+  displayTitles?: boolean
+  hasConversation?: boolean
 }
 
 export const Event = {
@@ -715,9 +725,26 @@ const layer: Layer.Layer<
       const conditions: SQL[] = []
       if (input?.directory) conditions.push(eq(SessionTable.directory, input.directory))
       if (input?.roots) conditions.push(isNull(SessionTable.parent_id))
+      if (input?.hasConversation)
+        conditions.push(sql`(
+        exists (select 1 from ${SessionMessageTable} m
+          where m.session_id = ${SessionTable}.id and m.type not in ('agent-switched', 'model-switched'))
+        or exists (select 1 from ${MessageTable} m where m.session_id = ${SessionTable}.id)
+        or exists (select 1 from ${SessionInputTable} i where i.session_id = ${SessionTable}.id
+          and i.promoted_seq is null and i.cancelled_seq is null)
+      )`)
       if (input?.start) conditions.push(gte(SessionTable.time_updated, input.start))
-      if (input?.cursor) conditions.push(lt(SessionTable.time_updated, input.cursor))
-      if (input?.search) conditions.push(like(SessionTable.title, `%${input.search}%`))
+      if (input?.cursor !== undefined) {
+        conditions.push(
+          input.cursorID
+            ? or(
+                lt(SessionTable.time_updated, input.cursor),
+                and(eq(SessionTable.time_updated, input.cursor), lt(SessionTable.id, input.cursorID)),
+              )!
+            : lt(SessionTable.time_updated, input.cursor),
+        )
+      }
+      if (input?.search && !input.displayTitles) conditions.push(like(SessionTable.title, `%${input.search}%`))
       if (!input?.archived) conditions.push(isNull(SessionTable.time_archived))
 
       const query =
@@ -727,11 +754,13 @@ const layer: Layer.Layer<
               .from(SessionTable)
               .where(and(...conditions))
           : db.select().from(SessionTable)
-      const rows = yield* query
-        .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
-        .limit(input?.limit ?? 100)
-        .all()
-        .pipe(Effect.orDie)
+      const rows = input?.displayTitles
+        ? yield* listWithDisplayTitles(db, conditions, input)
+        : yield* query
+            .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+            .limit(input?.limit ?? 100)
+            .all()
+            .pipe(Effect.orDie)
       const ids = [...new Set(rows.map((row) => row.project_id))]
       const projects = new Map<string, ProjectInfo>()
       if (ids.length > 0) {
@@ -1202,6 +1231,83 @@ const layer: Layer.Layer<
     })
   }),
 )
+
+const listWithDisplayTitles = Effect.fn("Session.listWithDisplayTitles")(function* (
+  db: Database.Interface["db"],
+  conditions: SQL[],
+  input: GlobalListInput,
+) {
+  const result: SessionRow[] = []
+  const limit = input.limit ?? 100
+  const search = input.search?.toLowerCase()
+  let boundary: SessionRow | undefined
+  while (result.length < limit) {
+    const batch = yield* db
+      .select()
+      .from(SessionTable)
+      .where(
+        and(
+          ...conditions,
+          boundary
+            ? or(
+                lt(SessionTable.time_updated, boundary.time_updated),
+                and(eq(SessionTable.time_updated, boundary.time_updated), lt(SessionTable.id, boundary.id)),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+      .limit(search ? 128 : Math.min(128, limit - result.length))
+      .all()
+      .pipe(Effect.orDie)
+    if (!batch.length) break
+    const unnamed = batch
+      .filter((row) => isDefaultSessionTitle(row.title, row.metadata?.manualTitle))
+      .map((row) => row.id)
+    // Read one visible user scalar per unnamed session, never whole transcripts
+    // or assistant/tool payloads. Native order matches the public asc history API.
+    const prompts = unnamed.length
+      ? yield* db
+          .select({
+            id: SessionTable.id,
+            text: sql<string | null>`coalesce(
+        (select case when coalesce(json_extract(m.data, '$.text'), '') != ''
+          then json_extract(m.data, '$.text') else coalesce(json_extract(m.data, '$.files[0].name'), '') end
+          from ${SessionMessageTable} m where m.session_id = ${SessionTable}.id
+          and m.type = 'user' and coalesce(json_extract(m.data, '$.metadata.taskNotification'), 0) != 1
+          order by m.seq limit 1),
+        (select json_extract(p.data, '$.text') from ${MessageTable} m
+          join ${PartTable} p on p.message_id = m.id
+          where m.session_id = ${SessionTable}.id and json_extract(m.data, '$.role') = 'user'
+          and json_extract(p.data, '$.type') = 'text'
+          and coalesce(json_extract(p.data, '$.synthetic'), 0) != 1
+          and coalesce(json_extract(p.data, '$.ignored'), 0) != 1
+          and coalesce(json_extract(p.data, '$.metadata.taskNotification'), 0) != 1
+          and coalesce(json_extract(p.data, '$.metadata.memoryCommandOutput'), 0) != 1
+          order by m.time_created, m.id, p.id limit 1),
+        (select case when coalesce(json_extract(i.prompt, '$.text'), '') != ''
+          then json_extract(i.prompt, '$.text') else coalesce(json_extract(i.prompt, '$.files[0].name'), '') end
+          from ${SessionInputTable} i where i.session_id = ${SessionTable}.id
+          and i.promoted_seq is null and i.cancelled_seq is null
+          order by i.admitted_seq, i.id limit 1)
+      )`,
+          })
+          .from(SessionTable)
+          .where(inArray(SessionTable.id, unnamed))
+          .all()
+          .pipe(Effect.orDie)
+      : []
+    const titles = new Map(prompts.map((row) => [row.id, row.text ? taskTitle(row.text) : ""]))
+    for (const row of batch) {
+      const title = titles.get(row.id) || row.title
+      if (search && !title.toLowerCase().includes(search)) continue
+      result.push(title === row.title ? row : { ...row, title })
+      if (result.length === limit) break
+    }
+    boundary = batch.at(-1)
+  }
+  return result
+})
 
 const cancelBackgroundJobs = Effect.fn("Session.cancelBackgroundJobs")(function* (
   background: BackgroundJob.Interface,

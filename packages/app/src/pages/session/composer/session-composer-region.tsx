@@ -90,7 +90,7 @@ export function SessionComposerRegion(props: {
             </div>
           </Show>
           <Show
-            when={controller.promptReady()}
+            when={platform.platform === "web" || controller.promptReady()}
             fallback={
               <>
                 <Show when={rolled()} keyed>

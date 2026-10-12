@@ -73,8 +73,8 @@ import { ideMcpConfig } from "./claude-ide"
 import type { DetectedIDEInfo } from "./claude-ide"
 import type { Notification } from "./notifications"
 import { hasCursorUpViewportYankBug } from "../src-claude/ink/terminal"
-import { claudeFirstPromptTitle, resumePromptText } from "./claude-resume"
-import type { ResumeSessionMetadata } from "./claude-resume"
+import { claudeFirstPromptTitle, resumePromptText, loadResumeSessions, loadResumeSessionTitle } from "./claude-resume"
+import type { ResumeSessionMetadata, ResumeSessionPage, ResumeSessionQuery } from "./claude-resume"
 import type { LocalShellTask, ShellOutput } from "./tasks/types"
 
 export type ModelChoice = {
@@ -375,7 +375,8 @@ type AppActions = {
   setPermissionMode: (mode: PermissionMode, sessionID?: string) => void
   getPlan: () => Promise<{ path: string; content?: string } | undefined>
   renameSession: (title: string, sessionID?: string) => Promise<void>
-  getResumeSessionMetadata: (session: Session) => Promise<ResumeSessionMetadata>
+  getResumeSessionMetadata: (session: Session, cachedOnly?: boolean | "title", signal?: AbortSignal) => Promise<ResumeSessionMetadata>
+  getResumeSessions: (query: ResumeSessionQuery, signal: AbortSignal) => Promise<ResumeSessionPage>
   updateSessionMetadata: (metadata: Record<string, unknown>) => Promise<void>
   getGoal: (sessionID?: string) => Promise<Goal.State | null>
   getPromptHistory: (scope?: "everywhere" | "project") => AsyncGenerator<TimestampedHistoryEntry>
@@ -834,6 +835,12 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           const session = store.getState().sessions.find((item) => item.id === target)
           const remote = mergeSessionHistory(items, session)
           const boundary = sessionDurableBoundaryReconciliations.current.get(target)
+          // A deleted internal session has no projection that can ever satisfy
+          // its terminal boundary. Both history APIs must confirm its absence.
+          if (items.missing) {
+            sessionReplyReconciliations.current.delete(target)
+            sessionDurableBoundaryReconciliations.current.delete(target)
+          }
           if (
             boundary &&
             remote.some(
@@ -1296,8 +1303,12 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   )
 
   const getResumeSessionMetadata = useCallback(
-    async (session: Session) => {
+    async (session: Session, cachedOnly: boolean | "title" = false, signal?: AbortSignal) => {
       const current = store.getState().messages[session.id]
+      if (cachedOnly === true && !current) return {}
+      if (cachedOnly === "title" && !current) return loadResumeSessionTitle(
+        { ...input, directory: session.directory }, session.id, signal ?? AbortSignal.timeout(5000),
+      )
       const messages =
         current ??
         (await loadSessionMessageHistory(client, input, session.id, session.directory).then(
@@ -1312,6 +1323,11 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }
     },
     [client, input, store],
+  )
+
+  const getResumeSessions = useCallback(
+    (query: ResumeSessionQuery, signal: AbortSignal) => loadResumeSessions(input, query, signal),
+    [input],
   )
 
   const updateSessionMetadata = useCallback(
@@ -1590,7 +1606,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       if (target && input.navigateSession && target !== input.args.sessionID) {
         const session =
           store.getState().sessions.find((session) => session.id === target) ??
-          (await client.session.get({ sessionID: target }, { throwOnError: true })).data
+          (await client.session.get({ sessionID: target }, { throwOnError: true, signal })).data
         if (!session.parentID) {
           await input.navigateSession(target, session.directory, false, undefined, signal, undefined, session)
           return
@@ -2129,6 +2145,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     }
     statusReconciliationScheduler.current = scheduleStatusReconciliation
     let preparedReconciled = false
+    let reconnecting = false
     const reconcilePrepared = () => {
       if (!prepared || preparedReconciled) return
       preparedReconciled = true
@@ -2142,7 +2159,17 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     const handle = (global: GlobalEvent) => {
       if (controller.signal.aborted) return
       const event = global.payload
-      if (event.type === "server.connected") reconcilePrepared()
+      if (event.type === "server.connected") {
+        if (reconnecting) {
+          reconnecting = false
+          // Subscribe before reading history, so events published during the
+          // recovery snapshot are merged instead of falling into another gap.
+          void recover().catch(() => undefined)
+          return
+        }
+        reconcilePrepared()
+        return
+      }
       // Task lists may be shared across sessions. Match their explicit identity,
       // not the publishing process's current directory.
       if (event.type === "task.list.updated") {
@@ -3034,6 +3061,22 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           }
         })().catch(() => undefined)
         if (controller.signal.aborted) return
+        reconnecting = true
+        // A local Session host may have exited while this terminal was idle.
+        // Reattach the same durable Session instead of retrying its old port
+        // forever. Navigation restores history only; never replay a prompt.
+        const sessionID = input.args.sessionID
+        const session = store.getState().sessions.find(session => session.id === sessionID)
+        if (input.host && input.navigateSession && session && store.getState().sessionID === sessionID) {
+          await input.host.connect(session.id, session.directory).then(async connection => {
+            if (controller.signal.aborted || store.getState().sessionID !== session.id) return
+            if (connection.url === input.url &&
+              new Headers(connection.headers).get("authorization") === new Headers(input.headers).get("authorization")) return
+            await input.navigateSession!(session.id, session.directory, input.args.fromAgentView, undefined,
+              controller.signal, input.args.agentViewReturn, session)
+          }).catch(() => undefined)
+          if (controller.signal.aborted) return
+        }
         preparedReconciled = false
         await reconcileSessionStatus(store.getState().sessionID, true)
         await new Promise((resolve) => setTimeout(resolve, 500))
@@ -3061,6 +3104,13 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     client,
     input.directory,
     input.events,
+    input.host,
+    input.navigateSession,
+    input.args.sessionID,
+    input.args.fromAgentView,
+    input.args.agentViewReturn,
+    input.url,
+    input.headers,
     prepared,
     loadSession,
     loadTodos,
@@ -3154,7 +3204,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
               sessionID: failure.isCurrent() ? target : state.sessionID,
               sessions: upsertSession(state.sessions, created),
             }))
-          await input.navigateSession(target, placement.directory, false, raw)
+          await input.navigateSession(target, placement.directory, false, raw, undefined, undefined, placement)
           return
         }
         if (created) {
@@ -3928,6 +3978,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       getPlan,
       renameSession,
       getResumeSessionMetadata,
+      getResumeSessions,
       updateSessionMetadata,
       getGoal,
       goalCommand,
@@ -4000,6 +4051,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       getPlan,
       renameSession,
       getResumeSessionMetadata,
+      getResumeSessions,
       updateSessionMetadata,
       branchSession,
       forkSubtask,
@@ -4025,7 +4077,7 @@ async function loadLegacySessionMessages(input: TuiInput, sessionID: string, dir
   const url = new URL(`/session/${encodeURIComponent(sessionID)}/message`, input.url)
   if (directory) url.searchParams.set("directory", directory)
   const response = await fetcher(new Request(url, { headers: input.headers, signal }))
-  if (response.status === 404) return []
+  if (response.status === 404) return undefined
   if (!response.ok) throw new Error(`Could not load conversation history (${response.status})`)
   const value: unknown = await response.json()
   if (!Array.isArray(value)) return []
@@ -4043,7 +4095,7 @@ export async function loadSessionMessageHistory(
     loadProjectedSessionMessages(client, sessionID, signal),
     loadLegacySessionMessages(input, sessionID, directory, signal),
   ])
-  return { projected, legacy }
+  return { projected: projected ?? [], legacy: legacy ?? [], missing: projected === undefined && legacy === undefined }
 }
 
 async function loadProjectedSessionMessages(
@@ -4060,9 +4112,8 @@ async function loadProjectedSessionMessages(
         if (isSessionNotFoundError(error, sessionID)) return undefined
         throw error
       })
-    if (!result || Array.isArray(result.data)) {
-      return []
-    }
+    if (!result) return undefined
+    if (Array.isArray(result.data)) return []
     projected.push(...(result.data?.data ?? []))
     cursor = result.data?.cursor?.next
   } while (cursor)

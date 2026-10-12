@@ -112,30 +112,32 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
     name: string,
     ended: (id: string, value: string, providerMetadata?: ProviderMetadata) => Effect.Effect<void>,
   ) => {
-    const chunks = new Map<string, string[]>()
+    const chunks = new Map<string, { values: string[]; length: number }>()
     const start = (id: string) =>
       Effect.suspend(() => {
         if (chunks.has(id)) return Effect.die(`Duplicate ${name} start: ${id}`)
-        chunks.set(id, [])
+        chunks.set(id, { values: [], length: 0 })
         return Effect.void
       })
     const append = (id: string, value: string) =>
       Effect.suspend(() => {
         const current = chunks.get(id)
         if (!current) return Effect.die(`${name} delta before start: ${id}`)
-        current.push(value)
-        return Effect.void
+        const offset = current.length
+        current.values.push(value)
+        current.length += value.length
+        return Effect.succeed(offset)
       })
     const end = Effect.fnUntraced(function* (id: string, providerMetadata?: ProviderMetadata) {
       const current = chunks.get(id)
       if (!current) return yield* Effect.die(`${name} end before start: ${id}`)
-      yield* ended(id, current.join(""), providerMetadata)
+      yield* ended(id, current.values.join(""), providerMetadata)
       chunks.delete(id)
     })
     const flush = Effect.fnUntraced(function* () {
       for (const id of chunks.keys()) yield* end(id)
     })
-    return { start, append, end, flush, current: (id: string) => chunks.get(id)?.join("") }
+    return { start, append, end, flush, current: (id: string) => chunks.get(id)?.values.join("") }
   }
 
   const text = fragments("text", (textID, value) =>
@@ -272,16 +274,18 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
           textID: event.id,
         })
         return
-      case "text-delta":
-        yield* text.append(event.id, event.text)
+      case "text-delta": {
+        const offset = yield* text.append(event.id, event.text)
         yield* events.publish(SessionEvent.Text.Delta, {
           sessionID: input.sessionID,
           assistantMessageID: yield* currentAssistantMessageID(),
           timestamp: yield* timestamp,
           textID: event.id,
           delta: event.text,
+          offset,
         })
         return
+      }
       case "text-end":
         yield* text.end(event.id)
         return
@@ -295,16 +299,18 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
           providerMetadata: event.providerMetadata,
         })
         return
-      case "reasoning-delta":
-        yield* reasoning.append(event.id, event.text)
+      case "reasoning-delta": {
+        const offset = yield* reasoning.append(event.id, event.text)
         yield* events.publish(SessionEvent.Reasoning.Delta, {
           sessionID: input.sessionID,
           assistantMessageID: yield* currentAssistantMessageID(),
           timestamp: yield* timestamp,
           reasoningID: event.id,
           delta: event.text,
+          offset,
         })
         return
+      }
       case "reasoning-end":
         yield* reasoning.end(event.id, event.providerMetadata)
         return

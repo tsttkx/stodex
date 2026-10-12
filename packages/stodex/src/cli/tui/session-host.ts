@@ -13,17 +13,20 @@ export async function prepare(input: {
   const manager = SessionHost.manager({ onSpawn: input.onSpawn })
   const opened = new Map<SessionSchema.ID, Awaited<ReturnType<typeof SessionHost.attach>>>()
   const sessions = new Map<SessionSchema.ID, string>()
+  const owners = new Map<SessionSchema.ID, SessionSchema.ID>()
   const connecting = new Map<SessionSchema.ID, Promise<{ url: string; headers: Readonly<Record<string, string>> }>>()
   const closing = new Map<SessionSchema.ID, Promise<void>>()
   let stopping: Promise<void> | undefined
   const host = {
-    async connect(sessionID: string, directory: string) {
-      const id = SessionSchema.ID.make(sessionID)
+    async connect(targetSessionID: string, directory: string) {
+      const id = SessionSchema.ID.make(targetSessionID)
       if (stopping || closing.has(id)) throw new Error("The terminal connection is closing")
       const pending = connecting.get(id)
       if (pending) return pending
       const operation = (async () => {
-        const connection = await Effect.runPromise(manager.ensure({ sessionID: id, directory }))
+        const placement = id === sessionID && !previous ? { sessionID: id, directory } : await webPlacement(id, directory)
+        const connection = await Effect.runPromise(manager.ensure(placement))
+        owners.set(id, connection.sessionID)
         if (sessions.has(id) && sessions.get(id) !== connection.hostID) {
           await opened.get(id)?.release()
           opened.delete(id)
@@ -32,7 +35,7 @@ export async function prepare(input: {
         if (!opened.has(id))
           opened.set(
             id,
-            await SessionHost.attach(id, {}, connection.hostID).catch((error: unknown) => {
+            await SessionHost.attach(connection.sessionID, {}, connection.hostID).catch((error: unknown) => {
               if (sessions.get(id) === connection.hostID) sessions.delete(id)
               throw error
             }),
@@ -58,8 +61,9 @@ export async function prepare(input: {
         await host.release(id)
         const hostID = sessions.get(id)
         if (!hostID) return
-        await Effect.runPromise(manager.stopIfUnattached(id, hostID))
+        await Effect.runPromise(manager.stopIfUnattached(owners.get(id) ?? id, hostID))
         sessions.delete(id)
+        owners.delete(id)
       })().finally(() => closing.delete(id))
       closing.set(id, operation)
       return operation
@@ -111,6 +115,31 @@ export async function prepare(input: {
         })
       return stopping
     },
+  }
+}
+
+async function webPlacement(sessionID: SessionSchema.ID, directory: string) {
+  const { Database } = await import("@stodex-ai/core/database/database")
+  const { SessionTable } = await import("@stodex-ai/core/session/sql")
+  const { AppNodeBuilder } = await import("@stodex-ai/core/effect/app-node-builder")
+  const { ManagedRuntime } = await import("effect")
+  const { eq } = await import("drizzle-orm")
+  const runtime = ManagedRuntime.make(AppNodeBuilder.build(Database.node))
+  try {
+    return await runtime.runPromise(Effect.gen(function* () {
+      const database = yield* Database.Service
+      const row = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
+      const binding = row?.metadata?.webHostSessionID
+      if (!row || row.parent_id || row.metadata?.webSession !== true ||
+        row.metadata.staticWorkflow !== undefined || row.metadata.dynamicWorkflow !== undefined ||
+        typeof binding !== "string" || !/^ses_[a-zA-Z0-9_-]+$/.test(binding)) return { sessionID, directory }
+      const owner = yield* database.db.select({ directory: SessionTable.directory }).from(SessionTable)
+        .where(eq(SessionTable.id, SessionSchema.ID.make(binding))).get()
+      if (!owner) throw new Error("The Web session's host conversation is unavailable")
+      return { sessionID: SessionSchema.ID.make(binding), directory: owner.directory }
+    }))
+  } finally {
+    await runtime.dispose()
   }
 }
 

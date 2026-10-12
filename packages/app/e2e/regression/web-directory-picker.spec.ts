@@ -51,10 +51,12 @@ async function openPicker(page: Page, many = false) {
   )
   await page.goto("/new-session?draftId=web_picker")
   await page.locator('[data-action="prompt-project"]').click()
-  const dialog = page.getByRole("dialog")
-  const add = page.getByRole("menuitem", { name: /Add project|添加项目/ })
-  await expect(dialog.or(add).first()).toBeVisible()
-  if (await add.isVisible()) await add.click()
+  await page.getByRole("menuitem", { name: /New project|新建项目/ }).click()
+  await page
+    .locator('[data-component="web-create-project"]')
+    .getByRole("button", { name: /^(Add|添加)$/ })
+    .click()
+  const dialog = page.locator('[role="dialog"].directory-picker-v2')
   await expect(dialog).toHaveClass(/directory-picker-v2/)
   await expect(dialog.getByRole("combobox")).toHaveValue(fixture.directory.replaceAll("/", "\\"))
   await expect(dialog.getByRole("button", { name: /Select folder|选择文件夹/ })).toBeEnabled()
@@ -78,6 +80,7 @@ test("Web selects a Chinese empty folder by clicking the browser without enterin
   )
   await dialog.getByRole("button", { name: /Select folder|选择文件夹/ }).click()
   await expect(dialog).not.toBeVisible()
+  await page.getByRole("button", { name: /Create project|创建项目/ }).click()
   await expect.poll(() => draftDirectory(page)).toBe(`${fixture.directory}/空目录 Project`.replaceAll("/", "\\"))
 })
 
@@ -88,6 +91,7 @@ test("Web expands a nested folder and selects the clicked child", async ({ page 
   await expect(child).toBeVisible()
   await child.click()
   await dialog.getByRole("button", { name: /Select folder|选择文件夹/ }).click()
+  await page.getByRole("button", { name: /Create project|创建项目/ }).click()
   await expect.poll(() => draftDirectory(page)).toBe(`${fixture.directory}/nested/deep folder`.replaceAll("/", "\\"))
 })
 
@@ -99,6 +103,7 @@ test("Web browses parent and drive root and can select the root", async ({ page 
   await dialog.getByRole("button", { name: /^(Root|根目录)$/ }).click()
   await expect(dialog.getByRole("combobox")).toHaveValue("C:\\")
   await dialog.getByRole("button", { name: /Select folder|选择文件夹/ }).click()
+  await page.getByRole("button", { name: /Create project|创建项目/ }).click()
   await expect.poll(() => draftDirectory(page)).toBe("C:\\")
 })
 

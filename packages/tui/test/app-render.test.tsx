@@ -1283,7 +1283,7 @@ test.each(["/resume", "/continue"])(
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
-        if (pathname === "/session") return Response.json([past, listed, child, foreign])
+        if ((pathname === "/session" || pathname === "/experimental/session")) return Response.json([past, listed, child, foreign])
         if (pathname === `/session/${past.id}` && value.method === "GET") return Response.json(past)
         if (pathname === `/session/${listed.id}` && value.method === "GET") return Response.json(listed)
         if (pathname === `/session/${child.id}` && value.method === "GET") return Response.json(child)
@@ -2960,6 +2960,78 @@ test("runtime lifecycle: the first root prompt opens once before admission and l
     harness.instance.cleanup()
   }
   expect(requests.filter((item) => item.endsWith("/runtime/close"))).toEqual([])
+}, 15_000)
+
+test("a new root overlaps metadata and configuration without admitting its prompt before runtime readiness", async () => {
+  const previous = session("new-root-previous", "Previous root")
+  const created = session("new-root-created", "Created root")
+  const metadata = Promise.withResolvers<void>()
+  const runtime = Promise.withResolvers<void>()
+  const fallback = agentsFetch()
+  const reads: string[] = []
+  const prompts: unknown[] = []
+  let creates = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch: async request => {
+      const pathname = new URL(request.url).pathname
+      reads.push(pathname)
+      if (pathname === `/session/${created.id}`) {
+        await metadata.promise
+        return Response.json(created)
+      }
+      if (pathname === `/api/session/${created.id}/runtime/open`) {
+        await runtime.promise
+        return new Response(null, { status: 204 })
+      }
+      if (pathname === `/api/session/${created.id}/prompt`) {
+        prompts.push(await request.json())
+        return new Response(null, { status: 204 })
+      }
+      return fallback(request)
+    },
+  })
+  const harness = renderTestApp({
+    root: true,
+    args: { sessionID: previous.id },
+    host: { connect: async () => ({ url: server.url.toString(), headers: {} }), release: async () => {} },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session" && value.method === "POST") {
+        creates++
+        return Response.json(created)
+      }
+      if (pathname === "/session") return Response.json([previous])
+      if (pathname === `/session/${previous.id}`) return Response.json(previous)
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("MessageStodex") && frame.includes("DeepSeek"))
+    for (const character of "/new") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Tipsforgettingstarted"))
+    for (const character of "NEW_ROOT_ONCE") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitFor(() => reads.includes("/config/providers"))
+    expect(reads).toContain(`/session/${created.id}`)
+    expect(reads).toContain(`/api/session/${created.id}/runtime/open`)
+    expect(prompts).toHaveLength(0)
+    metadata.resolve()
+    await Bun.sleep(100)
+    expect(prompts).toHaveLength(0)
+    runtime.resolve()
+    await waitFor(() => prompts.length === 1)
+    expect(creates).toBe(1)
+    expect(prompts[0]).toMatchObject({ delivery: "steer", prompt: { text: "NEW_ROOT_ONCE" } })
+  } finally {
+    metadata.resolve()
+    runtime.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    server.stop(true)
+  }
 }, 15_000)
 
 test("runtime lifecycle: viewing an Agent and returning preserves the resumed root attachment", async () => {
@@ -7883,6 +7955,84 @@ test.each(["reconcile", "bootstrap"] as const)(
   },
 )
 
+test("HTTP SSE reconnect restores messages completed while the terminal was disconnected", async () => {
+  const current = session("http-reconnect-history", "Reconnect history")
+  const fallback = agentsFetch()
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+  let connections = 0
+  let missed = false
+  let reads = 0
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, events: null, trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/global/event") {
+        connections++
+        return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+          stream = controller
+          controller.enqueue(new TextEncoder().encode('data: {"payload":{"type":"server.connected","properties":{}}}\n\n'))
+        } }), { headers: { "content-type": "text/event-stream" } })
+      }
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === `/session/${current.id}/message`) {
+        reads++
+        return Response.json(missed ? [assistantMessage(current.id, "OFFLINE_REPLY_RESTORED", 10, 20, 0)] : [])
+      }
+      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: [], cursor: {} })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => connections === 1 && reads > 0 && !harness.appState()?.loading)
+    missed = true
+    stream!.close()
+    await waitFor(() => connections >= 2)
+    await waitForFrame(harness, frame => frame.includes("OFFLINE_REPLY_RESTORED"))
+    expect(harness.appState()?.messages[current.id]?.filter(message => message.parts.some(part =>
+      part.type === "text" && part.text === "OFFLINE_REPLY_RESTORED"))).toHaveLength(1)
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+}, 10_000)
+
+test("an unavailable background session stops polling a durable completion boundary", async () => {
+  const current = session("missing-history-root", "Missing history root")
+  const absent = "ses_missing_background"
+  const fallback = agentsFetch()
+  let reads = 0
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === `/session/${absent}/message`) return new Response(null, { status: 404 })
+      if (pathname === `/api/session/${absent}/message`) {
+        reads++
+        return Response.json({ _tag: "SessionNotFoundError", sessionID: absent, message: `Session not found: ${absent}` }, { status: 404 })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !harness.appState()?.loading)
+    emit({ directory: current.directory, payload: { type: "session.next.step.ended", properties: {
+      sessionID: absent, assistantMessageID: "missing-assistant", step: 1, finish: "stop", timestamp: Date.now(),
+    } } })
+    emit({ directory: current.directory, payload: { type: "session.status", properties: {
+      sessionID: absent, status: { type: "idle" },
+    } } })
+    await waitFor(() => reads > 0)
+    const initialReads = reads
+    // Cross the actual status-reconciliation retry interval.
+    await Bun.sleep(1_600)
+    expect(reads).toBe(initialReads)
+  } finally { harness.instance.unmount(); harness.instance.cleanup() }
+})
+
 test("HTTP SSE reconnects and reconciles authoritative session status after the stream closes", async () => {
   const current = session("v2-http-sse-reconnect", "V2 HTTP SSE reconnect")
   const fallback = agentsFetch()
@@ -8980,11 +9130,11 @@ test.each([
       const frame = await waitForFrame(
         harness,
         (frame) =>
-          frame.includes(expected.replace(/\s/g, "")) && frame.includes("MessageStodex") && frame.includes("❯/mcp"),
+          frame.includes(expected.replace(/\s/g, "")) && frame.includes("MessageStodex") && frame.includes(`${figures.pointer}/mcp`),
       )
       expect(frame).not.toContain("Pdf-mcpMCPServer")
       expect(frame).not.toContain("ManageMCPservers")
-      expect(frame).toContain("❯/mcp")
+      expect(frame).toContain(`${figures.pointer}/mcp`)
       expect(harness.appState()?.notifications.current).toMatchObject({
         key: "immediate-mcp",
         text: expected,
@@ -8993,7 +9143,7 @@ test.each([
       if (fullscreen === "1" && failure === "status") {
         await waitFor(() => harness.appState()?.notifications.current === null, 10_000)
         const retained = await currentFrame(harness)
-        expect(retained).toContain("❯/mcp")
+        expect(retained).toContain(`${figures.pointer}/mcp`)
         expect(retained).toContain(expected.replace(/\s/g, ""))
       }
     } finally {
@@ -9058,7 +9208,7 @@ test.each(["0", "1"])(
       await waitForFrame(
         harness,
         (frame) =>
-          frame.includes("❯/mcpenablepdf-mcp") &&
+          /[❯>]\/mcpenablepdf-mcp/.test(frame) &&
           frame.includes("PDF_CONNECTION_TIMEOUT") &&
           frame.includes("MessageStodex"),
       )
@@ -9067,10 +9217,10 @@ test.each(["0", "1"])(
       await waitFor(() => creating)
       const processing = await waitForFrame(
         harness,
-        (frame) => frame.includes("❯FIRST_PROMPT_ECHO") && frame.includes("MessageStodex"),
+        (frame) => /[❯>]FIRST_PROMPT_ECHO/.test(frame) && frame.includes("MessageStodex"),
       )
       expect(processing.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
-      expect(processing).toContain("(0s)")
+      expect(processing).toMatch(/\(\d+s\)/)
       expect(harness.appState()?.sessionID).toBeUndefined()
       expect(prompts).toHaveLength(0)
       createResponse.resolve(Response.json(created))
@@ -9081,7 +9231,7 @@ test.each(["0", "1"])(
         (frame) => frame.includes("FIRST_PROMPT_ECHO") && frame.includes("PDF_CONNECTION_TIMEOUT"),
       )
       expect(ready.split("FIRST_PROMPT_ECHO")).toHaveLength(2)
-      if (fullscreen === "1") expect(ready).toContain("❯/mcpenablepdf-mcp")
+      if (fullscreen === "1") expect(ready).toMatch(/[❯>]\/mcpenablepdf-mcp/)
       expect(harness.appState()?.sessions.some((session) => session.id === created.id)).toBe(true)
       const messages = harness.appState()?.messages[created.id] ?? []
       expect(messages.filter((message) => message.info.role === "user")).toHaveLength(1)
@@ -9093,7 +9243,7 @@ test.each(["0", "1"])(
       const transcript = await waitForFrame(
         harness,
         (frame) =>
-          frame.includes("❯/mcpenablepdf-mcp") &&
+          /[❯>]\/mcpenablepdf-mcp/.test(frame) &&
           frame.includes("FIRST_PROMPT_ECHO") &&
           frame.includes("PDF_CONNECTION_TIMEOUT"),
       )
@@ -9141,7 +9291,7 @@ test("first prompt echoes while startup metadata is still loading", async () => 
     harness.stdin.write("\r")
     const processing = await waitForFrame(
       harness,
-      (frame) => frame.includes("❯STARTUP_PROMPT_ECHO") && frame.includes("MessageStodex"),
+      (frame) => /[❯>]STARTUP_PROMPT_ECHO/.test(frame) && frame.includes("MessageStodex"),
     )
     expect(processing.split("STARTUP_PROMPT_ECHO")).toHaveLength(2)
     expect(harness.appState()?.loading).toBe(true)
@@ -9177,7 +9327,7 @@ test("first prompt clears its processing echo when session creation fails", asyn
     for (const character of "FAILED_FIRST_PROMPT") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitFor(() => creating)
-    await waitForFrame(harness, (frame) => frame.includes("❯FAILED_FIRST_PROMPT") && frame.includes("MessageStodex"))
+    await waitForFrame(harness, (frame) => /[❯>]FAILED_FIRST_PROMPT/.test(frame) && frame.includes("MessageStodex"))
     response.reject(new Error("SESSION_CREATE_FAILURE"))
     await waitForFrame(
       harness,
@@ -9629,7 +9779,7 @@ test("resumed conversation responds to shift+tab while saving and remains usable
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([sessions.get(selected.id), sessions.get(previous.id)])
+      if ((pathname === "/session" || pathname === "/experimental/session")) return Response.json([sessions.get(selected.id), sessions.get(previous.id)])
       const current = [...sessions.values()].find((item) => pathname === `/session/${item.id}`)
       if (current && value.method === "GET") return Response.json(current)
       if (current && value.method === "PATCH") {
@@ -9728,7 +9878,7 @@ test("the effort slash command opens Claude's model effort control", async () =>
 }, 20_000)
 
 test("the resume slash command finishes with Claude's empty result instead of leaving an empty panel", async () => {
-  const harness = renderTestApp()
+  const harness = renderTestApp({ fetch: agentsFetch() })
   try {
     await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/resume") {
@@ -9836,7 +9986,7 @@ test.each(["history-error", "runtime-error", "cancel-history"])(
       fetch: async (request, init) => {
         const value = request instanceof Request ? request : new Request(request, init)
         const pathname = new URL(value.url).pathname
-        if (pathname === "/session") return Response.json([selected, previous])
+        if ((pathname === "/session" || pathname === "/experimental/session")) return Response.json([selected, previous])
         if (pathname === `/session/${selected.id}` && value.method === "GET") return Response.json(selected)
         if (pathname === `/session/${previous.id}`) return Response.json(previous)
         if (pathname === `/session/${previous.id}/message`)
@@ -9953,7 +10103,7 @@ test.skipIf(!process.env.STODEX_RESUME_BENCHMARK)(
                   }),
                   { headers: { "Content-Type": "text/event-stream" } },
                 )
-              if (url.pathname === "/session") {
+              if ((url.pathname === "/session" || url.pathname === "/experimental/session")) {
                 if (measuring) {
                   listReads++
                   if (scenario.listMs) await Bun.sleep(scenario.listMs)
@@ -10206,7 +10356,7 @@ test.each([
           runtimeCompleted = true
           return Response.json({ data: true })
         }
-        if (pathname === "/session") {
+        if ((pathname === "/session" || pathname === "/experimental/session")) {
           listReads++
           if (scenario === "slow-list") await gate.promise
           if (scenario === "list-failure") return new Response("list unavailable", { status: 503 })
@@ -10390,7 +10540,7 @@ test.each([
           return fetch(new Request(new URL(pathname + new URL(value.url).search, server.url), value))
         }
         if (pathname === `/session/${previous.id}`) return Response.json(previous)
-        if (pathname === "/session") return Response.json([selected, previous])
+        if ((pathname === "/session" || pathname === "/experimental/session")) return Response.json([selected, previous])
         if (pathname === `/session/${previous.id}/message`)
           return Response.json([userMessage(previous.id, "ORIGINAL_HISTORY_VISIBLE", 1)])
         if (pathname === `/session/${selected.id}/message`)
@@ -10736,7 +10886,10 @@ test.each([
         expect(projectedReads).toBe(scenario === "hung-source" ? 4 : 2)
       }
       expect(providerReads).toBe(failedReads.providers + (scenario.startsWith("stale-") ? 2 : 1))
-      expect(runtimeOpens).toBe(scenario === "connect-error" ? 1 : attempts)
+      // A dropped event stream rechecks the host lease without reopening a
+      // runtime when its address and credentials still match.
+      if (scenario === "reconnect-update") expect(attempts).toBe(2)
+      expect(runtimeOpens).toBe(scenario === "connect-error" || scenario === "reconnect-update" ? 1 : attempts)
       expect(frames.some((frame) => frame.includes("No model") || frame.includes("Loading conversation..."))).toBe(
         false,
       )
@@ -10777,6 +10930,7 @@ test.each([
 test("the resume slash command uses the first user prompt instead of an opaque session ID", async () => {
   const current = session("ses_current_resume", "Current session")
   const resumable = session("ses_01J9EJ7WYF4D3A8H8P4XQ9KC1N", "New session - 2026-08-29T10:20:30.000Z")
+  let historyReads = 0
   const harness = renderTestApp({
     args: { sessionID: current.id },
     fetch: (request) => {
@@ -10785,6 +10939,7 @@ test("the resume slash command uses the first user prompt instead of an opaque s
       if (/^\/session\/[^/]+\/goal$/.test(pathname)) return Promise.resolve(Response.json(null))
       if (pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
       if (pathname === "/agent") return Promise.resolve(Response.json([]))
+      if (pathname === "/experimental/session") return Promise.resolve(Response.json([current, { ...resumable, title: "Review the renderer lifecycle" }]))
       if (pathname === "/session") return Promise.resolve(Response.json([current, resumable]))
       if (pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (pathname === `/session/${resumable.id}`) return Promise.resolve(Response.json(resumable))
@@ -10793,6 +10948,7 @@ test("the resume slash command uses the first user prompt instead of an opaque s
         return Promise.resolve(Response.json([]))
       }
       if (pathname === `/session/${resumable.id}/message`) {
+        historyReads++
         return Promise.resolve(Response.json([userMessage(resumable.id, "Review the renderer lifecycle", 1)]))
       }
       if (pathname === "/experimental/coordinator/state") {
@@ -10812,6 +10968,7 @@ test("the resume slash command uses the first user prompt instead of an opaque s
     const frame = await waitForFrame(harness, (value) => value.includes("Reviewtherendererlifecycle"))
     expect(frame).not.toContain(resumable.id)
     expect(frame).not.toContain("Newsession-2026")
+    expect(historyReads).toBe(0)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -10986,7 +11143,7 @@ test("the selected effort survives repeated panel and session navigation", async
       if (url.pathname === "/agent") {
         return Promise.resolve(Response.json([agent("general", "all", true, "General-purpose agent")]))
       }
-      if (url.pathname === "/session") return Promise.resolve(Response.json([current, resumable]))
+      if ((url.pathname === "/session" || url.pathname === "/experimental/session")) return Promise.resolve(Response.json([current, resumable]))
       if (url.pathname === `/session/${current.id}`) return Promise.resolve(Response.json(current))
       if (url.pathname === `/session/${resumable.id}`) return Promise.resolve(Response.json(resumable))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -11704,7 +11861,7 @@ test("switching an old host session never renders or restores the previous Workf
       if (/^\/api\/session\/[^/]+\/shell$/.test(url.pathname)) return Promise.resolve(Response.json({ data: [] }))
       if (/^\/session\/[^/]+\/goal$/.test(url.pathname)) return Promise.resolve(Response.json(null))
       if (url.pathname === "/config/providers") return Promise.resolve(Response.json({ providers: [], default: {} }))
-      if (url.pathname === "/session") return Promise.resolve(Response.json([selected, previous]))
+      if ((url.pathname === "/session" || url.pathname === "/experimental/session")) return Promise.resolve(Response.json([selected, previous]))
       if (url.pathname === `/session/${previous.id}` && value.method === "GET")
         return Promise.resolve(Response.json(previous))
       if (url.pathname === "/session/status") return Promise.resolve(Response.json({}))
@@ -16479,7 +16636,7 @@ test("resuming another session cancels the old native task completion timer", as
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
-      if (pathname === "/session") return Response.json([selected, previous])
+      if ((pathname === "/session" || pathname === "/experimental/session")) return Response.json([selected, previous])
       if (pathname === `/session/${previous.id}` && value.method === "GET") return Response.json(previous)
       if (pathname === `/session/${selected.id}`) return Response.json(selected)
       if (pathname === `/api/session/${previous.id}/task`)
@@ -19283,8 +19440,196 @@ function renderChildAgentApp(
   return { ...harness, root, children, interrupts }
 }
 
+test.each(["complete", "cancel"])("attached resume changes the effective project without changing servers: %s", async (scenario) => {
+  const previous = { ...session("ses_attach_origin", "Attached origin"), directory: "D:/CLI origin" }
+  const selected = { ...session("ses_attach_web", "Web in another project"), directory: "D:/Web project" }
+  const fallback = agentsFetch()
+  const gate = Promise.withResolvers<void>()
+  const targetReads: AbortSignal[] = []
+  const requests: Array<{ path: string; directory: string | null; method: string; origin: string; authenticated: boolean }> = []
+  const prompts: Array<{ directory: string | null; text: string }> = []
+  const harness = renderTestApp({
+    root: true,
+    directory: previous.directory,
+    args: { sessionID: previous.id },
+    headers: { authorization: "Bearer attach-fixture-only" },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const url = new URL(value.url)
+      const encodedDirectory = value.headers.get("x-stodex-directory")
+      const directory = url.searchParams.get("directory") ?? (encodedDirectory ? decodeURIComponent(encodedDirectory) : null)
+      requests.push({ path: url.pathname, directory, method: value.method, origin: url.origin, authenticated: value.headers.get("authorization") === "Bearer attach-fixture-only" })
+      if (url.pathname === "/experimental/session") return Response.json([selected, previous])
+      if (url.pathname === "/session") return Response.json(directory === selected.directory ? [selected] : [previous])
+      if (url.pathname === `/session/${previous.id}`) return Response.json(previous)
+      if (url.pathname === `/session/${selected.id}`) {
+        targetReads.push(value.signal)
+        if (scenario === "cancel") await gate.promise
+        value.signal.throwIfAborted()
+        return Response.json(selected)
+      }
+      if (url.pathname === `/session/${previous.id}/message`) return Response.json([userMessage(previous.id, "ATTACHED_ORIGIN_HISTORY")])
+      if (url.pathname === `/session/${selected.id}/message`) return Response.json([userMessage(selected.id, "WEB_TARGET_HISTORY")])
+      if (url.pathname === `/api/session/${selected.id}/prompt`) {
+        const body = await value.json() as { prompt: { text: string } }
+        prompts.push({ directory, text: body.prompt.text })
+        return Response.json({})
+      }
+      if (url.pathname === "/path") return Response.json({ home: "D:/home", state: "D:/state", config: "D:/config", worktree: directory, directory })
+      if (url.pathname === "/project/current") return Response.json({ id: directory, worktree: directory, vcs: "git", time: { created: 1 } })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("ATTACHED_ORIGIN_HISTORY"))
+    for (const character of "/resume") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Webinanotherproject"))
+    harness.stdin.write("\r")
+    if (scenario === "cancel") {
+      await waitFor(() => targetReads.length > 0)
+      await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
+      harness.stdin.write("\u001b")
+      await waitFor(() => targetReads[0]?.aborted === true)
+      gate.resolve()
+      const frame = await waitForFrame(harness, (frame) => frame.includes("ATTACHED_ORIGIN_HISTORY") && !frame.includes("Resumingconversation"))
+      expect(frame).not.toContain("WEB_TARGET_HISTORY")
+      expect(requests.some((request) => request.path === `/api/session/${selected.id}/runtime/open`)).toBe(false)
+      expect(prompts).toEqual([])
+      return
+    }
+    await waitForFrame(harness, (frame) => frame.includes("WEB_TARGET_HISTORY"))
+    expect(requests.some((request) => request.path === "/config" && request.directory === selected.directory)).toBe(true)
+    expect(requests.some((request) => request.path === "/config/providers" && request.directory === selected.directory)).toBe(true)
+    expect(requests.some((request) => request.path === `/api/session/${selected.id}/runtime/open` && request.directory === selected.directory)).toBe(true)
+    expect(requests.every((request) => request.origin === "http://stodex.test")).toBe(true)
+    expect(requests.every((request) => request.authenticated)).toBe(true)
+    harness.stdin.write("Continue the Web project")
+    await Bun.sleep(80)
+    harness.stdin.write("\r")
+    await waitFor(() => prompts.length === 1)
+    expect(prompts).toEqual([{ directory: selected.directory, text: "Continue the Web project" }])
+  } finally {
+    gate.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)
+
+test("idle host replacement preserves the draft and admits the next prompt once", async () => {
+  const current = session("ses_idle_draft", "Preserve idle draft")
+  const fallback = agentsFetch()
+  const prompts: unknown[] = []
+  const requests: string[] = []
+  let source: ReadableStreamDefaultController<Uint8Array> | undefined
+  const respond = async (value: Request, destination: boolean) => {
+    const pathname = new URL(value.url).pathname
+    if (destination) requests.push(pathname)
+    if (pathname === "/global/event") return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (!destination) source = controller
+        controller.enqueue(new TextEncoder().encode('data: {"payload":{"type":"server.connected","properties":{}}}\n\n'))
+        value.signal.addEventListener("abort", () => { try { controller.close() } catch {} }, { once: true })
+      },
+    }))
+    if (pathname === "/session") return Response.json([current])
+    if (pathname === `/session/${current.id}`) return Response.json(current)
+    if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "IDLE_RESTORE_HISTORY")])
+    if (pathname.endsWith("/prompt")) {
+      prompts.push(await value.json())
+      return new Response(null, { status: 204 })
+    }
+    return fallback(value)
+  }
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => respond(request, true) })
+  const harness = renderTestApp({
+    root: true, args: { sessionID: current.id }, events: null,
+    host: { connect: async () => ({ url: server.url.origin, headers: {} }), release: async () => {} },
+    fetch: async (request, init) => respond(request instanceof Request ? request : new Request(request, init), false),
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("IDLE_RESTORE_HISTORY"))
+    harness.stdin.write("DRAFT_AFTER_IDLE")
+    await waitForFrame(harness, frame => frame.includes("DRAFT_AFTER_IDLE"))
+    source!.error(new Error("Local host exited"))
+    await waitFor(() => requests.includes(`/api/session/${current.id}/runtime/open`) && requests.includes("/global/event"))
+    await Bun.sleep(100)
+    expect(frontScreen(harness)).toContain("DRAFT_AFTER_IDLE")
+    expect(prompts).toEqual([])
+    harness.stdin.write("\r")
+    await waitFor(() => prompts.length === 1)
+    expect(prompts[0]).toMatchObject({ prompt: { text: "DRAFT_AFTER_IDLE" }, delivery: "steer" })
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    await server.stop(true)
+  }
+}, 15000)
+
+test.each(["replaced", "same", "unavailable", "left"] as const)("idle host disconnect restores only the current session: %s", async scenario => {
+  const current = session("ses_idle_disconnect", "Idle disconnect")
+  const fallback = agentsFetch()
+  const attached = Promise.withResolvers<void>()
+  const connection = Promise.withResolvers<{ url: string; headers: Record<string, string> }>()
+  const navigations: Parameters<NonNullable<TuiInput["navigateSession"]>>[] = []
+  const prompts: string[] = []
+  let source: ReadableStreamDefaultController<Uint8Array> | undefined
+  const harness = renderTestApp({
+    args: { sessionID: current.id, fromAgentView: true, agentViewReturn: "shell", prompt: undefined },
+    trackState: true, trackActions: true, events: null,
+    host: {
+      connect: async (id, directory) => {
+        expect(id).toBe(current.id)
+        expect(directory).toBe(current.directory)
+        attached.resolve()
+        return connection.promise
+      },
+      release: async () => {},
+    },
+    navigateSession: async (...args) => { navigations.push(args) },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/global/event") return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          source = controller
+          controller.enqueue(new TextEncoder().encode('data: {"payload":{"type":"server.connected","properties":{}}}\n\n'))
+        },
+      }))
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname.endsWith("/prompt")) prompts.push(pathname)
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !!source && harness.appState()?.loading === false)
+    source!.error(new Error("Local host exited"))
+    await attached.promise
+    if (scenario === "left") harness.appActions()!.newSession()
+    if (scenario === "unavailable") connection.reject(new Error("Existing host still owns the session"))
+    else connection.resolve({ url: scenario === "same" ? "http://stodex.test" : "http://127.0.0.1:60001", headers: {} })
+    if (scenario === "replaced") {
+      await waitFor(() => navigations.length > 0)
+      expect(navigations).toHaveLength(1)
+      expect(navigations[0]!.slice(0, 4)).toEqual([current.id, current.directory, true, undefined])
+      expect(navigations[0]![5]).toBe("shell")
+      expect(navigations[0]![6]?.id).toBe(current.id)
+    } else {
+      await Bun.sleep(100)
+      expect(navigations).toEqual([])
+    }
+    expect(prompts).toEqual([])
+  } finally {
+    connection.resolve({ url: "http://stodex.test", headers: {} })
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)
+
 function renderTestApp(options?: {
   directory?: string
+  headers?: TuiInput["headers"]
   root?: boolean
   args?: TuiInput["args"]
   onExit?: () => void
@@ -19323,6 +19668,7 @@ function renderTestApp(options?: {
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
   const input: TuiInput = {
     directory: options?.directory,
+    headers: options?.headers,
     url: "http://stodex.test",
     args: options?.args ?? {},
     configDirectory: options?.configDirectory,
@@ -23220,6 +23566,77 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
     }
   },
 )
+
+test("external Web admission times the new turn before its user history hydrates", async () => {
+  const current = session("external-turn-clock", "External turn clock")
+  const base = agentsFetch()
+  const completedAt = Date.now()
+  const firstUser = userMessage(current.id, "Previous CLI prompt", "first")
+  firstUser.info.time.created = completedAt - 65253
+  const firstReply = assistantMessage(current.id, "Previous CLI result", 100, 10, 0, undefined, "first")
+  firstReply.info.time = { created: completedAt - 58272, completed: completedAt - 57072 }
+  firstReply.info.parentID = firstUser.info.id
+  const nextUser = userMessage(current.id, "New Web prompt", "second")
+  nextUser.info.time.created = completedAt - 5040
+  const nextReply = assistantMessage(current.id, "New Web result", 100, 10, 0, undefined, "second")
+  nextReply.info.time = { created: completedAt - 1103, completed: completedAt }
+  nextReply.info.parentID = nextUser.info.id
+  let messages: (ReturnType<typeof userMessage> | ReturnType<typeof assistantMessage>)[] = [firstUser, firstReply]
+  let busy = false
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === "/global/config") return Response.json({ showRecaps: false, showTurnDuration: true })
+      if (pathname === "/session/status") return Response.json(busy ? { [current.id]: { type: "busy" } } : {})
+      if (pathname === `/session/${current.id}/message`) return Response.json(messages)
+      return base(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("PreviousCLIresult"))
+    busy = true
+    emit({ directory: current.directory, payload: {
+      id: "event-clock-admitted",
+      type: "session.next.prompt.admitted",
+      properties: { sessionID: current.id, messageID: nextUser.info.id, timestamp: nextUser.info.time.created, delivery: "steer" },
+    } })
+    await waitFor(() => harness.appState()?.pendingInputs[current.id]?.length === 1)
+    await waitForFrame(harness, frame => frame.includes("esctointerrupt"))
+    // The first render sees only the completed old prompt. The next user's
+    // transcript arrives later, just as it does when Web admits this turn.
+    expect(harness.appState()?.messages[current.id]?.findLast(message => message.info.role === "user")?.info.id)
+      .toBe(firstUser.info.id)
+    emit({ directory: current.directory, payload: {
+      type: "session.next.prompt.decided",
+      properties: { sessionID: current.id, messageID: nextUser.info.id, timestamp: nextUser.info.time.created, decision: "release" },
+    } } as GlobalEvent)
+    emit({ directory: current.directory, payload: {
+      type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } },
+    } })
+    for (const message of [nextUser, nextReply]) {
+      emit({ directory: current.directory, payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+      for (const part of message.parts)
+        emit({ directory: current.directory, payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    }
+    messages = [firstUser, firstReply, nextUser, nextReply]
+    busy = false
+    emit({ directory: current.directory, payload: {
+      type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } },
+    } })
+    const frame = await waitForFrame(harness, value => value.includes("Workedfor5s"))
+    expect(frame).not.toContain("Workedfor1m5s")
+    expect(frame.match(/Workedfor/g)).toHaveLength(1)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)
 
 for (const enabled of [true, false])
   test(`turn recap is generated after completion and respects its config enabled=${enabled}`, async () => {

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import type { SessionMessage } from "@stodex-ai/sdk/v2/client"
+import { asyncTaskTool } from "../../src/context/session-v2-tool.fixture"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
@@ -32,77 +33,85 @@ async function setup(page: Page) {
 }
 const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
 
-test("native task notification streams as the CLI status summary and retains raw copy after snapshot and reload", async ({
-  page,
-  context,
-}) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"])
-  const transport = await setup(page)
-  const notification: SessionMessage = {
-    type: "user",
-    id: "msg_task_notification_task_review",
-    text: killed,
-    time: { created: 2 },
-  }
-  const messages = [user]
-  const state = { hold: false }
-  const gate = Promise.withResolvers<void>()
-  await page.route(
-    (url) => url.pathname === `/api/session/${sessionID}/message`,
-    async (route) => {
-      if (state.hold) await gate.promise
-      return route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } })
-    },
-  )
-  try {
-    await page.goto(href)
-    await transport.waitForConnection()
-    await expect(page.locator('[data-component="user-message"]')).toContainText(user.text)
-    messages.push(notification)
-    state.hold = true
-    await transport.send({
-      directory: session().directory,
-      payload: {
-        id: "evt_task_notification_live",
-        type: "session.next.prompted",
-        properties: {
-          sessionID,
-          messageID: notification.id,
-          timestamp: 2,
-          prompt: { text: killed },
-          delivery: "steer",
-        },
-      },
+for (const kind of ["ordinary task completion", "Team message"] as const)
+  test(`${kind} moves to the session card and keeps only the final response footer`, async ({ page }) => {
+    await setup(page)
+    const reply = (id: string, text: string, created: number): SessionMessage => ({
+      type: "assistant",
+      id,
+      agent: "general",
+      model: { providerID: "stodex", id: "claude-opus-4-6" },
+      time: { created, completed: created + 1 },
+      finish: "stop",
+      content: [{ id: `txt_${id}`, type: "text", text }],
     })
-    const notice = page.locator('[data-component="web-task-notification"]')
-    await expect(notice).toHaveAttribute("data-status", "killed")
-    await expect(notice.locator('[data-slot="notification-summary"]')).toHaveText(
-      'Agent "审查认证 URL 修复" cancelled: stopped',
+    const messages: SessionMessage[] = [
+      user,
+      reply("msg_launch", "Review started.", 2),
+      {
+        type: "user",
+        id: kind === "Team message" ? "msg_team_delivery" : "msg_task_notification_task_review",
+        text:
+          kind === "Team message"
+            ? '<teammate-message from="Review" summary="Review stopped">The isolated review is stopped.</teammate-message>'
+            : killed,
+        metadata:
+          kind === "Team message"
+            ? {
+                origin: { kind: "team-message", sessionID: "ses_review" },
+                teamMessage: { from: "Review", senderSessionID: "ses_review" },
+              }
+            : undefined,
+        time: { created: 4 },
+      },
+      reply("msg_done", "The agent was stopped; this is the final report.", 5),
+    ]
+    await page.route(
+      (url) => url.pathname === `/api/session/${sessionID}/message`,
+      (route) => route.fulfill({ json: { data: messages.toReversed(), cursor: {} } }),
     )
-    await expect(notice).not.toContainText("<task-notification>")
-    await expect(page.locator('[data-component="user-message"]')).toHaveCount(1)
-    await notice.getByRole("button", { name: "Copy", exact: true }).click()
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText().then((text) => text.replaceAll("\r\n", "\n"))))
-      .toBe(killed)
-    state.hold = false
-    gate.resolve()
+    await page.route(
+      (url) => url.pathname === `/api/session/${sessionID}/agent-tasks`,
+      (route) =>
+        route.fulfill({
+          json: {
+            data: [
+              {
+                taskID: "task_review",
+                childID: "ses_review",
+                parentID: sessionID,
+                name: "Review",
+                description: "Review the isolated project",
+                agent: "general",
+                state: "settled",
+                timeCreated: 1,
+                timeUpdated: 4,
+                outcome: { status: "cancelled", reason: "stopped" },
+              },
+            ],
+          },
+        }),
+    )
+    await page.goto(href)
+    const check = async () => {
+      await expect(page.getByText("Review started.", { exact: true })).toBeVisible()
+      await expect(page.getByText("The agent was stopped; this is the final report.", { exact: true })).toBeVisible()
+      await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(0)
+      await expect(page.locator('[data-component="user-message"]')).toHaveCount(1)
+      await expect(page.locator('[data-slot="text-part-copy-wrapper"]')).toHaveCount(1)
+      await page.locator('[data-action="subagents-menu"]').click()
+      await page.locator('[data-action="subagents-toggle"]').click()
+      await expect(page.locator('[data-subagent-session-id="ses_review"]')).toHaveAttribute(
+        "data-subagent-status",
+        "cancelled",
+      )
+    }
+    await check()
     await page.reload()
-    await expect(notice).toHaveCount(1)
-    await expect(notice.locator('[data-slot="notification-summary"]')).toHaveText(
-      'Agent "审查认证 URL 修复" cancelled: stopped',
-    )
-    await expect(page.locator('[data-timeline-row="UserMessage"]')).toHaveCount(2)
-    const order = await page
-      .locator('[data-timeline-row="UserMessage"]')
-      .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-message-id")))
-    expect(order).toEqual([user.id, notification.id])
-  } finally {
-    gate.resolve()
-  }
-})
+    await check()
+  })
 
-test("snapshot notifications reuse CLI completion duration and failed workflow summaries without swallowing user XML", async ({
+test("agent notifications stay out of the main timeline and removed activity UI without swallowing user XML", async ({
   page,
 }) => {
   await setup(page)
@@ -128,20 +137,16 @@ test("snapshot notifications reuse CLI completion duration and failed workflow s
   )
   await page.goto(href)
   const notices = page.locator('[data-component="web-task-notification"]')
-  await expect(notices).toHaveCount(2)
-  await expect(
-    notices.filter({
-      has: page.locator('[data-slot="notification-summary"]', { hasText: 'Agent "Review" finished · 1m 47s' }),
-    }),
-  ).toHaveAttribute("data-status", "completed")
-  await expect(notices.locator('[data-slot="notification-summary"]')).toContainText([
-    'Agent "Review" finished · 1m 47s',
-    "Workflow failed\nActual failure",
-  ])
+  await expect(notices).toHaveCount(0)
+  await page.locator('[data-action="subagents-menu"]').click()
+  await expect(page.locator('[data-component="web-agent-activity"]')).toHaveCount(0)
+  await expect(page.locator('[data-action="workflows-toggle"]')).toBeVisible()
+  await expect(notices).toHaveCount(0)
+  await page.locator('[data-action="subagents-menu"]').click()
   await expect(page.locator('[data-message-id="msg_2000_user_xml"] [data-slot="user-message-text"]')).toHaveText(killed)
   await expect(page.locator('[data-component="user-message"]')).toHaveCount(2)
   await page.reload()
-  await expect(notices).toHaveCount(2)
+  await expect(notices).toHaveCount(0)
   await expect(page.locator('[data-message-id="msg_2000_user_xml"] [data-slot="user-message-text"]')).toHaveText(killed)
 })
 
@@ -166,9 +171,213 @@ test("explicit origin is honored but an incomplete reserved envelope stays visib
     (route) => route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } }),
   )
   await page.goto(href)
-  await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(1)
+  await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(0)
   await expect(
     page.locator('[data-message-id="msg_task_notification_partial"] [data-slot="user-message-text"]'),
   ).toHaveText(broken)
   await expect(page.locator('[data-component="user-message"]')).toHaveCount(2)
+})
+
+for (const width of [1280, 390]) {
+  test(`non-agent notification rows preserve status, keyboard details and exact copy at ${width}px`, async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ colorScheme: width === 390 ? "dark" : "light" })
+    await setup(page)
+    const result = Array.from(
+      { length: 40 },
+      (_, index) => `检查 ${index + 1}：保留真实失败原因及修订建议，不声称任务成功。`,
+    ).join("\n")
+    const text = `<task-notification><task-id>review</task-id><status>failed</status><task-type>local_shell</task-type><summary>Review failed: one required check did not pass</summary><result>${result}</result></task-notification>`
+    const messages: SessionMessage[] = [
+      user,
+      {
+        type: "assistant",
+        id: "msg_1001_activity_reply",
+        agent: "general",
+        model: { providerID: "stodex", id: "claude-opus-4-6" },
+        time: { created: 2, completed: 3 },
+        finish: "stop",
+        content: [{ id: "txt_activity", type: "text", text: "Reviewing the independent checks." }],
+      },
+      {
+        type: "user",
+        id: "msg_monitor_msg_2000_activity",
+        time: { created: 4 },
+        text,
+      },
+      {
+        type: "user",
+        id: "msg_task_notification_msg_3000_unknown",
+        time: { created: 5 },
+        text: "<task-notification><task-id>future</task-id><status>future-state</status><summary>Additional activity received</summary></task-notification>",
+      },
+    ]
+    await page.route(
+      (url) => url.pathname === `/api/session/${sessionID}/message`,
+      (route) => route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } }),
+    )
+    await page.goto(href)
+    const notice = page.locator('[data-component="web-task-notification"][data-status="failed"]')
+    const toggle = notice.locator('[data-action="notification-toggle"]')
+    const detail = notice.locator('[data-slot="notification-detail"]')
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(detail).toBeHidden()
+    await expect(notice.locator('[data-slot="notification-state"]')).toHaveText("Failed")
+    await expect(notice.locator('[data-slot="notification-status"] svg use')).toHaveAttribute(
+      "href",
+      "#stodex-icon-circle-x",
+    )
+    await expect(page.locator('[data-status="future-state"] [data-slot="notification-state"]')).toHaveText("unknown")
+    await expect(page.locator('[data-component="assistant-avatar"]')).toHaveCount(0)
+    await expect(page.locator('[data-component="user-message"]')).toHaveCount(1)
+    await toggle.focus()
+    await page.keyboard.press("Enter")
+    await expect(toggle).toBeFocused()
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await expect(detail).toHaveText(`Review failed: one required check did not pass\n${result}`)
+    const output = detail.locator("pre")
+    await output.hover()
+    const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport').first()
+    const scrollTop = await viewport.evaluate((element) => element.scrollTop)
+    await page.mouse.wheel(0, 160)
+    await expect.poll(() => output.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    expect(Math.abs((await viewport.evaluate((element) => element.scrollTop)) - scrollTop)).toBeLessThanOrEqual(1)
+    const bounds = await notice.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const content = element.closest('[data-component="session-timeline"]')?.getBoundingClientRect()
+      return {
+        left: rect.left,
+        right: rect.right,
+        contentLeft: content?.left,
+        page: document.documentElement.scrollWidth,
+        viewport: innerWidth,
+      }
+    })
+    expect(bounds.contentLeft).toBeDefined()
+    expect(bounds.left).toBeGreaterThanOrEqual(bounds.contentLeft!)
+    expect(bounds.left).toBeGreaterThanOrEqual(0)
+    expect(bounds.right).toBeLessThanOrEqual(width)
+    expect(bounds.page).toBeLessThanOrEqual(bounds.viewport + 1)
+    await notice.getByRole("button", { name: "Copy", exact: true }).click()
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText().then((value) => value.replaceAll("\r\n", "\n"))))
+      .toBe(text)
+    await toggle.focus()
+    await page.keyboard.press("Space")
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(detail).toBeHidden()
+    await expect(toggle).toBeFocused()
+    await page.reload()
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await toggle.click()
+    await expect(detail).toHaveText(`Review failed: one required check did not pass\n${result}`)
+    await expect(page.locator('[data-component="assistant-avatar"]')).toHaveCount(0)
+  })
+}
+
+test("long summary-only failures and Workflow advice retain full readable details and distinct states", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 1000 })
+  await setup(page)
+  const summary = "Review failed: " + "这是一条必须完整阅读的具体失败说明，不依赖鼠标悬浮才能访问。".repeat(8)
+  const literal =
+    'Before example\n<coordinator-event status="failed">Example only</coordinator-event>\n<!--planning-session:literal-example-->\nAfter example'
+  const states = [
+    { status: "failed", label: "Failed", summary, result: "" },
+    {
+      status: "blocked",
+      label: "Needs attention",
+      summary: "Waiting for a required decision",
+      result: "The review must be acknowledged.",
+    },
+    { status: "advisory", label: "Notice", summary: "Agent documentation note", result: literal },
+    { status: "warning", label: "Warning", summary: "Review warning", result: "One optional check needs attention." },
+    { status: "paused", label: "Paused", summary: "Review paused", result: "" },
+    { status: "permission", label: "Waiting for permission", summary: "Launch approval requested", result: "" },
+  ]
+  const messages: SessionMessage[] = [
+    user,
+    ...states.map(
+      (item, index): SessionMessage => ({
+        id: `msg_task_notification_state_${index}`,
+        type: "user",
+        time: { created: index + 2 },
+        text: `<task-notification><task-id>state_${index}</task-id><status>${item.status}</status><summary>${item.summary}</summary>${item.result ? `<result>${item.result}</result>` : ""}</task-notification>`,
+      }),
+    ),
+  ]
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/message`,
+    (route) => route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } }),
+  )
+  await page.goto(href)
+  for (const item of states) {
+    const notice = page.locator(`[data-component="web-task-notification"][data-status="${item.status}"]`)
+    await expect(notice.locator('[data-slot="notification-state"]')).toHaveText(item.label)
+    const toggle = notice.locator('[data-action="notification-toggle"]')
+    await toggle.click()
+    await expect(notice.locator('[data-slot="notification-detail"]')).toHaveText(
+      item.result ? `${item.summary}\n\n${item.result}` : item.summary,
+    )
+    expect(await notice.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+  }
+  await expect(page.locator('[data-component="user-message"]')).toHaveCount(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+})
+
+test("removed agent activity UI does not bring orchestration tools back into the main conversation", async ({
+  page,
+}) => {
+  await setup(page)
+  const names = ["task", "TeamCreate", "SendMessage", "TaskUpdate", "workflow", "coordinator_execution"]
+  const messages: SessionMessage[] = [
+    user,
+    {
+      type: "assistant",
+      id: "msg_2000_activity",
+      agent: "general",
+      model: { providerID: "stodex", id: "claude-opus-4-6" },
+      time: { created: 2, completed: 3 },
+      finish: "stop",
+      content: [
+        { id: "prose", type: "text", text: "I will explain the results here." },
+        ...[...names, "bash"].map((name, index) => ({
+          ...asyncTaskTool,
+          id: `activity_${index}`,
+          name,
+          state: {
+            ...asyncTaskTool.state,
+            input: { description: `${name} operation`, command: "echo ordinary" },
+            structured: {},
+            content: [{ type: "text" as const, text: `${name} preserved output` }],
+          },
+        })),
+      ],
+    },
+  ]
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/message`,
+    (route) => route.fulfill({ json: { data: messages.toReversed(), cursor: {} } }),
+  )
+  await page.goto(href)
+  await expect(page.getByText("I will explain the results here.", { exact: true })).toBeVisible()
+  const main = page.locator('[data-component="session-timeline"]')
+  await expect(main.locator('[data-tool-part-id="activity_0"]')).toHaveCount(0)
+  await expect(main.locator('[data-tool-part-id="activity_4"]')).toHaveCount(0)
+  await main.locator(".assistant-process-header").click()
+  await expect(main.locator('[data-tool-part-id="activity_6"]')).toBeVisible()
+  await expect(main).toContainText("bash operation")
+  await page.locator('[data-action="subagents-menu"]').click()
+  await expect(page.locator('[data-component="web-agent-activity"]')).toHaveCount(0)
+  await expect(page.locator('[data-action="workflows-toggle"]')).toBeVisible()
+  await expect(page.locator('[data-action="subagents-toggle"]')).toBeVisible()
+  for (let index = 0; index < names.length; index++)
+    await expect(page.locator(`[data-tool-part-id="activity_${index}"]`)).toHaveCount(0)
 })

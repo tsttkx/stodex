@@ -1,6 +1,6 @@
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Effect, Layer, Context, Schema, Scope } from "effect"
-import { formatPatch, structuredPatch } from "diff"
+import { formatPatch, parsePatch, structuredPatch } from "diff"
 import { InstanceState } from "@/effect/instance-state"
 import { Watcher } from "@stodex-ai/core/filesystem/watcher"
 import { Git } from "@/git"
@@ -277,6 +277,22 @@ export const FileDiff = Schema.Struct({
 }).annotate({ identifier: "VcsFileDiff" })
 export type FileDiff = Schema.Schema.Type<typeof FileDiff>
 
+export const ReviewQueryFields = {
+  mode: Schema.Literals(["unstaged", "staged", "commit", "history"]),
+  commit: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/i))),
+  offset: Schema.optional(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 100000 })),
+  ),
+}
+export const ReviewQuery = Schema.Struct(ReviewQueryFields)
+export type ReviewQuery = Schema.Schema.Type<typeof ReviewQuery>
+export const ReviewResult = Schema.Struct({
+  diffs: Schema.Array(FileDiff),
+  commits: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String, timestamp: Schema.Number })),
+  more: Schema.Boolean,
+}).annotate({ identifier: "VcsReviewResult" })
+export type ReviewResult = Schema.Schema.Type<typeof ReviewResult>
+
 export const FileStatus = Schema.Struct({
   file: Schema.String,
   additions: Schema.Finite,
@@ -307,6 +323,7 @@ export interface Interface {
   readonly status: () => Effect.Effect<FileStatus[]>
   readonly diff: (mode: Mode, options?: DiffOptions) => Effect.Effect<FileDiff[]>
   readonly diffRaw: () => Effect.Effect<string>
+  readonly review: (query: ReviewQuery) => Effect.Effect<ReviewResult>
   readonly apply: (input: ApplyInput) => Effect.Effect<ApplyResult, PatchApplyError>
 }
 
@@ -441,6 +458,75 @@ const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Service> = 
         const ref = yield* git.mergeBase(ctx.directory, root.ref)
         if (!ref) return []
         return yield* diffAgainstRef(git, ctx.directory, ctx.worktree, ref, options)
+      }),
+      review: Effect.fn("Vcs.review")(function* (query: ReviewQuery) {
+        const ctx = yield* InstanceState.context
+        if (ctx.project.vcs !== "git") return { diffs: [], commits: [], more: false }
+        const hasHead = yield* git.hasHead(ctx.directory)
+        if (query.mode === "history") {
+          if (!hasHead) return { diffs: [], commits: [], more: false }
+          const result = yield* git.run(
+            ["log", "-51", `--skip=${query.offset ?? 0}`, "--format=%H%x00%s%x00%ct", "-z", "--", "."],
+            { cwd: ctx.directory, maxOutputBytes: 1_000_000 },
+          )
+          if (result.exitCode !== 0) return yield* Effect.die(new Error(result.stderr.toString("utf8")))
+          const fields = result.text().split("\0")
+          const commits = Array.from({ length: Math.floor(fields.length / 3) }, (_, index) => ({
+            id: fields[index * 3].trim(),
+            title: fields[index * 3 + 1],
+            timestamp: Number(fields[index * 3 + 2]) * 1000,
+          }))
+          return { diffs: [], commits: commits.slice(0, 50), more: commits.length > 50 }
+        }
+        if (query.mode === "commit" && !query.commit) return yield* Effect.die(new Error("Select a commit to review"))
+        const args =
+          query.mode === "commit"
+            ? ["show", "--format=", "--root", "--first-parent", query.commit!]
+            : ["diff", ...(query.mode === "staged" ? ["--cached"] : [])]
+        // These queries read the index/commit directly; they never stage, revert,
+        // create a model turn, or change the existing CLI diff modes.
+        const result = yield* git.run(
+          [
+            ...args,
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--unified=3",
+            "--",
+            ".",
+          ],
+          { cwd: ctx.directory, maxOutputBytes: MAX_TOTAL_PATCH_BYTES },
+        )
+        if (result.exitCode !== 0 || result.truncated)
+          return yield* Effect.die(
+            new Error(result.truncated ? "Diff is too large to display" : result.stderr.toString("utf8")),
+          )
+        const diffs: FileDiff[] = splitGitPatch({ text: result.text(), truncated: false }).flatMap((chunk) => {
+          const file = fileFromPatchChunk(chunk)
+          if (!file) return []
+          const lines = parsePatch(chunk).flatMap((patch) => patch.hunks.flatMap((hunk) => hunk.lines))
+          return [
+            {
+              file,
+              patch: chunk,
+              additions: lines.filter((line) => line.startsWith("+")).length,
+              deletions: lines.filter((line) => line.startsWith("-")).length,
+              status: /^new file mode /m.test(chunk)
+                ? "added"
+                : /^deleted file mode /m.test(chunk)
+                  ? "deleted"
+                  : "modified",
+            },
+          ]
+        })
+        if (query.mode === "unstaged") {
+          const untracked = (yield* git.status(ctx.directory)).filter((item) => item.code === "??")
+          diffs.push(...(yield* files(git, ctx.worktree, undefined, untracked, new Map(), emptyBatch())))
+        }
+        return { diffs: diffs.toSorted((a, b) => a.file.localeCompare(b.file)), commits: [], more: false }
       }),
       diffRaw: Effect.fn("Vcs.diffRaw")(function* () {
         const ctx = yield* InstanceState.context

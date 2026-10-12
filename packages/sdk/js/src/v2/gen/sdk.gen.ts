@@ -438,6 +438,8 @@ import type {
   V2QuestionRequestListResponses,
   V2ReferenceListErrors,
   V2ReferenceListResponses,
+  V2SessionActivateInputErrors,
+  V2SessionActivateInputResponses,
   V2SessionActiveErrors,
   V2SessionActiveResponses,
   V2SessionAgentTasksErrors,
@@ -526,8 +528,18 @@ import type {
   VcsDiffResponses,
   VcsGetErrors,
   VcsGetResponses,
+  VcsReviewErrors,
+  VcsReviewResponses,
   VcsStatusErrors,
   VcsStatusResponses,
+  WebConnectionConnectErrors,
+  WebConnectionConnectResponses,
+  WebConnectionInterruptErrors,
+  WebConnectionInterruptResponses,
+  WebConnectionStatusErrors,
+  WebConnectionStatusResponses,
+  WebConnectionSubmitErrors,
+  WebConnectionSubmitResponses,
   WebHooksListErrors,
   WebHooksListResponses,
   WebInsightsGenerateErrors,
@@ -1287,9 +1299,11 @@ export class Session extends HeyApiClient {
       roots?: boolean | "true" | "false"
       start?: number
       cursor?: number
+      cursorID?: string
       search?: string
       limit?: number
       archived?: boolean | "true" | "false"
+      hasConversation?: "true" | "false"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1303,9 +1317,11 @@ export class Session extends HeyApiClient {
             { in: "query", key: "roots" },
             { in: "query", key: "start" },
             { in: "query", key: "cursor" },
+            { in: "query", key: "cursorID" },
             { in: "query", key: "search" },
             { in: "query", key: "limit" },
             { in: "query", key: "archived" },
+            { in: "query", key: "hasConversation" },
           ],
         },
       ],
@@ -1920,6 +1936,119 @@ export class Native extends HeyApiClient {
   private _directoryPicker?: DirectoryPicker
   get directoryPicker(): DirectoryPicker {
     return (this._directoryPicker ??= new DirectoryPicker({ client: this.client }))
+  }
+}
+
+export class WebConnection extends HeyApiClient {
+  /**
+   * Read browser connection presence
+   */
+  public status<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<WebConnectionStatusResponses, WebConnectionStatusErrors, ThrowOnError>({
+      url: "/web/connection",
+      ...options,
+    })
+  }
+
+  /**
+   * Resolve the local session's authenticated Web transport
+   */
+  public connect<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).post<
+      WebConnectionConnectResponses,
+      WebConnectionConnectErrors,
+      ThrowOnError
+    >({
+      url: "/web/session/{sessionID}/connect",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Save a Web prompt before starting its owning session host
+   */
+  public submit<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      id?: string
+      prompt?: PromptInput
+      model?: ModelRef
+      agent?: string
+      delivery?: "steer" | "queue"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "id" },
+            { in: "body", key: "prompt" },
+            { in: "body", key: "model" },
+            { in: "body", key: "agent" },
+            { in: "body", key: "delivery" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<WebConnectionSubmitResponses, WebConnectionSubmitErrors, ThrowOnError>(
+      {
+        url: "/web/session/{sessionID}/submit",
+        ...options,
+        ...params,
+        headers: {
+          "Content-Type": "application/json",
+          ...options?.headers,
+          ...params.headers,
+        },
+      },
+    )
+  }
+
+  /**
+   * Cancel saved Web inputs and interrupt their current local owner
+   */
+  public interrupt<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      inputIDs?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "body", key: "inputIDs" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      WebConnectionInterruptResponses,
+      WebConnectionInterruptErrors,
+      ThrowOnError
+    >({
+      url: "/web/session/{sessionID}/interrupt",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
   }
 }
 
@@ -2941,6 +3070,42 @@ export class Vcs extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<VcsDiffResponses, VcsDiffErrors, ThrowOnError>({
       url: "/vcs/diff",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Read Web review scopes
+   *
+   * Read unstaged, staged, or committed changes and paged commit history without modifying the repository.
+   */
+  public review<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      mode: "unstaged" | "staged" | "commit" | "history"
+      commit?: string
+      offset?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "mode" },
+            { in: "query", key: "commit" },
+            { in: "query", key: "offset" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<VcsReviewResponses, VcsReviewErrors, ThrowOnError>({
+      url: "/vcs/review",
       ...options,
       ...params,
     })
@@ -7768,6 +7933,40 @@ export class Session4 extends HeyApiClient {
   }
 
   /**
+   * Activate a saved prompt
+   *
+   * Open the owning runtime and wake this pending input. Completed, cancelled and held inputs never resume execution.
+   */
+  public activateInput<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      inputID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "inputID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      V2SessionActivateInputResponses,
+      V2SessionActivateInputErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/input/{inputID}/activate",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Compact session
    *
    * Compact a session conversation.
@@ -9616,6 +9815,11 @@ export class StodexClient extends HeyApiClient {
   private _native?: Native
   get native(): Native {
     return (this._native ??= new Native({ client: this.client }))
+  }
+
+  private _webConnection?: WebConnection
+  get webConnection(): WebConnection {
+    return (this._webConnection ??= new WebConnection({ client: this.client }))
   }
 
   private _event?: Event

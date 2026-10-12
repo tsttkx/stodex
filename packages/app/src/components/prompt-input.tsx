@@ -1,3 +1,4 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { useFilteredList } from "@stodex-ai/ui/hooks"
 import { useSpring } from "@stodex-ai/ui/motion-spring"
 import {
@@ -50,7 +51,13 @@ import { usePermission } from "@/context/permission"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { createSessionTabs } from "@/pages/session/helpers"
-import { createTextFragment, getCursorPosition, setCursorPosition, setRangeEdge } from "./prompt-input/editor-dom"
+import {
+  createTextFragment,
+  getCursorPosition,
+  setCursorPosition,
+  setRangeEdge,
+  visitEditorDOM,
+} from "./prompt-input/editor-dom"
 import { createPromptAttachments } from "./prompt-input/attachments"
 import { ACCEPTED_FILE_TYPES, pickAttachmentFiles } from "./prompt-input/files"
 import {
@@ -76,6 +83,7 @@ import { SessionContextUsage } from "@/components/session-context-usage"
 import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
+import { webSlashCatalog } from "@/utils/web-slash-catalog"
 import { parseWebSessionCopy } from "@/utils/web-session-copy"
 import { formatServerError } from "@/utils/server-errors"
 
@@ -160,6 +168,7 @@ function createPersistedPromptInputHistory() {
 }
 
 export interface PromptInputProps {
+  disabled?: boolean
   class?: string
   variant?: "dock" | "new-session"
   state?: PromptInputState
@@ -219,6 +228,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const permission = usePermission()
   const language = useLanguage()
   const platform = usePlatform()
+  const directoryReady = () =>
+    !props.disabled &&
+    (platform.platform !== "web" || webDirectoryStatus(sync().data.path, sdk().directory) === "available")
+  const [lifetime, setLifetime] = createStore({ active: true })
+  onCleanup(() => setLifetime("active", false))
   const tabs = () => props.controls.session.tabs
   let editorRef!: HTMLDivElement
   let fileInputRef: HTMLInputElement | undefined
@@ -740,6 +754,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
   const catalogPending = () => {
     if (platform.platform !== "web" || stopping()) return false
+    if (!directoryReady()) return true
     // Query completion can precede projecting the catalog into the directory's
     // selected agent/model. Do not expose Send during that bootstrap handoff.
     const projecting =
@@ -770,7 +785,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         source: cmd.source,
       }))
 
-    return [
+    const items: SlashCommand[] = [
       ...custom,
       ...(platform.platform === "web"
         ? [
@@ -801,9 +816,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         : []),
       ...builtin,
     ]
+    return platform.platform === "web" ? webSlashCatalog(items) : items
   })
 
   const handleSlashSelect = (cmd: SlashCommand | undefined) => {
+    if (!directoryReady()) return
     if (!cmd) return
     const menu = store.slashMenu
     closePopover()
@@ -843,7 +860,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   } = useFilteredList<SlashCommand>({
     items: slashCommands,
     key: (x) => x?.id,
-    filterKeys: ["trigger", "title"],
+    filterKeys: ["trigger", "title", "aliases"],
     onSelect: handleSlashSelect,
   })
 
@@ -1015,41 +1032,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       position += content.length
     }
 
-    const visit = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        buffer += node.textContent ?? ""
-        return
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return
-
-      const el = node as HTMLElement
-      if (el.dataset.type === "file") {
+    visitEditorDOM(editorRef, {
+      text: (text) => {
+        buffer += text
+      },
+      pill: (element) => {
         flushText()
-        pushFile(el)
-        return
-      }
-      if (el.dataset.type === "agent") {
-        flushText()
-        pushAgent(el)
-        return
-      }
-      if (el.tagName === "BR") {
-        buffer += "\n"
-        return
-      }
-
-      for (const child of Array.from(el.childNodes)) {
-        visit(child)
-      }
-    }
-
-    const children = Array.from(editorRef.childNodes)
-    children.forEach((child, index) => {
-      const isBlock = child.nodeType === Node.ELEMENT_NODE && ["DIV", "P"].includes((child as HTMLElement).tagName)
-      visit(child)
-      if (isBlock && index < children.length - 1) {
-        buffer += "\n"
-      }
+        if (element.dataset.type === "file") pushFile(element)
+        if (element.dataset.type === "agent") pushAgent(element)
+      },
     })
 
     flushText()
@@ -1286,6 +1277,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const fileAttachmentInput = () => (
     <input
+      data-action="prompt-attach-file"
       ref={(el) => (fileInputRef = el)}
       type="file"
       multiple
@@ -1340,9 +1332,19 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const abort = submission.abort
   const handleSubmit = (event: Event) => {
+    if (stopping()) {
+      event.preventDefault()
+      return abort()
+    }
     if (catalogPending()) {
       event.preventDefault()
-      showToast({ title: language.t("common.loading") })
+      showToast({
+        title: language.t(
+          !directoryReady() && webDirectoryStatus(sync().data.path, sdk().directory)
+            ? "web.directory.unavailable.title"
+            : "common.loading",
+        ),
+      })
       return
     }
     if (store.slashRequest) {
@@ -1428,8 +1430,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       clearEditor()
       prompt.set([...DEFAULT_PROMPT, ...images], 0)
       return import("@/components/dialog-select-mcp").then(({ DialogSelectMcp }) => {
-        if (prompt.capture() !== owner) return
-        dialog.show(() => <DialogSelectMcp args={text.slice(4).trim()} />)
+        if (!lifetime.active || prompt.capture() !== owner) return
+        dialog.show(() => (
+          <DialogSelectMcp args={text.slice(4).trim()} current={() => lifetime.active && prompt.capture() === owner} />
+        ))
       })
     }
     const selected = store.mode === "normal" ? builtinSlashCommand(text) : undefined
@@ -1795,20 +1799,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 [props.class ?? ""]: !!props.class,
               }}
             >
-              <Show when={platform.platform === "web" && !newSession()}>
-                <div class="web-composer-context">
-                  <span class="web-composer-project" title={sdk().directory}>
-                    <Icon name="folder" size="small" />
-                    <span>{sdk().directory.split(/[\\/]/).filter(Boolean).at(-1)}</span>
-                  </span>
-                  <Show
-                    when={showAgentControl()}
-                    fallback={<span class="web-composer-agent">{props.controls.agents.current}</span>}
-                  >
-                    <ComposerAgentControl state={agentControlState()} />
-                  </Show>
-                </div>
-              </Show>
               <PromptDragOverlay
                 type={store.draggingType}
                 label={language.t(
@@ -1852,7 +1842,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     role="textbox"
                     aria-multiline="true"
                     aria-label={designPlaceholder()}
-                    contenteditable="true"
+                    contenteditable={directoryReady()}
                     autocapitalize={store.mode === "normal" ? "sentences" : "off"}
                     autocorrect={store.mode === "normal" ? "on" : "off"}
                     spellcheck={store.mode === "normal"}
@@ -1944,7 +1934,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   <Show when={platform.platform === "web"}>
                     <ComposerPermissionControl sessionID={props.controls.session.id} />
                   </Show>
-                  <Show when={showAgentControl() && (platform.platform !== "web" || newSession())}>
+                  <Show when={showAgentControl()}>
                     <ComposerAgentControl state={agentControlState()} />
                   </Show>
                   {props.toolbar}
@@ -1956,7 +1946,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       classList={{
                         "animate-in fade-in": providersShouldFadeIn(),
                         "hidden group-hover/prompt-input:block group-focus-within/prompt-input:block":
-                          !props.controls.model.selection.variant.current() && !store.variantOpen,
+                          platform.platform !== "web" &&
+                          !props.controls.model.selection.variant.current() &&
+                          !store.variantOpen,
                       }}
                     >
                       <TooltipV2
@@ -2019,7 +2011,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   <IconButton
                     data-action="prompt-submit"
                     type="submit"
-                    disabled={catalogPending() || !!store.slashRequest || (!working() && blank())}
+                    disabled={!stopping() && (catalogPending() || !!store.slashRequest || (!working() && blank()))}
                     tabIndex={store.mode === "normal" ? undefined : -1}
                     icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                     variant="primary"
@@ -2094,7 +2086,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   role="textbox"
                   aria-multiline="true"
                   aria-label={placeholder()}
-                  contenteditable="true"
+                  contenteditable={directoryReady()}
                   autocapitalize={store.mode === "normal" ? "sentences" : "off"}
                   autocorrect={store.mode === "normal" ? "on" : "off"}
                   spellcheck={store.mode === "normal"}
@@ -2139,6 +2131,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               <div class="pointer-events-none absolute bottom-2 right-2 flex items-center gap-2">
                 <input
                   ref={fileInputRef}
+                  data-action="prompt-attach-file"
                   type="file"
                   multiple
                   accept={ACCEPTED_FILE_TYPES.join(",")}
@@ -2155,7 +2148,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <IconButton
                       data-action="prompt-submit"
                       type="submit"
-                      disabled={catalogPending() || !!store.slashRequest || (!working() && blank())}
+                      disabled={!stopping() && (catalogPending() || !!store.slashRequest || (!working() && blank()))}
                       tabIndex={store.mode === "normal" ? undefined : -1}
                       icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
                       variant="primary"

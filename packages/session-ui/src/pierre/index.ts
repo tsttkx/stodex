@@ -15,6 +15,15 @@ export type DiffProps<T = {}> = FileDiffOptions<T> & {
 }
 
 const unsafeCSS = `
+/* The Web app opts into stronger line tint without changing desktop viewers. */
+[data-diff][data-background] :is([data-line], [data-no-newline])[data-line-type^='change-'] {
+  --mix-light: var(--web-diff-mix-light, 88%);
+  --mix-dark: var(--web-diff-mix-dark, 80%);
+}
+[data-diff][data-background] :is([data-column-number], [data-gutter-buffer])[data-line-type^='change-'] {
+  --mix-light: var(--web-diff-gutter-mix-light, 91%);
+  --mix-dark: var(--web-diff-gutter-mix-dark, 85%);
+}
 [data-diff],
 [data-file] {
   /* Pierre 1.2 mixes these override targets at 12% in light mode and 20% in dark mode. */

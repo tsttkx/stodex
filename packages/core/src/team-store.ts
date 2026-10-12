@@ -227,6 +227,7 @@ const layer = Layer.effect(
       const teams = yield* Effect.forEach(
         entries.filter((entry) => entry.type === "directory"),
         (entry) => read(entry.name),
+        { concurrency: 8 },
       )
       return teams.flatMap((team) => (team ? [team] : [])).toSorted((left, right) => left.createdAt - right.createdAt)
     })

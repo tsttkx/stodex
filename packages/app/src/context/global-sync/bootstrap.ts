@@ -13,10 +13,10 @@ import { showToast } from "@/utils/toast"
 import { getFilename } from "@stodex-ai/core/util/path"
 import { retry } from "@stodex-ai/core/util/retry"
 import { batch } from "solid-js"
-import { produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
+import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type { State } from "./types"
 import type { ServerSession } from "../server-session"
-import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
+import { cmp, directoryKey, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
 import { QueryClient, queryOptions } from "@tanstack/solid-query"
 import { loadMcpQuery, loadMcpResourcesQuery } from "../server-sync"
@@ -193,7 +193,7 @@ export const loadAgentsQuery = (scope: ServerScope, directory: string | null, sd
 export const loadPathQuery = (scope: ServerScope, directory: string | null, sdk: StodexClient) =>
   queryOptions<Path>({
     queryKey: [scope, directory, "path"],
-    queryFn: () => retry(() => sdk.path.get().then((x) => x.data!)),
+    queryFn: () => retry(() => sdk.path.get({}, { throwOnError: true }).then((x) => x.data!)),
   })
 
 export const loadReferencesQuery = (scope: ServerScope, directory: string, sdk: StodexClient) =>
@@ -231,11 +231,45 @@ export async function bootstrapDirectory(input: {
     input.setStore("config", reconcile(input.global.config, { merge: false }))
   }
   if (loading) input.setStore("status", "partial")
+  input.setStore("bootstrapError", undefined)
 
   const revKey = ScopedKey.from(input.scope, input.directory)
   const rev = (providerRev.get(revKey) ?? 0) + 1
   providerRev.set(revKey, rev)
+  const loadStatus = () =>
+    retry(() => {
+      const applySnapshot = input.session?.statusSnapshot(input.directory, true)
+      return input.sdk.session.status().then(async (x) => {
+        if (!input.session) {
+          input.setStore("session_status", x.data!)
+          return
+        }
+        const statuses = x.data ?? {}
+        applySnapshot!(statuses)
+        // Warm session info only after seeding statuses so a stalled session
+        // fetch cannot park busy indicators behind it, mirroring how live
+        // session.status events apply first and resolve info in the background.
+        await Promise.all(
+          Object.keys(statuses).map((sessionID) => input.session!.resolve(sessionID).catch(() => undefined)),
+        )
+      })
+    })
   await (async () => {
+    // History is Session-owned; missing workspaces must not bootstrap execution services.
+    const paths = await input.queryClient.ensureQueryData(loadPathQuery(input.scope, input.directory, input.sdk))
+    if (paths.directoryStatus && paths.directoryStatus !== "available") {
+      await loadStatus()
+      const active = input.session
+        ? Object.entries(input.session.data.session_status).some(
+            ([id, status]) =>
+              status.type !== "idle" &&
+              directoryKey(input.session!.get(id)?.directory ?? "") === directoryKey(input.directory),
+          )
+        : false
+      if (active && input.session?.requests.enabled) await input.session.requests.load(input.directory)
+      input.setStore("status", "complete")
+      return
+    }
     const slow = [
       () => Promise.resolve(input.loadSessions(input.directory)),
       () =>
@@ -244,34 +278,7 @@ export async function bootstrapDirectory(input: {
           .then((data) => input.setStore("agent", data)),
       () =>
         retry(() => input.sdk.config.get().then((x) => input.setStore("config", reconcile(x.data!, { merge: false })))),
-      () =>
-        retry(() =>
-          input.sdk.session.status().then(async (x) => {
-            if (!input.session) {
-              input.setStore("session_status", x.data!)
-              return
-            }
-            const statuses = x.data ?? {}
-            input.session.set(
-              "session_status",
-              produce((draft) => {
-                for (const sessionID of Object.keys(draft)) {
-                  if (statuses[sessionID]) continue
-                  if (input.session?.get(sessionID)?.directory === input.directory) delete draft[sessionID]
-                }
-              }),
-            )
-            for (const [sessionID, status] of Object.entries(statuses)) {
-              input.session.set("session_status", sessionID, reconcile(status))
-            }
-            // Warm session info only after seeding statuses so a stalled session
-            // fetch cannot park busy indicators behind it, mirroring how live
-            // session.status events apply first and resolve info in the background.
-            await Promise.all(
-              Object.keys(statuses).map((sessionID) => input.session!.resolve(sessionID).catch(() => undefined)),
-            )
-          }),
-        ),
+      loadStatus,
       !seededProject &&
         (() => retry(() => input.sdk.project.current()).then((x) => input.setStore("project", x.data!.id))),
       !seededPath &&
@@ -281,7 +288,9 @@ export async function bootstrapDirectory(input: {
             if (next) input.setStore("project", next)
           })),
       input.loadVcs,
-      input.mcp && (() => retry(() => input.sdk.command.list().then((x) => input.setStore("command", x.data ?? [])))),
+      // Web commands are needed even before the directory's MCP consumers mount.
+      (input.mcp || input.session?.requests.enabled) &&
+        (() => retry(() => input.sdk.command.list().then((x) => input.setStore("command", x.data ?? [])))),
       () => input.queryClient.fetchQuery(loadReferencesQuery(input.scope, input.directory, input.sdk)),
       input.session?.requests.enabled
         ? () => input.session!.requests.load(input.directory)
@@ -374,5 +383,7 @@ export async function bootstrapDirectory(input: {
     }
 
     if (loading && slowErrs.length === 0) input.setStore("status", "complete")
-  })()
+  })().catch((error: unknown) => {
+    input.setStore("bootstrapError", formatServerError(error, input.translate))
+  })
 }

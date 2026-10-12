@@ -60,9 +60,10 @@ async function setup(page: Page, hold?: Promise<void>, busy = true) {
   page.on("request", (request) => {
     if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) writes.push(new URL(request.url()).pathname)
   })
-  await page.addInitScript(() =>
-    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
-  )
+  await page.addInitScript((server) => {
+    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   await page.goto(href(sessionID))
   await expect(page.getByRole("button", { name: "Claude Opus 4.6", exact: true })).toBeVisible()
   return { choices, writes, prompts, sessions }
@@ -74,6 +75,130 @@ async function submit(page: Page, value: string, action: "Send" | "Enter") {
   await expect(editor).toHaveText(value)
   if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
   if (action === "Enter") await editor.press("Enter")
+}
+
+test("slash menu merges CLI aliases and duplicate server commands while aliases still open their handler", async ({
+  page,
+}) => {
+  await setup(page, undefined, false)
+  const requests: string[] = []
+  await page.route(/\/command(?:\?.*)?$/, (route) => {
+    requests.push(route.request().url())
+    return route.fulfill({
+      json: [
+        { name: "skills", description: "Server skills", source: "command", template: "skills" },
+        { name: "plugin", description: "Server plugin", source: "command", template: "plugin" },
+        { name: "custom-check", description: "Project command", source: "command", template: "check" },
+      ],
+    })
+  })
+  await page.reload()
+  await expect.poll(() => requests.length).toBeGreaterThan(0)
+  const editor = page.locator('[data-component="prompt-input"]')
+  await editor.fill("/")
+  await expect(page.locator('[data-slash-id="web.plugin"]')).toHaveCount(1)
+  await expect(page.locator('[data-slash-id="custom.plugin"]')).toHaveCount(0)
+  await expect(
+    page.locator(
+      '[data-slash-id="web.plugins"], [data-slash-id="web.marketplace"], [data-slash-id="model.choose.alias"]',
+    ),
+  ).toHaveCount(0)
+  await expect(page.locator('[data-slash-id="custom.custom-check"]')).toHaveCount(1)
+  await editor.fill("/models")
+  await expect(page.locator('[data-slash-id="model.choose"]')).toBeVisible()
+  await editor.press("Enter")
+  await expect(page.getByRole("dialog")).toBeVisible()
+  await expect(page.getByRole("dialog")).toContainText("Local Luna")
+})
+
+for (const input of ["clipboard-paste", "keyboard-lines", "automation-fill"] as const) {
+  test(`composer preserves exact multiline prompt bytes through ${input}`, async ({ page, context }, info) => {
+    const state = await setup(page, undefined, false)
+    const editor = page.locator('[data-component="prompt-input"]:visible')
+    const text = [
+      "请保留中文🙂🧪与空段。",
+      "",
+      "",
+      "## 示例",
+      "```ts",
+      'const path = "C:\\\\demo folder\\\\file.ts"',
+      "",
+      "  const values = [1, 2]  ",
+      'console.log("中文🙂🧪", values)',
+      "```",
+      "",
+      "",
+      "结束；只检查发送内容，不执行任务。",
+    ].join("\n")
+    await page.bringToFront()
+    await editor.click()
+    const inputEvents: string[] = []
+    page.on("console", (message) => {
+      const prefix = "composer-input-event-dom:"
+      if (message.text().startsWith(prefix)) inputEvents.push(message.text().slice(prefix.length))
+    })
+    // Capture before the delegated input handler parses and re-renders the DOM.
+    // This listener only reads the fixture editor and never cancels input.
+    await editor.evaluate((element) =>
+      element.addEventListener(
+        "input",
+        (event) =>
+          console.debug(
+            "composer-input-event-dom:" +
+              JSON.stringify({
+                html: element.innerHTML,
+                inputType: event instanceof InputEvent ? event.inputType : null,
+              }),
+          ),
+        { capture: true },
+      ),
+    )
+    if (input === "clipboard-paste") {
+      // This seeds an input fixture, never evidence for a reply Copy button.
+      await context.grantPermissions(["clipboard-read", "clipboard-write"])
+      await page.evaluate((value) => navigator.clipboard.writeText(value), text)
+      const clipboard = await page.evaluate(() => navigator.clipboard.readText())
+      await info.attach("paste-fixture-raw-clipboard", {
+        body: JSON.stringify({ raw: clipboard, normalization: "Only clipboard precondition: CRLF to LF" }),
+        contentType: "application/json",
+      })
+      expect(clipboard.replace(/\r\n/g, "\n")).toBe(text)
+      await editor.press("ControlOrMeta+V")
+    }
+    if (input === "keyboard-lines") {
+      const lines = text.split("\n")
+      for (const [index, line] of lines.entries()) {
+        if (index > 0) await editor.press("Shift+Enter")
+        if (line) await editor.pressSequentially(line)
+      }
+    }
+    if (input === "automation-fill") await editor.fill(text)
+    await info.attach("composer-input-source-and-dom", {
+      body: JSON.stringify({
+        input,
+        expectedText: text,
+        inputEvents,
+        clipboardPurpose:
+          input === "clipboard-paste" ? "isolated paste input fixture, not reply-copy validation" : null,
+        dom: await editor.evaluate((element) => ({ html: element.innerHTML, text: element.textContent })),
+      }),
+      contentType: "application/json",
+    })
+    expect(state.prompts).toEqual([])
+    await page.locator('[data-action="prompt-submit"]:visible').click()
+    await expect.poll(() => state.prompts.length).toBe(1)
+    await info.attach("composer-captured-prompt-request", {
+      body: JSON.stringify(state.prompts),
+      contentType: "application/json",
+    })
+    // Exact comparison deliberately does not normalize whitespace or blank runs.
+    expect(state.prompts).toEqual([
+      {
+        sessionID,
+        body: expect.objectContaining({ prompt: expect.objectContaining({ text }) }),
+      },
+    ])
+  })
 }
 
 test("the submit SVG changes between Send and Stop as the same Web composer becomes busy and idle", async ({
@@ -129,7 +254,7 @@ test("the submit SVG follows idle and busy sessions when switching retained Web 
   const state = await setup(page)
   const button = page.locator('[data-action="prompt-submit"]')
   for (const id of [sessionID, alternateID, sessionID, alternateID, sessionID]) {
-    await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(id)}"]`).click()
+    await page.locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(id)}"]`).click()
     await expect(page).toHaveURL(href(id))
     await expect(button).toHaveAttribute("aria-label", id === sessionID ? "Stop" : "Send")
     await expect(button.locator("svg use")).toHaveAttribute(
@@ -217,7 +342,7 @@ test("the submit SVG stays consistent after model picker Escape, Send and retain
   await inspectButton(true)
   await inspectModel()
   for (const id of [alternateID, sessionID, alternateID, sessionID]) {
-    await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(id)}"]`).click()
+    await page.locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(id)}"]`).click()
     await expect(page).toHaveURL(href(id))
     await inspectModel()
     await inspectButton(id === sessionID)
@@ -399,9 +524,6 @@ for (const phase of ["closing", "detached"] as const) {
       await expect(trigger).toHaveText("Local Luna")
       const closing = await page.locator('[data-component="menu-v2-content"][data-closed]').elementHandle()
       if (!closing) throw new Error("The selected model's closing menu must still be mounted")
-      const bounds = await trigger.boundingBox()
-      if (!bounds) throw new Error("Model trigger must remain visible")
-      await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
       // Exercise both the still-closing layer and the delayed-focus window after
       // its actual CSS animation ends, without replacing RAF or DOM visibility.
       if (phase === "detached") {
@@ -409,8 +531,9 @@ for (const phase of ["closing", "detached"] as const) {
         await page.waitForFunction((element) => !element.isConnected, closing, { polling: "raf" })
       }
       if (phase === "closing") expect(await closing.evaluate((element) => element.isConnected)).toBe(true)
-      await page.mouse.down()
-      await page.mouse.up()
+      // Model variants can resize the toolbar after selection. Target the real
+      // trigger rather than coordinates captured before that layout update.
+      await trigger.click()
       await expect(trigger).toHaveAttribute("aria-expanded", "true")
       await expect(menu).toBeVisible()
       const search = menu.getByPlaceholder("Search models")

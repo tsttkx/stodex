@@ -23,6 +23,7 @@ const PathInfo = Schema.Struct({
   config: Schema.String,
   worktree: Schema.String,
   directory: Schema.String,
+  directoryStatus: Schema.optional(Schema.Literals(["available", "missing", "not-directory", "unavailable"])),
 }).annotate({ identifier: "Path" })
 
 export const VcsDiffQuery = Schema.Struct({
@@ -48,6 +49,7 @@ export const InstancePaths = {
   vcs: "/vcs",
   vcsStatus: "/vcs/status",
   vcsDiff: "/vcs/diff",
+  vcsReview: "/vcs/review",
   vcsDiffRaw: "/vcs/diff/raw",
   vcsApply: "/vcs/apply",
   command: "/command",
@@ -78,8 +80,7 @@ export const InstanceApi = HttpApi.make("instance")
           OpenApi.annotations({
             identifier: "path.get",
             summary: "Get paths",
-            description:
-              "Retrieve the current working directory and related path information for the Stodex instance.",
+            description: "Retrieve the current working directory and related path information for the Stodex instance.",
           }),
         ),
         HttpApiEndpoint.get("vcs", InstancePaths.vcs, {
@@ -111,6 +112,17 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "vcs.diff",
             summary: "Get VCS diff",
             description: "Retrieve the current git diff for the working tree or against the default branch.",
+          }),
+        ),
+        HttpApiEndpoint.get("vcsReview", InstancePaths.vcsReview, {
+          query: Schema.Struct({ ...WorkspaceRoutingQueryFields, ...Vcs.ReviewQueryFields }),
+          success: Vcs.ReviewResult,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "vcs.review",
+            summary: "Read Web review scopes",
+            description:
+              "Read unstaged, staged, or committed changes and paged commit history without modifying the repository.",
           }),
         ),
         HttpApiEndpoint.get("vcsDiffRaw", InstancePaths.vcsDiffRaw, {

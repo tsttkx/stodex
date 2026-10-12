@@ -1,3 +1,4 @@
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test } from "@playwright/test"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -6,7 +7,7 @@ import path from "node:path"
 
 const directory = process.env.STODEX_EDITOR_DIRECTORY ?? ""
 const server = process.env.STODEX_EDITOR_SERVER ?? "http://127.0.0.1:4096"
-const client = createStodexClient({ baseUrl: server, directory })
+const client = createStodexClient({ headers: realServerHeaders(), baseUrl: server, directory })
 
 test.describe("Real workspace text editor", () => {
   test.skip(process.env.STODEX_EDITOR_E2E !== "1", "Requires a selected production host and isolated test workspace")
@@ -65,7 +66,9 @@ test.describe("Real workspace text editor", () => {
       if (route.request().method() !== "PUT") return route.continue()
       writes.push(route.request().postDataJSON().content)
       if (writes.length !== 1) return route.continue()
-      const response = await route.fetch()
+      const response = await route.fetch({
+        headers: { ...route.request().headers(), ...realServerHeaders() },
+      })
       received.resolve()
       await release.promise
       await route.fulfill({ response })

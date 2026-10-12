@@ -30,7 +30,7 @@ const questions = [{ header: "Blueprint", question: "Approve the two-stage websi
 ] }]
 
 for (const ending of ["answered", "rejected", "interrupted", "v2"] as const) {
-  it.instance(`background question ${ending} records the interaction and queues only one progress response`, () => Effect.gen(function* () {
+  it.instance(`background question ${ending} retains records and cancels its stale queued progress response`, () => Effect.gen(function* () {
     const sessions = yield* Session.Service
     const current = yield* SessionStore.Service
     const database = yield* Database.Service
@@ -73,7 +73,8 @@ for (const ending of ["answered", "rejected", "interrupted", "v2"] as const) {
     expect(records[0]?.text).toContain("Yes：Use the proposed plan")
     expect(records[0]?.text).toContain("工作流状态：paused")
     expect(records[1]?.text).toContain(ending === "answered" || ending === "v2" ? "答复：Yes" : "未收到答复，也未授予确认")
-    const inputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, root.id)).all().pipe(Effect.orDie)
+    const inputs = yield* pollWithTimeout(database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, root.id)).all().pipe(Effect.orDie,
+      Effect.map((inputs) => inputs.length === 1 && inputs[0]!.cancelled_seq !== null ? inputs : undefined)), "Stale question reminder was not cancelled")
     expect(inputs).toHaveLength(1)
     expect(inputs[0]?.promoted_seq).toBeNull()
     const admission = yield* database.db.select().from(EventTable).where(and(
@@ -96,7 +97,7 @@ for (const ending of ["answered", "rejected", "interrupted", "v2"] as const) {
     expect(yield* question.list()).toHaveLength(0)
     yield* SessionInput.promoteNextQueuedInput(database.db, events, root.id)
     const promoted = (yield* current.context(root.id)).find((message) => message.type === "user")
-    expect(promoted?.metadata).toMatchObject({ workflowInteractionNotification: true, workflowNotification: true, taskNotification: true })
+    expect(promoted).toBeUndefined()
     expect((yield* current.context(root.id)).filter((message) => message.type === "synthetic")).toHaveLength(2)
   }), 30_000)
 }

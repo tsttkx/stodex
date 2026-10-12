@@ -27,6 +27,42 @@ export function createTextFragment(content: string): DocumentFragment {
   return fragment
 }
 
+// Chromium can represent entered lines as inline text followed by DIV/P blocks.
+// A lone BR inside an empty block is its caret placeholder, not another line.
+export function visitEditorDOM(
+  root: Node,
+  visitor: { text: (text: string) => void; pill: (element: HTMLElement) => void },
+): void {
+  const block = (node: Node | undefined) =>
+    node?.nodeType === Node.ELEMENT_NODE && ["DIV", "P"].includes((node as HTMLElement).tagName)
+  const visit = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      visitor.text(node.textContent ?? "")
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    const element = node as HTMLElement
+    if (element.dataset.type === "file" || element.dataset.type === "agent") {
+      visitor.pill(element)
+      return
+    }
+    if (element.tagName === "BR") {
+      visitor.text("\n")
+      return
+    }
+    if (block(element) && element.childNodes.length === 1 && element.firstElementChild?.tagName === "BR") return
+    children(element)
+  }
+  const children = (node: Node) => {
+    const items = Array.from(node.childNodes)
+    items.forEach((item, index) => {
+      if (index > 0 && (block(item) || block(items[index - 1]))) visitor.text("\n")
+      visit(item)
+    })
+  }
+  children(root)
+}
+
 export function getNodeLength(node: Node): number {
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return 1
   return (node.textContent ?? "").replace(/\u200B/g, "").length
@@ -36,9 +72,14 @@ export function getTextLength(node: Node): number {
   if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? "").replace(/\u200B/g, "").length
   if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "BR") return 1
   let length = 0
-  for (const child of Array.from(node.childNodes)) {
-    length += getTextLength(child)
-  }
+  visitEditorDOM(node, {
+    text: (text) => {
+      length += text.replace(/\u200B/g, "").length
+    },
+    pill: (element) => {
+      length += getNodeLength(element)
+    },
+  })
   return length
 }
 

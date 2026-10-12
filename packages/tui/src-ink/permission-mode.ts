@@ -49,73 +49,12 @@ export function sessionPermissionMode(
 }
 
 export function permissionModeRules(mode: PermissionMode, _hasPlanAgent = true): PermissionRuleset {
-  if (mode === "default") {
-    return [
-      { permission: "edit", pattern: "*", action: "ask", origin: "mode" },
-      { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
-      { permission: "external_directory", pattern: "*", action: "ask", origin: "mode" },
-      { permission: "workflow.start", pattern: "*", action: "ask", origin: "mode" },
-    ]
-  }
-  if (mode === "acceptEdits") {
-    return [
-      { permission: "edit", pattern: "*", action: "allow", origin: "mode" },
-      { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
-      { permission: "external_directory", pattern: "*", action: "ask", origin: "mode" },
-      { permission: "workflow.start", pattern: "*", action: "ask", origin: "mode" },
-    ]
-  }
-  if (mode === "plan") {
-    return PermissionModeRules.planRules.map((rule) => ({ permission: rule.action, pattern: rule.resource, action: rule.effect, origin: rule.origin }))
-  }
-  if (mode === "dontAsk") return [{ permission: "*", pattern: "*", action: "deny", origin: "mode" }]
-  if (mode === "bypassPermissions") return [{ permission: "*", pattern: "*", action: "allow", origin: "mode" }]
-  // The backend applies CCB's classifier to these ask rules when the session
-  // metadata identifies Auto Mode.
-  return PermissionModeRules.autoRules.map((rule) => ({ permission: rule.action, pattern: rule.resource, action: rule.effect, origin: rule.origin }))
+  return PermissionModeRules.rules(mode).map(rule => ({ permission: rule.action, pattern: rule.resource, action: rule.effect, origin: rule.origin }))
 }
 
-export function withPermissionModeRules(
-  base: PermissionRuleset,
-  mode: PermissionMode,
-  hasPlanAgent = true,
-): PermissionRuleset {
-  return [...stripPermissionModeRules(base), ...permissionModeRules(mode, hasPlanAgent)]
-}
-
-function stripPermissionModeRules(base: PermissionRuleset): PermissionRuleset {
-  if (base.some((rule) => rule.origin === "mode")) return base.filter((rule) => rule.origin !== "mode")
-  // The previous generated plan block omitted edit when a plan agent existed,
-  // or appended it last. Keep recognizing both untagged persisted shapes.
-  const legacyPlan = permissionModeRules("plan").filter(rule => rule.permission !== "edit")
-  const blocks = [
-    permissionModeRules("plan"),
-    [...legacyPlan, { permission: "edit", pattern: "*", action: "deny" as const }],
-    legacyPlan,
-    permissionModeRules("default"),
-    permissionModeRules("acceptEdits"),
-    permissionModeRules("auto"),
-    permissionModeRules("bypassPermissions"),
-    permissionModeRules("dontAsk"),
-  ]
-  const result: PermissionRuleset = []
-  for (let index = 0; index < base.length; ) {
-    const block = blocks.find((candidate) =>
-      candidate.every((rule, offset) => {
-        const existing = base[index + offset]
-        return (
-          existing?.permission === rule.permission &&
-          existing.pattern === rule.pattern &&
-          existing.action === rule.action
-        )
-      }),
-    )
-    if (block) {
-      index += block.length
-      continue
-    }
-    result.push(base[index]!)
-    index++
-  }
-  return result
+export function withPermissionModeRules(base: PermissionRuleset, mode: PermissionMode, _hasPlanAgent = true): PermissionRuleset {
+  return PermissionModeRules.withRules(
+    base.map(rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action, ...(rule.origin ? { origin: rule.origin } : {}) })),
+    mode,
+  ).map(rule => ({ permission: rule.action, pattern: rule.resource, action: rule.effect, ...(rule.origin ? { origin: rule.origin } : {}) }))
 }

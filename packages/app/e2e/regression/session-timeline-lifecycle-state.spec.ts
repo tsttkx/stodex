@@ -19,7 +19,8 @@ for (const expanded of [false, true]) {
       messages: [userMessage(), assistantMessage([shell(id, "completed", lines(3))])],
       settings: { shellToolPartsExpanded: expanded },
     })
-    const trigger = page.locator(`[data-timeline-part-id="${id}"] [data-slot="collapsible-trigger"]`)
+    await page.locator(".assistant-process-header").click()
+    const trigger = page.locator(`[data-tool-part-id="${id}"] > .web-tool-row`)
     await expect(trigger).toHaveAttribute("aria-expanded", String(expanded))
     await trigger.click()
     await expect(trigger).toHaveAttribute("aria-expanded", String(!expanded))
@@ -28,6 +29,8 @@ for (const expanded of [false, true]) {
     await timeline.send(partUpdated(textPart(`prt_sibling_${expanded}`, "Sibling content")), 180)
     await timeline.send(status("busy"), 100)
     await timeline.send(status("idle"), 250)
+    await expect(page.locator(".assistant-process-header")).toHaveAttribute("aria-expanded", "false")
+    await page.locator(".assistant-process-header").click()
     await expect(trigger).toHaveAttribute("aria-expanded", String(!expanded))
   })
 }

@@ -2,7 +2,9 @@ import { parseCommentNote, readCommentMetadata } from "@/utils/comment-note"
 import { AssistantMessage, Part, SessionStatus, SnapshotFileDiff, UserMessage } from "@stodex-ai/sdk/v2"
 import { groupParts, renderable, type PartGroup } from "@stodex-ai/session-ui/message-part"
 import { TimelineRow, type SummaryDiff } from "./timeline-row"
-import { webProcessRows } from "./web-process-rows"
+import { isWebCompactionContext, webProcessRows } from "./web-process-rows"
+import { webAgentNotification, webAgentPart, webTaskNotification } from "@/utils/web-task-notification"
+import { webTurnDiffs } from "./web-turn-diffs"
 
 export { TimelineRow, type SummaryDiff } from "./timeline-row"
 
@@ -55,6 +57,7 @@ export namespace Timeline {
     const assistantPartRefs = assistantMessages.flatMap((message, messageIndex) =>
       getMessageParts(message.id)
         .filter((part) => renderable(part, showReasoning))
+        .filter((part) => !groupProcess || (!webAgentPart(part) && !isWebCompactionContext(part)))
         .map((part) => ({ messageID: message.id, messageIndex, part })),
     )
     const assistantItems =
@@ -75,7 +78,9 @@ export namespace Timeline {
             ),
           ]
         : groupParts(assistantPartRefs).map((group) => ({ type: "part" as const, group }))
-    if (previousUserMessage) rows.push(new TimelineRow.TurnGap({ userMessageID: userMessage.id }))
+    const agentNotice =
+      groupProcess && webAgentNotification(userMessage.id, webTaskNotification(userMessage, userParts))
+    if (previousUserMessage && !agentNotice) rows.push(new TimelineRow.TurnGap({ userMessageID: userMessage.id }))
 
     if (comments.length > 0)
       rows.push(
@@ -84,12 +89,13 @@ export namespace Timeline {
         }),
       )
 
-    rows.push(
-      new TimelineRow.UserMessage({
-        userMessageID: userMessage.id,
-        anchor: comments.length === 0,
-      }),
-    )
+    if (!agentNotice)
+      rows.push(
+        new TimelineRow.UserMessage({
+          userMessageID: userMessage.id,
+          anchor: comments.length === 0,
+        }),
+      )
 
     if (compaction) {
       rows.push(
@@ -160,7 +166,9 @@ export namespace Timeline {
 
     if (isActive && status === "retry") rows.push(new TimelineRow.Retry({ userMessageID: userMessage.id }))
 
-    const diffs = (userMessage.summary?.diffs ?? [])
+    const diffs = (
+      userMessage.summary?.diffs ?? (groupProcess ? webTurnDiffs(assistantPartRefs.map((ref) => ref.part)) : [])
+    )
       .reduceRight<SummaryDiff[]>((result, diff) => {
         if (!isSummaryDiff(diff)) return result
         if (result.some((item) => item.file === diff.file)) return result

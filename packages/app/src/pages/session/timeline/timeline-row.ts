@@ -2,7 +2,7 @@ import type { SnapshotFileDiff } from "@stodex-ai/sdk/v2"
 import type { PartGroup } from "@stodex-ai/session-ui/message-part"
 import { Data, Equal } from "effect"
 
-export type SummaryDiff = SnapshotFileDiff & { file: string }
+export type SummaryDiff = SnapshotFileDiff & { file: string; edits?: SummaryDiff[] }
 
 export namespace TimelineRow {
   export class TurnGap extends Data.TaggedClass("TurnGap")<{

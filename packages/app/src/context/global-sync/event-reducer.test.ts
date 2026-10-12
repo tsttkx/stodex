@@ -1,3 +1,4 @@
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { describe, expect, test } from "bun:test"
 import type { Message, Part, PermissionRequest, Project, QuestionRequest, Session } from "@stodex-ai/sdk/v2/client"
 import { createStore } from "solid-js/store"
@@ -134,6 +135,36 @@ describe("applyGlobalEvent", () => {
 })
 
 describe("applyDirectoryEvent", () => {
+  test("reused part IDs keep directory deltas and removals scoped to their message", () => {
+    const first = { ...textPart("txt-0", "session", "first"), text: "First" }
+    const second = { ...textPart("txt-0", "other", "second"), text: "Second" }
+    const [store, setStore] = createStore(baseState({ part: { first: [first], second: [second] } }))
+    for (const part of [first, second])
+      applyDirectoryEvent({
+        event: {
+          type: "message.part.delta",
+          properties: { messageID: part.messageID, partID: part.id, field: "text", delta: " delta" },
+        },
+        store,
+        setStore,
+        push() {},
+        directory: "/tmp",
+        loadLsp() {},
+      })
+    expect(store.part_text_accum_delta[partTextKey(first)]).toBe("First delta")
+    expect(store.part_text_accum_delta[partTextKey(second)]).toBe("Second delta")
+    applyDirectoryEvent({
+      event: { type: "message.part.removed", properties: { messageID: first.messageID, partID: first.id } },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.part_text_accum_delta[partTextKey(first)]).toBeUndefined()
+    expect(store.part_text_accum_delta[partTextKey(second)]).toBe("Second delta")
+  })
+
   test("initializes text delta accumulation from the current part text", () => {
     const part = { ...textPart("part", "session", "message"), text: "existing" }
     const [store, setStore] = createStore(baseState({ part: { message: [part] } }))
@@ -150,7 +181,7 @@ describe("applyDirectoryEvent", () => {
       loadLsp() {},
     })
 
-    expect(store.part_text_accum_delta.part).toBe("existing appended")
+    expect(store.part_text_accum_delta[partTextKey(part)]).toBe("existing appended")
     expect((store.part.message?.[0] as { text: string }).text).toBe("existing appended")
   })
 

@@ -205,20 +205,30 @@ const layer = Layer.effect(
 
       const cwd = path.dirname(dotgit)
       const git = run(cwd, proc)
-      const paths = yield* Effect.all(
-        {
-          topLevel: git(["rev-parse", "--show-toplevel"]),
-          gitDir: git(["rev-parse", "--git-dir"]),
-          commonDir: git(["rev-parse", "--git-common-dir"]),
-        },
-        { concurrency: "unbounded" },
-      )
-      if (paths.gitDir.exitCode !== 0 || paths.commonDir.exitCode !== 0) return undefined
+      // One process also gives a consistent metadata snapshot. Keep top-level
+      // last: bare repositories emit both metadata paths before that flag fails.
+      const result = yield* git(["rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel"])
+      const paths = result.text.replace(/\r?\n$/, "").split(/\r?\n/)
+      // Git does not NUL-delimit rev-parse paths. Fall back for the uncommon
+      // POSIX case where a checkout or an external metadata path has newlines.
+      if (/[\r\n]/.test(cwd) || paths.length > (result.exitCode === 0 ? 3 : 2)) {
+        const [top, metadata, common] = yield* Effect.all(
+          [git(["rev-parse", "--show-toplevel"]), git(["rev-parse", "--git-dir"]), git(["rev-parse", "--git-common-dir"])],
+          { concurrency: "unbounded" },
+        )
+        if (metadata.exitCode !== 0 || common.exitCode !== 0) return undefined
+        return new Repository({
+          worktree: AbsolutePath.make(top.exitCode === 0 ? resolvePath(cwd, top.text.replace(/\r?\n$/, "")) : cwd),
+          gitDirectory: AbsolutePath.make(resolvePath(cwd, metadata.text.replace(/\r?\n$/, ""))),
+          commonDirectory: AbsolutePath.make(resolvePath(cwd, common.text.replace(/\r?\n$/, ""))),
+        })
+      }
+      if (!paths[0] || !paths[1] || (result.exitCode === 0 && !paths[2])) return undefined
 
       return new Repository({
-        worktree: AbsolutePath.make(paths.topLevel.exitCode === 0 ? resolvePath(cwd, paths.topLevel.text) : cwd),
-        gitDirectory: AbsolutePath.make(resolvePath(cwd, paths.gitDir.text)),
-        commonDirectory: AbsolutePath.make(resolvePath(cwd, paths.commonDir.text)),
+        worktree: AbsolutePath.make(result.exitCode === 0 ? resolvePath(cwd, paths[2]) : cwd),
+        gitDirectory: AbsolutePath.make(resolvePath(cwd, paths[0])),
+        commonDirectory: AbsolutePath.make(resolvePath(cwd, paths[1])),
       })
     })
 

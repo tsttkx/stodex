@@ -1,3 +1,4 @@
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { describe, expect, test } from "bun:test"
 import type { retry } from "@stodex-ai/core/util/retry"
 import type { Message, StodexClient, Part, Session } from "@stodex-ai/sdk/v2/client"
@@ -914,7 +915,7 @@ describe("server session", () => {
     store.optimistic.remove({ sessionID: "child", messageID: message.id })
 
     expect(store.data.part[message.id]).toBeUndefined()
-    expect(store.data.part_text_accum_delta[part.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBeUndefined()
   })
 
   test("does not remove content confirmed by a message event", () => {
@@ -991,7 +992,7 @@ describe("server session", () => {
     await loading
 
     expect(store.data.part[message.id]).toEqual([kept])
-    expect(store.data.part_text_accum_delta[removed.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(removed)]).toBeUndefined()
   })
 
   test("clears a stale delta buffer when a refresh replaces its part", async () => {
@@ -1010,7 +1011,7 @@ describe("server session", () => {
     await store.sync("child", { force: true })
 
     expect(store.data.part[message.id]).toEqual([fetched])
-    expect(store.data.part_text_accum_delta[stale.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(stale)]).toBeUndefined()
   })
 
   test("preserves a non-durable delta received before refresh", async () => {
@@ -1028,7 +1029,7 @@ describe("server session", () => {
     await store.sync("child", { force: true })
 
     expect(store.data.part[message.id]).toEqual([{ ...part, text: "stale delta" }])
-    expect(store.data.part_text_accum_delta[part.id]).toBe("stale delta")
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBe("stale delta")
   })
 
   test("accepts fetched text that intentionally replaces an accumulated prefix", async () => {
@@ -1047,7 +1048,7 @@ describe("server session", () => {
     await store.sync("child", { force: true })
 
     expect(store.data.part[message.id]).toEqual([fetched])
-    expect(store.data.part_text_accum_delta[part.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBeUndefined()
   })
 
   test("preserves an unpersisted delta suffix after partial server catch-up", async () => {
@@ -1066,7 +1067,7 @@ describe("server session", () => {
     await store.sync("child", { force: true })
 
     expect(store.data.part[message.id]).toEqual([{ ...part, text: "abc" }])
-    expect(store.data.part_text_accum_delta[part.id]).toBe("abc")
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBe("abc")
   })
 
   test("clears delta state after exact server catch-up", async () => {
@@ -1085,7 +1086,7 @@ describe("server session", () => {
     await store.sync("child", { force: true })
 
     expect(store.data.part[message.id]).toEqual([fetched])
-    expect(store.data.part_text_accum_delta[part.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBeUndefined()
   })
 
   test("uses the successful retry response over events from a failed attempt", async () => {
@@ -1217,7 +1218,7 @@ describe("server session", () => {
     await loading
 
     expect(store.data.part[message.id]).toBeUndefined()
-    expect(store.data.part_text_accum_delta[part.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBeUndefined()
   })
 
   test("clears load-owned orphan parts when all retries fail", async () => {
@@ -1383,8 +1384,8 @@ describe("server session", () => {
 
     store.optimistic.add({ sessionID: "child", message, parts: [optimistic] })
 
-    expect(store.data.part_text_accum_delta[stale.id]).toBeUndefined()
-    expect(store.data.part_text_accum_delta[optimistic.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(stale)]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(optimistic)]).toBeUndefined()
   })
 
   test("preserves removals during history prepend", async () => {
@@ -1596,7 +1597,7 @@ describe("server session", () => {
 
     expect(store.data.message.child).toEqual([])
     expect(store.data.part[message.id]).toBeUndefined()
-    expect(store.data.part_text_accum_delta[part.id]).toBeUndefined()
+    expect(store.data.part_text_accum_delta[partTextKey(part)]).toBeUndefined()
   })
 
   test("applies events without a directory store", () => {
@@ -1607,6 +1608,33 @@ describe("server session", () => {
     expect(ctx.store.get("root")?.directory).toBe("/repo")
     expect(ctx.store.data.session_working("root")).toBe(true)
     expect(ctx.get).toEqual([])
+  })
+
+  test.each([false, true])("keeps first-send activity through an idle host snapshot: %j", (explicit) => {
+    const statuses: Record<string, { type: "idle" }> = explicit ? { child: { type: "idle" } } : {}
+    const store = createServerSession(messageClient())
+    store.remember(session("child"))
+    store.set("session_status", "child", { type: "busy" })
+    store.optimistic.add({ sessionID: "child", message: userMessage("first"), parts: [textPart("first")] })
+    store.statusSnapshot("/repo")(statuses)
+    expect(store.data.session_working("child")).toBe(true)
+    expect(store.data.message.child[0].id).toBe("first")
+
+    // Failed admission releases the local message; a fresh idle snapshot can settle it.
+    store.optimistic.remove({ sessionID: "child", messageID: "first" })
+    store.statusSnapshot("/repo")(statuses)
+    expect(store.data.session_working("child")).toBe(false)
+  })
+
+  test("an old bootstrap snapshot cannot erase activity received while it was loading", () => {
+    const store = createServerSession(messageClient())
+    store.remember(session("child"))
+    const applySnapshot = store.statusSnapshot("/repo")
+    store.apply({ type: "session.status", properties: { sessionID: "child", status: { type: "busy" } } })
+    applySnapshot({})
+    expect(store.data.session_working("child")).toBe(true)
+    store.statusSnapshot("/repo")({})
+    expect(store.data.session_working("child")).toBe(false)
   })
 
   test.each([false, true])("evicts session metadata with a pinned parent cycle (self: %s)", (self) => {

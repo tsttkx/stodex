@@ -1,3 +1,4 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { useNavigate } from "@solidjs/router"
 import { useCommand, type CommandOption } from "@/context/command"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
@@ -35,6 +36,7 @@ export type SessionCommandContext = {
   focusInput: () => void
   review?: () => boolean
   fileBrowser?: () => boolean
+  workbenchTerminals?: () => boolean
 }
 
 const withCategory = (category: string) => {
@@ -59,6 +61,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const settings = useSettings()
   const sync = useSync()
   const terminal = useTerminal()
+  const directoryReady = () =>
+    platform.platform !== "web" || webDirectoryStatus(sync().data.path, sdk().directory) === "available"
   const layout = useLayout()
   const navigate = useNavigate()
   const { params, sessionKey, tabs, view } = useSessionLayout()
@@ -165,7 +169,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
   const isAutoAcceptActive = () => {
     const sessionID = params.id
-    if (platform.platform === "web") return permission.mode(sessionID, sdk().directory) === "bypassPermissions"
+    if (platform.platform === "web") return permission.mode(sessionID, sdk().directory) === "auto"
     if (sessionID) return permission.isAutoAccepting(sessionID, sdk().directory)
     return permission.isAutoAcceptingDirectory(sdk().directory)
   }
@@ -274,6 +278,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const closeTab = () => {
     const tab = closableTab()
     if (!tab) return
+    if (tab.startsWith("terminal:")) {
+      if (terminal.all().length === 1) view().terminal.close()
+      void terminal.close(tab.slice("terminal:".length))
+    }
     tabs().close(tab)
   }
 
@@ -305,14 +313,15 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const id = terminal.active()
     if (!id) return
     const last = terminal.all().length === 1
-    void terminal.close(id)
     if (last) view().terminal.close()
+    void terminal.close(id)
   }
 
   const chooseMcp = () => {
+    const owner = sessionOwnership.capture()
     void openDialog(
       () => import("@/components/dialog-select-mcp"),
-      (x) => dialog.show(() => <x.DialogSelectMcp />),
+      (x) => dialog.show(() => <x.DialogSelectMcp current={platform.platform === "web" ? owner.current : undefined} />),
     )
   }
 
@@ -320,7 +329,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     const sessionID = params.id
     if (platform.platform === "web") {
       void permission
-        .setMode(isAutoAcceptActive() ? "default" : "bypassPermissions", sessionID, sdk().directory)
+        .setMode(isAutoAcceptActive() ? "default" : "auto", sessionID, sdk().directory)
         .catch((error: unknown) => {
           showToast({
             title: language.t("permission.mode.saveFailed"),
@@ -819,7 +828,18 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.terminal.toggle"),
       keybind: "ctrl+`",
       slash: "terminal",
-      onSelect: () => view().terminal.toggle(),
+      onSelect: () => {
+        if (!actions.workbenchTerminals?.()) return view().terminal.toggle()
+        if (view().reviewPanel.opened() && tabs().active()?.startsWith("terminal:")) {
+          tabs().setActive("review")
+          view().terminal.close()
+          return
+        }
+        view().reviewPanel.open()
+        view().terminal.open()
+        const id = terminal.active()
+        if (id) tabs().open(`terminal:${id}`)
+      },
     }),
     viewCommand({
       id: "review.toggle",
@@ -908,30 +928,39 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     }),
   ]
 
-  command.register("session", () => [
-    ...(platform.platform === "web"
-      ? [
-          sessionCommand({
-            id: "web.agents.manager",
-            title: language.t("web.agents.manager.title"),
-            description: language.t("web.agents.manager.command"),
-            slash: "agents",
-            onSelect: () =>
-              void openDialog(
-                () => import("@/components/dialog-web-agent-manager"),
-                (mod) => dialog.show(() => <mod.DialogWebAgentManager />),
-              ),
-          }),
-        ]
-      : []),
-    ...sessionCmds(),
-    ...shareCmds(),
-    ...fileCmds(),
-    ...contextCmds(),
-    ...viewCmds(),
-    ...terminalCmds(),
-    ...messageCmds(),
-    ...mcpCmds(),
-    ...permissionsCmds(),
-  ])
+  command.register("session", () =>
+    [
+      ...(platform.platform === "web"
+        ? [
+            sessionCommand({
+              id: "web.agents.manager",
+              title: language.t("web.agents.manager.title"),
+              description: language.t("web.agents.manager.command"),
+              slash: "agents",
+              onSelect: () =>
+                void openDialog(
+                  () => import("@/components/dialog-web-agent-manager"),
+                  (mod) => dialog.show(() => <mod.DialogWebAgentManager />),
+                ),
+            }),
+          ]
+        : []),
+      ...sessionCmds(),
+      ...shareCmds(),
+      ...fileCmds(),
+      ...contextCmds(),
+      ...viewCmds(),
+      ...terminalCmds(),
+      ...messageCmds(),
+      ...mcpCmds(),
+      ...permissionsCmds(),
+    ].filter(
+      (option) =>
+        directoryReady() ||
+        option.id === "session.new" ||
+        option.id.startsWith("session.resume.") ||
+        option.id.startsWith("message.") ||
+        ["session.export", "session.share", "session.unshare", "session.tag", "terminal.close"].includes(option.id),
+    ),
+  )
 }

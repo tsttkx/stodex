@@ -106,6 +106,40 @@ describe("getTabReorderIndex", () => {
 })
 
 describe("createSessionTabs", () => {
+  test.each(["subagents", "terminal:pty_one", "browser:one"])(
+    "selects %s alongside files without loading it as a file",
+    (active) => {
+      createRoot((dispose) => {
+        const all = ["file://src/a.ts", active, "terminal:pty_two"]
+        const result = createSessionTabs({
+          tabs: () => ({ active: () => active, all: () => all }),
+          pathFromTab: (tab) => (tab.startsWith("file://") ? tab.slice(7) : undefined),
+          normalizeTab: (tab) => tab,
+          review: () => true,
+        })
+        expect(result.panelTabs()).toEqual(all)
+        expect(result.activeTab()).toBe(active)
+        expect(result.activeFileTab()).toBeUndefined()
+        expect(result.closableTab()).toBe(active)
+        dispose()
+      })
+    },
+  )
+
+  test("ignores removed side chat tabs restored from storage", () => {
+    createRoot((dispose) => {
+      const result = createSessionTabs({
+        tabs: () => ({ active: () => "side-chat:old", all: () => ["side-chat:old", "browser:one"] }),
+        pathFromTab: () => undefined,
+        normalizeTab: (tab) => tab,
+      })
+      expect(result.panelTabs()).toEqual(["browser:one"])
+      expect(result.activeTab()).toBe("browser:one")
+      expect(result.activeFileTab()).toBeUndefined()
+      dispose()
+    })
+  })
+
   test("normalizes the effective file tab", () => {
     createRoot((dispose) => {
       const [state] = createStore({

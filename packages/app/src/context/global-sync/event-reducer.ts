@@ -1,3 +1,4 @@
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { Binary } from "@stodex-ai/core/util/binary"
 import { produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type {
@@ -236,7 +237,7 @@ export function applyDirectoryEvent(input: {
           const parts = draft.part[props.messageID]
           if (parts) {
             for (const part of parts) {
-              delete draft.part_text_accum_delta[part.id]
+              delete draft.part_text_accum_delta[partTextKey(part)]
             }
           }
           delete draft.part[props.messageID]
@@ -249,7 +250,7 @@ export function applyDirectoryEvent(input: {
       if (SKIP_PARTS.has(part.type)) break
       input.setStore(
         produce((draft) => {
-          delete draft.part_text_accum_delta[part.id]
+          delete draft.part_text_accum_delta[partTextKey(part)]
         }),
       )
       const parts = input.store.part[part.messageID]
@@ -275,7 +276,7 @@ export function applyDirectoryEvent(input: {
       const props = event.properties as { messageID: string; partID: string }
       input.setStore(
         produce((draft) => {
-          delete draft.part_text_accum_delta[props.partID]
+          delete draft.part_text_accum_delta[partTextKey({ messageID: props.messageID, id: props.partID })]
         }),
       )
       const parts = input.store.part[props.messageID]
@@ -305,7 +306,7 @@ export function applyDirectoryEvent(input: {
       const current = parts[result.index]?.[field]
       input.setStore(
         "part_text_accum_delta",
-        props.partID,
+        partTextKey({ messageID: props.messageID, id: props.partID }),
         (existing) => (existing ?? (typeof current === "string" ? current : "")) + props.delta,
       )
       input.setStore(

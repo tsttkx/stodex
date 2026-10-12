@@ -216,7 +216,9 @@ for (const change of ["session", "shell", "draft", "attachment"] as const) {
       await submit(page, "/plan This stale description must not run")
       await started.promise
       if (change === "session") {
-        await page.locator(`.web-session-sidebar a[href="${href(alternateID)}"]`).click()
+        await page
+          .locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(alternateID)}"]`)
+          .click()
         await expect(page).toHaveURL(new RegExp(`/session/${alternateID}$`))
       }
       if (change === "shell") await page.keyboard.press("Control+Shift+X")

@@ -6,7 +6,7 @@ const serverB = `http://127.0.0.1:${Number(new URL(serverA).port) + 1}`
 const sessionA = session("ses_server_a", "C:/server-a", "Server A session")
 const sessionB = session("ses_server_b", "/home/server-b", "Server B session")
 
-test("closing the active server's last tab opens the remaining server tab", async ({ page }) => {
+test("Home server selection opens its own history without mixing origins or directories", async ({ page }) => {
   const requests: string[] = []
   await mockServers(page, requests)
   await page.addInitScript(
@@ -29,8 +29,18 @@ test("closing the active server's last tab opens the remaining server tab", asyn
   await page.goto(hrefA)
   await expect(page.getByText(sessionA.title).first()).toBeVisible()
 
-  const tabA = page.locator(`[data-titlebar-tab-slot]:has(a[href="${hrefA}"])`)
-  await tabA.locator('[data-slot="tab-close"] button').click()
+  await page.locator(".web-brand").click()
+  await page
+    .getByRole("button")
+    .filter({ has: page.locator('[data-action="home-server-collapse"]') })
+    .filter({ hasText: new URL(serverB).host })
+    .click()
+  await page.locator('[data-component="home-session-row"]').filter({ hasText: sessionB.title }).click()
+  await expect(page.locator(`a[data-action="history-session-select"][href="${hrefB}"]`)).toHaveAttribute(
+    "aria-current",
+    "page",
+  )
+  await expect(page.locator(`a[data-action="history-session-select"][href="${hrefA}"]`)).toHaveCount(0)
 
   await expect(page).toHaveURL(new RegExp(`${hrefB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`))
   await expect.poll(() => requests.some((url) => url.startsWith(`${serverB}/session/${sessionB.id}`))).toBe(true)
@@ -86,9 +96,25 @@ async function mockServers(page: Page, requests: string[]) {
     const current = url.origin === serverA ? sessionA : sessionB
     const directory = url.searchParams.get("directory")
     if (directory && directory !== current.directory) return json(route, { name: "InvalidDirectory" }, 500)
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({
+        status: 204,
+        headers: {
+          "access-control-allow-origin": "*",
+          "access-control-allow-headers": "*",
+          "access-control-allow-methods": "*",
+        },
+      })
+    if (/^\/api\/session\/[^/]+\/message$/.test(url.pathname)) return json(route, { data: [], cursor: {} })
+    if (
+      url.pathname === "/api/permission/request" ||
+      url.pathname === "/api/question/request" ||
+      url.pathname.endsWith("/agent-tasks")
+    )
+      return json(route, { data: [] })
     if (url.pathname === "/global/event" || url.pathname === "/event") return sse(route)
     if (url.pathname === "/global/health") return json(route, { healthy: true })
-    if (url.pathname === "/session") return json(route, [current])
+    if (url.pathname === "/experimental/session" || url.pathname === "/session") return json(route, [current])
     if (url.pathname === `/session/${current.id}`) return json(route, current)
     if (/^\/session\/[^/]+$/.test(url.pathname)) return json(route, { name: "NotFoundError" }, 404)
     if (url.pathname === `/session/${current.id}/message`) return json(route, [])

@@ -12,6 +12,7 @@ import { Schema } from "effect"
 import type { ServerConnection } from "@/context/server"
 import { sessionHref } from "@/utils/session-route"
 import { useServerSync } from "@/context/server-sync"
+import { useSettings } from "@/context/settings"
 
 export function DirectoryDataProvider(
   props: ParentProps<{
@@ -25,6 +26,7 @@ export function DirectoryDataProvider(
   const params = useParams()
   const sync = useSync()
   const serverSync = useServerSync()
+  const settings = useSettings()
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
   const slug = createMemo(() => base64Encode(directory()))
   const href = (sessionID: string) => {
@@ -34,8 +36,9 @@ export function DirectoryDataProvider(
   }
 
   createEffect(() => {
-    // A draft lives at /new-session?draftId=… and has no directory segment to normalize.
-    if (props.draftID || props.server?.()) return
+    // The new layout also redirects /:dir/session into a draft. Normalizing
+    // that temporary route can race the redirect and allocate a second draft.
+    if (props.draftID || props.server?.() || (!params.id && settings.general.newLayoutDesigns())) return
     const next = sync().data.path.directory
     if (!next || next === directory()) return
     const path = location.pathname.slice(slug().length + 1)
@@ -53,8 +56,11 @@ export function DirectoryDataProvider(
   createEffect(() => {
     const sessionID = params.id
     if (!sessionID) return
-    serverSync().session.pin(sessionID)
-    onCleanup(() => serverSync().session.unpin(sessionID))
+    const sessions = serverSync().session
+    sessions.pin(sessionID)
+    // Cleanup belongs to the store that was pinned. Reading the reactive
+    // server accessor while its route is being disposed re-enters that teardown.
+    onCleanup(() => sessions.unpin(sessionID))
   })
 
   return (

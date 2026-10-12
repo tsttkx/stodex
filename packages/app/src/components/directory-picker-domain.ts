@@ -326,6 +326,7 @@ export function createDirectorySearch(args: {
   base: () => string | undefined
   home: () => string
   browseCurrent?: boolean
+  signal?: AbortSignal
 }) {
   const cache = new Map<string, Promise<Array<{ name: string; absolute: string }> | undefined>>()
   let current = 0
@@ -344,11 +345,12 @@ export function createDirectorySearch(args: {
   }
 
   const directories = async (directory: string) => {
+    if (args.signal?.aborted) return
     const key = trimPickerPath(directory)
     const existing = cache.get(key)
     if (existing) return existing
     const request = args.sdk.client.file
-      .list({ directory: key, path: "" })
+      .list({ directory: key, path: "" }, { signal: args.signal })
       .then((result) => (result.error ? undefined : (result.data ?? [])))
       .catch(() => undefined)
       .then((nodes) =>
@@ -368,7 +370,8 @@ export function createDirectorySearch(args: {
 
   return async (filter: string) => {
     const token = ++current
-    const active = () => token === current
+    const active = () => token === current && !args.signal?.aborted
+    if (!active()) return []
     const value = cleanPickerInput(filter)
     const input = scoped(value)
     if (!input) return [] as string[]
@@ -382,7 +385,7 @@ export function createDirectorySearch(args: {
     const query = normalizePickerDrive(input.path)
     if (!pathInput) {
       const results = await args.sdk.client.find
-        .files({ directory: input.directory, query, type: "directory", limit: 50 })
+        .files({ directory: input.directory, query, type: "directory", limit: 50 }, { signal: args.signal })
         .then((result) => result.data ?? [])
         .catch(() => [])
       if (!active()) return []

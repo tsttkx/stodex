@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { CoordinatorState, DynamicWorkflowRunProgress, Session } from "@stodex-ai/sdk/v2"
-import { sessionWorkflowRuns, workflowItems, workflowRuns, workflowTokens } from "./web-workflow-data"
+import { sessionWorkflowRuns, workflowItems, workflowPhases, workflowRuns, workflowTokens } from "./web-workflow-data"
 
 const host = "ses_host"
 const child: Session = {
@@ -29,6 +29,163 @@ const dynamic: DynamicWorkflowRunProgress = {
 }
 
 describe("Web CCB Workflow data boundary", () => {
+  test.each(["active", "cancelled"])(
+    "Static phase follows a blocked task instead of three completed attempts (%s)",
+    (status) => {
+      const coordinator: CoordinatorState = {
+        executions: [],
+        execution: { id: "static-blocked", status, graphRevision: 1, createdAt: 1 },
+        tasks: [
+          {
+            id: "t-001",
+            title: "Inspect evidence",
+            phase: 1,
+            phaseName: "Audit",
+            status: "blocked",
+            stateKind: "blocked",
+            blockedCode: "production_failed",
+            retryCount: 1,
+            reviewEscalated: true,
+            dependencies: [],
+          },
+        ],
+        jobs: ["worker", "reviewer", "worker"].map((role, index) => ({
+          id: `attempt-${index}`,
+          taskID: "t-001",
+          role,
+          status: "completed",
+          createdAt: index + 2,
+        })),
+      }
+      const item = workflowItems(coordinator, [], new Set(), new Set(), [], {}, {})[0]
+      expect(item.tasks).toEqual(coordinator.tasks)
+      expect(item.agents.map((agent) => agent.status)).toEqual(["completed", "completed", "completed"])
+      expect(item.agentDone).toBe(3)
+      expect(workflowPhases(item)).toEqual([{ id: "1", name: "Audit", status: "failed", done: 0, total: 1 }])
+    },
+  )
+
+  test("Static phase counts unstarted tasks and does not mistake review dispatch or prior failed attempts for acceptance", () => {
+    const coordinator: CoordinatorState = {
+      executions: [],
+      execution: { id: "static-results", status: "active", graphRevision: 1, createdAt: 1 },
+      tasks: [
+        { id: "accepted", phase: 1, phaseName: "Repeated", status: "completed", stateKind: "completed" },
+        { id: "unstarted", phase: 1, phaseName: "Repeated", status: "pending", stateKind: "waiting" },
+        { id: "review", phase: 2, phaseName: "Repeated", status: "pending_review", stateKind: "reviewer_running" },
+        { id: "ready", phase: 3, status: "pending_review", stateKind: "review_ready" },
+        { id: "done", phase: 4, status: "completed", stateKind: "completed" },
+        { id: "cancelled", phase: 5, status: "cancelled", stateKind: "cancelled" },
+      ].map((task) => ({ ...task, title: task.id, retryCount: 0, reviewEscalated: false, dependencies: [] })),
+      jobs: [{ id: "old-failed", taskID: "done", role: "worker", status: "failed", createdAt: 1 }],
+    }
+    const item = workflowItems(coordinator, [], new Set(), new Set(), [], {}, {})[0]
+    expect(workflowPhases(item)).toEqual([
+      { id: "1", name: "Repeated", status: "pending", done: 1, total: 2 },
+      { id: "2", name: "Repeated", status: "running", done: 0, total: 1 },
+      { id: "3", name: "Phase 3", status: "pending", done: 0, total: 1 },
+      { id: "4", name: "Phase 4", status: "completed", done: 1, total: 1 },
+      { id: "5", name: "Phase 5", status: "stopped", done: 0, total: 1 },
+    ])
+    expect(item.agents[0].status).toBe("failed")
+  })
+
+  test("Dynamic phases keep declared order, actual phase state and Agent counts", () => {
+    const item = workflowItems(
+      undefined,
+      workflowRuns([
+        {
+          ...dynamic,
+          declaredPhases: ["planned", "review"],
+          phases: [
+            { title: "planned", status: "done" },
+            { title: "recorded", status: "running" },
+          ],
+        },
+      ]),
+      new Set(),
+      new Set(),
+      [child],
+      {},
+      {},
+    )[0]
+    expect(item.agents.find((agent) => agent.sessionId === child.id)).toMatchObject({
+      createdAt: child.time.created,
+      updatedAt: child.time.updated,
+    })
+    expect(workflowPhases(item)).toEqual([
+      { id: "planned", name: "planned", status: "completed", done: 0, total: 0 },
+      { id: "review", name: "review", status: "running", done: 0, total: 1 },
+      { id: "recorded", name: "recorded", status: "running", done: 0, total: 0 },
+    ])
+  })
+
+  test("idle planning metadata does not turn a paused execution into a running or completed run", () => {
+    const coordinator: CoordinatorState = {
+      executions: [],
+      execution: { id: "static-paused", status: "paused", graphRevision: 1, createdAt: 1 },
+      tasks: [],
+      jobs: [],
+    }
+    const planning = {
+      ...child,
+      metadata: { staticWorkflow: { executionID: "static-paused", role: "coordinator", status: "running" } },
+    }
+    const idle = workflowItems(coordinator, [], new Set(), new Set(), [planning], {}, {})[0]
+    expect(idle.status).toBe("paused")
+    expect(idle.agents[0].status).toBe("paused")
+    expect(idle.agentDone).toBe(0)
+    const unknown = workflowItems(
+      coordinator,
+      [],
+      new Set(),
+      new Set(),
+      [{ ...planning, metadata: { staticWorkflow: { executionID: "static-paused", role: "coordinator" } } }],
+      {},
+      {},
+    )[0]
+    expect(unknown.status).toBe("paused")
+    expect(unknown.agents[0].status).toBe("paused")
+    expect(unknown.agentDone).toBe(0)
+
+    for (const live of [
+      { type: "busy" as const },
+      { type: "retry" as const, attempt: 1, message: "retry", next: 10 },
+    ]) {
+      const active = workflowItems(coordinator, [], new Set(), new Set(), [planning], {}, { [child.id]: live })[0]
+      expect(active.status).toBe("running")
+      expect(active.agents[0].status).toBe("running")
+      for (const status of ["completed", "failed", "cancelled"] as const) {
+        const terminal = workflowItems(
+          coordinator,
+          [],
+          new Set(),
+          new Set(),
+          [{ ...planning, metadata: { staticWorkflow: { ...planning.metadata.staticWorkflow, status } } }],
+          {},
+          { [child.id]: live },
+        )[0]
+        expect(terminal.status).toBe("paused")
+        expect(terminal.agents[0].status).toBe(status === "cancelled" ? "stopped" : status)
+      }
+    }
+    const permission = workflowItems(coordinator, [], new Set(), new Set([child.id]), [planning], {}, {})[0]
+    expect(permission.status).toBe("permission")
+  })
+
+  test("authoritative running Static job status is not downgraded by an absent scoped session status", () => {
+    const coordinator: CoordinatorState = {
+      executions: [],
+      execution: { id: "static-active", status: "active", graphRevision: 1, createdAt: 1 },
+      tasks: [],
+      jobs: [{ id: "worker-child", taskID: "task-worker", role: "worker", status: "running", createdAt: 1 }],
+    }
+    const item = workflowItems(coordinator, [], new Set(), new Set(), [], {}, {})[0]
+    expect(item.status).toBe("running")
+    expect(item.agents[0].status).toBe("running")
+    expect(item.agentDone).toBe(0)
+  })
+
   test("cold completed history leaves context tokens unknown instead of using cumulative progress", () => {
     const result = workflowItems(
       undefined,

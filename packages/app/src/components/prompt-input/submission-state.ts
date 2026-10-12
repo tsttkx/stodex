@@ -23,6 +23,7 @@ export function createPromptSubmissionState(input: {
     retarget(next: PromptTarget) {
       input.context.forEach(next.context.add)
       target = next
+      if (cleared !== undefined && !next.dirty()) cleared = next.current()
     },
     current: (value: PromptTarget) => target === value,
     restore() {

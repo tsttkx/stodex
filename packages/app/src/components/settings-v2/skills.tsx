@@ -4,6 +4,7 @@ import type { SkillMode, SkillV2Info } from "@stodex-ai/sdk/v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { webSkillSource } from "@/utils/web-skill-source"
+import { formatContextTokens } from "@/utils/web-context-format"
 import "./skills.css"
 
 const modes = ["on", "name-only", "user-only", "off"] as const
@@ -165,8 +166,7 @@ export function SettingsSkills(props: {
                     </span>
                     <span class="web-settings-skills-name">{name}</span>
                     <span class="web-settings-skills-meta">
-                      {item().source} · ~
-                      {item().tokens >= 1000 ? `${(item().tokens / 1000).toFixed(1)}k` : item().tokens} tok
+                      {item().source} · ~{formatContextTokens(item().tokens)} tok
                     </span>
                   </button>
                 )

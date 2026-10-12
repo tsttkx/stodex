@@ -67,7 +67,9 @@ test("add-dir pending grant cannot write project permissions or close another se
   )
   await page.goto(href(other.id))
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(saved.id)}"]`).click()
+  await page
+    .locator(`[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(saved.id)}"]`)
+    .click()
   await expect(page).toHaveURL(href(saved.id))
   const dialog = await command(page, "/add-dir D:/Allowed-owner", "web-add-directory")
   await dialog.getByRole("checkbox", { name: "Also remember for this project" }).check()
@@ -113,7 +115,7 @@ async function setup(page: Page, saved: Session, other?: Session) {
   const writes: string[] = []
   await mockStodexServer(page, {
     directory: saved.directory,
-    project: fixture.project,
+    project: { ...fixture.project, icon: { color: "purple" } },
     provider: fixture.provider,
     sessions,
     pageMessages: (id) => ({

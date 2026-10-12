@@ -1,3 +1,4 @@
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test } from "@playwright/test"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -5,6 +6,7 @@ import { base64Encode } from "@stodex-ai/core/util/encode"
 const enabled = process.env.STODEX_CAPABILITIES_E2E === "1"
 const directory = process.env.STODEX_CAPABILITIES_DIRECTORY ?? ""
 const client = createStodexClient({
+  headers: realServerHeaders(),
   baseUrl: process.env.STODEX_CAPABILITIES_SERVER ?? "http://127.0.0.1:4096",
   directory,
 })

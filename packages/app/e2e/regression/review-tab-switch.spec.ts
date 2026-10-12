@@ -21,7 +21,7 @@ test.use({ viewport: { width: 1440, height: 900 } })
 // The v2 review pane's diff data is workspace-scoped: switching between session
 // tabs in the same workspace must update its parameters reactively instead of
 // tearing the pane down and remounting it (which flickers).
-test("keeps the v2 review pane mounted when switching session tabs in a workspace", async ({ page }) => {
+test("keeps the v2 review pane mounted when switching history sessions in a workspace", async ({ page }) => {
   await setup(page)
 
   await page.goto(sessionHref(sessionA))
@@ -32,46 +32,52 @@ test("keeps the v2 review pane mounted when switching session tabs in a workspac
   const reviewTabPanel = page.getByRole("tabpanel", { name: /Review/ })
   await expect(reviewTab).toHaveAttribute("aria-controls", "session-side-panel-review-tabpanel")
   await expect(reviewTabPanel).toHaveAttribute("id", "session-side-panel-review-tabpanel")
-  const review = page.locator('#review-panel [data-component="session-review-v2"]')
+  const review = page.locator('#review-panel [data-component="web-review-panel"]')
   await expectAppVisible(review)
-  await expectAppVisible(page.getByRole("button", { name: "generated-0000.ts" }))
+  await expectAppVisible(page.locator('.web-review-file[data-file="src/generated-0000.ts"] .web-review-file-toggle'))
+  await expect.poll(() => page.locator(".web-review-file").count()).toBeLessThan(80)
   await writeProbe(page)
 
   await switchTab(page, titleB)
   await expectSessionTitle(page, titleB)
   await expectAppVisible(review)
-  await expectAppVisible(page.getByRole("button", { name: "generated-0000.ts" }))
+  await expectAppVisible(page.locator('.web-review-file[data-file="src/generated-0000.ts"] .web-review-file-toggle'))
   expect(await readProbe(page)).toBe(PROBE)
 
   await switchTab(page, titleA)
   await expectSessionTitle(page, titleA)
   await expectAppVisible(review)
-  await expectAppVisible(page.getByRole("button", { name: "generated-0000.ts" }))
+  await expectAppVisible(page.locator('.web-review-file[data-file="src/generated-0000.ts"] .web-review-file-toggle'))
   expect(await readProbe(page)).toBe(PROBE)
 
-  const viewport = page.locator('#review-panel [data-slot="session-review-v2-sidebar-tree"] .scroll-view__viewport')
+  const viewport = page.locator("#review-panel .web-review-files")
   await viewport.hover()
-  await page.mouse.wheel(0, 100_000)
+  await page.mouse.wheel(0, await viewport.evaluate((element) => element.scrollHeight))
   await expect
     .poll(() => viewport.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
     .toBeLessThanOrEqual(1)
-  await expect(page.getByRole("button", { name: "generated-2739.ts" })).toBeVisible()
+  await expect(
+    page.locator('.web-review-file[data-file="src/generated-2739.ts"] .web-review-file-toggle'),
+  ).toBeVisible()
+  await page.locator('.web-review-file[data-file="src/generated-2739.ts"] .web-review-file-toggle').click()
+  await expect(page.locator('.web-review-file[data-file="src/generated-2739.ts"] .web-review-detail')).toBeVisible()
+  await expect.poll(() => page.locator(".web-review-file").count()).toBeLessThan(80)
 })
 
 type Probed = HTMLElement & { __e2eProbe?: string }
 
 async function switchTab(page: Page, title: string) {
-  await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+  await page.locator('a[data-action="history-session-select"]', { hasText: title }).click()
 }
 
 async function writeProbe(page: Page) {
-  await page.locator('#review-panel [data-component="session-review-v2"]').evaluate((el, probe) => {
+  await page.locator('#review-panel [data-component="web-review-panel"]').evaluate((el, probe) => {
     ;(el as Probed).__e2eProbe = probe
   }, PROBE)
 }
 
 async function readProbe(page: Page) {
-  return page.locator('#review-panel [data-component="session-review-v2"]').evaluate((el) => (el as Probed).__e2eProbe)
+  return page.locator('#review-panel [data-component="web-review-panel"]').evaluate((el) => (el as Probed).__e2eProbe)
 }
 
 async function setup(page: Page) {

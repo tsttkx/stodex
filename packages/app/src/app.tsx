@@ -33,6 +33,7 @@ import { CommandProvider, useCommand, type CommandOption } from "@/context/comma
 import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
 import { ServerSDKProvider } from "@/context/server-sdk"
+import { WebSessionTransport } from "@/components/web-session-transport"
 import { ServerSyncProvider, useServerSync } from "@/context/server-sync"
 import { GlobalProvider, useGlobal } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
@@ -99,7 +100,9 @@ const SessionRoute = () => {
 
   return (
     <SessionRouteErrorBoundary sessionID={params.id}>
-      <SessionPage />
+      <WebSessionTransport>
+        <SessionPage />
+      </WebSessionTransport>
     </SessionRouteErrorBoundary>
   )
 }
@@ -120,7 +123,9 @@ function TargetServerRoute(props: ParentProps) {
       <Show when={conn()} fallback={<MissingServerRoute serverKey={parseServerKey(params.serverKey)} />}>
         {(connection) => (
           <ServerSDKProvider server={connection}>
-            <ServerSyncProvider server={connection}>{props.children}</ServerSyncProvider>
+            <ServerSyncProvider server={connection}>
+              <WebSessionTransport>{props.children}</WebSessionTransport>
+            </ServerSyncProvider>
           </ServerSDKProvider>
         )}
       </Show>

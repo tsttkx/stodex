@@ -46,7 +46,7 @@ async function setup(page: Page, draft = false, delayed = false) {
     const tag = url.origin === serverB ? "B" : "A"
     const directory = tag === "B" ? directoryB : "C:/settings-default-A"
     const current = sessions[url.origin]
-    const project = { ...fixture.project, worktree: directory }
+    const project = { ...fixture.project, worktree: directory, icon: { color: "purple" } }
     const json = (data: unknown) => route.fulfill({ json: data, headers: { "access-control-allow-origin": "*" } })
     const header = request.headers()["x-stodex-directory"]
     const scope =
@@ -105,6 +105,8 @@ async function setup(page: Page, draft = false, delayed = false) {
     if (url.pathname === "/project") return json([project])
     if (url.pathname === "/project/current") return json(project)
     if (url.pathname === "/session") return json([current])
+    if (url.pathname === "/experimental/session") return json([current])
+    if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: [], cursor: {} })
     if (url.pathname === `/session/${sessionID}`) {
       if (request.method() !== "GET") Object.assign(current, request.postDataJSON())
       return json(current)

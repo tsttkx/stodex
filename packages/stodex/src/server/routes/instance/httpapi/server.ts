@@ -108,6 +108,7 @@ import { experimentalHandlers } from "./handlers/experimental"
 import { fileHandlers } from "./handlers/file"
 import { globalHandlers } from "./handlers/global"
 import { nativeHandlers } from "./handlers/native"
+import { webConnectionHandlers } from "./handlers/web-connection"
 import { NativeDirectoryPicker } from "@/server/native-directory-picker"
 import { instanceHandlers } from "./handlers/instance"
 import { mcpHandlers } from "./handlers/mcp"
@@ -166,7 +167,7 @@ const ptyConnectHttpApiAuthLayer = ptyConnectAuthorizationLayer.pipe(Layer.provi
 const serverHttpApiAuthLayer = serverAuthorizationLayer.pipe(Layer.provide(ServerAuth.Config.layer))
 const workspaceRoutingLive = workspaceRoutingLayer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal))
 const rootApiRoutes = HttpApiBuilder.layer(RootHttpApi).pipe(
-  Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, nativeHandlers]),
+  Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, nativeHandlers, webConnectionHandlers]),
   Layer.provide(NativeDirectoryPicker.layer),
   Layer.provide(schemaErrorLayer),
   Layer.provide(httpApiAuthLayer),

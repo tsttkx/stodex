@@ -255,6 +255,7 @@ async function setup(
     if (["/global/event", "/event"].includes(url.pathname))
       return route.fulfill({ contentType: "text/event-stream", body: ": ok\n\n" })
     if (url.pathname === "/session") return json(route, [current])
+    if (url.pathname === "/experimental/session") return json(route, [current])
     if (url.pathname === `/session/${sessionID}`) return json(route, current)
     if (url.pathname === `/session/${sessionID}/message`)
       return json(
@@ -295,6 +296,7 @@ async function setup(
       id: current.projectID,
       worktree: current.directory,
       vcs: "git",
+      icon: { color: "purple" },
       time: { created: 1, updated: 1 },
       sandboxes: [],
     }

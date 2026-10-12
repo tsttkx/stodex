@@ -80,6 +80,8 @@ import {
   SessionTable,
 } from "@stodex-ai/core/session/sql"
 import { SessionStore } from "@stodex-ai/core/session/store"
+import { SessionLiveMessage } from "@stodex-ai/core/session/live-message"
+import { createLLMEventPublisher } from "@stodex-ai/core/session/runner/publish-llm-event"
 import { SessionGoal } from "@stodex-ai/core/session/goal"
 import { SessionTodo } from "@stodex-ai/core/session/todo"
 import { SessionTranscript } from "@stodex-ai/core/session/transcript"
@@ -1132,6 +1134,117 @@ const verifyPartialFlushOnInterruption = (kind: FragmentKind) =>
   })
 
 describe("SessionRunnerLLM", () => {
+  it.effect("message page rechecks its unfinished durable row when the live owner ends during the read", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const publisher = createLLMEventPublisher(events, {
+        sessionID,
+        agent: "build",
+        model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("provider") },
+      })
+      yield* publisher.publish(LLMEvent.textStart({ id: "read-race" }))
+      yield* publisher.publish(LLMEvent.textDelta({ id: "read-race", text: "Completed while the page was reading" }))
+      const remove = SessionLiveMessage.register(sessionID, () =>
+        publisher
+          .publish(LLMEvent.textEnd({ id: "read-race" }))
+          .pipe(Effect.andThen(Effect.sync(() => remove())), Effect.as(undefined)),
+      )
+      yield* Effect.addFinalizer(() => Effect.sync(remove))
+      expect(yield* session.messages({ sessionID, limit: 1, order: "desc" })).toMatchObject([
+        { content: [{ type: "text", text: "Completed while the page was reading" }] },
+      ])
+      expect(yield* SessionLiveMessage.read(sessionID, publisher.messageID()!)).toBeUndefined()
+    }),
+  )
+  for (const kind of ["text", "reasoning"] as const)
+    for (const ending of ["normal", "failure", "interrupt"] as const) {
+      it.effect(`live message reads restore ${kind} prefixes and release their owner after ${ending}`, () =>
+        Effect.gen(function* () {
+          yield* setup
+          const session = yield* SessionV2.Service
+          const runner = yield* SessionRunner.Service
+          const events = yield* EventV2.Service
+          const streamed = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const prefix = ["中😀", "e\u0301", "尾"]
+          const fixture = fragmentFixture(kind, `${kind}-live-read`, prefix)
+          const offsets: unknown[] = []
+          const unsubscribe = yield* events.listen((event) =>
+            Effect.sync(() => {
+              if (
+                event.type === fixture.delta.type &&
+                event.data !== null &&
+                typeof event.data === "object" &&
+                "offset" in event.data
+              ) offsets.push(event.data.offset)
+            }),
+          )
+          yield* Effect.addFinalizer(() => unsubscribe)
+          yield* session.prompt({
+            sessionID,
+            prompt: Prompt.make({ text: "Stream for live history readers" }),
+            resume: false,
+          })
+          const finished =
+            kind === "text"
+              ? [
+                  LLMEvent.textDelta({ id: `${kind}-live-read`, text: "追加" }),
+                  LLMEvent.textEnd({ id: `${kind}-live-read` }),
+                ]
+              : [
+                  LLMEvent.reasoningDelta({ id: `${kind}-live-read`, text: "追加" }),
+                  LLMEvent.reasoningEnd({ id: `${kind}-live-read` }),
+                ]
+          responseStream = Stream.concat(
+            Stream.fromIterable(fixture.partialEvents),
+            Stream.fromEffect(Deferred.succeed(streamed, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+              Stream.flatMap(() =>
+                ending === "failure"
+                  ? Stream.fail(providerUnavailable())
+                  : Stream.fromIterable([
+                      ...finished,
+                      LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+                      LLMEvent.finish({ reason: "stop" }),
+                    ]),
+              ),
+            ),
+          )
+          const running = yield* runner.run({ sessionID, force: true }).pipe(Effect.exit, Effect.forkChild)
+          yield* Deferred.await(streamed)
+          const durable = (yield* session.context(sessionID)).findLast((message) => message.type === "assistant")!
+          expect(durable.content).toMatchObject([{ type: kind, text: "" }])
+          const providerCalls = requests.length
+          const mcpCalls = mcpListCalls
+          expect(yield* session.messages({ sessionID, limit: 1, order: "desc" })).toMatchObject([
+            { id: durable.id, content: [{ type: kind, text: prefix.join("") }] },
+          ])
+          expect(yield* session.message({ sessionID, messageID: durable.id })).toMatchObject({
+            content: [{ type: kind, text: prefix.join("") }],
+          })
+          expect(yield* session.message({ sessionID: SessionV2.ID.create(), messageID: durable.id })).toBeUndefined()
+          expect(offsets).toEqual([0, 3, 5])
+          expect(requests.length).toBe(providerCalls)
+          expect(mcpListCalls).toBe(mcpCalls)
+          if (ending === "interrupt") yield* Fiber.interrupt(running)
+          if (ending !== "interrupt") {
+            yield* Deferred.succeed(release, undefined)
+            yield* Fiber.join(running)
+          }
+          expect(yield* SessionLiveMessage.read(sessionID, durable.id)).toBeUndefined()
+          const finalText = prefix.join("") + (ending === "normal" ? "追加" : "")
+          expect(yield* session.message({ sessionID, messageID: durable.id })).toMatchObject({
+            content: [{ type: kind, text: finalText }],
+          })
+          expect(yield* session.messages({ sessionID, limit: 1, order: "desc" })).toMatchObject([
+            { id: durable.id, content: [{ type: kind, text: finalText }] },
+          ])
+          expect(requests.length).toBe(providerCalls)
+          expect(mcpListCalls).toBe(mcpCalls)
+        }),
+      )
+    }
   for (const titleResponse of ['{"title":""}', 'invalid JSON'])
   it.effect(`retries title generation for a task admitted while an opening title is still pending: ${titleResponse}`, () =>
     Effect.gen(function* () {

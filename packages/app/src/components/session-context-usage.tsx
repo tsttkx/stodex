@@ -16,6 +16,7 @@ import { getSessionContext, getSessionTokenTotal } from "@/components/session/se
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionTabs } from "@/pages/session/helpers"
 import { useSettings } from "@/context/settings"
+import { formatContextTokens } from "@/utils/web-context-format"
 
 interface SessionContextUsageProps {
   variant?: "button" | "indicator"
@@ -127,12 +128,19 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
   )
 
   const tooltipValue = () => (
-    <div class="flex w-[120px] flex-col gap-2">
-      <ContextTooltipRow name={language.t("context.usage.cost")} value={cost()} />
-      <ContextTooltipRow name={language.t("context.usage.usage")} value={`${context()?.usage ?? 0}%`} />
+    <div class="flex min-w-[180px] max-w-[calc(100vw-32px)] flex-col gap-2">
+      <ContextTooltipRow name={language.t("context.stats.totalCost")} value={cost()} />
       <ContextTooltipRow
-        name={language.t("context.usage.tokens")}
-        value={getSessionTokenTotal(tokens())?.toLocaleString(language.intl()) ?? "0"}
+        name={language.t("context.usage.usage")}
+        value={context()?.usage == null ? "—" : `${context()!.usage}%`}
+      />
+      <ContextTooltipRow
+        name={language.t("model.tooltip.context.label")}
+        value={`${formatContextTokens(getSessionTokenTotal(context()?.message.tokens))} / ${formatContextTokens(context()?.limit)}`}
+      />
+      <ContextTooltipRow
+        name={language.t("context.stats.totalTokens")}
+        value={formatContextTokens(getSessionTokenTotal(tokens()))}
       />
     </div>
   )

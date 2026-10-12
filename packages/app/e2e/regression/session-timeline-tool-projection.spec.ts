@@ -20,6 +20,12 @@ test("renders every tool error outcome without leaking hidden tools", async ({ p
     toolPart("prt_todo_error", "todowrite", "error", { todos: [] }, { error: "Hidden todo failure" }),
   )
   await setupTimeline(page, { messages: [userMessage(), assistantMessage(parts)] })
+  await page.locator(".assistant-process-header").click()
+  for (const index of [0, 1, 2, 3, 6, 7, 8]) {
+    const trigger = page.locator(`[data-tool-part-id="prt_error_${index}"] > .web-tool-row`)
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await trigger.click()
+  }
 
   await expect(page.locator('[data-kind="tool-error-card"]')).toHaveCount(ordinary.length + 1)
   await expect(page.getByText(/dismissed/i)).toBeVisible()
@@ -44,6 +50,9 @@ test("transitions shell and question through running error outcomes", async ({ p
       ),
     ],
   })
+  const shell = page.locator(`[data-tool-part-id="${shellID}"] > .web-tool-row`)
+  await expect(shell).toBeVisible()
+  await shell.click()
   await timeline.waitForPart(shellID)
   await expect(page.locator(`[data-timeline-part-id="${questionID}"]`)).toHaveCount(0)
   await timeline.send(partUpdated(toolPart(shellID, "bash", "running", { command: "exit 1" })), 120)
@@ -77,6 +86,7 @@ test("labels all web search provider variants", async ({ page }) => {
     toolPart("prt_search_generic", "websearch", "completed", { query: "generic" }),
   ]
   await setupTimeline(page, { messages: [userMessage(), assistantMessage(parts)] })
+  await page.locator(".assistant-process-header").click()
 
   await expect(page.getByRole("button", { name: /Parallel Web Search/ })).toBeVisible()
   await expect(page.getByRole("button", { name: /Exa Web Search/ })).toBeVisible()

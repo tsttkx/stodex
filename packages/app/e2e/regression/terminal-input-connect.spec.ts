@@ -78,7 +78,10 @@ async function setup(page: Page) {
     pageMessages: () => ({ items: [] }),
   })
   await page.route("**/pty", (route) => route.fulfill({ json: { id: ptyID, title: "Terminal 1" } }))
-  await page.route(`**/pty/${ptyID}`, (route) => route.fulfill({ json: { id: ptyID } }))
+  await page.route(
+    (url) => url.pathname === `/pty/${ptyID}`,
+    (route) => route.fulfill({ json: { id: ptyID } }),
+  )
   await page.route(`**/pty/${ptyID}/connect-token*`, async (route) => {
     fixture.requests++
     await fixture.ticket.promise

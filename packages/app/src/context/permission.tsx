@@ -117,7 +117,10 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           if (session.metadata?.staticWorkflow !== undefined || session.metadata?.dynamicWorkflow !== undefined) {
             throw new Error("Workflow permissions are managed by the workflow")
           }
-          if (mode !== "plan" && session.agent === "plan") {
+          const agent = !session.parentID && mode === "plan" && sync.child(directory)[0].agent.some(agent => agent.name === "plan" && !agent.hidden)
+            ? "plan"
+            : !session.parentID && mode !== "plan" && session.agent === "plan" ? "general" : undefined
+          if (agent === "general") {
             await sdk
               .ensureDirSdkContext(directory)
               .client.v2.session.switchAgent({ sessionID, agent: "general" }, { throwOnError: true })
@@ -129,6 +132,13 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           if (!updated.data) throw new Error("Permission mode was not saved")
           sync.session.remember(updated.data)
           sync.child(directory)[1]("session", (item) => item.id === sessionID, updated.data)
+          // Enter Plan only after its permission guard is durable, as in the CLI.
+          if (agent === "plan" && session.agent !== "plan") {
+            await sdk.ensureDirSdkContext(directory).client.v2.session.switchAgent({ sessionID, agent }, { throwOnError: true })
+            const planned = { ...updated.data, agent }
+            sync.session.remember(planned)
+            sync.child(directory)[1]("session", (item) => item.id === sessionID, planned)
+          }
         })
       writes.set(key, write)
       const finish = () => {

@@ -12,6 +12,7 @@ import { TeamStore } from "@stodex-ai/core/team-store"
 import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { SessionMessage } from "@stodex-ai/core/session/message"
 import { SessionEvent } from "@stodex-ai/core/session/event"
+import { SubagentPolicy } from "@stodex-ai/core/session/subagent-policy"
 import { Tool } from "@stodex-ai/core/tool/tool"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { InstanceRef } from "@/effect/instance-ref"
@@ -416,7 +417,12 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
           : permission,
         store,
       ),
-    call: (tool: Tool.AnyTool, input: Record<string, unknown>, spawnAgent?: Tool.Context["spawnAgent"]) =>
+    call: (
+      tool: Tool.AnyTool,
+      input: Record<string, unknown>,
+      spawnAgent?: Tool.Context["spawnAgent"],
+      subagentPolicy?: Tool.Context["subagentPolicy"],
+    ) =>
       Tool.settle(
         tool,
         {
@@ -436,6 +442,7 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
           agent: AgentV2.ID.make("build"),
           toolCallID: "v2-static-call",
           spawnAgent,
+          subagentPolicy,
         },
       ),
   }
@@ -1904,7 +1911,7 @@ describe("tool.task", () => {
         const fixture = yield* v2StaticTask()
         const calls: SessionPrompt.PromptInput[] = []
         const tool = fixture.tool(stubOps({ onPrompt: (input) => calls.push(input) }))
-        const result = yield* fixture.call(tool, { execution_id: fixture.execution.id })
+        const result = yield* fixture.call(tool, { execution_id: fixture.execution.id, background: true })
         const output = result.structured as { metadata: { sessionId: SessionID; coordinator_execution: string } }
         const jobs = yield* BackgroundJob.Service
         const sessions = yield* Session.Service
@@ -2017,6 +2024,92 @@ describe("tool.task", () => {
       expect(yield* sessions.children(fixture.chat.id)).toHaveLength(0)
     }),
   )
+
+  for (const mode of ["explicit", "automatic", "disabled"] as const) {
+    it.instance(`V2 Task advertises executable ordinary parameters under ${mode} background policy`, () =>
+      Effect.gen(function* () {
+        const fixture = yield* v2StaticTask()
+        const tool = fixture.tool(stubOps())
+        const agents = yield* AgentV2.Service
+        yield* agents.transform((draft) =>
+          draft.update(AgentV2.ID.make("explore"), (agent) => {
+            agent.mode = "subagent"
+          }),
+        )
+        const policy = SubagentPolicy.resolve(mode === "automatic", {
+          STODEX_FORK_SUBAGENT: mode === "automatic" ? "true" : "false",
+          STODEX_DISABLE_BACKGROUND_TASKS: mode === "disabled" ? "true" : "false",
+        })
+        const definitions = SubagentPolicy.tools(
+          {
+            definitions: [Tool.definition("Task", tool), Tool.definition("task", tool)],
+            settle: () => Effect.die("unused"),
+          },
+          { policy, depth: 0, child: false, fork: false, background: false, plan: false },
+        ).definitions
+        for (const definition of definitions) {
+          const properties = definition.inputSchema.properties
+          expect(properties).not.toHaveProperty("background")
+          expect(properties).toHaveProperty("execution_id")
+          expect(
+            JSON.stringify(
+              properties && typeof properties === "object" && "task_id" in properties ? properties.task_id : undefined,
+            ),
+          ).toContain("Static Workflow roles only")
+          expect(Object.hasOwn(properties ?? {}, "run_in_background")).toBe(mode === "explicit")
+        }
+        const spawned: Tool.SpawnInput[] = []
+        const result = yield* fixture.call(
+          tool,
+          { subagent_type: "explore", ...(mode === "explicit" ? { run_in_background: true } : {}) },
+          (input) =>
+            Effect.sync(() => {
+              spawned.push(input)
+              return {
+                status: "async_launched" as const,
+                ordinary: true as const,
+                taskID: "child",
+                agentId: "child",
+                description: "Explore",
+                prompt: "Explore",
+                outputFile: "task:child",
+              }
+            }),
+          policy,
+        )
+        expect(result.structured).toMatchObject({ status: "async_launched" })
+        expect(spawned).toHaveLength(1)
+        expect(spawned[0]?.runInBackground).toBe(mode !== "disabled")
+        expect(fixture.authorizations).toHaveLength(1)
+        expect(fixture.requests[0]?.resources).toEqual(["explore"])
+        for (const input of [{ task_id: "old-child" }, { command: "/audit" }, { background: true }]) {
+          const rejected = yield* fixture
+            .call(tool, { subagent_type: "explore", ...input }, () => Effect.die("must not spawn"), policy)
+            .pipe(Effect.exit)
+          expect(Exit.isFailure(rejected)).toBe(true)
+          if (Exit.isFailure(rejected))
+            expect(Cause.pretty(rejected.cause)).toContain(
+              "background" in input ? "run_in_background" : "Static Workflow roles",
+            )
+        }
+        expect(spawned).toHaveLength(1)
+        expect(fixture.authorizations).toHaveLength(1)
+        if (mode !== "explicit") {
+          const rejected = yield* fixture
+            .call(
+              tool,
+              { subagent_type: "explore", run_in_background: true },
+              () => Effect.die("must not bypass background policy"),
+              policy,
+            )
+            .pipe(Effect.exit)
+          expect(Exit.isFailure(rejected)).toBe(true)
+          if (Exit.isFailure(rejected)) expect(Cause.pretty(rejected.cause)).toContain("run_in_background is unavailable")
+          expect(fixture.authorizations).toHaveLength(1)
+        }
+      }),
+    )
+  }
 
   background.instance("V2 host dispatches a Static Workflow worker without a legacy parent message", () =>
     Effect.gen(function* () {

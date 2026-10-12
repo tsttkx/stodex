@@ -7,7 +7,7 @@ const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session
 const editor = (page: Page) => page.locator('[data-component="prompt-input"]')
 const original = "Keep this prompt in the original session while its permission save is pending."
 
-async function setup(page: Page, fail = false, queued = false) {
+async function setup(page: Page, fail = false, queued = false, planAgent = false) {
   const gate = Promise.withResolvers<void>()
   const saving = Promise.withResolvers<void>()
   const requests: { sessionID: string; operation: string; body: unknown }[] = []
@@ -21,6 +21,9 @@ async function setup(page: Page, fail = false, queued = false) {
     pageMessages: () => ({ items: [] }),
     sessionStatus: queued ? { [fixture.sourceID]: { type: "busy" } } : {},
   })
+  if (planAgent) await page.route((url) => url.pathname === "/agent", route => route.fulfill({ json: [
+    { name: "general", mode: "primary" }, { name: "plan", mode: "primary" },
+  ] }))
   await page.route(
     (url) => url.pathname === `/session/${fixture.sourceID}`,
     async (route) => {
@@ -40,6 +43,7 @@ async function setup(page: Page, fail = false, queued = false) {
         /^\/api\/session\/([^/]+)\/(model|agent|prompt)$/,
       )!
       requests.push({ sessionID, operation, body: route.request().postDataJSON() })
+      if (planAgent && operation === "agent") Object.assign(saved, { agent: route.request().postDataJSON().agent })
       await route.fulfill({ json: { data: true } })
     },
   )
@@ -102,7 +106,7 @@ async function setup(page: Page, fail = false, queued = false) {
     await expect(editor(page)).toHaveText("")
   }
   await page.locator('[data-action="prompt-permission"]').click()
-  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).click()
   await saving.promise
   await expect(page.locator('[data-action="prompt-permission"]')).toHaveAttribute("aria-busy", "true")
   if (queued) await page.getByRole("button", { name: "Send now", exact: true }).click()
@@ -129,7 +133,11 @@ for (const destination of ["session", "draft"] as const) {
   test(`a delayed permission save does not submit across navigation to another ${destination}`, async ({ page }) => {
     const state = await setup(page)
     if (destination === "session") {
-      await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
+      await page
+        .locator(
+          `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`,
+        )
+        .click()
       await expect(page).toHaveURL(href(fixture.targetID))
     }
     if (destination === "draft") {
@@ -143,9 +151,13 @@ for (const destination of ["session", "draft"] as const) {
     await expect(editor(page)).toHaveText("Keep the newer destination draft intact.")
     expect(state.requests).toEqual([])
     expect(state.creates).toEqual([])
-    await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(fixture.sourceID)}"]`).click()
+    await page
+      .locator(
+        `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(fixture.sourceID)}"]`,
+      )
+      .click()
     await expect(editor(page)).toHaveText(original)
-    await expect(page.locator('[data-action="prompt-permission"]')).toContainText("Plan mode")
+    await expect(page.locator('[data-action="prompt-permission"]')).toContainText("plan mode on")
     expect(state.requests).toEqual([])
     expect(state.creates).toEqual([])
   })
@@ -163,6 +175,21 @@ test("a successful permission save sends the waiting prompt to its original sess
   await expect(editor(page)).toHaveText("")
 })
 
+test("Web plan permission enters the CLI plan agent and the first send keeps it", async ({ page }) => {
+  const state = await setup(page, false, false, true)
+  await state.release()
+  await expect.poll(() => state.requests.filter(request => request.operation === "prompt")).toHaveLength(1)
+  expect(state.requests.filter(request => request.operation === "agent").map(request => request.body)).toEqual([
+    { agent: "plan" }, { agent: "plan" },
+  ])
+  const trigger = page.locator('[data-action="prompt-permission"]')
+  await trigger.click()
+  await page.getByRole("menuitemradio", { name: "manual mode on", exact: true }).click()
+  await expect(trigger).toContainText("manual mode on")
+  await expect(trigger).not.toHaveAttribute("aria-busy", "true")
+  expect(state.requests.filter(request => request.operation === "agent").at(-1)?.body).toEqual({ agent: "general" })
+})
+
 test("a failed permission save preserves the waiting prompt and sends nothing", async ({ page }) => {
   const state = await setup(page, true)
   await state.release()
@@ -175,14 +202,22 @@ test("a failed permission save preserves the waiting prompt and sends nothing", 
 
 test("a queued manual send waiting for permission save stays queued after switching sessions", async ({ page }) => {
   const state = await setup(page, false, true)
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
+  await page
+    .locator(
+      `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`,
+    )
+    .click()
   await expect(page).toHaveURL(href(fixture.targetID))
   await editor(page).fill("Keep the second session draft while the first queue waits.")
   await state.release()
   await expect(editor(page)).toHaveText("Keep the second session draft while the first queue waits.")
   expect(state.requests).toEqual([])
   expect(state.creates).toEqual([])
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(fixture.sourceID)}"]`).click()
+  await page
+    .locator(
+      `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(fixture.sourceID)}"]`,
+    )
+    .click()
   const dock = page.locator('[data-component="session-followup-dock"]')
   await expect(dock).toContainText(original)
   await expect(dock.getByRole("button", { name: "Send now", exact: true })).toBeEnabled()

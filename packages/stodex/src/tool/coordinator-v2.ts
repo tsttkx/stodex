@@ -108,8 +108,30 @@ export function makeStaticTask(
   permission: PermissionV2.Interface,
   sessions: SessionStore.Interface,
 ) {
+  const advertised = Schema.Struct({
+    ...TaskTool.Input.fields,
+    execution_id: Parameters.fields.execution_id,
+    task_id: Parameters.fields.task_id.annotate({
+      description:
+        "Static Workflow roles only: resume a session bound to the existing execution. For ordinary agents, use SendMessage instead.",
+    }),
+    command: Parameters.fields.command.annotate({
+      description: "Static Workflow roles only: the command that triggered this task.",
+    }),
+  })
   return CoreTool.make({
-    description: `${CoreTool.definition("Task", ordinaryTask).description} For a Static Workflow coordinator, pass execution_id from coordinator_execution; use task_id to resume its bound session.`,
+    description: `${CoreTool.definition("Task", ordinaryTask)
+      .description.replace(
+        "Task does not accept task_id or resume parameters.",
+        "Ordinary Task calls do not accept task_id or resume parameters.",
+      )
+      .replace(
+        "TaskStop accepts task_id; Task does not.",
+        "TaskStop accepts task_id; ordinary Task does not.",
+      )} For Static Workflow roles only, pass execution_id from coordinator_execution to start a coordinator; use task_id to resume its bound session.`,
+    // Advertise the canonical ordinary-agent contract. Keep decoding legacy
+    // Static Workflow inputs without exposing their background alias to models.
+    inputJsonSchema: Schema.toJsonSchemaDocument(advertised).schema,
     input: Schema.Struct({ ...Parameters.fields, ...TaskTool.Input.fields }),
     output: Schema.Struct({
       structured: Schema.Unknown,
@@ -125,6 +147,11 @@ export function makeStaticTask(
           if (input.execution_id)
             return yield* new CoreTool.Failure({
               message: "execution_id is only valid for a Static Workflow coordinator task",
+            })
+          if (input.task_id !== undefined || input.command !== undefined)
+            return yield* new CoreTool.Failure({
+              message:
+                "task_id and command are only valid for Static Workflow roles. To continue an ordinary agent, use SendMessage with its ID or name as the to field.",
             })
           const output = yield* CoreTool.settle(
             ordinaryTask,

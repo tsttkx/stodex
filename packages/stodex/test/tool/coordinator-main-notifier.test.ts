@@ -196,8 +196,10 @@ describe("coordinator Main notifier integration", () => {
       const records = (yield* current.context(host.id)).filter((message) => message.type === "synthetic")
       expect(records.map((record) => record.text)).toEqual(["Approve the existing plan?", "User answered: Yes"])
       const inputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)
-      expect(inputs).toHaveLength(failure === "interrupted" ? 0 : 1)
-      if (failure !== "interrupted") expect(inputs[0]?.prompt.text).toBe(requested.text)
+      // An immediate hook failure can admit before the answer arrives; a gated
+      // hook must observe the durable answer before admitting. Neither may remain pending.
+      expect(inputs.length).toBeLessThanOrEqual(failure === "interrupted" ? 0 : 1)
+      expect(inputs.every((input) => input.cancelled_seq !== null)).toBe(true)
       const peerInputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, other.id)).all().pipe(Effect.orDie)
       expect(peerInputs).toHaveLength(1)
       expect(peerInputs[0]?.prompt.text).toContain("OTHER_HOST_CONTEXT")
@@ -205,7 +207,7 @@ describe("coordinator Main notifier integration", () => {
         const ordinary = yield* notifier.notify({ notification_id: "ordinary-hook-defect", message_id: "msg_ordinary_hook_defect",
           session_id: host.id, status: "running", text: "Ordinary notification" }).pipe(Effect.exit)
         expect(Exit.isFailure(ordinary)).toBe(true)
-        expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)).toHaveLength(1)
+        expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, host.id)).all().pipe(Effect.orDie)).toHaveLength(inputs.length)
       }
     }), 30_000)
   }

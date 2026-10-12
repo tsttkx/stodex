@@ -8,6 +8,7 @@ import { loadSessionV2Page } from "@/context/session-v2-history"
 import { aggregateStats, type WebStatsHistory, type WebStatsRange } from "@/utils/web-stats"
 import { loadWebStatsSessions } from "@/utils/web-stats-sessions"
 import { formatServerError } from "@/utils/server-errors"
+import { formatContextTokens } from "@/utils/web-context-format"
 import "./dialog-web-workflows.css"
 
 export function DialogWebStats(props: { server: ServerSDK; current: () => boolean }) {
@@ -187,10 +188,10 @@ export function DialogWebStats(props: { server: ServerSDK; current: () => boolea
                     {([model, usage]) => (
                       <tr>
                         <td class="px-2 py-2">{model}</td>
-                        <td class="px-2">{number(usage.inputTokens)}</td>
-                        <td class="px-2">{number(usage.outputTokens)}</td>
-                        <td class="px-2">{number(usage.cacheReadInputTokens)}</td>
-                        <td class="px-2">{number(usage.cacheCreationInputTokens)}</td>
+                        <td class="px-2">{formatContextTokens(usage.inputTokens)}</td>
+                        <td class="px-2">{formatContextTokens(usage.outputTokens)}</td>
+                        <td class="px-2">{formatContextTokens(usage.cacheReadInputTokens)}</td>
+                        <td class="px-2">{formatContextTokens(usage.cacheCreationInputTokens)}</td>
                         <td class="px-2">${usage.costUSD.toFixed(4)}</td>
                       </tr>
                     )}

@@ -1,0 +1,73 @@
+import { expect } from "bun:test"
+import path from "node:path"
+import { Effect } from "effect"
+import { SessionSchema } from "@stodex-ai/core/session/schema"
+import { SessionHost } from "../../src/cli/session-host"
+import { cliIt, isolatedEnv } from "../lib/cli-process"
+import { testProviderConfig } from "../lib/test-provider"
+import { pollWithTimeout } from "../lib/effect"
+import { reply } from "../lib/llm-server"
+
+cliIt.live("Web roots share a host, isolate Stop and history, and reconnect after retirement", ({ home, llm }) =>
+  Effect.gen(function* () {
+    const stateDirectory = path.join(home, "shared-host")
+    const hosts = SessionHost.manager({ stateDirectory,
+      env: { ...isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))), STODEX_DISABLE_AUTO_MEMORY: "1" } })
+    const owner = SessionSchema.ID.create()
+    yield* Effect.addFinalizer(() => hosts.stop(owner).pipe(Effect.ignore))
+    const host = yield* hosts.ensure({ sessionID: owner, directory: home })
+    const post = async (route: string, body: unknown = {}, target = host) => {
+      const response = await fetch(target.url + route, { method: "POST",
+        headers: { ...target.headers, Origin: target.url, "Content-Type": "application/json" },
+        body: JSON.stringify(body) })
+      if (!response.ok) throw new Error(`${route}: ${response.status} ${await response.text()}`)
+      return response.json()
+    }
+    yield* Effect.promise(() => post("/session", { id: owner, location: { directory: home } }))
+    const ids = [SessionSchema.ID.create(), SessionSchema.ID.create()]
+    for (const id of ids) {
+      const created = yield* Effect.promise(() => post("/session", {
+        id, location: { directory: home }, metadata: { webSession: true, interactive: true } }))
+      expect(created.metadata.webHostSessionID).toBe(owner)
+      expect((yield* Effect.promise(() => post(`/web/session/${id}/connect`))).connection).toBeNull()
+    }
+    const child = SessionSchema.ID.create()
+    yield* Effect.promise(() => post("/session", { id: child, parentID: ids[0], location: { directory: home } }))
+    expect((yield* Effect.promise(() => post(`/web/session/${child}/connect`))).connection).toBeNull()
+    expect(yield* hosts.list()).toHaveLength(1)
+    const gate = Promise.withResolvers<void>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+    yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("SHARED_ONE"), reply().wait(gate.promise).text("ONE_DONE").stop())
+    yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("SHARED_TWO"), reply().wait(gate.promise).text("TWO_DONE").stop())
+    for (const [index, id] of ids.entries()) {
+      const messageID = `msg_shared_${index}`
+      const payload = { id: messageID, agent: "general", model: { providerID: "test", id: "test-model" },
+        prompt: { text: index === 0 ? "SHARED_ONE" : "SHARED_TWO", execution: { interactive: true } } }
+      yield* Effect.promise(() => post(`/web/session/${id}/submit`, payload))
+      // Lost-response retries cannot admit or execute another prompt.
+      yield* Effect.promise(() => post(`/web/session/${id}/submit`, payload))
+    }
+    yield* pollWithTimeout(llm.hits.pipe(Effect.map((hits) =>
+      hits.filter((hit) => Array.isArray(hit.body.tools) && hit.body.tools.length > 0).length === 2 ? true : undefined)),
+      "Both shared sessions must run concurrently", "30 seconds")
+    yield* hosts.stopIfUnattached(owner, host.hostID)
+    expect((yield* hosts.ensure({ sessionID: owner, directory: home })).hostID).toBe(host.hostID)
+    expect(yield* hosts.collectIdle(owner, Date.now() + 600_000)).toBe(false)
+    yield* Effect.promise(() => post(`/web/session/${ids[0]}/interrupt`, { inputIDs: [] }))
+    const status = yield* Effect.promise(async () =>
+      (await (await fetch(host.url + "/api/session/active", { headers: host.headers })).json()).data as Record<string, { type: string }>)
+    expect(status[ids[1]]?.type).toBe("running")
+    gate.resolve()
+    const history = (id: string, target = host) => Effect.promise(async () =>
+      await (await fetch(`${target.url}/api/session/${id}/message`, { headers: target.headers })).text())
+    yield* pollWithTimeout(history(ids[1]).pipe(Effect.map((text) => text.includes("TWO_DONE") ? true : undefined)),
+      "Stopping one conversation must not stop the other", "30 seconds")
+    expect(yield* history(ids[0])).not.toContain("SHARED_TWO")
+    expect(yield* history(ids[1])).not.toContain("SHARED_ONE")
+    expect(yield* hosts.list()).toHaveLength(1)
+    yield* hosts.stop(owner)
+    const restarted = yield* hosts.ensure({ sessionID: owner, directory: home })
+    expect(restarted.hostID).not.toBe(host.hostID)
+    expect((yield* Effect.promise(() => post(`/web/session/${ids[1]}/connect`, {}, restarted))).connection).toBeNull()
+    expect(yield* history(ids[1], restarted)).toContain("TWO_DONE")
+  }), 180_000)

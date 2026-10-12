@@ -37,7 +37,7 @@ async function setup(page: Page, paths: string[] | null) {
   await page.goto("/")
   await expect(page.locator(".web-rail").getByRole("button", { name: "New session", exact: true })).toBeVisible()
   expect(await tabs(page)).toEqual([])
-  await expect(page.locator(".web-session-sidebar a[data-titlebar-tab-link]")).toHaveCount(0)
+  await expect(page.locator('.web-session-sidebar a[data-action="history-session-select"]')).toHaveCount(0)
   return { calls, creates }
 }
 
@@ -51,16 +51,18 @@ test("fresh Web New session selects a native folder and creates only its local d
   await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
-  await expect.poll(() => tabs(page)).toEqual([
-    {
-      type: "draft",
-      draftID: new URL(page.url()).searchParams.get("draftId"),
-      server: fixture.serverKey,
-      directory,
-    },
-  ])
+  await expect
+    .poll(() => tabs(page))
+    .toEqual([
+      {
+        type: "draft",
+        draftID: new URL(page.url()).searchParams.get("draftId"),
+        server: fixture.serverKey,
+        directory,
+      },
+    ])
   await expect(page.getByRole("dialog")).not.toBeVisible()
-  await expect(page.locator(".web-session-sidebar a[data-titlebar-tab-link]")).toHaveCount(0)
+  await expect(page.locator('.web-session-sidebar a[data-action="history-session-select"]')).toHaveCount(0)
   expect(state.calls).toEqual(["GET", "POST"])
   expect(state.creates).toEqual([])
 })
@@ -77,7 +79,7 @@ test("fresh Web New session cancellation stays home without creating a draft or 
   await expect(page).toHaveURL("/")
   expect(await tabs(page)).toEqual([])
   await expect(page.getByRole("dialog")).not.toBeVisible()
-  await expect(page.locator(".web-session-sidebar a[data-titlebar-tab-link]")).toHaveCount(0)
+  await expect(page.locator('.web-session-sidebar a[data-action="history-session-select"]')).toHaveCount(0)
   expect(state.calls).toEqual(["GET", "POST"])
   expect(state.creates).toEqual([])
 })

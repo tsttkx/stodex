@@ -189,7 +189,11 @@ for (const kind of ["permission", "question"] as const) {
     })
     await stopButton(page).click()
     await expect.poll(() => remote.state.writes.length).toBe(1)
-    await page.locator(`.web-session-sidebar a[href="${href(otherID)}"]`).click()
+    await page
+      .locator(
+        `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(otherID)}"]`,
+      )
+      .click()
     await expect(page).toHaveURL(href(otherID))
     await expect(dock(page, kind)).toContainText(otherID)
     await expect(stopButton(page)).toBeEnabled()
@@ -215,7 +219,11 @@ for (const kind of ["permission", "question"] as const) {
     await remote.withdraw(otherID)
     await expect(dock(page, kind)).toHaveCount(0)
     await expect(page.getByText("Old session stop failed after navigation", { exact: true })).toHaveCount(0)
-    await page.locator(`.web-session-sidebar a[href="${href(sessionID)}"]`).click()
+    await page
+      .locator(
+        `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(sessionID)}"]`,
+      )
+      .click()
     await expect(dock(page, kind)).toContainText(sessionID)
     await expect(stopButton(page)).toBeEnabled()
   })

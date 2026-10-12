@@ -1,7 +1,9 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { createQuery } from "@tanstack/solid-query"
 import { useLocation, useNavigate, useSearchParams } from "@solidjs/router"
-import { type Accessor, createMemo, onCleanup } from "solid-js"
+import { type Accessor, createComponent, createMemo, onCleanup } from "solid-js"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { PromptInputControls } from "@/components/prompt-input"
 import type { PromptProjectControls } from "@/components/prompt-project-selector"
 import { useDirectoryPicker } from "@/components/directory-picker"
@@ -17,7 +19,9 @@ import { useSync } from "@/context/sync"
 import { useTabs } from "@/context/tabs"
 import { useProviders } from "@/hooks/use-providers"
 import { pathKey } from "@/utils/path-key"
+import { projectMetadata } from "@/utils/project-metadata"
 import { usePlatform } from "@/context/platform"
+import { localWebDirectoryPicker } from "@/components/directory-picker-native"
 
 export function createPromptInputController(input: {
   sessionKey: Accessor<string>
@@ -30,10 +34,19 @@ export function createPromptInputController(input: {
   const settings = useSettings()
   const sync = useSync()
   const sdk = useSDK()
+  const platform = usePlatform()
+  const directoryReady = () =>
+    platform.platform !== "web" || webDirectoryStatus(sync().data.path, sdk().directory) === "available"
   const view = layout.view(input.sessionKey)
-  const agentsQuery = createQuery(() => input.queryOptions.agents(pathKey(sdk().directory)))
+  const agentsQuery = createQuery(() => ({
+    ...input.queryOptions.agents(pathKey(sdk().directory)),
+    enabled: directoryReady(),
+  }))
   const globalProvidersQuery = createQuery(() => input.queryOptions.providers(null))
-  const providersQuery = createQuery(() => input.queryOptions.providers(pathKey(sdk().directory)))
+  const providersQuery = createQuery(() => ({
+    ...input.queryOptions.providers(pathKey(sdk().directory)),
+    enabled: directoryReady(),
+  }))
 
   return createMemo<PromptInputControls>(() => ({
     agents: {
@@ -59,6 +72,7 @@ export function createPromptInputController(input: {
 }
 
 export function createPromptProjectControls() {
+  const dialog = useDialog()
   const platform = usePlatform()
   const location = useLocation()
   const navigate = useNavigate()
@@ -76,17 +90,66 @@ export function createPromptProjectControls() {
   const [search] = useSearchParams<{ draftId?: string }>()
   const projectServer = () => serverSDK().server
   const projectServerCtx = createMemo(() => global.ensureServerCtx(projectServer()))
-  const projects = createMemo(() => {
-    if (server.list.length <= 1) {
-      return search.draftId ? projectServerCtx().projects.list() : layout.projects.list()
-    }
-    return server.list.flatMap((conn) => {
-      const item = { key: ServerConnection.key(conn), name: serverName(conn) }
-      return global
-        .ensureServerCtx(conn)
-        .projects.list()
-        .map((project) => ({ ...project, server: item }))
-    })
+  const projects = createMemo<PromptProjectControls["available"]>(() => {
+    const listed: PromptProjectControls["available"] =
+      server.list.length <= 1
+        ? search.draftId
+          ? projectServerCtx().projects.list()
+          : layout.projects.list()
+        : server.list.flatMap((conn) => {
+            const item = { key: ServerConnection.key(conn), name: serverName(conn) }
+            return global
+              .ensureServerCtx(conn)
+              .projects.list()
+              .map((project) => ({ ...project, server: item }))
+          })
+    const key = ServerConnection.key(projectServer())
+    const ordered =
+      platform.platform === "web"
+        ? [
+            ...listed.filter((project) => !project.server || project.server.key === key),
+            ...listed.filter((project) => project.server && project.server.key !== key),
+          ]
+        : listed
+    // Local CLI hosts share projects; their ephemeral ports are not separate projects.
+    const seen = new Set<string>()
+    const available =
+      platform.platform === "web"
+        ? ordered.filter((project) => {
+            const conn =
+              server.list.find((conn) => ServerConnection.key(conn) === project.server?.key) ?? projectServer()
+            const identity = `${localWebDirectoryPicker(conn, window.location.href) ? "local" : ServerConnection.key(conn)}:${pathKey(project.worktree)}`
+            if (seen.has(identity)) return false
+            seen.add(identity)
+            return true
+          })
+        : listed
+    const directory = sdk().directory
+    if (!search.draftId || !directory) return available
+    if (
+      available.some(
+        (project) =>
+          (!project.server || project.server.key === key) &&
+          (pathKey(project.worktree) === pathKey(directory) ||
+            project.sandboxes?.some((sandbox) => pathKey(sandbox) === pathKey(directory))),
+      )
+    )
+      return available
+    // A deep-linked draft can own a directory absent from opened projects.
+    // Display that scope without reopening a project the user has closed.
+    const context = projectServerCtx()
+    const [child] = context.sync.child(directory, { bootstrap: false })
+    const metadata = projectMetadata(directory, context.sync.data.project, child.project)
+    return [
+      {
+        ...metadata,
+        name: child.projectMeta?.name ?? metadata?.name,
+        worktree: directory,
+        icon: child.icon ? { ...metadata?.icon, override: child.icon } : metadata?.icon,
+        server: server.list.length > 1 ? { key, name: serverName(projectServer()) } : undefined,
+      },
+      ...available,
+    ]
   })
   const selectProject = (worktree: string, serverKey?: string) => {
     const conn = serverKey ? server.list.find((conn) => ServerConnection.key(conn) === serverKey) : projectServer()
@@ -95,7 +158,7 @@ export function createPromptProjectControls() {
       const target = global.ensureServerCtx(conn)
       target.projects.open(worktree)
       target.projects.touch(worktree)
-      tabs.updateDraft(search.draftId, { server: ServerConnection.key(conn), directory: worktree })
+      tabs.updateDraft(search.draftId, { server: ServerConnection.key(conn), directory: worktree, worktree: undefined })
       return
     }
 
@@ -122,13 +185,33 @@ export function createPromptProjectControls() {
       search: location.search,
       server: ServerConnection.key(projectServer()),
     }
+    const current = () =>
+      !disposed &&
+      location.pathname === target.pathname &&
+      location.search === target.search &&
+      ServerConnection.key(projectServer()) === target.server
+    if (platform.platform === "web") {
+      void import("@/components/dialog-web-create-project").then(({ DialogWebCreateProject }) => {
+        if (!current()) return
+        const context = global.ensureServerCtx(conn)
+        dialog.show(() =>
+          createComponent(DialogWebCreateProject, {
+            server: context.sdk,
+            start: sdk().directory,
+            current,
+            save: async (directory, name) => {
+              if (!current()) return
+              context.sync.project.meta(directory, { name })
+              selectProject(directory, ServerConnection.key(conn))
+            },
+          }),
+        )
+      })
+      return
+    }
     pickDirectory({
       server: conn,
       title,
-      start:
-        platform.platform === "web" && ServerConnection.key(conn) === ServerConnection.key(projectServer())
-          ? sdk().directory
-          : undefined,
       onSelect: (result) => {
         if (
           disposed ||
@@ -144,6 +227,7 @@ export function createPromptProjectControls() {
   }
 
   return createMemo<PromptProjectControls>(() => ({
+    web: platform.platform === "web",
     available: projects(),
     directory: sdk().directory,
     server: server.list.length > 1 ? ServerConnection.key(projectServer()) : undefined,

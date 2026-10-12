@@ -50,6 +50,7 @@ async function setup(
       state.admissions.push(path)
   })
   const gate = Promise.withResolvers<void>()
+  const applied = Promise.withResolvers<void>()
   await page.route(
     (url) => url.pathname === "/path",
     (route) =>
@@ -83,6 +84,7 @@ async function setup(
       if (state.fail) return route.fulfill({ status: 503, json: { message: "Skill settings unavailable" } })
       const skill = skills.find((item) => item.name === patch.name)!
       skill.mode = options.restricted && patch.mode !== "off" ? "user-only" : patch.mode
+      applied.resolve()
       return route.fulfill({ json: { data: skills } })
     },
   )
@@ -103,7 +105,7 @@ async function setup(
     },
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
-  return { state, gate }
+  return { state, gate, applied: applied.promise }
 }
 
 async function open(page: Page) {
@@ -214,17 +216,20 @@ test("Skill source search, token sort and long-list keyboard navigation preserve
 })
 
 test("Closing Skills cancels queued mode writes without retargeting the active write", async ({ page }) => {
-  const { state, gate } = await setup(page, { delayed: true })
+  const { state, gate, applied } = await setup(page, { delayed: true })
   const panel = await open(page)
   const row = panel.locator('[data-skill-name="mode-audit"]')
   await row.click()
   await row.click()
   await expect.poll(() => state.patches.length).toBe(1)
+  const aborted = page.waitForEvent("requestfailed", {
+    predicate: (request) => new URL(request.url()).pathname === "/api/skill/mode",
+  })
   await page.keyboard.press("Escape")
   await expect(panel).toHaveCount(0)
-  const saved = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/skill/mode")
+  expect((await aborted).failure()?.errorText).toContain("ERR_ABORTED")
   gate.resolve()
-  await saved
+  await applied
   await open(page)
   await expect(row).toHaveAttribute("data-mode", "name-only")
   expect(state.patches).toEqual([{ name: "mode-audit", mode: "name-only", directory: fixture.directory }])

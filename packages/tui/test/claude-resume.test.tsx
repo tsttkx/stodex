@@ -11,6 +11,7 @@ import stripAnsi from "strip-ansi"
 import figures from "figures"
 import { ClaudeResumePanel } from "../src-ink/claude-resume-panel"
 import { claudeFirstPromptTitle, claudeSessionDisplayTitle, resumePromptText } from "../src-ink/claude-resume"
+import type { ResumeSessionMetadata, ResumeSessionPage, ResumeSessionQuery } from "../src-ink/claude-resume"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 
 test("Claude resume titles prefer readable session context over generated defaults", () => {
@@ -26,6 +27,7 @@ test("Claude resume titles prefer readable session context over generated defaul
     claudeSessionDisplayTitle({ ...generated, title: "ses_01J9EJ7WYF4D3A8H8P4XQ9KC1N" }, "Opaque legacy title"),
   ).toBe("Opaque legacy title")
   expect(claudeSessionDisplayTitle(generated)).toBe("")
+  expect(claudeSessionDisplayTitle({ ...generated, title: "New session" }, "Web greeting")).toBe("Web greeting")
   expect(claudeFirstPromptTitle(`${"a".repeat(55)}\nsecond line`)).toBe(`${"a".repeat(50)}…`)
 })
 
@@ -403,12 +405,188 @@ test.each(["cancel", "failure"])("resume shows the compact progress panel and ha
   }
 })
 
+test("resume freshly loads same-directory Web roots outside the active cache and preserves paired pagination", async () => {
+  const queries: ResumeSessionQuery[] = []
+  const cached: boolean[] = []
+  const selected: string[] = []
+  const active = session("ses_active_cli", "Active CLI")
+  const fresh = session("ses_new_web", "Web project task")
+  const older = session("ses_older_web", "Older web task")
+  const harness = renderResume({
+    sessions: [active],
+    currentSessionID: active.id,
+    loadSessions: async (query) => {
+      queries.push(query)
+      return query.cursor === undefined
+        ? { sessions: [fresh], next: { cursor: 1000, cursorID: fresh.id } }
+        : { sessions: [older] }
+    },
+    loadMetadata: async (_, cachedOnly) => {
+      cached.push(cachedOnly === true)
+      throw new Error("Transcript unavailable")
+    },
+    onSelect: (id) => selected.push(id),
+  })
+  try {
+    const first = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Webprojecttask") && frame.includes("Loadmoreconversations"),
+    )
+    expect(first).not.toContain("ActiveCLI")
+    expect(first).not.toContain("0messages")
+    await Bun.sleep(80)
+    harness.stdin.write("\u001b[B")
+    await waitForFrame(harness, (frame) => frame.includes(`${figures.pointer}Loadmoreconversations`))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("Olderwebtask"))
+    expect(queries).toEqual([{ search: undefined }, { search: undefined, cursor: 1000, cursorID: fresh.id }])
+    expect(cached.every(Boolean)).toBe(true)
+    expect(selected).toEqual([])
+    for (const character of "Older") harness.stdin.write(character)
+    await waitForFrame(harness, (frame) => frame.includes(`${figures.pointer}Olderwebtask`))
+    harness.stdin.write("\r")
+    await waitFor(() => selected.length === 1)
+    expect(selected).toEqual([older.id])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("resume supplements only visible default Web titles and aborts title reads on close", async () => {
+  const titles: { id: string; signal?: AbortSignal }[] = []
+  const generated = "New session - 2026-08-29T10:20:30.000Z"
+  const sessions = Array.from({ length: 30 }, (_, index) => ({
+    ...session(`ses_web_${index}`, generated), time: { created: 1, updated: 1000 - index },
+  }))
+  sessions[1] = { ...sessions[1]!, id: "ses_manual", metadata: { manualTitle: generated } }
+  const harness = renderResume({
+    sessions: [],
+    loadSessions: async () => ({ sessions }),
+    loadMetadata: async (value, mode, signal) => {
+      if (mode === true) return {}
+      expect(mode).toBe("title")
+      titles.push({ id: value.id, signal })
+      return { firstPrompt: `Web task ${value.id}` }
+    },
+  })
+  try {
+    await waitFor(() => titles.length > 0)
+    await waitForFrame(harness, frame => frame.includes("Webtaskses_web_0"))
+    expect(titles.map(item => item.id)).toEqual(["ses_web_0", "ses_web_2", "ses_web_3", "ses_web_4", "ses_web_5"])
+    for (let index = 0; index < 6; index++) {
+      await Bun.sleep(80)
+      harness.stdin.write("\u001b[B")
+      await waitForFrame(harness, frame => frame.includes(`(${index + 2}of30)`))
+    }
+    await waitFor(() => titles.some(item => item.id === "ses_web_6"))
+    expect(titles.map(item => item.id)).toContain("ses_web_6")
+    expect(titles.filter(item => item.id === "ses_web_0")).toHaveLength(1)
+    expect(titles.some(item => item.id === "ses_web_29")).toBe(false)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+  expect(titles.every(item => item.signal?.aborted)).toBe(true)
+})
+
+test("resume metadata loading supports a real retry and aborts on close without requiring transcripts", async () => {
+  const queries: ResumeSessionQuery[] = []
+  const signals: AbortSignal[] = []
+  const harness = renderResume({
+    sessions: [],
+    loadMetadata: async () => ({}),
+    loadSessions: async (query, signal) => {
+      queries.push(query)
+      signals.push(signal)
+      if (queries.length === 1) throw new Error("History storage unavailable")
+      return { sessions: [session("ses_retried_web", "Recovered Web conversation")] }
+    },
+  })
+  try {
+    await waitForFrame(
+      harness,
+      (frame) => frame.includes("Historystorageunavailable") && frame.includes("Retryloadingconversations"),
+    )
+    await Bun.sleep(80)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, (frame) => frame.includes("RecoveredWebconversation"))
+    expect(queries).toEqual([{ search: undefined }, { search: undefined }])
+    expect(signals[0]?.aborted).toBe(true)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+  expect(signals[1]?.aborted).toBe(true)
+})
+
+test("resume can cancel a pending fresh history lookup", async () => {
+  const pending = Promise.withResolvers<ResumeSessionPage>()
+  const requests: AbortSignal[] = []
+  const closed: string[] = []
+  const harness = renderResume({
+    sessions: [],
+    loadMetadata: async () => ({}),
+    loadSessions: (_, signal) => {
+      requests.push(signal)
+      return pending.promise
+    },
+    onDone: (message) => closed.push(message ?? ""),
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Loadingconversations"))
+    await Bun.sleep(80)
+    harness.stdin.write("\u001b")
+    await waitFor(() => closed.length === 1)
+    expect(closed).toEqual(["Resume cancelled"])
+    expect(requests[0]?.aborted).toBe(true)
+    pending.resolve({ sessions: [session("ses_late_web", "Late response")] })
+    await Bun.sleep(30)
+    expect(await currentFrame(harness)).not.toContain("Lateresponse")
+  } finally {
+    pending.resolve({ sessions: [] })
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("resume keeps a successful rename in its independently loaded history", async () => {
+  const renamed: Array<[string, string]> = []
+  const harness = renderResume({
+    sessions: [],
+    loadMetadata: async () => ({}),
+    loadSessions: async () => ({ sessions: [session("ses_global_rename", "Global task")] }),
+    onRename: async (id, title) => {
+      renamed.push([id, title])
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Globaltask"))
+    await Bun.sleep(80)
+    harness.stdin.write("\u0012")
+    await waitForFrame(harness, (frame) => frame.includes("Renamesession:"))
+    harness.stdin.write(" revised")
+    await waitForFrame(harness, (frame) => frame.includes("Globaltaskrevised"))
+    harness.stdin.write("\r")
+    const listed = await waitForFrame(
+      harness,
+      (frame) => frame.includes("Ctrl+Rtorename") && frame.includes("Globaltaskrevised"),
+    )
+    expect(listed).not.toContain("Renamesession:")
+    expect(renamed).toEqual([["ses_global_rename", "Global task revised"]])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 function renderResume({
   columns = 100,
   modal = false,
   sessions,
   currentSessionID,
   loadMetadata,
+  loadSessions,
   onSelect = () => {},
   onRename = async () => {},
   onDone = () => {},
@@ -417,7 +595,8 @@ function renderResume({
   modal?: boolean
   sessions: Session[]
   currentSessionID?: string
-  loadMetadata: (session: Session) => Promise<{ firstPrompt?: string; messageCount: number }>
+  loadMetadata: (session: Session, cachedOnly?: boolean | "title", signal?: AbortSignal) => Promise<ResumeSessionMetadata>
+  loadSessions?: (query: ResumeSessionQuery, signal: AbortSignal) => Promise<ResumeSessionPage>
   onSelect?: (sessionID: string) => void
   onRename?: (sessionID: string, title: string) => Promise<void>
   onDone?: (message?: string) => void
@@ -436,6 +615,7 @@ function renderResume({
       sessions={sessions}
       currentSessionID={currentSessionID}
       loadMetadata={loadMetadata}
+      loadSessions={loadSessions}
       onRename={onRename}
       onSelect={onSelect}
       onDone={onDone}

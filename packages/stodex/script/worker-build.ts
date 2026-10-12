@@ -44,8 +44,11 @@ export async function buildWorkerCache(input: {
     minify: input.minify ?? true,
     splitting: input.splitting ?? Boolean(input.executable),
     ...(input.executable ? {
-      bytecode: true,
+      // Bun 1.3.x bytecode executables on Windows can stall Effect's PTY
+      // WebSocket upgrade. Native bundles without bytecode preserve the handshake.
+      bytecode: process.platform !== "win32",
       compile: {
+        execArgv: process.platform === "win32" ? ["--smol"] : [],
         outfile: path.join(outdir, path.basename(input.entry, path.extname(input.entry)) + (process.platform === "win32" ? ".exe" : "")),
         autoloadBunfig: false,
         autoloadDotenv: true,
@@ -164,6 +167,7 @@ if (import.meta.main) {
     ],
     define: {
       "process.env.USER_TYPE": JSON.stringify("external"),
+      "process.env.NODE_ENV": JSON.stringify("production"),
       "process.env.CLAUDE_CODE_VERIFY_PLAN": JSON.stringify("false"),
     },
     dependencies: [path.join(root, "bun.lock"), path.join(root, "package.json"), path.join(root, "bunfig.toml"), import.meta.path, ...dependencies],

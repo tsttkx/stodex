@@ -3,7 +3,13 @@ import { createServer } from "node:http"
 import { createStodexClient, type McpProjectResponse, type McpStatus } from "@stodex-ai/sdk/v2/client"
 import { parseWebMcpArgs, runWebMcpAction } from "./web-mcp-command"
 
-async function fixture(options?: { pending?: boolean; invalid?: boolean; fail?: string; offline?: string }) {
+async function fixture(options?: {
+  pending?: boolean
+  invalid?: boolean
+  fail?: string
+  offline?: string
+  beforeProject?: () => Promise<void>
+}) {
   const project: McpProjectResponse = {
     pending: options?.pending ? [{ name: "alpha", configPath: "D:/repo/.mcp.json" }] : [],
     errors: options?.invalid ? [{ path: "D:/repo/.mcp.json", message: "Invalid MCP configuration" }] : [],
@@ -24,7 +30,10 @@ async function fixture(options?: { pending?: boolean; invalid?: boolean; fail?: 
     }
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers })
     const url = new URL(request.url)
-    if (url.pathname === "/mcp/project") return Response.json(project, { headers })
+    if (url.pathname === "/mcp/project") {
+      await options?.beforeProject?.()
+      return Response.json(project, { headers })
+    }
     if (url.pathname === "/mcp") return Response.json(statuses, { headers })
     const connection = url.pathname.match(/^\/mcp\/([^/]+)\/(connect|auth\/authenticate)$/)
     if (connection && request.method === "POST") {
@@ -85,6 +94,37 @@ async function fixture(options?: { pending?: boolean; invalid?: boolean; fail?: 
 }
 
 describe("Web MCP CLI adapter", () => {
+  test.each(["enable", "disable", "reconnect", "authenticate"] as const)(
+    "a late project read cannot %s after the captured settings owner changes",
+    async (action) => {
+      const arrived = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const owner = { active: true }
+      using data = await fixture({
+        beforeProject: () => {
+          arrived.resolve()
+          return release.promise
+        },
+      })
+      const result = runWebMcpAction(
+        data.client,
+        { action, target: action === "disable" ? "beta" : "alpha" },
+        {
+          current: () => owner.active,
+        },
+      ).then(
+        () => "unexpected success",
+        (error: unknown) => (error instanceof DOMException ? error.name : String(error)),
+      )
+      await arrived.promise
+      owner.active = false
+      release.resolve()
+      expect(await result).toBe("AbortError")
+      expect(data.writes).toEqual([])
+      expect(data.connections).toEqual([])
+    },
+  )
+
   test("preserves CLI action/target syntax, including names with spaces and panel fallbacks", () => {
     expect(parseWebMcpArgs(" enable ")).toEqual({ action: "enable", target: "all" })
     expect(parseWebMcpArgs("disable Server With Spaces")).toEqual({ action: "disable", target: "Server With Spaces" })

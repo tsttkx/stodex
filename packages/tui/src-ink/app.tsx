@@ -1,5 +1,6 @@
 import { useIsModalOverlayActive } from "../src-claude/context/overlayContext"
 import { useTurnRecap } from "./turn-recap"
+import { updateTurnTiming, type TurnTiming } from "./turn-timing"
 import {
   Ansi,
   Box,
@@ -45,6 +46,7 @@ import { Transcript, messagesForAgentTranscript } from "./transcript"
 import { visibleSessionMessages } from "./session-revert"
 import type { TranscriptLocalOutput } from "./transcript"
 import { webUrl } from "./web-url"
+import { WebConnectionStatus } from "./web-connection-status"
 import type { JumpHandle } from "../src-claude/components/VirtualMessageList"
 import {
   FullscreenLayout,
@@ -614,8 +616,7 @@ function TuiAppView({
   const initialPromptSent = useRef(false)
   const pendingSubmissionRef = useRef<{ text: string; delivery: "steer" | "queue" } | undefined>(undefined)
   const loadingStartTimeRef = useRef(0)
-  const timedSessionRef = useRef<string | undefined>(undefined)
-  const wasBusyRef = useRef(false)
+  const turnTimingRef = useRef<TurnTiming | undefined>(undefined)
   const snapshot = agentSnapshot(mainAgent)
   const snapshotKey = snapshot ? `${mainAgent?.name}:${snapshot.snapshotTimestamp}` : undefined
   const pendingSnapshot = snapshotKey && !handledSnapshots.has(snapshotKey) ? snapshot : undefined
@@ -667,27 +668,19 @@ function TuiAppView({
     const target = viewingAgentID ?? state.sessionID
     return target ? state.liveActivity?.[target] : undefined
   })
-  const latestUserStartTime = useAppState((state) => {
+  const timingMessages = useAppState((state) => {
     const target = viewingAgentID ?? state.sessionID
-    const message = target ? state.messages[target]?.findLast((item) => item.info.role === "user") : undefined
-    const created = message && "time" in message.info ? message.info.time?.created : undefined
-    return typeof created === "number" && Number.isFinite(created) ? created : undefined
+    return target ? state.messages[target] : undefined
   })
-  const timingCandidate = [viewedAgentTask?.startTime, latestUserStartTime, liveActivity?.startedAt]
-    .filter((value): value is number => value !== undefined && Number.isFinite(value))
-    .sort((left, right) => left - right)
-    .at(0)
-  const timingSessionID = viewingAgentID ?? viewedSession?.id
-  const startsTiming = busy && (!wasBusyRef.current || timedSessionRef.current !== timingSessionID)
-  if (startsTiming) {
-    loadingStartTimeRef.current = timingCandidate ?? Date.now()
-    timedSessionRef.current = timingSessionID
-  }
-  if (busy && !startsTiming && timingCandidate !== undefined && timingCandidate < loadingStartTimeRef.current) {
-    loadingStartTimeRef.current = timingCandidate
-  }
-  if (!busy) timedSessionRef.current = undefined
-  wasBusyRef.current = busy
+  turnTimingRef.current = updateTurnTiming(turnTimingRef.current, {
+    sessionID: viewingAgentID ?? viewedSession?.id,
+    busy,
+    now: Date.now(),
+    messages: timingMessages ?? [],
+    activityStartedAt: liveActivity?.startedAt,
+    agentStartedAt: viewedAgentTask?.startTime,
+  })
+  loadingStartTimeRef.current = turnTimingRef.current.startedAt
   const contextSessionID = viewingAgentID ?? sessionID
   const interruptSession = useCallback(async (targetSessionID?: string) => {
     if (!targetSessionID || interruptingSessions.current.has(targetSessionID)) return
@@ -2520,7 +2513,7 @@ function TuiAppView({
       key={viewingAgentID ?? "main"}
       version={input.version}
       directory={input.directory}
-      webUrl={webUrl(input)}
+      webUrl={webUrl({ ...input, directory: session?.directory ?? input.directory ?? process.cwd() }, sessionID)}
       hideLogo={Boolean(viewingAgentID)}
       screen="prompt"
       verbose={false}
@@ -2593,7 +2586,7 @@ function TuiAppView({
           commandHandlers={commandHandlers}
           header={<>
             <GoalStatus key={viewingAgentID ?? sessionID ?? "none"} sessionID={viewingAgentID ?? sessionID} busy={busy} revision={goalRevision} />
-            <PromptModelStatus sessionID={viewingAgentID} />
+            <PromptModelStatus sessionID={viewingAgentID} input={input} />
           </>}
           footer={
             <>
@@ -2898,7 +2891,7 @@ function TranscriptSearchBar({
   )
 }
 
-export const PromptModelStatus = React.memo(function PromptModelStatus({ sessionID }: { sessionID?: string }) {
+export const PromptModelStatus = React.memo(function PromptModelStatus({ sessionID, input }: { sessionID?: string; input?: TuiInput }) {
   const { columns } = useTerminalSize()
   const session = useAppState(selectSession)
   const model = useAppState(selectModel)
@@ -2908,8 +2901,9 @@ export const PromptModelStatus = React.memo(function PromptModelStatus({ session
   const effort = displayedEffort(model, variant, providers.find(provider => provider.id === model?.providerID)?.options)
   if (copying) return <PromptInputNotifications position="above-input" />
   if (sessionID || session?.parentID) return null
+  const label = <Text wrap="truncate">{model?.model.name ?? "No model"}{effort ? <Text dimColor> · {effort}</Text> : null}</Text>
   return <Box height={1} width={columns} justifyContent="flex-end" paddingRight={2} overflow="hidden">
-    <Text wrap="truncate">{model?.model.name ?? "No model"}{effort ? <Text dimColor> · {effort}</Text> : null}</Text>
+    {input ? <WebConnectionStatus input={input} sessionID={session?.id}>{label}</WebConnectionStatus> : label}
   </Box>
 })
 
@@ -3534,6 +3528,7 @@ function OverlayView({
         sessions={sessions}
         currentSessionID={session?.id}
         loadMetadata={actions.getResumeSessionMetadata}
+        loadSessions={actions.getResumeSessions}
         onRename={(sessionID, title) => actions.renameSession(title, sessionID)}
         onDone={onResumeDone}
         onSelect={async (sessionID, signal) => {

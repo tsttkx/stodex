@@ -10,11 +10,14 @@ type Selection = {
 
 type Input = {
   cancelled: boolean
+  handoff?: boolean
   admission?: Promise<unknown>
   observed: ReturnType<typeof Promise.withResolvers<void>>
 }
 
 type Runtime = {
+  handoff?: boolean
+  stops: number
   opened?: Promise<void>
   serial: Promise<unknown>
   interruption?: Promise<void>
@@ -25,11 +28,17 @@ type Runtime = {
 
 const sessions = new Map<string, Runtime>()
 
+export class WebPromptUnconfirmedError extends Error {
+  constructor(cause: unknown) {
+    super("Prompt admission could not be confirmed. Reopen the session before sending again.", { cause })
+  }
+}
+
 function session(scope: ServerScope, sessionID: string) {
   const key = ScopedKey.from(scope, sessionID)
   const current = sessions.get(key)
   if (current) return current
-  const created: Runtime = { serial: Promise.resolve(), inputs: new Map() }
+  const created: Runtime = { serial: Promise.resolve(), inputs: new Map(), stops: 0 }
   sessions.set(key, created)
   return created
 }
@@ -40,6 +49,16 @@ export function observeWebSessionInput(scope: ServerScope, sessionID: string, in
   const input = runtime?.inputs.get(inputID)
   input?.observed.resolve()
   if (decided) runtime?.inputs.delete(inputID)
+}
+
+/** Keep stop attached to the admitted input while the browser changes host. */
+export function transferWebSessionInput(source: ServerScope, target: ServerScope, sessionID: string, inputID: string) {
+  if (source === target) return
+  const previous = sessions.get(ScopedKey.from(source, sessionID))
+  const input = previous?.inputs.get(inputID)
+  if (!input) return
+  session(target, sessionID).inputs.set(inputID, input)
+  previous!.inputs.delete(inputID)
 }
 
 /** Keep the server-owned runtime alive across routes, as the CLI does across views. */
@@ -90,6 +109,57 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
 
   return {
     open,
+    stopped(sessionID: string) {
+      return session(scope, sessionID).stops
+    },
+    async submit(
+      input: Selection & {
+        id: string
+        prompt: PromptInput | (() => Promise<PromptInput>)
+        delivery?: "steer" | "queue"
+      },
+    ) {
+      const runtime = session(scope, input.sessionID)
+      const request: Input = { cancelled: false, handoff: true, observed: Promise.withResolvers<void>() }
+      runtime.inputs.set(input.id, request)
+      return serial(input.sessionID, async () => {
+        await runtime.interruption
+        await runtime.shell
+        if (request.cancelled) return false
+        const prompt = typeof input.prompt === "function" ? await input.prompt() : input.prompt
+        if (request.cancelled) return false
+        runtime.handoff = true
+        const admitted = client.webConnection.submit({
+          sessionID: input.sessionID,
+          id: input.id,
+          prompt,
+          model: { providerID: input.model.providerID, id: input.model.modelID, variant: input.variant },
+          agent: input.agent ?? "general",
+          delivery: input.delivery ?? "steer",
+        }, { throwOnError: false }).then(result => {
+          // Older live hosts may still serve the new Web assets. Only a missing
+          // endpoint permits falling back; an ambiguous failure must not resubmit.
+          if (result.response?.status === 404 || result.response?.status === 405) {
+            runtime.handoff = false
+            request.handoff = false
+            return undefined
+          }
+          if (!result.response) throw new WebPromptUnconfirmedError(result.error)
+          if (result.error) throw result.error
+          if (!result.data?.data) throw new Error("Server did not confirm prompt admission")
+          return true
+        })
+        request.admission = admitted
+        const saved = await Promise.race([admitted, request.observed.promise.then(() => true)])
+        return request.cancelled ? false : saved
+      }).then(result => {
+        if (result === undefined || (result === false && !request.admission)) runtime.inputs.delete(input.id)
+        return result
+      }, (error: unknown) => {
+        if (!(error instanceof WebPromptUnconfirmedError)) runtime.inputs.delete(input.id)
+        throw error
+      })
+    },
     revert(input: { sessionID: string; messageID?: string; files?: boolean }) {
       const interrupted = webSessionRuntime(client, scope).interrupt(input.sessionID)
       void interrupted.catch(() => undefined)
@@ -252,6 +322,7 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
     interrupt(sessionID: string) {
       const runtime = session(scope, sessionID)
       if (runtime.interruption) return runtime.interruption
+      runtime.stops++
       const requests = [...runtime.inputs]
       requests.forEach(([, request]) => {
         request.cancelled = true
@@ -273,7 +344,10 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
             const result = await client.session.abort({ sessionID }, { throwOnError: true, signal: controller.signal })
             if (result.data !== true) throw new Error("Server did not confirm shell interruption")
           }
-          const result = await client.v2.session.interrupt(
+          const interrupt = runtime.handoff || requests.some(([, request]) => request.handoff)
+            ? client.webConnection.interrupt.bind(client.webConnection)
+            : client.v2.session.interrupt.bind(client.v2.session)
+          const result = await interrupt(
             { sessionID, inputIDs: dispatched.map(([id]) => id) },
             { throwOnError: true, signal: controller.signal },
           )

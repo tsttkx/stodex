@@ -98,10 +98,16 @@ export const createSseClient = <TData = unknown>({
         headers.set("Last-Event-ID", lastEventId)
       }
 
+      const attemptController = new AbortController()
+      const requestSignal = AbortSignal.any([signal, attemptController.signal])
       try {
-        const response = await fetch(url, { ...options, headers, signal })
+        const response = await fetch(url, { ...options, headers, signal: requestSignal })
 
-        if (!response.ok) throw new Error(`SSE failed: ${response.status} ${response.statusText}`)
+        if (!response.ok) {
+          attemptController.abort()
+          await response.body?.cancel().catch(() => {})
+          throw new Error(`SSE failed: ${response.status} ${response.statusText}`)
+        }
 
         if (!response.body) throw new Error("No body in SSE response")
 
@@ -110,14 +116,11 @@ export const createSseClient = <TData = unknown>({
         let buffer = ""
 
         const abortHandler = () => {
-          try {
-            void reader.cancel()
-          } catch {
-            // noop
-          }
+          void reader.cancel().catch(() => {})
         }
 
         signal.addEventListener("abort", abortHandler)
+        if (signal.aborted) abortHandler()
 
         try {
           while (true) {
@@ -190,15 +193,19 @@ export const createSseClient = <TData = unknown>({
           }
         } finally {
           signal.removeEventListener("abort", abortHandler)
+          // Close the source even when the consumer returns or event handling throws.
+          attemptController.abort()
+          await reader.cancel().catch(() => {})
           reader.releaseLock()
         }
 
         break // exit loop on normal completion
       } catch (error) {
+        attemptController.abort()
         // connection failed or aborted; retry after delay
         onSseError?.(error)
 
-        if (sseMaxRetryAttempts !== undefined && attempt >= sseMaxRetryAttempts) {
+        if (signal.aborted || (sseMaxRetryAttempts !== undefined && attempt >= sseMaxRetryAttempts)) {
           break // stop after firing error
         }
 

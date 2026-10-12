@@ -109,7 +109,9 @@ test("atomic submit SVG stays consistent across drawable frames and retained com
     await inspect(true)
     await picker()
     for (const id of [alternateID, sessionID, alternateID, sessionID]) {
-      await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(id)}"]`).click()
+      await page
+        .locator(`[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(id)}"]`)
+        .click()
       await expect(page).toHaveURL(href(id))
       await inspect(id === sessionID)
     }

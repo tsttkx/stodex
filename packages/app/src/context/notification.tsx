@@ -35,7 +35,9 @@ type ErrorNotification = NotificationBase & {
   error: EventSessionError["properties"]["error"]
 }
 
-export type Notification = TurnCompleteNotification | ErrorNotification
+type MessageNotification = NotificationBase & { type: "message"; messageID: string }
+
+export type Notification = TurnCompleteNotification | ErrorNotification | MessageNotification
 
 type NotificationIndex = {
   session: {
@@ -143,7 +145,12 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
       unseenHasError: (_key: string) => false,
       markViewed: (_key: string) => {},
     }
-    const unavailable = { ready: () => false, session: unavailableIndex, project: unavailableIndex }
+    const unavailable = {
+      ready: () => false,
+      hasUnseen: () => false,
+      session: unavailableIndex,
+      project: unavailableIndex,
+    }
 
     const ensure = (key: ServerConnection.Key | undefined) => {
       const conn = global.servers.list().find((item) => ServerConnection.key(item) === key)
@@ -395,8 +402,47 @@ function createServerNotificationState(input: {
     })
   }
 
+  const observedMessages = new Set<string>()
+  const handleMessage = (directory: string, sessionID: string, messageID: string) => {
+    const key = `${sessionID}/${messageID}`
+    if (observedMessages.has(key)) return
+    observedMessages.add(key)
+    if (observedMessages.size > 4096) observedMessages.delete(observedMessages.values().next().value!)
+    if (
+      store.list.some((item) => item.type === "message" && item.session === sessionID && item.messageID === messageID)
+    )
+      return
+    void lookup(directory, sessionID).then((session) => {
+      if (meta.disposed || !session || session.parentID) return
+      append({
+        type: "message",
+        messageID,
+        directory: session.directory,
+        session: sessionID,
+        time: Date.now(),
+        viewed: viewedInCurrentSession(session.directory, sessionID),
+      })
+    })
+  }
+
   const unsub = serverSDK().event.listen((e) => {
     const event = e.details
+    if (event.type === "session.next.text.delta" && event.properties.delta.trim()) {
+      handleMessage(e.name, event.properties.sessionID, event.properties.assistantMessageID)
+      return
+    }
+    if (event.type === "session.next.text.ended" && event.properties.text.trim()) {
+      handleMessage(e.name, event.properties.sessionID, event.properties.assistantMessageID)
+      return
+    }
+    if (
+      event.type === "message.updated" &&
+      event.properties.info.role === "assistant" &&
+      event.properties.info.time.completed
+    ) {
+      handleMessage(e.name, event.properties.info.sessionID, event.properties.info.id)
+      return
+    }
     if (event.type !== "session.idle" && event.type !== "session.error") return
 
     const directory = e.name
@@ -414,6 +460,7 @@ function createServerNotificationState(input: {
 
   return {
     ready,
+    hasUnseen: () => Object.values(index.session.unseenCount).some((count) => count > 0),
     session: {
       all(session: string) {
         return index.session.all[session] ?? empty

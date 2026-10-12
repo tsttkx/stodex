@@ -3,7 +3,7 @@ import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Icon } from "@stodex-ai/ui/icon"
 import { usePermission } from "@/context/permission"
-import { isPermissionMode, permissionModes } from "@/context/permission-mode"
+import { permissionModeLabels, permissionModes } from "@/context/permission-mode"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
@@ -34,7 +34,7 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
         title={managed() ? language.t("permission.mode.managed") : undefined}
       >
         <Icon name="shield" size="small" />
-        <span>{language.t(`permission.mode.${mode()}`)}</span>
+        <span>{permissionModeLabels[mode()]}</span>
         <Icon name="chevron-down" size="small" />
       </MenuV2.Trigger>
       <MenuV2.Portal>
@@ -42,8 +42,9 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
           <MenuV2.RadioGroup
             value={mode()}
             onChange={(value) => {
-              if (!isPermissionMode(value) || value === mode()) return
-              void permission.setMode(value, props.sessionID, sdk().directory).catch((error: unknown) => {
+              const selected = permissionModes.find(mode => mode === value)
+              if (!selected || selected === mode()) return
+              void permission.setMode(selected, props.sessionID, sdk().directory).catch((error: unknown) => {
                 showToast({
                   title: language.t("permission.mode.saveFailed"),
                   description: error instanceof Error ? error.message : language.t("common.requestFailed"),
@@ -53,17 +54,9 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
           >
             <For each={permissionModes}>
               {(value) => (
-                <MenuV2.RadioItem value={value} aria-label={language.t(`permission.mode.${value}`)}>
-                  <span class="web-permission-label">{language.t(`permission.mode.${value}`)}</span>
+                <MenuV2.RadioItem value={value} aria-label={permissionModeLabels[value]}>
+                  <span class="web-permission-label">{permissionModeLabels[value]}</span>
                   <span class="web-permission-description">{language.t(`permission.mode.${value}.description`)}</span>
-                </MenuV2.RadioItem>
-              )}
-            </For>
-            <For each={["fullAccess", "delegate"] as const}>
-              {(value) => (
-                <MenuV2.RadioItem value={value} disabled aria-label={language.t(`permission.mode.${value}`)}>
-                  <span class="web-permission-label">{language.t(`permission.mode.${value}`)}</span>
-                  <span class="web-permission-description">{language.t("permission.mode.unavailable")}</span>
                 </MenuV2.RadioItem>
               )}
             </For>

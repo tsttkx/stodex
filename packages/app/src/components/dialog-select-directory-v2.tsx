@@ -3,7 +3,7 @@ import { FileTree } from "@pierre/trees"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@stodex-ai/ui/v2/dialog-v2"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
@@ -37,12 +37,21 @@ interface DialogSelectDirectoryV2Props {
   server: ServerConnection.Any
   mode?: "directory" | "file"
   start?: string
+  current?: () => boolean
 }
 
 export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
   const global = useGlobal()
   const { sync, sdk } = global.ensureServerCtx(props.server)
-  const dialog = useDialog()
+  const modal = useDialogContext()
+  const controller = new AbortController()
+  const current = () => !controller.signal.aborted && props.current?.() !== false && (!props.current || modal.isOpen())
+  const options = { signal: props.current ? controller.signal : undefined }
+  createEffect(() => {
+    if (props.current && (!props.current() || !modal.isOpen())) controller.abort()
+    if (props.current?.() === false && modal.isOpen()) modal.close()
+  })
+  onCleanup(() => controller.abort())
   const language = useLanguage()
   const platform = usePlatform()
   const policy = pickerMode(props.mode ?? "directory", props.start)
@@ -71,7 +80,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
     () => (missingBase() ? true : undefined),
     () =>
       sdk.client.path
-        .get()
+        .get({}, options)
         .then((result) => result.data)
         .catch(() => undefined),
     { initialValue: undefined },
@@ -86,17 +95,23 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
       fallbackPath()?.home ||
       fallbackPath()?.directory,
   )
-  const search = createDirectorySearch({ sdk, home, base: () => root() || start() })
+  const search = createDirectorySearch({ sdk, home, base: () => root() || start(), signal: options.signal })
   const [suggestions] = createResource(input, async (value) => {
+    if (!current()) return { query: value, items: [] }
     const typed = cleanPickerInput(value).replace(/\/+$/, "")
-    const current = displayPickerPath(root(), value, home()).replace(/\/+$/, "")
-    if (!typed || typed === current) return { query: value, items: [] }
+    const currentPath = displayPickerPath(root(), value, home()).replace(/\/+$/, "")
+    if (!typed || typed === currentPath) return { query: value, items: [] }
     const directories = (await search(value)).map((absolute) => ({ absolute, type: "directory" as const }))
+    if (!current()) return { query: value, items: [] }
     if (!policy.includeFiles) return { query: value, items: directories.slice(0, 5) }
     const files = await sdk.client.find
-      .files({ directory: root(), query: pickerFileSearchQuery(root(), value, home()), type: "file", limit: 20 })
+      .files(
+        { directory: root(), query: pickerFileSearchQuery(root(), value, home()), type: "file", limit: 20 },
+        options,
+      )
       .then((result) => result.data ?? [])
       .catch(() => [])
+    if (!current()) return { query: value, items: [] }
     const results = [
       ...directories,
       ...files.map((path) => ({ absolute: absoluteTreePath(root(), path), type: "file" as const })),
@@ -109,6 +124,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
   const currentSuggestions = createMemo(() => currentPickerSuggestions(suggestions(), input()))
 
   async function load(path: string, generation: number, eager = false) {
+    if (!current()) return false
     const key = path.replace(/\/+$/, "")
     setError(false)
     const absolute = absoluteTreePath(root(), key)
@@ -117,15 +133,15 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
     const request =
       existing ??
       loads.schedule(`${generation}:${key}`, eager ? "background" : "user", () => {
-        if (!activeTreeNavigation(generation, navigation)) return Promise.resolve(undefined)
+        if (!current() || !activeTreeNavigation(generation, navigation)) return Promise.resolve(undefined)
         return sdk.client.file
-          .list({ directory: absolute, path: "" })
+          .list({ directory: absolute, path: "" }, options)
           .then((result) => result.data ?? [])
           .catch(() => undefined)
       })
     listings.set(key, request)
     const nodes = await request
-    if (!activeTreeNavigation(generation, navigation)) return false
+    if (!current() || !activeTreeNavigation(generation, navigation)) return false
     if (!nodes) {
       listings.delete(key)
       if (!key) setError(true)
@@ -139,6 +155,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
   }
 
   async function navigate(path: string) {
+    if (!current()) return
     const value = policy.navigation(pickerAbsoluteInput(cleanPickerInput(path), home(), root() || start() || home()))
     if (!value) return
     const token = ++navigation
@@ -153,7 +170,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
     advanced.clear()
     tree?.resetPaths([])
     const valid = await load("", token)
-    if (!activeTreeNavigation(token, navigation)) return
+    if (!current() || !activeTreeNavigation(token, navigation)) return
     setRootValid(valid)
     setLoading(false)
   }
@@ -212,10 +229,11 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
   }
 
   function resolve() {
+    if (!current()) return
     const path = policy.result(root(), selected(), rootValid())
     if (!path) return
     props.onSelect(props.multiple ? [path] : path)
-    dialog.close()
+    modal.close()
   }
 
   onMount(() => {
@@ -252,6 +270,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
         if (change.expanded) void load(change.path, navigation)
       },
       onSelectionChange(paths) {
+        if (!current()) return
         const path = paths.at(-1)
         setSelected(path ? (policy.selection(root(), path) ?? "") : "")
       },
@@ -359,7 +378,7 @@ export function DialogSelectDirectoryV2(props: DialogSelectDirectoryV2Props) {
         <div class="directory-picker-v2-selection">{policy.result(root(), selected(), rootValid())}</div>
       </DialogBody>
       <DialogFooter>
-        <ButtonV2 variant="neutral" onClick={() => dialog.close()}>
+        <ButtonV2 variant="neutral" onClick={() => modal.close()}>
           {language.t("common.cancel")}
         </ButtonV2>
         <ButtonV2 variant="contrast" disabled={!policy.result(root(), selected(), rootValid())} onClick={resolve}>

@@ -16,16 +16,26 @@ export function parseWebMcpArgs(args?: string): WebMcpAction | undefined {
   if (parts[0] === "reconnect" && parts[1]) return { action: "reconnect", target: parts.slice(1).join(" ") }
 }
 
-export async function readWebMcpState(client: StodexClient): Promise<WebMcpState> {
+export async function readWebMcpState(client: StodexClient, signal?: AbortSignal): Promise<WebMcpState> {
   const [project, statuses] = await Promise.all([
-    client.mcp.project({}, { throwOnError: true }),
-    client.mcp.status({}, { throwOnError: true }),
+    client.mcp.project({}, { throwOnError: true, signal }),
+    client.mcp.status({}, { throwOnError: true, signal }),
   ])
   return { project: project.data, statuses: statuses.data }
 }
 
-export async function runWebMcpAction(client: StodexClient, input: WebMcpAction): Promise<WebMcpState> {
-  const before = await readWebMcpState(client)
+export async function runWebMcpAction(
+  client: StodexClient,
+  input: WebMcpAction,
+  owner?: { current: () => boolean; signal?: AbortSignal },
+): Promise<WebMcpState> {
+  const requireCurrent = () => {
+    owner?.signal?.throwIfAborted()
+    if (owner && !owner.current()) throw new DOMException("MCP settings owner changed", "AbortError")
+  }
+  requireCurrent()
+  const before = await readWebMcpState(client, owner?.signal)
+  requireCurrent()
   // setEnabled(true) also saves project approval. Always stop before this boundary.
   if (before.project.pending.length || before.project.errors.length) return before
   const all = input.target === "all" && (input.action === "enable" || input.action === "disable")
@@ -49,18 +59,22 @@ export async function runWebMcpAction(client: StodexClient, input: WebMcpAction)
   }
   const outcomes = await Promise.allSettled(
     changed.map(async ([name]) => {
+      requireCurrent()
+      const options = { throwOnError: true as const, signal: owner?.signal }
       if (input.action === "authenticate") {
-        await client.mcp.auth.authenticate({ name }, { throwOnError: true })
+        await client.mcp.auth.authenticate({ name }, options)
         return
       }
       if (input.action === "reconnect") {
-        await client.mcp.connect({ name }, { throwOnError: true })
+        await client.mcp.connect({ name }, options)
         return
       }
-      await client.mcp.setEnabled({ name, enabled: input.action === "enable" }, { throwOnError: true })
+      await client.mcp.setEnabled({ name, enabled: input.action === "enable" }, options)
     }),
   )
-  const after = await readWebMcpState(client)
+  requireCurrent()
+  const after = await readWebMcpState(client, owner?.signal)
+  requireCurrent()
   const failures = outcomes.flatMap((result, index) => {
     const name = changed[index]![0]
     if (result.status === "rejected") return [`${name}: ${webMcpError(result.reason)}`]

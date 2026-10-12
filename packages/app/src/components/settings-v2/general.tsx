@@ -8,7 +8,7 @@ import { useTheme, type ColorScheme } from "@stodex-ai/ui/theme/context"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
-import { permissionModes } from "@/context/permission-mode"
+import { permissionModeLabels, permissionModes } from "@/context/permission-mode"
 import { showToast } from "@/utils/toast"
 import { usePlatform } from "@/context/platform"
 import { useServerSync } from "@/context/server-sync"
@@ -274,7 +274,7 @@ export const SettingsGeneralV2: Component<{
               options={[...permissionModes]}
               current={dir() ? permission.mode(props.sessionID, dir()!) : "default"}
               value={(mode) => mode}
-              label={(mode) => language.t(`permission.mode.${mode}`)}
+              label={(mode) => permissionModeLabels[mode]}
               disabled={
                 !dir() ||
                 permission.saving(props.sessionID, dir()!) ||

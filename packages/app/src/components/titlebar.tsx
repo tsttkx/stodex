@@ -1,3 +1,4 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { createEffect, createMemo, createResource, createSignal, Match, onMount, Show, Switch, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -30,6 +31,7 @@ import "./titlebar.css"
 import { newTabTooltipKeybind } from "./command-tooltip-keybind"
 import { useDirectoryPicker } from "./directory-picker"
 import { useWebSessionTitle } from "./use-web-session-title"
+import { createSessionOwnership } from "@/pages/session/session-ownership"
 
 type TauriDesktopWindow = {
   startDragging?: () => Promise<void>
@@ -266,6 +268,9 @@ export function Titlebar(props: {
             const layout = useLayout()
             const global = useGlobal()
             const pickDirectory = useDirectoryPicker()
+            const directoryPickerOwnership = createSessionOwnership(() =>
+              JSON.stringify([path(), layout.home.selection().server, layout.home.selection().directory]),
+            )
 
             const tabs = useTabs()
             const tabsStore = tabs.store
@@ -298,6 +303,33 @@ export function Titlebar(props: {
               if (response.server !== (route.server ?? server.key) || response.sessionID !== route.sessionId) return
               return response.data?.id === route.sessionId ? response.data : undefined
             })
+            const pickNewDirectory = (conn: ServerConnection.Any) => {
+              const owner = directoryPickerOwnership.capture()
+              const target = global.ensureServerCtx(conn)
+              pickDirectory({
+                server: conn,
+                title: language.t("command.project.open"),
+                onSelect: (result) => {
+                  const directory = Array.isArray(result) ? result[0] : result
+                  if (!directory || !owner.current()) return
+                  target.projects.open(directory)
+                  target.projects.touch(directory)
+                  tabs.newDraft({ server: ServerConnection.key(conn), directory }, "")
+                },
+              })
+            }
+            const openDraft = (key: ServerConnection.Key, directory: string) => {
+              const conn = global.servers.list().find((item) => ServerConnection.key(item) === key)
+              if (web() && conn && directory) {
+                const target = global.ensureServerCtx(conn)
+                // Reuse a known path result; opening Home must not probe every
+                // project or start directory services just to create a draft.
+                const cached = target.sync.cachedPath(directory)
+                const status = cached && webDirectoryStatus(cached, directory)
+                if (status && status !== "available") return pickNewDirectory(conn)
+              }
+              tabs.newDraft({ server: key, directory }, "")
+            }
             const [pendingDraft, setPendingDraft] = createStore<{
               request?: { server: ServerConnection.Key; sessionID: string; path: string }
             }>({})
@@ -322,9 +354,21 @@ export function Titlebar(props: {
               )
                 return
               const activeSession = session()
+              if (!activeSession?.directory) {
+                setPendingDraft("request", undefined)
+                return
+              }
+              const conn = global.servers.list().find((item) => ServerConnection.key(item) === pending.server)
+              if (!conn) return
+              const [child] = global.ensureServerCtx(conn).sync.child(activeSession.directory)
+              const status = webDirectoryStatus(child.path, activeSession.directory)
+              if (!status) return
               setPendingDraft("request", undefined)
-              if (!activeSession?.directory) return
-              untrack(() => tabs.newDraft({ server: pending.server, directory: activeSession.directory }, ""))
+              untrack(() =>
+                status === "available"
+                  ? tabs.newDraft({ server: pending.server, directory: activeSession.directory }, "")
+                  : pickNewDirectory(conn),
+              )
             })
             const headingContext = createMemo(() => {
               const route = layout.route()
@@ -343,8 +387,25 @@ export function Titlebar(props: {
               )
             })
             const headingTitle = useWebSessionTitle(headingSession, headingContext)
+            const headingText = () =>
+              headingTitle() ??
+              (layout.route().type === "session"
+                ? language.t("common.loading")
+                : creating()
+                  ? language.t("command.session.new")
+                  : language.t("home.title"))
+            const headingDirectory = createMemo(() => {
+              if (!props.navigation) return
+              const directory = headingSession()?.directory
+              const ctx = headingContext()
+              if (!directory || !ctx) return
+              const [child] = ctx.sync.child(directory)
+              const status = webDirectoryStatus(child.path, directory)
+              if (status && status !== "available") return language.t("web.directory.unavailable.title")
+              return directory.split(/[\\/]/).filter(Boolean).at(-1)
+            })
             createEffect(() => {
-              if (web()) document.title = headingTitle() || "Stodex"
+              if (web()) document.title = headingText() || "Stodex"
             })
 
             const matchRoute = (route: LayoutRoute) => {
@@ -418,7 +479,7 @@ export function Titlebar(props: {
 
               const activeTab = currentTab()
               if (activeTab?.type === "draft") {
-                tabs.newDraft({ server: activeTab.server, directory: activeTab.directory }, "")
+                openDraft(activeTab.server, activeTab.directory)
                 return
               }
 
@@ -432,7 +493,7 @@ export function Titlebar(props: {
                       .find((item) => item.worktree === selection.directory)
                   : undefined
                 if (conn && project) {
-                  tabs.newDraft({ server: ServerConnection.key(conn), directory: project.worktree }, "")
+                  openDraft(ServerConnection.key(conn), project.worktree)
                   return
                 }
                 const recent = tabsStore.findLast((tab) =>
@@ -441,14 +502,14 @@ export function Titlebar(props: {
                 const directory =
                   recent?.type === "draft" ? recent.directory : recent && tabs.info[tabKey(recent)]?.directory
                 if (recent && directory) {
-                  tabs.newDraft({ server: recent.server, directory }, "")
+                  openDraft(recent.server, directory)
                   return
                 }
               }
 
               const current = layout.projects.list()[0]
               if (current) {
-                tabs.newDraft({ server: server.key, directory: current.worktree }, "")
+                openDraft(server.key, current.worktree)
                 return
               }
 
@@ -463,25 +524,25 @@ export function Titlebar(props: {
                 }
                 const conn = server.current ?? global.servers.list()[0]
                 if (!conn) return
-                const initialPath = path()
-                const target = global.ensureServerCtx(conn)
-                pickDirectory({
-                  server: conn,
-                  title: language.t("command.project.open"),
-                  onSelect: (result) => {
-                    const directory = Array.isArray(result) ? result[0] : result
-                    if (!directory || path() !== initialPath) return
-                    target.projects.open(directory)
-                    target.projects.touch(directory)
-                    tabs.newDraft({ server: ServerConnection.key(conn), directory }, "")
-                  },
-                })
+                pickNewDirectory(conn)
                 return
               }
 
-              tabs.newDraft({ server: fallback.server, directory: fallback.project.worktree }, "")
+              openDraft(fallback.server, fallback.project.worktree)
             }
-            const toggleHome = () => tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
+            const toggleHome = () => {
+              const current = currentTab()
+              if (web() && layout.route().type !== "home" && current) {
+                const directory =
+                  current.type === "draft"
+                    ? current.directory
+                    : (session()?.directory ?? tabs.info[tabKey(current)]?.directory)
+                const connection = global.servers.list().find((item) => ServerConnection.key(item) === current.server)
+                if (connection && directory) global.ensureServerCtx(connection).projects.open(directory)
+                layout.home.setSelection({ server: current.server, directory })
+              }
+              tabs.toggleHome({ home: layout.route().type === "home", current })
+            }
 
             command.register("titlebar-home", () => [
               {
@@ -605,13 +666,10 @@ export function Titlebar(props: {
                       />
                       <div class="web-conversation-heading">
                         <span>
-                          {headingTitle() ??
-                            (creating() ? language.t("command.session.new") : language.t("home.title"))}
+                          {headingText()}
                         </span>
                         <Show when={headingSession()?.directory}>
-                          <small title={headingSession()?.directory}>
-                            {headingSession()?.directory.split(/[\\/]/).filter(Boolean).at(-1)} · Stodex
-                          </small>
+                          <small title={headingSession()?.directory}>{headingDirectory()} · Stodex</small>
                         </Show>
                       </div>
                     </>

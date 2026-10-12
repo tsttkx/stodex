@@ -184,11 +184,27 @@ export function createChildStoreManager(input: {
           const [mcpEnabled, setMcpEnabled] = createSignal(false)
 
           const pathQuery = useQuery(() => input.queryOptions.path(key))
-          const mcpQuery = useQuery(() => ({ ...input.queryOptions.mcp(key), enabled: mcpEnabled() }))
-          const mcpResourceQuery = useQuery(() => ({ ...input.queryOptions.mcpResources(key), enabled: mcpEnabled() }))
-          const lspQuery = useQuery(() => input.queryOptions.lsp(key))
-          const providerQuery = useQuery(() => input.queryOptions.providers(key))
-          const referenceQuery = useQuery(() => input.queryOptions.references(key))
+          const directoryAvailable = () =>
+            !pathQuery.isLoading &&
+            !!pathQuery.data &&
+            (!pathQuery.data.directoryStatus || pathQuery.data.directoryStatus === "available")
+          const mcpQuery = useQuery(() => ({
+            ...input.queryOptions.mcp(key),
+            enabled: directoryAvailable() && mcpEnabled(),
+          }))
+          const mcpResourceQuery = useQuery(() => ({
+            ...input.queryOptions.mcpResources(key),
+            enabled: directoryAvailable() && mcpEnabled(),
+          }))
+          const lspQuery = useQuery(() => ({ ...input.queryOptions.lsp(key), enabled: directoryAvailable() }))
+          const providerQuery = useQuery(() => ({
+            ...input.queryOptions.providers(key),
+            enabled: directoryAvailable(),
+          }))
+          const referenceQuery = useQuery(() => ({
+            ...input.queryOptions.references(key),
+            enabled: directoryAvailable(),
+          }))
 
           const child = createStore<State>({
             project: "",
@@ -199,13 +215,14 @@ export function createChildStoreManager(input: {
             },
             get provider() {
               const EMPTY = { all: new Map(), connected: [], default: {} }
+              if (!directoryAvailable()) return EMPTY
               if (providerQuery.isLoading) return EMPTY
               if (providerQuery.data?.all.size === 0 && input.global.provider.all.size > 0) return input.global.provider
               return providerQuery.data ?? EMPTY
             },
             config: {},
             get path() {
-              const EMPTY = { state: "", config: "", data: "", plans: "", worktree: "", directory, home: "" }
+              const EMPTY = { state: "", config: "", data: "", plans: "", worktree: "", directory: "", home: "" }
               if (pathQuery.isLoading) return EMPTY
               return pathQuery.data ?? EMPTY
             },
@@ -311,7 +328,14 @@ export function createChildStoreManager(input: {
     if (mcpDirectories.has(key)) return
     mcpDirectories.add(key)
     mcpToggles.get(key)?.(true)
-    if (childStore[0].status !== "loading") input.onMcp(directory, childStore[1])
+    const status = childStore[0].path.directoryStatus
+    if (
+      childStore[0].status !== "loading" &&
+      childStore[0].path.directory &&
+      directoryKey(childStore[0].path.directory) === key &&
+      (!status || status === "available")
+    )
+      input.onMcp(directory, childStore[1])
   }
 
   function disableMcp(directory: string) {

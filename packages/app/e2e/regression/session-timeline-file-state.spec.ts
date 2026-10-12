@@ -14,7 +14,9 @@ test("updates edit diagnostics without resetting manual collapse state", async (
     messages: [userMessage(), assistantMessage([base])],
     settings: { editToolPartsExpanded: true },
   })
-  const trigger = page.locator(`[data-timeline-part-id="${editID}"] [data-slot="collapsible-trigger"]`).first()
+  await page.locator(".assistant-process-header").click()
+  const trigger = page.locator(`[data-tool-part-id="${editID}"] > .web-tool-row`)
+  await expect(trigger).toHaveAttribute("aria-expanded", "true")
   await trigger.click()
   await expect(trigger).toHaveAttribute("aria-expanded", "false")
   await timeline.send(
@@ -44,16 +46,19 @@ test("preserves nested patch file state through outer collapse and reopen", asyn
     ],
     settings: { editToolPartsExpanded: true },
   })
-  const wrapper = page.locator(`[data-timeline-part-id="${patchID}"]`)
-  const outer = wrapper.locator('[data-slot="collapsible-trigger"]').first()
+  await page.locator(".assistant-process-header").click()
+  const wrapper = page.locator(`[data-tool-part-id="${patchID}"]`)
+  const outer = wrapper.locator(":scope > .web-tool-row")
   const deleted = wrapper.locator('[data-scope="apply-patch"] [data-type="delete"]')
   await deleted.getByRole("button").click()
   await expect(deleted.getByRole("button")).toHaveAttribute("aria-expanded", "true")
   await outer.click()
   await expect(outer).toHaveAttribute("aria-expanded", "false")
+  await expect(deleted).not.toBeVisible()
   await outer.click()
   await expect(outer).toHaveAttribute("aria-expanded", "true")
   await expect(deleted.getByRole("button")).toHaveAttribute("aria-expanded", "true")
+  await expect(deleted.locator('[data-component="apply-patch-file-diff"]')).toBeVisible()
 })
 
 function patchFile(filePath: string, type: "add" | "update" | "delete") {

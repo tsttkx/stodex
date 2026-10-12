@@ -21,7 +21,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
-function isInterruptedMessage(text: string) {
+export function isInterruptedMessage(text: string) {
   return (
     text === "Provider turn interrupted" ||
     text === "Tool execution interrupted" ||
@@ -58,16 +58,22 @@ function adaptToolMetadata(tool: string, structured: Record<string, unknown>) {
     return files.every((file, index) => file === original[index]) ? structured : { ...structured, files }
   }
   if (tool.toLowerCase() === "task") {
+    // Static Task bridges return the legacy result envelope. The child ID is
+    // already authoritative inside metadata, including when resuming a child.
+    const metadata =
+      typeof structured.title === "string" && typeof structured.output === "string" && isRecord(structured.metadata)
+        ? { ...structured.metadata, ...structured }
+        : structured
     // Native Task results identify the child session as agentId; legacy cards
     // consume sessionId. Preserve explicit legacy metadata when restoring it.
     return {
-      ...structured,
-      ...(typeof structured.sessionId === "string" && structured.sessionId
+      ...metadata,
+      ...(typeof metadata.sessionId === "string" && metadata.sessionId
         ? {}
-        : typeof structured.agentId === "string" && structured.agentId
-          ? { sessionId: structured.agentId }
+        : typeof metadata.agentId === "string" && metadata.agentId
+          ? { sessionId: metadata.agentId }
           : {}),
-      ...(structured.status === "async_launched" && structured.background === undefined ? { background: true } : {}),
+      ...(metadata.status === "async_launched" && metadata.background === undefined ? { background: true } : {}),
     }
   }
   if (tool.toLowerCase() !== "read" || structured.encoding !== "base64") return structured
@@ -310,8 +316,9 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
       ...(message.costKnown === undefined ? {} : { costKnown: message.costKnown }),
       ...(message.error
         ? {
-            error:
-              message.error.type === "unknown"
+            error: isInterruptedMessage(message.error.message)
+              ? { name: "MessageAbortedError" as const, data: { message: message.error.message } }
+              : message.error.type === "unknown"
                 ? { name: "APIError" as const, data: { message: message.error.message, isRetryable: false } }
                 : { name: "UnknownError" as const, data: { message: message.error.message } },
           }

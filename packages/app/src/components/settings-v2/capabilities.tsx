@@ -6,6 +6,7 @@ import type { StodexClient } from "@stodex-ai/sdk/v2/client"
 import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { Switch } from "@stodex-ai/ui/v2/switch-v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync, type ServerSync } from "@/context/server-sync"
 import { useTabs } from "@/context/tabs"
@@ -16,7 +17,7 @@ import { SettingsRowV2 } from "./parts/row"
 import { SettingsListV2 } from "./parts/list"
 import { SettingsSkills } from "./skills"
 
-export type WebCapabilityScope = { directory: string; client: StodexClient; sync: ServerSync }
+export type WebCapabilityScope = { directory: string; client: StodexClient; sync: ServerSync; current?: () => boolean }
 
 export function SettingsCapabilities(props: {
   kind: "skills" | "mcp"
@@ -28,11 +29,23 @@ export function SettingsCapabilities(props: {
   const tabs = useTabs()
   const language = useLanguage()
   const dialog = useDialog()
+  const modal = useDialogContext()
   const [search] = useSearchParams<{ draftId?: string }>()
   const [state, setState] = createStore({ pending: [] as string[] })
   const lifetime = { alive: true }
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  const current = () =>
+    lifetime.alive &&
+    !controller.signal.aborted &&
+    props.capabilityScope?.current?.() !== false &&
+    (!props.capabilityScope?.current || modal.isOpen())
+  createEffect(() => {
+    if (props.capabilityScope?.current && (!props.capabilityScope.current() || !modal.isOpen())) controller.abort()
+  })
   onCleanup(() => {
     lifetime.alive = false
+    controller.abort()
   })
   const directory = createMemo(() => {
     if (props.capabilityScope) return props.capabilityScope.directory
@@ -49,35 +62,40 @@ export function SettingsCapabilities(props: {
     client()
     setState("pending", [])
   })
-  const capabilityScope = createMemo(() => {
+  const capabilityScope = createMemo<WebCapabilityScope | undefined>(() => {
     const current = directory()
     if (props.kind !== "skills" || !current) return
     return props.capabilityScope ?? { client: client(), directory: current, sync: sync() }
   })
   const [skills, skillActions] = createResource(capabilityScope, async (current) => {
     const [skills, paths] = await Promise.all([
-      current.client.v2.skill.list({ location: { directory: current.directory } }),
-      current.client.path.get(),
+      current.client.v2.skill.list({ location: { directory: current.directory } }, options),
+      current.client.path.get({}, options),
     ])
     if (!paths.data) throw new Error(language.t("common.requestFailed"))
     return { items: skills.data?.data ?? [], paths: paths.data }
   })
   const setSkillMode = async (name: string, mode: SkillMode) => {
+    if (!current()) return
     const owner = capabilityScope()
     if (!owner) throw new Error(language.t("web.skills.chooseDirectory"))
-    const response = await owner.client.v2.skill.updateMode({ location: { directory: owner.directory }, name, mode })
+    const response = await owner.client.v2.skill.updateMode(
+      { location: { directory: owner.directory }, name, mode },
+      options,
+    )
+    if (!current() || capabilityScope() !== owner) return
     const confirmed = response.data
     if (!confirmed) throw new Error(language.t("common.requestFailed"))
     // The backend returns effective modes, including skill-frontmatter restrictions.
-    if (lifetime.alive && capabilityScope() === owner)
-      skillActions.mutate((current) => current && { ...current, items: confirmed.data })
-    const commands = await owner.client.command.list()
+    skillActions.mutate((current) => current && { ...current, items: confirmed.data })
+    const commands = await owner.client.command.list({}, options)
+    if (!current() || capabilityScope() !== owner) return
     owner.sync.child(owner.directory)[1]("command", commands.data ?? [])
   }
   const [mcp, mcpActions] = createResource(
     () => props.kind === "mcp" && client(),
     async (current) => {
-      const response = await current.mcp.status()
+      const response = await current.mcp.status({}, options)
       return response.data ?? {}
     },
   )
@@ -85,7 +103,7 @@ export function SettingsCapabilities(props: {
   const refresh = () => (props.kind === "skills" ? skillActions.refetch() : mcpActions.refetch())
   const toggle = async (name: string) => {
     const status = mcp()?.[name]
-    if (!directory() || !status || state.pending.includes(name)) return
+    if (!current() || !directory() || !status || state.pending.includes(name)) return
     const owner = client()
     const action: WebMcpAction = {
       action:
@@ -99,23 +117,30 @@ export function SettingsCapabilities(props: {
       target: name,
     }
     const refreshOwner = async () => {
-      if (lifetime.alive && client() === owner) await mcpActions.refetch()
+      if (current() && client() === owner) await mcpActions.refetch()
     }
     setState("pending", (items) => [...items, name])
-    await runWebMcpAction(owner, action)
+    await runWebMcpAction(owner, action, props.capabilityScope?.current ? { ...options, current } : undefined)
       .then(async (result) => {
-        if (!lifetime.alive || client() !== owner) return
+        if (!current() || client() !== owner) return
         if (result.project.pending.length || result.project.errors.length) {
           const { DialogSelectMcp } = await import("@/components/dialog-select-mcp")
-          if (lifetime.alive && client() === owner)
-            dialog.show(() => <DialogSelectMcp client={owner} action={action} onChanged={refreshOwner} />)
+          if (current() && client() === owner)
+            dialog.show(() => (
+              <DialogSelectMcp
+                client={owner}
+                current={props.capabilityScope?.current}
+                action={action}
+                onChanged={refreshOwner}
+              />
+            ))
           return
         }
         await refreshOwner()
         if (result.error) throw new Error(result.error)
       })
       .catch((error: unknown) => {
-        if (lifetime.alive && client() === owner)
+        if (current() && client() === owner)
           showToast({
             title: language.t("common.requestFailed"),
             description: error instanceof Error ? error.message : String(error),
@@ -123,7 +148,7 @@ export function SettingsCapabilities(props: {
           })
       })
       .finally(() => {
-        if (lifetime.alive && client() === owner) setState("pending", (items) => items.filter((item) => item !== name))
+        if (current() && client() === owner) setState("pending", (items) => items.filter((item) => item !== name))
       })
   }
   const statusLabel = (status: string) => {

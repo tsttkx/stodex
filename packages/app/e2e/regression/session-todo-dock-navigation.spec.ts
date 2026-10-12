@@ -12,7 +12,7 @@ const otherTitle = "Separate session"
 
 const activeTodos = [
   { id: "todo-1", content: "Receive todos in the active session", status: "completed", priority: "high" },
-  { id: "todo-2", content: "Keep the dock visible across tabs", status: "completed", priority: "high" },
+  { id: "todo-2", content: "Keep the dock visible across sessions", status: "completed", priority: "high" },
   { id: "todo-3", content: "Close after the final todo", status: "in_progress", priority: "high" },
 ]
 
@@ -23,7 +23,7 @@ type EventPayload = {
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "no-preference" })
 
-test("animates todo lifecycle without replaying it across session tabs", async ({ page }) => {
+test("animates todo lifecycle without replaying it across session history navigation", async ({ page }) => {
   test.setTimeout(90_000)
   const events: EventPayload[] = []
   const todos: Record<string, typeof activeTodos> = { [sourceID]: [], [otherID]: [] }
@@ -160,9 +160,9 @@ function sessionHref(sessionID: string) {
 
 async function switchSession(page: Page, sessionID: string, title: string) {
   const href = sessionHref(sessionID)
-  const tab = page.locator(`[data-slot="titlebar-tabs"] a[href="${href}"]`).first()
-  await expect(tab).toBeVisible()
-  await tab.click()
+  const item = page.locator(`a[data-action="history-session-select"][href="${href}"]`)
+  await expect(item).toBeVisible()
+  await item.click()
   await expectSessionTitle(page, title)
 }
 

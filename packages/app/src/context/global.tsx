@@ -1,19 +1,23 @@
 import { createSimpleContext } from "@stodex-ai/ui/context"
-import { createEffect, createMemo, createRoot } from "solid-js"
+import { batch, createEffect, createMemo, createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createServerProjects, RECENTLY_CLOSED_DISPLAY_LIMIT, ServerConnection, useServer } from "./server"
 import { pathKey } from "@/utils/path-key"
 import { projectMetadata } from "@/utils/project-metadata"
 import { useServerHealth } from "@/utils/server-health"
-import { createServerSdkContext } from "./server-sdk"
+import { createServerSdkContext, type ServerSDK } from "./server-sdk"
 import { createServerSyncContext } from "./server-sync"
 import { getOwner } from "solid-js/web"
 import { QueryClient } from "@tanstack/solid-query"
 import type { ServerScope } from "@/utils/server-scope"
+import { createWebSessionConnections } from "@/utils/web-session-connections"
+import { authFromToken } from "@/utils/server"
+import { ScopedKey } from "@/utils/server-scope"
 
 export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext({
   name: "Global",
   init: () => {
+    const webSessions = createWebSessionConnections()
     const server = useServer()
     const serverHealth = useServerHealth(
       () => server.list,
@@ -42,6 +46,7 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
     >()
 
     const owner = getOwner()
+    const connections = new Map<string, Promise<ServerCtx>>()
 
     const ensureServerCtx = (conn: ServerConnection.Any) => {
       const key = ServerConnection.key(conn)
@@ -72,6 +77,59 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
     })
 
     return {
+      webSessions: {
+        ...webSessions,
+        connect(source: ServerSDK, id: string, force = false): Promise<ServerCtx> {
+          if (!force && webSessions.ready(source, id)) return Promise.resolve(ensureServerCtx(source.server))
+          const key = ScopedKey.from(source.scope, id)
+          const pending = connections.get(key)
+          if (pending) return pending
+          const request = source.client.webConnection
+            .connect({ sessionID: id }, { signal: AbortSignal.timeout(70_000), throwOnError: false })
+            .then((result) => {
+              if (result.response.status !== 404 && result.error)
+                throw new Error("Could not connect to this session. Retry the connection.")
+              const target = result.response.status === 404 ? undefined : result.data?.connection
+              if (!target || target.url === source.url) {
+                webSessions.remember(source, source, id)
+                return ensureServerCtx(source.server)
+              }
+              const auth = authFromToken(target.authorization.replace(/^Basic\s+/i, ""))
+              if (!auth || !URL.canParse(target.url)) throw new Error("Invalid local session connection")
+              // Register the execution owner without remounting the shared navigation shell.
+              const connection = server.add({ type: "http", http: { url: target.url, ...auth } }, { activate: false })
+              if (!connection) throw new Error("Could not select the session server")
+              const context = ensureServerCtx(connection)
+              const previousContext = ensureServerCtx(source.server)
+              const previous = previousContext.sync.session
+              // Seed before resolving the shared connection promise: the route and
+              // first submission both resume from it, in either order.
+              batch(() => {
+                const title = previousContext.queryClient.getQueryData<string>(["web-session-display-title", id])
+                if (title) context.queryClient.setQueryData(["web-session-display-title", id], title)
+                const info = previous.get(id)
+                if (info) context.sync.session.remember(info)
+                for (const message of previous.data.message[id] ?? []) {
+                  if (!previous.optimistic.has(id, message.id)) continue
+                  context.sync.session.optimistic.add({
+                    sessionID: id,
+                    message,
+                    parts: previous.parts(message.id),
+                  })
+                }
+                const status = previous.data.session_status[id]
+                // Stores merge nested updates in place. Sharing this proxy would
+                // let source cleanup also turn the execution owner's status idle.
+                if (status) context.sync.session.set("session_status", id, { ...status })
+              })
+              webSessions.remember(source, context.sdk, id)
+              return context
+            })
+            .finally(() => connections.delete(key))
+          connections.set(key, request)
+          return request
+        },
+      },
       servers: {
         list: () => server.list,
         health: serverHealth,
@@ -118,7 +176,7 @@ function createServerCtx(
     // Preserve local icon override from per-workspace localStorage cache (childStore.icon).
     // Without this, different subdirectories of the same git repo would share the same
     // icon from the database instead of using their individual overrides.
-    const base = { ...metadata, ...project }
+    const base = { ...metadata, ...project, name: childStore.projectMeta?.name ?? metadata?.name }
     if (childStore.icon) {
       return { ...base, icon: { ...base.icon, override: childStore.icon } }
     }

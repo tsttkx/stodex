@@ -1,13 +1,14 @@
-// Same compact number formatting as the CLI ContextVisualization.
-export function formatContextTokens(count: number) {
-  return new Intl.NumberFormat("en-US", {
-    notation: "compact",
-    maximumFractionDigits: 1,
-    minimumFractionDigits: count >= 1000 ? 1 : 0,
-  })
-    .format(count)
-    .toLowerCase()
-    .replace(".0", "")
+const compactTokens = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+})
+
+export function formatContextTokens(count: number | null | undefined) {
+  if (count == null || !Number.isFinite(count)) return "—"
+  if (Math.abs(count) < 1000) return String(Math.round(count))
+  // Keep b as the largest Web unit, including values that round up from m.
+  if (Math.abs(count) >= 999_950_000) return `${Math.round(count / 100_000_000) / 10}b`
+  return compactTokens.format(count).toLowerCase()
 }
 
 export function groupContextSources<T extends { source: string; tokens: number }>(items: readonly T[]) {

@@ -7,16 +7,18 @@ import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 
 for (const action of ["Send", "Enter"] as const) {
-  test(`/branch ${action} refreshes a child whose empty prefetch overlaps completion of the copy`, async ({ page }) => {
+  test(`/branch ${action} refreshes copied history after an overlapping Home prefetch without stealing navigation`, async ({
+    page,
+  }) => {
     const source = session()
     const child = session({ id: "ses_branch_overlapping_prefetch", title: "Branch being copied" })
     const sessions = [source]
     const gates = {
       allocated: Promise.withResolvers<void>(),
       copy: Promise.withResolvers<void>(),
-      empty: Promise.withResolvers<void>(),
+      partial: Promise.withResolvers<void>(),
     }
-    const state = { copied: false, emptyRequested: false, copiedReads: 0, writes: [] as string[] }
+    const state = { copied: false, partialRequested: false, copiedReads: 0, writes: [] as string[] }
     const marker = "COPIED_BRANCH_HISTORY_AFTER_PREFETCH"
     const messages: SessionMessage[] = [
       {
@@ -35,11 +37,12 @@ for (const action of ["Send", "Enter"] as const) {
         content: [{ id: "prt_branch_answer", type: "text", text: marker }],
       },
     ]
+    const copiedMessages = messages.map((message) => ({ ...message, id: `${message.id}_${child.id}` }))
     const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
     await mockStodexServer(page, {
       sessions,
       directory: source.directory,
-      project: project(),
+      project: { ...project(), icon: { color: "purple" } },
       provider: fixture.provider,
       pageMessages: () => ({ items: [] }),
       sessionStatus: { [sessionID]: { type: "idle" } },
@@ -50,17 +53,19 @@ for (const action of ["Send", "Enter"] as const) {
       if (id !== child.id) return route.fallback()
       const copied = state.copied
       if (!copied) {
-        state.emptyRequested = true
-        await gates.empty.promise
+        state.partialRequested = true
+        await gates.partial.promise
       }
       if (copied) state.copiedReads++
-      return route.fulfill({ json: { data: copied ? messages.toReversed() : [], cursor: {} } })
+      return route.fulfill({
+        json: { data: copied ? copiedMessages.toReversed() : copiedMessages.slice(0, 1), cursor: {} },
+      })
     })
     await page.route(new RegExp(`/session/${sessionID}/fork(?:\\?.*)?$`), async (route) => {
       state.writes.push(new URL(route.request().url()).pathname)
       sessions.push(child)
-      // A restored background tab resolves the allocated Session before its
-      // transcript copy finishes, triggering the real tab preload lifecycle.
+      // The first copied user message makes the child a real history entry.
+      // Home can prefetch this partial transcript while the copy is completing.
       gates.allocated.resolve()
       await transport.send({
         directory: source.directory,
@@ -81,14 +86,11 @@ for (const action of ["Send", "Enter"] as const) {
       await route.fulfill({ json: child })
     })
     await page.addInitScript(
-      ({ server, directory, sourceID, childID }) => {
+      ({ server, directory, sourceID }) => {
         localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
         localStorage.setItem(
           "stodex.window.browser.dat:tabs",
-          JSON.stringify([
-            { type: "session", server, sessionId: sourceID },
-            { type: "session", server, sessionId: childID },
-          ]),
+          JSON.stringify([{ type: "session", server, sessionId: sourceID }]),
         )
         localStorage.setItem(
           "stodex.global.dat:server",
@@ -102,7 +104,7 @@ for (const action of ["Send", "Enter"] as const) {
           }),
         )
       },
-      { server: fixture.serverKey, directory: source.directory, sourceID: source.id, childID: child.id },
+      { server: fixture.serverKey, directory: source.directory, sourceID: source.id },
     )
     try {
       const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session/${id}`
@@ -114,15 +116,21 @@ for (const action of ["Send", "Enter"] as const) {
       await expect(page.locator('[data-action="prompt-submit"]')).toBeEnabled()
       if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
       if (action === "Enter") await editor.press("Enter")
-      await expect.poll(() => state.emptyRequested).toBe(true)
+      await gates.allocated.promise
+      await page.locator(".web-brand").click()
+      await expect(page).toHaveURL(/\/$/)
+      await expect.poll(() => state.partialRequested).toBe(true)
       const renamed = page.waitForResponse(
         (response) =>
           response.request().method() === "PATCH" && new URL(response.url()).pathname === `/session/${child.id}`,
       )
       gates.copy.resolve()
       expect((await renamed).ok()).toBe(true)
-      await expect(page).toHaveURL(href(sessionID))
-      gates.empty.resolve()
+      await expect(page).toHaveURL(/\/$/)
+      gates.partial.resolve()
+      await expect.poll(() => state.copiedReads).toBeGreaterThan(0)
+      await expect(page).toHaveURL(/\/$/)
+      await page.locator('[data-component="home-session-row"]').filter({ hasText: child.title }).click()
       await expect(page).toHaveURL(href(child.id))
       await expect(page.locator('[data-component="session-timeline"]')).toContainText(marker)
       expect(state.copiedReads).toBeGreaterThan(0)
@@ -130,7 +138,7 @@ for (const action of ["Send", "Enter"] as const) {
     } finally {
       gates.allocated.resolve()
       gates.copy.resolve()
-      gates.empty.resolve()
+      gates.partial.resolve()
     }
   })
 }

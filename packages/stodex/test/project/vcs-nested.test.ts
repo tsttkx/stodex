@@ -33,7 +33,9 @@ for (const operation of ["status", "diff", "raw"] as const) {
           expect(raw).not.toContain("outside content")
           return
         }
-        const files = yield* (operation === "status" ? vcs.status() : vcs.diff("git")).pipe(provideInstance(nested))
+        const files = operation === "status"
+          ? yield* vcs.status().pipe(provideInstance(nested))
+          : yield* vcs.diff("git").pipe(provideInstance(nested))
         expect(files).toHaveLength(1)
         expect(files[0]).toMatchObject({ file: "nested/added.txt", status: "added", additions: 2, deletions: 0 })
         if (operation === "diff") {

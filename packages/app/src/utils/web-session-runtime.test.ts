@@ -6,7 +6,7 @@ import {
   type FilePartInput,
   type TextPartInput,
 } from "@stodex-ai/sdk/v2/client"
-import { observeWebSessionInput, prepareWebPrompt, webPromptInput, webSessionRuntime } from "./web-session-runtime"
+import { observeWebSessionInput, prepareWebPrompt, transferWebSessionInput, webPromptInput, webSessionRuntime } from "./web-session-runtime"
 import type { ServerScope } from "./server-scope"
 import { permissionModeSystemPrompt } from "./web-permission-prompts"
 import { buildRequestParts } from "../components/prompt-input/build-request-parts"
@@ -82,6 +82,74 @@ const prompt = (id: string, modelID = "luna") => ({
 })
 
 describe("Web V2 runtime", () => {
+  test("new prompt admission is one request and never waits for host or runtime setup", async () => {
+    using server = await fixture(request => request.path.endsWith("/submit") ? Response.json({ data: { id: request.body.id } }) : undefined)
+    expect(await server.runtime.submit(prompt("msg_early"))).toBe(true)
+    expect(server.requests.map(request => request.path)).toEqual(["/web/session/ses_cli_existing/submit"])
+    expect(server.requests[0].body).toMatchObject({ id: "msg_early", model: { providerID: "test", id: "luna", variant: "high" }, agent: "general", delivery: "steer" })
+    await server.runtime.interrupt("ses_cli_existing")
+    expect(server.requests.at(-1)?.path).toBe("/web/session/ses_cli_existing/interrupt")
+    expect(server.requests.at(-1)?.body).toEqual({ inputIDs: ["msg_early"] })
+  })
+
+  test("a promoted input still forwards stop while the browser is connecting", async () => {
+    using server = await fixture(request => request.path.endsWith("/submit") ? Response.json({ data: { id: request.body.id } }) : undefined)
+    await server.runtime.submit(prompt("msg_promoted"))
+    observeWebSessionInput(server.scope, "ses_cli_existing", "msg_promoted", true)
+    await server.runtime.interrupt("ses_cli_existing")
+    expect(server.requests.at(-1)?.path).toBe("/web/session/ses_cli_existing/interrupt")
+    expect(server.requests.at(-1)?.body).toEqual({ inputIDs: [] })
+  })
+
+  test("handoff transfers the saved input to the connected host for cancellation", async () => {
+    using source = await fixture(request => request.path.endsWith("/submit") ? Response.json({ data: { id: request.body.id } }) : undefined)
+    using target = await fixture()
+    await source.runtime.submit(prompt("msg_transfer"))
+    transferWebSessionInput(source.scope, target.scope, "ses_cli_existing", "msg_transfer")
+    await target.runtime.interrupt("ses_cli_existing")
+    expect(target.requests.at(-1)?.path).toBe("/web/session/ses_cli_existing/interrupt")
+    expect(target.requests.at(-1)?.body).toEqual({ inputIDs: ["msg_transfer"] })
+    expect(source.requests).toHaveLength(1)
+  })
+
+  test("only a missing submit endpoint allows the legacy submission path", async () => {
+    for (const status of [404, 405, 409, 500]) {
+      using server = await fixture(request => request.path.endsWith("/submit") ? Response.json({ message: "Unavailable" }, { status }) : undefined)
+      const result = server.runtime.submit(prompt("msg_fallback"))
+      if (status === 404 || status === 405) {
+        expect(await result).toBeUndefined()
+        await server.runtime.interrupt("ses_cli_existing")
+        expect(server.requests.at(-1)?.path).toBe("/api/session/ses_cli_existing/interrupt")
+      } else await expect(result).rejects.toBeDefined()
+      expect(server.requests.some(request => request.path.endsWith("/prompt"))).toBe(false)
+    }
+  })
+
+  test("stop while admission is pending cancels the exact saved ID before handoff", async () => {
+    const gate = Promise.withResolvers<Response>()
+    using server = await fixture(request => request.path.endsWith("/submit") ? gate.promise : undefined)
+    const sending = server.runtime.submit(prompt("msg_cancel_early"))
+    await until(() => server.requests.length === 1)
+    const stopping = server.runtime.interrupt("ses_cli_existing")
+    gate.resolve(Response.json({ data: { id: "msg_cancel_early" } }))
+    expect(await sending).toBe(false)
+    await stopping
+    expect(server.requests.at(-1)?.body).toEqual({ inputIDs: ["msg_cancel_early"] })
+    expect(server.runtime.stopped("ses_cli_existing")).toBe(1)
+  })
+
+  test("a delayed admission remains cancellable after an earlier stop timeout", async () => {
+    const gate = Promise.withResolvers<Response>()
+    using server = await fixture(request => request.path.endsWith("/submit") ? gate.promise : undefined)
+    const sending = server.runtime.submit(prompt("msg_delayed_handoff"))
+    await until(() => server.requests.length === 1)
+    await expect(server.runtime.interrupt("ses_cli_existing")).rejects.toThrow("5 seconds")
+    gate.resolve(Response.json({ data: { id: "msg_delayed_handoff" } }))
+    expect(await sending).toBe(false)
+    await server.runtime.interrupt("ses_cli_existing")
+    expect(server.requests.at(-1)?.body).toEqual({ inputIDs: ["msg_delayed_handoff"] })
+  }, 10_000)
+
   test("rewind confirms interruption and history before admitting the next prompt", async () => {
     const interrupted = Promise.withResolvers<Response>()
     const staged = Promise.withResolvers<Response>()

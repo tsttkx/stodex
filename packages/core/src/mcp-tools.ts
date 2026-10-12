@@ -13,6 +13,7 @@ export interface Interface {
     readonly definition?: AgentV2.Info
     readonly interactive: boolean
   }) => Effect.Effect<{ readonly notices: ReadonlyArray<string>; readonly additionalTools: ReadonlyArray<string> }>
+  readonly waitForServers?: (sessionID: SessionSchema.ID, names?: readonly string[]) => Effect.Effect<boolean>
   readonly release?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   readonly list: (sessionID?: SessionSchema.ID) => Effect.Effect<ReadonlyMap<string, Tool.AnyTool>>
 }

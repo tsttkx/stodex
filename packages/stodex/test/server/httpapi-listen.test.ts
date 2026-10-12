@@ -93,7 +93,10 @@ async function createCat(listener: Awaited<ReturnType<typeof startListener>>, di
       "x-stodex-directory": dir,
       "content-type": "application/json",
     },
-    body: JSON.stringify({ command: "/bin/cat", title: "listen-smoke" }),
+    body: JSON.stringify({
+      ...(process.platform === "win32" ? { command: "cmd.exe", args: ["/D", "/Q"] } : { command: "/bin/cat" }),
+      title: "listen-smoke",
+    }),
   })
   expect(response.status).toBe(200)
   return (await response.json()) as { id: string }
@@ -186,7 +189,7 @@ describe("HttpApi Server.listen", () => {
     }
   })
 
-  testPty("serves HTTP routes and upgrades PTY websocket through Server.listen", async () => {
+  test("serves HTTP routes and upgrades PTY websocket through Server.listen", async () => {
     await using tmp = await tmpdir({ config: { formatter: false, lsp: false } })
     const listener = await startListener()
     let stopped = false
@@ -212,7 +215,7 @@ describe("HttpApi Server.listen", () => {
       const closed = new Promise<void>((resolve) => ws.addEventListener("close", () => resolve(), { once: true }))
 
       const message = waitForMessage(ws, (message) => message.includes("ping-listen"))
-      ws.send("ping-listen\n")
+      ws.send(process.platform === "win32" ? "echo ping-listen\r" : "ping-listen\n")
       expect(await message).toContain("ping-listen")
 
       await stop(listener, "timed out waiting for listener.stop(true)")
@@ -226,7 +229,7 @@ describe("HttpApi Server.listen", () => {
         const nextTicket = await connectTicket(restarted, nextInfo.id, tmp.path)
         const nextWs = await openSocket(socketURL(restarted, nextInfo.id, tmp.path, nextTicket.ticket))
         const nextMessage = waitForMessage(nextWs, (message) => message.includes("ping-restarted"))
-        nextWs.send("ping-restarted\n")
+        nextWs.send(process.platform === "win32" ? "echo ping-restarted\r" : "ping-restarted\n")
         expect(await nextMessage).toContain("ping-restarted")
         nextWs.close(1000)
       } finally {

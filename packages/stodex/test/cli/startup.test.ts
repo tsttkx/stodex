@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
+import { tmpdir } from "../fixture/fixture"
 
 test.each(["--version", "-v"])("%s returns without loading CLI or configuration services", async (flag) => {
   const child = Bun.spawn({
@@ -24,3 +26,48 @@ test.each(["--version", "-v"])("%s returns without loading CLI or configuration 
   if (code !== 0) throw new Error(stderr || stdout)
   expect(stdout).toBe("local\nVERSION_FAST_PATH_OK\n")
 })
+
+test.each([undefined, "production", "development"])(
+  "source entry renders real JSX with %s mode and a missing UI cache",
+  async (mode) => {
+    await using temp = await tmpdir()
+    const preload = path.join(temp.path, "startup-preload.ts")
+    const fixture = pathToFileURL(path.resolve(import.meta.dir, "../../../tui/test/fixtures/idle-render-memory.tsx")).href
+    const missing = pathToFileURL(path.join(temp.path, "missing-cache.json")).href
+    await Bun.write(preload, [
+      'import { plugin } from "bun";',
+      'await plugin({ name: "startup-render-boundary", setup(build) {',
+      'build.onLoad({ filter: /[\\\\/]stodex[\\\\/]src[\\\\/]cli\\.ts$/ }, () => ({',
+      'loader: "ts", contents: ' + JSON.stringify("await import(" + JSON.stringify(fixture) + ")"),
+      '}));',
+      'build.onLoad({ filter: /[\\\\/]cli[\\\\/]tui[\\\\/]layer\\.ts$/ }, async (args) => ({',
+      'loader: "ts", contents: (await Bun.file(args.path).text()).replace(',
+      JSON.stringify('new URL("../../../../tui/dist/ink/cache.json", import.meta.url)') + ',',
+      JSON.stringify("new URL(" + JSON.stringify(missing) + ")") + '),',
+      '}));',
+      '}});',
+    ].join("\n"))
+    const child = Bun.spawn([process.execPath, "--preload", preload, "src/index.ts"], {
+      cwd: path.resolve(import.meta.dir, "../.."),
+      env: {
+        ...process.env,
+        NODE_ENV: mode,
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: undefined,
+        STODEX_CONFIG_DIR: temp.path,
+        STODEX_MEMORY_PRELOAD: "1",
+        STODEX_MEMORY_RENDERS: "5",
+        STODEX_MEMORY_SNAPSHOT: undefined,
+      },
+      stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(30_000),
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    ])
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    const result = JSON.parse(stdout.slice(stdout.indexOf('{"env":')))
+    expect(result.env).toBe(mode ?? "production")
+    expect(result.samples).toHaveLength(4)
+    if (mode !== "development")
+      expect(result.samples.map((sample: { measures: number }) => sample.measures)).toEqual([0, 0, 0, 0])
+  }, 45_000,
+)

@@ -117,6 +117,63 @@ const eventCount = (type: string) =>
   )
 
 describe("SessionV2.prompt", () => {
+  it.effect("activates a saved input without admitting again or forcing a history resume", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const events = yield* EventV2.Service
+      wakeCalls.length = 0
+      executionCalls.length = 0
+      const input = yield* session.prompt({ sessionID, prompt: { text: "Saved before host startup" }, resume: false })
+      const count = yield* admittedCount
+      expect(wakeCalls).toEqual([])
+      yield* session.activateInput({ sessionID, id: input.id })
+      expect(wakeCalls).toEqual([sessionID])
+      expect(yield* admittedCount).toBe(count)
+      expect(executionCalls).toEqual([])
+      yield* SessionInput.promoteSteers(database.db, events, sessionID, input.admittedSeq)
+      // Lost HTTP acknowledgements may be retried after execution has finished.
+      yield* session.activateInput({ sessionID, id: input.id })
+      expect(wakeCalls).toEqual([sessionID])
+      expect(executionCalls).toEqual([])
+    }),
+    30_000,
+  )
+
+  it.effect("activation ignores cancelled and held inputs without opening their runtime", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const events = yield* EventV2.Service
+      const input = yield* session.prompt({ sessionID, prompt: { text: "Cancel during startup", execution: { interactive: true } }, resume: false })
+      yield* session.interrupt(sessionID, [input.id])
+      const held = yield* SessionInput.admit(database.db, events, {
+        id: SessionMessage.ID.create(), sessionID, prompt: { text: "Not released" }, delivery: "steer", held: true,
+      })
+      wakeCalls.length = 0
+      executionCalls.length = 0
+      const metadata = (yield* session.get(sessionID)).metadata
+      yield* session.activateInput({ sessionID, id: input.id })
+      yield* session.activateInput({ sessionID, id: held.id })
+      expect(wakeCalls).toEqual([])
+      expect(executionCalls).toEqual([])
+      expect((yield* session.get(sessionID)).metadata).toEqual(metadata)
+    }),
+  )
+
+  it.effect("activation rejects unknown input IDs without waking old history", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      wakeCalls.length = 0
+      const result = yield* session.activateInput({ sessionID, id: SessionMessage.ID.create() }).pipe(Effect.flip)
+      expect(result._tag).toBe("Session.PromptConflictError")
+      expect(wakeCalls).toEqual([])
+    }),
+  )
+
   it.effect("exposes the execution registry", () =>
     Effect.gen(function* () {
       activeSessions.add(sessionID)

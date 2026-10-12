@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Message, Model } from "@stodex-ai/llm"
+import { LLM, Message, Model } from "@stodex-ai/llm"
+import { OpenAIResponses } from "@stodex-ai/llm/protocols/openai-responses"
+import { LLMClient } from "@stodex-ai/llm/route"
 import * as OpenAIChat from "@stodex-ai/llm/protocols/openai-chat"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { ProviderV2 } from "@stodex-ai/core/provider"
@@ -8,13 +10,38 @@ import { AgentAttachment, FileAttachment } from "@stodex-ai/core/session/prompt"
 import { toLLMMessages } from "@stodex-ai/core/session/runner/to-llm-message"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { CompactionPrompt } from "@stodex-ai/core/session/compaction-prompt"
-import { DateTime } from "effect"
+import { DateTime, Effect } from "effect"
 
 const created = DateTime.makeUnsafe(0)
 const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)
 const model = Model.make({ id: "model", provider: "provider", route: OpenAIChat.route })
 
 describe("toLLMMessages", () => {
+  test.each(["deepseek", "codemao"])("preserves %s reasoning in DeepSeek tool continuation", async (providerID) => {
+    const selected = OpenAIResponses.route.with({ provider: "deepseek", endpoint: { baseURL: "https://api.deepseek.com" } })
+      .model({ id: "deepseek-flash" })
+    const history = [SessionMessage.Assistant.make({
+      id: id("deepseek-continuation"), type: "assistant", agent: "general",
+      model: { providerID: ProviderV2.ID.make(providerID), id: ModelV2.ID.make(providerID === "deepseek" ? "deepseek-flash" : "gpt-5.6-terra") },
+      time: { created, completed: created },
+      content: [
+        SessionMessage.AssistantReasoning.make({ type: "reasoning", id: "rs_1", text: "Check the result.",
+          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "source-only-state" } } }),
+        SessionMessage.AssistantTool.make({ type: "tool", id: "call_1", name: "echo", time: { created, completed: created },
+          state: SessionMessage.ToolStateCompleted.make({ status: "completed", input: {}, content: [{ type: "text", text: "OK" }], structured: {} }),
+        }),
+      ],
+    })]
+    const messages = toLLMMessages(history, selected)
+    expect(messages[0]?.content[0]?.type).toBe("reasoning")
+    const prepared = await Effect.runPromise(LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(LLM.request({ model: selected, messages })))
+    expect(prepared.body.input[0]).toEqual({ type: "reasoning", summary: [], content: [{ type: "reasoning_text", text: "Check the result." }] })
+    expect(prepared.body.input[1]).toMatchObject({ type: "function_call", call_id: "call_1", name: "echo" })
+    expect(prepared.body.input[2]).toMatchObject({ type: "function_call_output", call_id: "call_1" })
+    expect(JSON.stringify(prepared.body)).not.toContain("source-only-state")
+    expect(history[0]!.content[0]).toMatchObject({ providerMetadata: { openai: { reasoningEncryptedContent: "source-only-state" } } })
+  })
+
   test.each(["running", "blocked", "warning", "completed"])("workflow notification preserves %s without claiming task completion", (status) => {
     const text = `<task-notification><status>${status}</status><summary>Workflow event</summary></task-notification>`
     const messages = toLLMMessages([SessionMessage.User.make({

@@ -8,6 +8,7 @@ import { dict as en } from "@/i18n/en"
 import { dict as zh } from "@/i18n/zh"
 import { handleNotificationClick } from "@/utils/notification-click"
 import { webAuth } from "@/utils/server"
+import { webStartupLocation } from "@/utils/web-startup"
 import pkg from "../package.json"
 import { ServerConnection } from "./context/server"
 
@@ -112,13 +113,6 @@ const getDefaultUrl = () => {
   return getCurrentUrl()
 }
 
-const clearAuthToken = () => {
-  const params = new URLSearchParams(location.search)
-  if (!params.has("auth_token")) return
-  params.delete("auth_token")
-  history.replaceState(null, "", location.pathname + (params.size ? `?${params}` : "") + location.hash)
-}
-
 const platform: Platform = {
   platform: "web",
   version: pkg.version,
@@ -154,7 +148,9 @@ if (import.meta.env.VITE_SENTRY_DSN) {
 
 if (root instanceof HTMLElement) {
   const auth = webAuth(getCurrentUrl(), location.search)
-  clearAuthToken()
+  const startup = webStartupLocation(location.href, getCurrentUrl())
+  if (startup.href !== `${location.pathname}${location.search}${location.hash}`)
+    history.replaceState(null, "", startup.href)
   const server: ServerConnection.Http = {
     type: "http",
     authToken: !!auth,
@@ -168,7 +164,7 @@ if (root instanceof HTMLElement) {
       <PlatformProvider value={platform}>
         <AppBaseProviders>
           <AppInterface
-            defaultServer={ServerConnection.Key.make(getDefaultUrl())}
+            defaultServer={ServerConnection.Key.make(startup.explicit ? getCurrentUrl() : getDefaultUrl())}
             canonicalLocalServer={ServerConnection.key(server)}
             servers={[server]}
             disableHealthCheck

@@ -5,6 +5,7 @@ import { calculateLayoutDimensions, getLayoutMode } from "../src-claude/utils/lo
 import { StodexLogo } from "./stodex-logo"
 import { selectAgent, selectModel, selectSession, supportedVariant, useAppState } from "./state"
 import { truncateToWidth } from "./claude/truncate"
+import { webUrlLabel } from "./web-url"
 
 export function Welcome({ version = packageInfo.version, directory, webUrl }: { version?: string; directory?: string; webUrl?: string }) {
   const columns = useTerminalSize().columns
@@ -51,7 +52,7 @@ export function Welcome({ version = packageInfo.version, directory, webUrl }: { 
           </Box>
         </>}
       </Box>
-      {webUrl && <Box paddingX={1}><Text>Web UI  <Link url={webUrl} /></Text></Box>}
+      {webUrl && <Box paddingX={1}><Text>Web UI  <Link url={webUrl}>{truncateToWidth(webUrlLabel(webUrl), Math.max(1, columns - 14))}</Link></Text></Box>}
     </Box>
   )
 }

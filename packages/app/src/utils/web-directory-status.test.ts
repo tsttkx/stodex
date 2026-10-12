@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test"
+import type { Path } from "@stodex-ai/sdk/v2/client"
+import { webDirectoryStatus } from "./web-directory-status"
+
+const path = (directory: string, directoryStatus?: Path["directoryStatus"]): Path => ({
+  directory,
+  directoryStatus,
+  worktree: directory,
+  home: "D:/home",
+  data: "D:/data",
+  state: "D:/state",
+  config: "D:/config",
+  plans: "D:/plans",
+})
+
+test("known unavailable directory states retain their distinct reason", () => {
+  for (const status of ["missing", "not-directory", "unavailable"] as const) {
+    expect(webDirectoryStatus(path("D:/work", status), "D:/work")).toBe(status)
+  }
+})
+
+test("legacy path responses remain available only for the matching directory", () => {
+  expect(webDirectoryStatus(path("D:/work"), "D:/work")).toBe("available")
+  expect(webDirectoryStatus(path("D:/work"), "D:/other")).toBeUndefined()
+  expect(webDirectoryStatus(path(""), "D:/work")).toBeUndefined()
+  expect(webDirectoryStatus(path(""), "")).toBeUndefined()
+})
+
+test("Windows spelling differences retain scope while other directories stay distinct", () => {
+  expect(webDirectoryStatus(path("D:\\Work\\", "missing"), "d:/work")).toBe("missing")
+  expect(webDirectoryStatus(path("\\\\HOST\\Share\\Work", "missing"), "\\\\host\\share\\work\\")).toBe("missing")
+  expect(webDirectoryStatus(path("D:/work-old", "missing"), "D:/work")).toBeUndefined()
+  expect(webDirectoryStatus(path("/Work", "missing"), "/work")).toBeUndefined()
+})

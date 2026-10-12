@@ -1,3 +1,4 @@
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test, type Page } from "@playwright/test"
 import { createStodexClient, type SessionMessage } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -11,7 +12,7 @@ const server = process.env.STODEX_CLI_WEB_SERVER ?? "http://127.0.0.1:43566"
 const directory = process.env.STODEX_CLI_WEB_DIRECTORY ?? ""
 const providerID = process.env.STODEX_CLI_WEB_PROVIDER ?? "tiaohe"
 const modelID = process.env.STODEX_CLI_WEB_MODEL ?? "gpt-5.6-luna"
-const client = createStodexClient({ baseUrl: server, directory })
+const client = createStodexClient({ headers: realServerHeaders(), baseUrl: server, directory })
 const options = () => ({ throwOnError: true as const, signal: AbortSignal.timeout(30_000) })
 
 test.describe("Real CLI and Web session continuity", () => {

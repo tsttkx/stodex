@@ -32,7 +32,8 @@ const lastAssistantWithTokens = (messages: Message[]) => {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg.role !== "assistant") continue
-    if (tokenTotal(msg) <= 0) continue
+    const known = "usageKnown" in msg ? msg.usageKnown : undefined
+    if (known === false || (known !== true && tokenTotal(msg) <= 0)) continue
     return msg
   }
 }

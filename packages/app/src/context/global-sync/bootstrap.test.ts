@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import { QueryClient } from "@tanstack/solid-query"
-import type { Config, StodexClient, Project, Session } from "@stodex-ai/sdk/v2/client"
+import {
+  createStodexClient,
+  type Config,
+  type StodexClient,
+  type Project,
+  type Session,
+} from "@stodex-ai/sdk/v2/client"
 import type { NormalizedProviderListResponse } from "@stodex-ai/session-ui/context"
 import { bootstrapDirectory, loadPathQuery, loadProvidersQuery } from "./bootstrap"
 import type { State } from "./types"
@@ -47,6 +53,180 @@ function directoryState() {
 }
 
 describe("bootstrapDirectory", () => {
+  test("surfaces path failures without starting directory services and recovers on retry", async () => {
+    const [store, setStore] = directoryState()
+    const state = { fail: true, loads: 0 }
+    const requests: string[] = []
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = createStodexClient({
+      baseUrl: "http://history.test",
+      directory: "/project",
+      fetch: Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const url = new URL(new Request(input, init).url)
+          requests.push(url.pathname)
+          if (url.pathname === "/path")
+            return state.fail
+              ? Response.json({ message: "Path unavailable" }, { status: 503 })
+              : Response.json(store.path)
+          if (url.pathname === "/provider") return Response.json({ all: [], connected: [], default: {} })
+          if (url.pathname === "/config" || url.pathname === "/session/status") return Response.json({})
+          if (url.pathname === "/api/reference") return Response.json({ data: [] })
+          return Response.json([])
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    })
+    const input = {
+      directory: "/project",
+      scope: ServerScope.local,
+      mcp: false,
+      sdk: client,
+      store,
+      setStore,
+      global: { config: {}, path: store.path, project: [{ id: "project", worktree: "/project" } as Project], provider },
+      queryClient,
+      loadVcs: async () => {
+        state.loads++
+      },
+      loadSessions: () => {
+        state.loads++
+      },
+      translate: (key: string) => key,
+    }
+    await bootstrapDirectory(input)
+    expect(store.bootstrapError).toBeDefined()
+    expect(requests).toEqual(["/path"])
+    expect(state.loads).toBe(0)
+    state.fail = false
+    await bootstrapDirectory(input)
+    expect(store.bootstrapError).toBeUndefined()
+    expect(store.status).toBe("complete")
+    expect(state.loads).toBe(2)
+    queryClient.clear()
+  })
+
+  for (const directoryStatus of ["missing", "not-directory", "unavailable"] as const) {
+    test(`keeps ${directoryStatus} historical workspaces readable without loading runtime services`, async () => {
+      const [store, setStore] = directoryState()
+      const requests: string[] = []
+      const gate = Promise.withResolvers<void>()
+      const started = Promise.withResolvers<void>()
+      const queryClient = new QueryClient()
+      const client = createStodexClient({
+        baseUrl: "http://history.test",
+        directory: "/project",
+        throwOnError: true,
+        fetch: Object.assign(
+          async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+            const request = new Request(input, init)
+            const url = new URL(request.url)
+            requests.push(url.pathname)
+            if (url.pathname === "/session/status") return Response.json({})
+            expect(url.pathname).toBe("/path")
+            expect(url.searchParams.get("directory")).toBe("/project")
+            started.resolve()
+            await gate.promise
+            return Response.json({ ...store.path, directoryStatus })
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      })
+      const loading = bootstrapDirectory({
+        directory: "/project",
+        scope: ServerScope.local,
+        mcp: true,
+        sdk: client,
+        store,
+        setStore,
+        global: { config: {}, path: store.path, project: [], provider },
+        queryClient,
+        loadVcs: async () => {
+          throw new Error("Unavailable history must not load VCS")
+        },
+        loadSessions: () => {
+          throw new Error("Unavailable history must not load directory runtime sessions")
+        },
+        translate: (key) => key,
+      })
+      await started.promise
+      expect(store.status).toBe("partial")
+      expect(requests).toEqual(["/path"])
+      gate.resolve()
+      await loading
+      expect(store.status).toBe("complete")
+      expect(requests).toEqual(["/path", "/session/status"])
+      expect(queryClient.getQueryData(loadPathQuery(ServerScope.local, "/project", client).queryKey)).toMatchObject({
+        directory: "/project",
+        directoryStatus,
+      })
+      expect(store.agent).toEqual([])
+      expect(store.command).toEqual([])
+      queryClient.clear()
+    })
+  }
+
+  test("restores cold busy status and pending requests only for the unavailable workspace's active owner", async () => {
+    const [store, setStore] = directoryState()
+    const requests: string[] = []
+    const client = createStodexClient({
+      baseUrl: "http://history.test",
+      directory: "/project",
+      throwOnError: true,
+      fetch: Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const request = new Request(input, init)
+          const url = new URL(request.url)
+          requests.push(url.pathname)
+          if (url.pathname === "/path") return Response.json({ ...store.path, directoryStatus: "missing" })
+          if (url.pathname === "/session/status") return Response.json({ ses_busy: { type: "busy" } })
+          if (url.pathname === "/session/ses_busy")
+            return Response.json({
+              id: "ses_busy",
+              slug: "busy",
+              projectID: "project",
+              directory: "/project",
+              title: "Busy history",
+              version: "1",
+              time: { created: 1, updated: 1 },
+            })
+          if (url.pathname === "/api/permission/request" || url.pathname === "/api/question/request")
+            return Response.json({ location: { directory: "/project" }, data: [] })
+          if (url.pathname === "/permission" || url.pathname === "/question") return Response.json([])
+          throw new Error(`Unexpected unavailable workspace IO: ${url.pathname}`)
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    })
+    const session = createServerSession(client, { v2: true })
+    const queryClient = new QueryClient()
+    await bootstrapDirectory({
+      directory: "/project",
+      scope: ServerScope.local,
+      mcp: true,
+      sdk: client,
+      store,
+      setStore,
+      global: { config: {}, path: store.path, project: [], provider },
+      queryClient,
+      session,
+      loadVcs: async () => {
+        throw new Error("No VCS for unavailable directory")
+      },
+      loadSessions: () => {
+        throw new Error("No directory runtime sessions")
+      },
+      translate: (key) => key,
+    })
+    expect(session.data.session_working("ses_busy")).toBe(true)
+    expect(store.status).toBe("complete")
+    expect(requests).toContain("/session/status")
+    expect(requests).toContain("/api/permission/request")
+    expect(requests).toContain("/api/question/request")
+    expect(requests).not.toContain("/provider")
+    queryClient.clear()
+  })
+
   test("marks a loading directory partial during bootstrap and complete after success", async () => {
     const mcpReads: string[] = []
     const [store, setStore] = directoryState()
@@ -73,6 +253,7 @@ describe("bootstrapDirectory", () => {
         provider,
       },
       sdk: {
+        path: { get: async () => ({ data: store.path }) },
         app: { agents: async () => ({ data: [{ name: "build", mode: "primary" }] }) },
         config: {
           get: () => {
@@ -126,6 +307,7 @@ describe("bootstrapDirectory", () => {
     const [store, setStore] = directoryState()
     const stalled = Promise.withResolvers<{ data: Session }>()
     const client = {
+      path: { get: async () => ({ data: store.path }) },
       app: { agents: async () => ({ data: [{ name: "build", mode: "primary" }] }) },
       config: { get: async () => ({ data: {} }) },
       session: {

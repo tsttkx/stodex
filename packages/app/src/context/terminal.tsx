@@ -1,3 +1,6 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { useSync } from "./sync"
+import { usePlatform } from "./platform"
 import { createStore, produce } from "solid-js/store"
 import { createSimpleContext } from "@stodex-ai/ui/context"
 import { batch, createEffect, createMemo, createRoot, on, onCleanup } from "solid-js"
@@ -148,6 +151,7 @@ function createWorkspaceTerminalSession(
   dir: string,
   scope: ServerScopeValue,
   legacySessionID?: string,
+  available = () => true,
 ) {
   const legacy = scope === ServerScope.local ? getLegacyTerminalStorageKeys(dir, legacySessionID) : []
 
@@ -182,15 +186,16 @@ function createWorkspaceTerminalSession(
     client.pty.remove({ ptyID: id }).catch((error: unknown) => console.error("Failed to release terminal", error))
 
   const pickNextTerminalNumber = () => {
-    const existingTitleNumbers = new Set(
-      [...creating.values(), ...store.all.flatMap((pty) => {
+    const existingTitleNumbers = new Set([
+      ...creating.values(),
+      ...store.all.flatMap((pty) => {
         const direct = Number.isFinite(pty.titleNumber) && pty.titleNumber > 0 ? pty.titleNumber : undefined
         if (direct !== undefined) return [direct]
         const parsed = numberFromTitle(pty.title)
         if (parsed === undefined) return []
         return [parsed]
-      })],
-    )
+      }),
+    ])
 
     return (
       Array.from({ length: existingTitleNumbers.size + 1 }, (_, index) => index + 1).find(
@@ -221,6 +226,7 @@ function createWorkspaceTerminalSession(
   onCleanup(unsub)
 
   const update = (client: DirectorySDK["client"], pty: Partial<LocalPTY> & { id: string }) => {
+    if (!available()) return
     const index = store.all.findIndex((x) => x.id === pty.id)
     const version = Symbol()
     const generation = lifecycle.generation
@@ -268,6 +274,7 @@ function createWorkspaceTerminalSession(
   }
 
   const clone = async (client: DirectorySDK["client"], id: string) => {
+    if (!available()) return
     const generation = lifecycle.generation
     const index = store.all.findIndex((x) => x.id === id)
     const pty = store.all[index]
@@ -320,7 +327,7 @@ function createWorkspaceTerminalSession(
       })
     },
     new() {
-      if (lifecycle.disposed) return
+      if (lifecycle.disposed || !available()) return
       const generation = lifecycle.generation
       const nextNumber = pickNextTerminalNumber()
       const reservation = Symbol()
@@ -433,6 +440,8 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
   gate: false,
   init: () => {
     const sdk = useSDK()
+    const sync = useSync()
+    const platform = usePlatform()
     const serverSDK = useServerSDK()
     const params = useParams()
     const cache = new Map<string, TerminalCacheEntry>()
@@ -472,7 +481,17 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       }
 
       const entry = createRoot((dispose) => ({
-        value: createWorkspaceTerminalSession(sdk(), dir, serverScope, legacySessionID),
+        value: createWorkspaceTerminalSession(
+          sdk(),
+          dir,
+          serverScope,
+          legacySessionID,
+          () =>
+            platform.platform !== "web" ||
+            (directory() === dir &&
+              scope() === serverScope &&
+              webDirectoryStatus(sync().data.path, sdk().directory) === "available"),
+        ),
         dispose,
       }))
 

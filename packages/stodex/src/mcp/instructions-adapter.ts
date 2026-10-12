@@ -34,6 +34,7 @@ import { FSUtil } from "@stodex-ai/core/fs-util"
 import { Global } from "@stodex-ai/core/global"
 import { EffectFlock } from "@stodex-ai/core/util/effect-flock"
 import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
+import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { SessionStore } from "@stodex-ai/core/session/store"
 import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { ConfigMCPV1 } from "@stodex-ai/core/v1/config/mcp"
@@ -73,13 +74,18 @@ export const node = (input: AdapterInput) =>
           list: (sessionID) =>
             scope.provide(
               Effect.gen(function* () {
-                const status = yield* input.mcp.status(sessionID)
+                const background = yield* scope.background(sessionID)
+                const status = yield* input.mcp.status(sessionID, background)
                 const instructions = new Map(
-                  (yield* input.mcp.instructions(sessionID)).map((server) => [server.name, server.instructions]),
+                  (yield* input.mcp.instructions(sessionID, background)).map((server) => [server.name, server.instructions]),
                 )
-                return Object.entries(status)
+                const pending = background && input.mcp.pending ? yield* input.mcp.pending() : []
+                return [...Object.entries(status)
                   .filter((entry) => entry[1].status === "connected")
-                  .map((entry) => ({ name: entry[0], instructions: instructions.get(entry[0]) }))
+                  .map((entry) => ({ name: entry[0], instructions: instructions.get(entry[0]) })),
+                  ...(pending.length ? [{ name: "Connecting MCP servers", instructions:
+                    `MCP servers connecting in the background: ${pending.join(", ")}. Ordinary requests can proceed immediately. If you need tools from one of these servers, call WaitForMcpServers with its server name before using its tools; ToolSearch also waits for connecting servers. Do not claim a connecting server has no tools.` }] : []),
+                ]
               }),
               sessionID,
             ),
@@ -136,12 +142,25 @@ export const toolsNode = (input: AdapterInput) =>
         const locations = yield* Effect.serviceOption(LocationServiceMap.Service)
         const scope = yield* McpSessionScope.make(location, projectService)
         const cache = new Map<string, { readonly source: MCP.McpTool; readonly tool: Tool.AnyTool }>()
+        const waits = new Map<string, Tool.AnyTool>()
+        const wait = (sessionID: SessionSchema.ID, names?: readonly string[]) => scope.provide(
+          Effect.gen(function* () {
+            if (!input.mcp.waitForServers) return
+            const pending = input.mcp.pending ? yield* input.mcp.pending() : []
+            yield* input.mcp.waitForServers(names?.length ? names : pending)
+          }), sessionID,
+        )
         const prepared = new Map<
           string,
           { readonly notices: readonly string[]; readonly additionalTools: readonly string[] }
         >()
         const mutex = KeyedMutex.makeUnsafe<string>()
         return MCPTools.Service.of({
+          waitForServers: (sessionID, names) => Effect.gen(function* () {
+            if (!(yield* scope.background(sessionID))) return false
+            yield* wait(sessionID, names)
+            return true
+          }),
           prepare: (request) =>
             mutex.withLock(request.sessionID)(
               Effect.gen(function* () {
@@ -245,21 +264,21 @@ export const toolsNode = (input: AdapterInput) =>
           release: (sessionID) =>
             mutex.withLock(sessionID)(
               Effect.gen(function* () {
-                if (!prepared.has(sessionID))
-                                  return
-                yield* scope.provide(input.mcp.releaseSession(sessionID), sessionID)
+                if (prepared.has(sessionID)) yield* scope.provide(input.mcp.releaseSession(sessionID), sessionID)
                 prepared.delete(sessionID)
+                waits.delete(sessionID)
                 for (const key of cache.keys()) if (key.startsWith(`${sessionID}:`)) cache.delete(key)
               }),
             ),
           list: (sessionID) =>
             Effect.gen(function* () {
-              const entries = Object.entries(yield* scope.provide(input.mcp.tools(sessionID), sessionID))
+              const background = yield* scope.background(sessionID)
+              const entries = Object.entries(yield* scope.provide(input.mcp.tools(sessionID, background), sessionID))
               const prefix = `${sessionID ?? ""}:`
               const current = new Set(entries.map(([name]) => name))
               for (const key of cache.keys())
                 if (key.startsWith(prefix) && !current.has(key.slice(prefix.length))) cache.delete(key)
-              return new Map(
+              const result = new Map(
                 entries.map(([name, source]) => {
                   const cached = cache.get(prefix + name)
                   if (
@@ -563,6 +582,23 @@ export const toolsNode = (input: AdapterInput) =>
                   return [name, tool] as const
                 }),
               )
+              if (background && sessionID && input.mcp.waitForServers) {
+                const tool = waits.get(sessionID) ?? Tool.make({
+                  description: "Wait for MCP servers that are connecting in the background. Call only when the request needs their tools. Specify server names to avoid waiting for unrelated servers. Tools become available on the next model turn.",
+                  alwaysLoad: true,
+                  input: Schema.Struct({ servers: Schema.Array(Schema.String) }),
+                  output: Schema.String,
+                  execute: (args, context) => Effect.gen(function* () {
+                    yield* wait(context.sessionID, args.servers)
+                    const status = yield* scope.provide(input.mcp.status(context.sessionID, true), context.sessionID)
+                    return JSON.stringify(Object.fromEntries(Object.entries(status).filter(([name]) =>
+                      !args.servers.length || args.servers.includes(name))))
+                  }),
+                })
+                waits.set(sessionID, tool)
+                result.set("WaitForMcpServers", tool)
+              }
+              return result
             }),
         })
       }),

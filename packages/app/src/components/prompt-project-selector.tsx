@@ -20,6 +20,7 @@ export type PromptProject = {
 }
 
 export type PromptProjectControls = {
+  web?: boolean
   available: PromptProject[]
   directory: string
   server?: string
@@ -67,8 +68,8 @@ export function createPromptProjectController(input: {
       .available.map((project) => project.server)
       .filter((server, index, all) => server && all.findIndex((item) => item?.key === server.key) === index)
   const keys = () => {
-    if (servers().length <= 1) {
-      return [...projects().map(projectKey), actionKey(servers()[0]?.key)]
+    if (input.controls().web || servers().length <= 1) {
+      return [...projects().map(projectKey), actionKey(input.controls().web ? undefined : servers()[0]?.key)]
     }
     return [
       ...servers().flatMap((server) =>
@@ -114,6 +115,7 @@ export function createPromptProjectController(input: {
   }
 
   return {
+    web: () => !!input.controls().web,
     selected,
     projects,
     servers,
@@ -123,7 +125,7 @@ export function createPromptProjectController(input: {
     search: () => store.search,
     active: () => store.active,
     labels: {
-      add: () => language.t("session.new.project.add"),
+      add: () => language.t(input.controls().web ? "session.new.project.new" : "session.new.project.add"),
       clear: () => language.t("common.clear"),
       new: () => language.t("session.new.project.new"),
       search: () => language.t("session.new.project.search"),
@@ -182,7 +184,7 @@ export type PromptProjectController = ReturnType<typeof createPromptProjectContr
 
 export function PromptProjectSelector(props: {
   controller: PromptProjectController
-  placement?: "bottom" | "bottom-start"
+  placement?: "bottom" | "bottom-start" | "top-start"
 }) {
   let contentRef: HTMLDivElement | undefined
   let restoreTrigger = true
@@ -217,7 +219,7 @@ export function PromptProjectSelector(props: {
       selectProject(project)
       return
     }
-    if (props.controller.activeAction() && props.controller.servers().length > 1) {
+    if (!props.controller.web() && props.controller.activeAction() && props.controller.servers().length > 1) {
       const item = activeItem()
       item?.focus()
       item?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
@@ -258,7 +260,7 @@ export function PromptProjectSelector(props: {
   return (
     <DropdownMenu
       open={props.controller.open()}
-      placement={props.placement ?? "bottom"}
+      placement={props.placement ?? (props.controller.web() ? "top-start" : "bottom")}
       gutter={4}
       modal={false}
       onOpenChange={(open) => props.controller.setOpen(open)}
@@ -268,6 +270,7 @@ export function PromptProjectSelector(props: {
         <DropdownMenu.Content
           ref={contentRef}
           id="prompt-project-menu"
+          data-web={props.controller.web() || undefined}
           class="w-[243px] overflow-hidden rounded-md border-0 bg-v2-background-bg-layer-01 p-0 shadow-[var(--v2-elevation-floating)] focus:outline-none [&[data-closed]]:!animate-none"
           onOpenAutoFocus={(event) => event.preventDefault()}
           onPointerDownOutside={() => (restoreTrigger = false)}
@@ -335,9 +338,9 @@ export function PromptProjectSelector(props: {
               </Show>
             </div>
             <Show
-              when={props.controller.servers().length > 1}
+              when={!props.controller.web() && props.controller.servers().length > 1}
               fallback={
-                <DropdownMenu.RadioGroup value={selectedValue()}>
+                <DropdownMenu.RadioGroup value={selectedValue()} class="max-h-[280px] overflow-y-auto">
                   <For each={props.controller.projects()}>
                     {(project) => (
                       <ProjectItem project={project} controller={props.controller} onSelect={selectProject} />
@@ -373,10 +376,10 @@ export function PromptProjectSelector(props: {
           <div class="h-px bg-v2-border-border-muted" />
           <div class="flex flex-col p-0.5">
             <Show
-              when={props.controller.servers().length > 1}
+              when={!props.controller.web() && props.controller.servers().length > 1}
               fallback={
                 <ProjectAction
-                  server={props.controller.servers()[0]?.key}
+                  server={props.controller.web() ? undefined : props.controller.servers()[0]?.key}
                   controller={props.controller}
                   onSelect={selectAction}
                 />
@@ -455,8 +458,8 @@ function ProjectTrigger(props: ComponentProps<"button"> & { controller: PromptPr
       }}
     >
       <Show
-        when={project()}
-        fallback={<Icon name="folder-add-left" size="small" class="shrink-0 text-v2-icon-icon-muted" />}
+        when={!local.controller.web() && project()}
+        fallback={<Icon name="folder" size="small" class="shrink-0 text-v2-icon-icon-muted" />}
       >
         {(item) => (
           <ProjectAvatar
@@ -484,6 +487,7 @@ function ProjectItem(props: {
     <DropdownMenu.RadioItem
       id={key()}
       value={key()}
+      title={props.project.worktree}
       data-option-key={key()}
       class="h-7 gap-2 rounded-sm px-3 text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base data-[highlighted]:!bg-v2-overlay-simple-overlay-hover"
       classList={{ "!bg-v2-overlay-simple-overlay-hover": props.controller.active() === key() }}
@@ -503,11 +507,18 @@ function ProjectItem(props: {
       }}
       onSelect={() => props.onSelect(props.project)}
     >
-      <ProjectAvatar
-        fallback={displayName(props.project)}
-        src={getProjectAvatarSource(props.project.id, props.project.icon)}
-        variant={getProjectAvatarVariant(props.project.icon?.color)}
-      />
+      <Show
+        when={props.controller.web()}
+        fallback={
+          <ProjectAvatar
+            fallback={displayName(props.project)}
+            src={getProjectAvatarSource(props.project.id, props.project.icon)}
+            variant={getProjectAvatarVariant(props.project.icon?.color)}
+          />
+        }
+      >
+        <Icon name="folder" size="small" class="shrink-0 text-v2-icon-icon-muted" />
+      </Show>
       <DropdownMenu.ItemLabel class="min-w-0 truncate leading-5">{displayName(props.project)}</DropdownMenu.ItemLabel>
       <DropdownMenu.ItemIndicator style={{ width: "14px", height: "14px", right: "12px" }}>
         <IconV2 name="check" size="small" class="shrink-0 text-v2-icon-icon-base" />

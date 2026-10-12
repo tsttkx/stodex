@@ -108,15 +108,16 @@ test.describe("regression: session timeline local row state", () => {
 
     await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
     await expectSessionTitle(page, title)
+    await page.locator(".assistant-process-header").click()
 
-    const wrapper = page.locator(`[data-timeline-part-id="${editPartID}"]`).first()
+    const wrapper = page.locator(`[data-tool-part-id="${editPartID}"]`)
     await expectAppVisible(wrapper)
     await expectExpanded(wrapper, true)
 
     await wrapper.evaluate((element) => {
       ;(element as HTMLElement).dataset.regressionMarker = "before-stream"
     })
-    await wrapper.locator('[data-slot="collapsible-trigger"]').first().click()
+    await wrapper.locator(":scope > .web-tool-heading > .web-tool-row").click()
     await expectExpanded(wrapper, false)
 
     events.push({
@@ -131,7 +132,7 @@ test.describe("regression: session timeline local row state", () => {
 
     expect(await readToolState(page)).toEqual({
       expanded: false,
-      row: "AssistantPart",
+      row: "Process",
       streamedTextVisible: true,
     })
   })
@@ -144,8 +145,9 @@ test.describe("regression: session timeline local row state", () => {
 
     await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
     await expectSessionTitle(page, title)
+    await page.locator(".assistant-process-header").click()
 
-    const wrapper = page.locator(`[data-timeline-part-id="${editPartID}"]`).first()
+    const wrapper = page.locator(`[data-tool-part-id="${editPartID}"]`)
     await expectAppVisible(wrapper)
     const file = wrapper.locator('[data-component="file"][data-mode="diff"]').first()
     await expectAppVisible(file)
@@ -164,7 +166,7 @@ test.describe("regression: session timeline local row state", () => {
     expect(siblingProbe).toEqual({
       fileMarker: "before",
       frameMarker: "before",
-      rowKey: `assistant-part:${userMessageID}:part:${assistantMessageID}:${editPartID}`,
+      rowKey: `process:${userMessageID}:part:${assistantMessageID}:${editPartID}`,
       rowMarker: "before",
       shadowRoots: 0,
       toolMarker: "before",
@@ -179,13 +181,16 @@ test.describe("regression: session timeline local row state", () => {
       },
     })
 
-    await expect(wrapper.locator('[data-slot="diff-changes-additions"]').filter({ hasText: "+2" }).first()).toBeVisible(
-      { timeout: 10_000 },
-    )
+    await expect(
+      wrapper
+        .locator('[data-slot="accordion-trigger"] [data-slot="diff-changes-additions"]')
+        .filter({ hasText: "+2" })
+        .first(),
+    ).toBeVisible({ timeout: 10_000 })
     expect(await readDiffProbe(page)).toEqual({
       fileMarker: "before",
       frameMarker: "before",
-      rowKey: `assistant-part:${userMessageID}:part:${assistantMessageID}:${editPartID}`,
+      rowKey: `process:${userMessageID}:part:${assistantMessageID}:${editPartID}`,
       rowMarker: "before",
       shadowRoots: 0,
       toolMarker: "before",
@@ -221,34 +226,60 @@ test.describe("regression: session timeline local row state", () => {
 
     await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
     await expectSessionTitle(page, title)
+    await page.locator(".assistant-process-header").click()
 
-    const wrapper = page.locator(`[data-timeline-part-id="${editPartID}"]`).first()
-    const trigger = wrapper.locator('[data-slot="collapsible-trigger"]').first()
+    const wrapper = page.locator(`[data-tool-part-id="${editPartID}"]`)
     const diff = wrapper.locator('[data-component="edit-content"]').first()
     await expectAppVisible(diff)
     await expect.poll(() => wrapper.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(500)
+    await diff.hover()
+    await page.mouse.wheel(0, -120)
     const samples = await wrapper.evaluate(async (element) => {
       const root = element.closest<HTMLElement>(".scroll-view__viewport")!
-      element.scrollIntoView({ block: "start" })
+      const trigger = element.querySelector<HTMLElement>('[data-slot="accordion-trigger"]')!
+      const diff = element.querySelector<HTMLElement>('[data-component="edit-content"]')!
+      await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})))
+      const frame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      const read = () => ({
+        scrollTop: root.scrollTop,
+        viewportTop: root.getBoundingClientRect().top,
+        trigger: trigger.getBoundingClientRect().top,
+        triggerHeight: trigger.getBoundingClientRect().height,
+        diff: diff.getBoundingClientRect().top,
+        bottom: element.getBoundingClientRect().bottom,
+      })
+      // Verify the natural header/body ordering before pinning. scrollIntoView
+      // can already scroll the diff underneath a sticky header at offset zero.
+      root.scrollTo({ top: 0, behavior: "instant" })
+      await frame()
+      const natural = read()
+      const inset = Number.parseFloat(getComputedStyle(trigger).top) || 0
+      const baseInset = Number.parseFloat(getComputedStyle(trigger).getPropertyValue("--sticky-accordion-top")) || 0
+      root.scrollTo({ top: root.scrollTop + natural.trigger - natural.viewportTop - inset, behavior: "instant" })
+      await frame()
+      const start = root.scrollTop
       const result = []
       for (const offset of [0, 120, 240, 360, 480]) {
-        root.scrollBy(0, offset - (result.at(-1)?.offset ?? 0))
-        await new Promise(requestAnimationFrame)
-        const trigger = element.querySelector<HTMLElement>('[data-slot="collapsible-trigger"]')!
-        const diff = element.querySelector<HTMLElement>('[data-component="edit-content"]')!
-        result.push({
-          offset,
-          trigger: trigger.getBoundingClientRect().y,
-          diff: diff.getBoundingClientRect().y,
-          bottom: element.getBoundingClientRect().bottom,
-        })
+        root.scrollTo({ top: start + offset, behavior: "instant" })
+        await frame()
+        result.push({ offset, ...read() })
       }
-      return result
+      return { natural, inset, baseInset, pinned: result }
     })
-
-    expect(samples[0]!.trigger).toBeLessThan(samples[0]!.diff)
-    expect(samples.every((sample) => Math.abs(sample.trigger - samples[0]!.trigger) <= 1)).toBe(true)
-    expect(samples.every((sample) => sample.trigger < sample.bottom)).toBe(true)
+    await test
+      .info()
+      .attach("sticky-header-scroll-samples", { body: JSON.stringify(samples), contentType: "application/json" })
+    expect(samples.natural.trigger).toBeLessThan(samples.natural.diff)
+    const first = samples.pinned[0]!
+    const last = samples.pinned.at(-1)!
+    expect(last.scrollTop - first.scrollTop).toBeGreaterThanOrEqual(479.5)
+    expect(Math.abs(first.diff - last.diff - (last.scrollTop - first.scrollTop))).toBeLessThanOrEqual(1)
+    expect(samples.pinned.every((sample) => Math.abs(sample.trigger - first.trigger) <= 1)).toBe(true)
+    expect(
+      samples.pinned.every((sample) => Math.abs(sample.trigger - sample.viewportTop - samples.baseInset) <= 1),
+    ).toBe(true)
+    expect(samples.pinned.every((sample) => sample.trigger + sample.triggerHeight <= sample.bottom)).toBe(true)
   })
 })
 
@@ -273,12 +304,12 @@ async function expectExpanded(locator: Locator, expected: boolean) {
 
 async function readToolState(page: Page) {
   return page
-    .locator(`[data-timeline-part-id="${editPartID}"]`)
+    .locator(`[data-tool-part-id="${editPartID}"]`)
     .first()
     .evaluate(
       (element, textPartID) => ({
         expanded: (() => {
-          const trigger = element.querySelector('[data-slot="collapsible-trigger"]')
+          const trigger = element.querySelector(":scope > .web-tool-heading > .web-tool-row")
           const aria = trigger?.getAttribute("aria-expanded")
           if (aria === "true") return true
           if (aria === "false") return false
@@ -316,7 +347,7 @@ async function installDiffProbe(page: Page) {
 
 async function markDiffProbe(page: Page) {
   await page
-    .locator(`[data-timeline-part-id="${editPartID}"]`)
+    .locator(`[data-tool-part-id="${editPartID}"]`)
     .first()
     .evaluate((element) => {
       const tool = element as HTMLElement
@@ -337,7 +368,7 @@ async function markDiffProbe(page: Page) {
 
 async function readDiffProbe(page: Page) {
   return page
-    .locator(`[data-timeline-part-id="${editPartID}"]`)
+    .locator(`[data-tool-part-id="${editPartID}"]`)
     .first()
     .evaluate((element) => {
       const tool = element as HTMLElement
@@ -372,7 +403,7 @@ function editPartWithAdditions(additions: number) {
 }
 
 function readExpanded(element: Element) {
-  const trigger = element.querySelector('[data-slot="collapsible-trigger"]')
+  const trigger = element.querySelector(":scope > .web-tool-heading > .web-tool-row")
   const aria = trigger?.getAttribute("aria-expanded")
   if (aria === "true") return true
   if (aria === "false") return false

@@ -1,3 +1,4 @@
+import { expandHistorySession } from "../utils/history-navigation"
 import { expect, test, type Page } from "@playwright/test"
 import type { SessionMessage } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -23,6 +24,18 @@ type StateEvent = {
 }
 
 test.use({ viewport: { width: 1440, height: 960 } })
+
+test("a missed CLI idle event is repaired without refreshing or clearing another running session", async ({ page }) => {
+  const state = await setup(page, [sessions[0].id, sessions[1].id])
+  await state.select(0, "Stop")
+  state.busy.delete(sessions[0].id)
+  // The runner finished, but no session.status event reaches the Web client.
+  await expect(button(page)).toHaveAttribute("aria-label", "Send", { timeout: 10000 })
+  await expect(page.locator('[data-slot="session-turn-thinking"]')).toHaveCount(0)
+  await state.select(1, "Stop")
+  expect(state.writes).toEqual([])
+  expect(state.errors).toEqual([])
+})
 
 test("directory snapshots keep two busy sessions and the third idle composer isolated through normal navigation", async ({
   page,
@@ -186,7 +199,11 @@ async function setup(page: Page, initiallyBusy: string[]) {
     },
     async select(index: number, action: "Stop" | "Send") {
       // Use real hit testing and normal navigation; never force a covered link.
-      await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(index)}"]`).click()
+      const historySessionLink = page.locator(
+        `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(index)}"]`,
+      )
+      await expandHistorySession(historySessionLink)
+      await historySessionLink.click()
       await expect(page).toHaveURL(href(index))
       await expect(page.locator('[data-component="session-timeline"]')).toContainText(
         `Transcript ${projects[index].name}`,

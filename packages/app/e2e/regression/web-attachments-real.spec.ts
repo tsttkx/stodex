@@ -1,3 +1,4 @@
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test, type Page } from "@playwright/test"
 import { createStodexClient, type PromptInput } from "@stodex-ai/sdk/v2/client"
 import { execFile } from "node:child_process"
@@ -9,7 +10,7 @@ const enabled = process.env.STODEX_WEB_ATTACHMENTS_E2E === "1"
 const backend = process.env.STODEX_WEB_ATTACHMENTS_SERVER ?? "http://127.0.0.1:43566"
 const root = path.resolve(import.meta.dirname, "../../../..", ".tmp", `web-attachments-${Date.now()}`)
 const model = { providerID: "tiaohe", id: "gpt-5.6-luna" }
-const client = createStodexClient({ baseUrl: backend, directory: root })
+const client = createStodexClient({ headers: realServerHeaders(), baseUrl: backend, directory: root })
 const fullText = "Complete UTF-8 attachment\n中文内容与 Windows 路径核验。\nFILE_CONTENT_ORCHID_6106\n"
 const directoryMarker = "DIRECTORY_LIST_ASTER_6106.txt"
 const options = () => ({ throwOnError: true as const, signal: AbortSignal.timeout(15_000) })

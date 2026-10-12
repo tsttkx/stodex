@@ -162,15 +162,22 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
         roots: ctx.query.roots,
         start: ctx.query.start,
         cursor: ctx.query.cursor,
+        cursorID: ctx.query.cursorID,
         search: ctx.query.search,
         limit: limit + 1,
         archived: ctx.query.archived,
+        displayTitles: true,
+        hasConversation: ctx.query.hasConversation,
       })
       const list = all.length > limit ? all.slice(0, limit) : all
       return HttpServerResponse.jsonUnsafe(list, {
         headers:
           all.length > limit && list.length > 0
-            ? { "x-next-cursor": String(list[list.length - 1].time.updated) }
+            ? {
+                "x-next-cursor": String(list[list.length - 1].time.updated),
+                "x-next-cursor-id": list[list.length - 1].id,
+                "Access-Control-Expose-Headers": "X-Next-Cursor, X-Next-Cursor-Id",
+              }
             : undefined,
       })
     })

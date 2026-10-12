@@ -13,7 +13,7 @@ import { ServerScope } from "@/utils/server-scope"
 describe("resolveServerList", () => {
   test("lets startup auth_token credentials override a persisted same-url server", () => {
     const list = resolveServerList({
-      stored: [{ url: "https://server.example.test" }],
+      stored: [{ url: "https://server.example.test", username: "previous-user", password: "expired-password" }],
       props: [
         {
           type: "http",
@@ -96,6 +96,51 @@ test("active server removal falls back across built-in and persisted servers", (
 })
 
 describe("createServerProjects", () => {
+  test("discovers server history once per directory without reopening closed or duplicating normalized paths", () => {
+    createRoot((dispose) => {
+      const [store, setStore] = createStore({ projects: {}, lastProject: {}, recentlyClosed: {} })
+      const projects = createServerProjects({ scope: () => ServerScope.local, store, setStore })
+      projects.open("D:/current")
+      projects.close("D:/closed")
+      projects.discover(["D:/current", "D:/history", "D:/history/", "D:/closed"])
+      expect(projects.list()).toEqual([
+        { worktree: "D:/current", expanded: true },
+        { worktree: "D:/history", expanded: false },
+      ])
+      projects.close("D:/history")
+      // Even after the bounded recently-closed menu evicts an older item,
+      // reloading the same server catalog must not reopen it.
+      Array.from({ length: 20 }, (_, index) => `D:/closed-${index}`).forEach(projects.close)
+      expect(projects.recentlyClosed()).not.toContain("D:/history")
+      projects.discover(["D:/history", "D:/closed", "D:/next-page"])
+      expect(projects.list().map((project) => project.worktree)).toEqual(["D:/current", "D:/next-page"])
+      projects.open("D:/history")
+      expect(projects.list()[0]?.worktree).toBe("D:/history")
+      dispose()
+    })
+  })
+
+  test("discovery and close preferences are isolated across servers and survive store re-adoption", () => {
+    createRoot((dispose) => {
+      const [store, setStore] = createStore({ projects: {}, lastProject: {}, recentlyClosed: {} })
+      const local = createServerProjects({ scope: () => ServerScope.local, store, setStore })
+      const remote = createServerProjects({
+        scope: () => ServerScope.fromServerKey(ServerConnection.Key.make("https://other.example")),
+        store,
+        setStore,
+      })
+      local.discover(["/workspace"])
+      local.close("/workspace")
+      remote.discover(["/workspace"])
+      expect(local.list()).toEqual([])
+      expect(remote.list()).toEqual([{ worktree: "/workspace", expanded: false }])
+      const restored = createServerProjects({ scope: () => ServerScope.local, store, setStore })
+      restored.discover(["/workspace"])
+      expect(restored.list()).toEqual([])
+      expect(remote.list()).toHaveLength(1)
+      dispose()
+    })
+  })
   test("keeps active and explicit server buckets in one reactive store", () => {
     createRoot((dispose) => {
       const [scope] = createSignal(ServerScope.local)

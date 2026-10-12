@@ -78,6 +78,7 @@ import { PlanModePrompt } from "../plan-mode-prompt"
 import { SessionPlan } from "../plan"
 import { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
+import { SessionLiveMessage } from "../live-message"
 import { SessionExecution } from "../execution"
 import { SessionInputTable, SessionTable } from "../sql"
 import {
@@ -1105,6 +1106,7 @@ const layer = Layer.effect(
         readonly reason?: "auto" | "manual"
       },
     ) {
+      const latency = { started: performance.now(), provider: 0, firstEvent: false, firstText: false }
       const source = yield* agentSources
       const hooks = source.hooks
       const toolFibers = yield* FiberSet.make<void, ToolOutputStore.Error>()
@@ -1128,6 +1130,7 @@ const layer = Layer.effect(
         loadSystemContext(observedAgent, observedPermissions),
         observedSession.id,
       )
+      if (!observedSession.parentID) yield* Effect.logInfo("session latency", { sessionID, stage: "context-ready", step, elapsedMs: Math.round(performance.now() - latency.started) })
       let needsContinuation = false
       let sessionTurnBoundary = false
       let toolHookStopReason: string | undefined
@@ -1215,6 +1218,7 @@ const layer = Layer.effect(
         manualCompact?.model,
       )
       const session = prepared.session
+      if (!observedSession.parentID) yield* Effect.logInfo("session latency", { sessionID, stage: "tools-ready", step, elapsedMs: Math.round(performance.now() - latency.started) })
       const agent = prepared.agent
       const permissions = prepared.permissions
       const entries = prepared.entries
@@ -2272,6 +2276,8 @@ const layer = Layer.effect(
       let fallbackFailure: ProviderErrorEvent | undefined
       // A slash command can explicitly dispatch a subagent. Feed its durable
       // call through the same tool settlement path before the next provider turn.
+      latency.provider = performance.now()
+      if (!pendingSubtask) yield* Effect.logInfo("session latency", { sessionID, stage: "provider-start", step, prepareMs: Math.round(latency.provider - latency.started) })
       const turnStream = pendingSubtask ? Stream.make(
         LLMEvent.stepStart({ index: 0 }),
         LLMEvent.toolCall({ id: commandCallID!, name: "Task", input: {
@@ -2302,6 +2308,14 @@ const layer = Layer.effect(
       const providerStream = turnStream.pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
+              if (!pendingSubtask && !latency.firstEvent) {
+                latency.firstEvent = true
+                yield* Effect.logInfo("session latency", { sessionID, stage: "first-provider-event", step, event: event.type, elapsedMs: Math.round(performance.now() - latency.provider) })
+              }
+              if (!pendingSubtask && !latency.firstText && event.type === "text-delta" && event.text.length) {
+                latency.firstText = true
+                yield* Effect.logInfo("session latency", { sessionID, stage: "first-text", step, elapsedMs: Math.round(performance.now() - latency.provider) })
+              }
               if (toolHookStopReason !== undefined || overflowFailure || fallbackFailure || publisher.hasProviderError()) return
               if (LLMEvent.is.providerError(event)) {
                 if (isContextOverflowFailure(event) && !publisher.hasAssistantStarted()) {
@@ -2605,6 +2619,21 @@ const layer = Layer.effect(
         Effect.ensuring(withPublication(publisher.flush())),
       )
 
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          SessionLiveMessage.register(session.id, (messageID) =>
+            withPublication(
+              Effect.gen(function* () {
+                if (publisher.messageID() !== messageID) return
+                const latest = yield* store.message(messageID)
+                if (latest?.sessionID !== session.id || latest.message.type !== "assistant") return
+                return publisher.snapshot(latest.message)
+              }),
+            ),
+          ),
+        ),
+        (unregister) => Effect.sync(unregister),
+      )
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // Keep the provider owned through race cancellation and wait for its cleanup.

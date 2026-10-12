@@ -1,5 +1,5 @@
 // Ported from the Stodex CCB Workflow panel adapter. UI transport changes only;
-// Static/Dynamic status, role, phase and attempt semantics remain shared with the CLI.
+// Role, phase and attempt semantics follow the CLI; live status uses the Web HTTP snapshot.
 import type {
   CoordinatorRunSnapshot,
   CoordinatorState,
@@ -59,6 +59,7 @@ export type WorkflowItem = {
   agents: WorkflowAgent[]
   declaredPhases?: string[]
   phaseNames?: Record<string, string>
+  tasks?: CoordinatorRunSnapshot["tasks"]
   dynamic?: DynamicWorkflowRun
   description?: string
   waiting?: string
@@ -80,6 +81,7 @@ export type WorkflowAgent = {
   toolCount?: number
   sessionId?: string
   startedAt?: number
+  updatedAt?: number
   finishedAt?: number
   taskID?: string
   createdAt?: number
@@ -156,6 +158,7 @@ export function workflowItems(
               .map((session) => session.time.updated),
           ),
         agents,
+        tasks: run.tasks,
         declaredPhases: [
           ...new Set([
             ...run.tasks.flatMap((task) => (typeof task.phase === "number" ? [String(task.phase)] : [])),
@@ -299,6 +302,60 @@ function staticWorkflowAgents(
   )
 }
 
+export function workflowPhases(selected: WorkflowItem) {
+  // CCB ordering: declared phases, recorded phases, then agent-only phases.
+  return [
+    ...new Set([
+      ...(selected.declaredPhases ?? []),
+      ...(selected.dynamic?.phases.map((item) => item.title) ?? []),
+      ...selected.agents.flatMap((item) => (item.phase ? [item.phase] : [])),
+    ]),
+  ].map((id) => {
+    const agents = selected.agents.filter((item) => item.phase === id)
+    const tasks = selected.kind === "static" ? selected.tasks?.filter((task) => String(task.phase) === id) : undefined
+    if (tasks?.length) {
+      const done = tasks.filter((task) => task.status === "completed").length
+      return {
+        id,
+        name: selected.phaseNames?.[id] ?? id,
+        done,
+        total: tasks.length,
+        // A completed worker/reviewer is only an attempt. Acceptance belongs to
+        // the durable task state, including blocked tasks after an execution stops.
+        status: tasks.some((task) => task.status === "blocked" || task.status === "failed")
+          ? "failed"
+          : tasks.some((task) => task.status === "running" || task.stateKind.startsWith("reviewer_"))
+            ? "running"
+            : tasks.some((task) => task.status === "cancelled")
+              ? "stopped"
+              : done === tasks.length
+                ? "completed"
+                : "pending",
+      }
+    }
+    const actual = selected.dynamic?.phases.find((item) => item.title === id)
+    return {
+      id,
+      name: selected.phaseNames?.[id] ?? id,
+      done: agents.filter((item) => item.status === "completed").length,
+      total: agents.length,
+      status: agents.some((item) => item.status === "running" || item.status === "permission")
+        ? "running"
+        : agents.some((item) => item.status === "paused")
+          ? "paused"
+          : agents.some((item) => item.status === "failed")
+            ? "failed"
+            : agents.some((item) => item.status === "stopped")
+              ? "stopped"
+              : actual?.status === "done" || agents.length
+                ? "completed"
+                : actual?.status === "running"
+                  ? "running"
+                  : "pending",
+    }
+  })
+}
+
 function staticSessionAgent(
   session: AppState["sessions"][number],
   messages: AppState["messages"],
@@ -306,7 +363,11 @@ function staticSessionAgent(
 ): WorkflowAgent {
   const metrics = sessionMetrics(session.id, messages)
   const metadata = staticWorkflowMetadata(session)
-  const status = staticWorkflowAgentStatus(metadata?.status, isSessionRunning(sessionStatus[session.id]))
+  const running = isSessionRunning(sessionStatus[session.id])
+  const recorded = staticWorkflowAgentStatus(metadata?.status, running)
+  // Session metadata can stay "running" after a provider error. This is not the
+  // authoritative job snapshot above, and idle alone is not a successful result.
+  const status = !running && (!metadata?.status || recorded === "running") ? "paused" : recorded
   return {
     id: session.id,
     label: metadata?.role || sessionLabel(session.title) || "Static Workflow Agent",
@@ -317,6 +378,8 @@ function staticSessionAgent(
     toolCount: metrics?.toolCount,
     model: session.model?.id,
     sessionId: session.id,
+    createdAt: session.time.created,
+    updatedAt: session.time.updated,
     startedAt: session.time.created,
   }
 }
@@ -393,6 +456,8 @@ function dynamicAgent(
       metrics || agent.toolCount !== undefined ? Math.max(metrics?.toolCount ?? 0, agent.toolCount ?? 0) : undefined,
     model: agent.model ?? metrics?.model ?? session?.model?.id,
     sessionId: sessionID,
+    createdAt: session?.time.created,
+    updatedAt: session?.time.updated,
   }
 }
 
@@ -422,6 +487,8 @@ function dynamicSessionAgent(
     toolCount: metrics?.toolCount,
     model: session.model?.id,
     sessionId: session.id,
+    createdAt: session.time.created,
+    updatedAt: session.time.updated,
   }
 }
 

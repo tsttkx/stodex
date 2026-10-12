@@ -1,3 +1,4 @@
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { Binary } from "@stodex-ai/core/util/binary"
 import { retry } from "@stodex-ai/core/util/retry"
 import type {
@@ -29,6 +30,7 @@ const initialMessagePageSize = 2
 const historyMessagePageSize = 200
 const sessionInfoLimit = 2_048
 const emptyIDs: ReadonlySet<string> = new Set()
+type StreamPart = { pending: Map<number, string>; refreshing: boolean }
 
 type OptimisticItem = {
   message: Message
@@ -164,6 +166,8 @@ export function createServerSession(
     },
   })
   const requests = new Map<string, { promise: Promise<Session>; update: { received: boolean } }>()
+  const statusVersions = new Map<string, number>()
+  const statusReads = new Map<string, Promise<void>>()
   const hydratedReverts = new WeakMap<Session, string>()
   const inflight = new Map<string, Promise<void>>()
   const forcedSync = new Map<
@@ -185,6 +189,23 @@ export function createServerSession(
   const orphanParts = new Map<string, Set<string>>()
   const removedMessages = new Map<string, Set<string>>()
   const deltaBases = new Map<string, { base: string; sessionID: string }>()
+  const streamFragments = new Map<string, Map<string, StreamPart>>()
+  const provisionalMessages = new Map<string, string>()
+  const forgetStreamPart = (messageID: string, partID: string) => {
+    const parts = streamFragments.get(messageID)
+    parts?.delete(partID)
+    if (!parts?.size) streamFragments.delete(messageID)
+  }
+  const mergeStreamText = (text: string, pending: Map<number, string>) => {
+    let result = text
+    for (const [offset, delta] of [...pending].sort((a, b) => a[0] - b[0])) {
+      if (offset > result.length) break
+      // Offsets count UTF-16 code units, just like the publisher and String.slice.
+      result += delta.slice(Math.max(0, result.length - offset))
+      pending.delete(offset)
+    }
+    return result
+  }
   const refreshes = new Map<string, { again: boolean; promise: Promise<void> }>()
   const deleteMessageParts = (
     cache: {
@@ -195,10 +216,12 @@ export function createServerSession(
     messageID: string,
   ) => {
     for (const part of cache.part[messageID] ?? []) {
-      delete cache.part_text_accum_delta[part.id]
-      deltaBases.delete(part.id)
+      delete cache.part_text_accum_delta[partTextKey(part)]
+      deltaBases.delete(partTextKey(part))
     }
     delete cache.part[messageID]
+    provisionalMessages.delete(messageID)
+    streamFragments.delete(messageID)
     if (cache.part_order) delete cache.part_order[messageID]
   }
   const seen = new Set<string>()
@@ -467,10 +490,14 @@ export function createServerSession(
   const evict = (sessionIDs: string[]) => {
     if (sessionIDs.length === 0) return
     const evicted = new Set(sessionIDs)
-    for (const [partID, item] of deltaBases) {
-      if (evicted.has(item.sessionID)) deltaBases.delete(partID)
+    for (const [messageID, sessionID] of provisionalMessages) {
+      if (evicted.has(sessionID)) provisionalMessages.delete(messageID)
+    }
+    for (const [key, item] of deltaBases) {
+      if (evicted.has(item.sessionID)) deltaBases.delete(key)
     }
     sessionIDs.forEach((sessionID) => {
+      data.message[sessionID]?.forEach((message) => streamFragments.delete(message.id))
       generations.delete(sessionID)
       clearOptimistic(sessionID)
       requests.delete(sessionID)
@@ -625,15 +652,47 @@ export function createServerSession(
   ) => {
     for (const item of items) {
       if (!messageIDs.has(item.id)) continue
+      const positioned = new Set<string>()
       const fetched = load?.clearedMessageParts.has(item.id)
         ? []
-        : item.part.filter((part) => !SKIP_PARTS.has(part.type))
+        : item.part
+            .filter((part) => !SKIP_PARTS.has(part.type))
+            .map((part) => {
+              const stream = streamFragments.get(item.id)?.get(part.id)
+              if (!stream || (part.type !== "text" && part.type !== "reasoning")) return part
+              positioned.add(part.id)
+              const message = data.message[sessionID]?.find((value) => value.id === item.id)
+              if (
+                part.time?.end !== undefined ||
+                (message?.role === "assistant" && message.time.completed !== undefined)
+              ) {
+                forgetStreamPart(item.id, part.id)
+                return part
+              }
+              const current = data.part[item.id]?.find((value) => value.id === part.id)
+              if (current?.type !== "text" && current?.type !== "reasoning")
+                return { ...part, text: mergeStreamText(part.text, stream.pending) }
+              if (current.time?.end !== undefined) return current
+              // Both values are explicit prefixes of this exact message/part. A
+              // late HTTP prefix must not truncate already positioned live text.
+              return {
+                ...part,
+                text: mergeStreamText(
+                  current.text.length > part.text.length ? current.text : part.text,
+                  stream.pending,
+                ),
+              }
+            })
       const fetchedIDs = new Set(fetched.map((part) => part.id))
       const pending = pendingParts.get(sessionID)?.get(item.id)
       const touched = new Set([...(load?.touchedParts.get(item.id) ?? []), ...(pending ?? [])])
       for (const part of fetched) {
-        const accumulated = data.part_text_accum_delta[part.id]
-        const base = deltaBases.get(part.id)?.base
+        if (positioned.has(part.id)) {
+          touched.delete(part.id)
+          continue
+        }
+        const accumulated = data.part_text_accum_delta[partTextKey(part)]
+        const base = deltaBases.get(partTextKey(part))?.base
         const preserveDelta =
           base !== undefined &&
           accumulated !== undefined &&
@@ -660,8 +719,8 @@ export function createServerSession(
         produce((draft) => {
           for (const part of data.part[item.id] ?? []) {
             if (!partIDs.has(part.id) || !touched.has(part.id)) {
-              delete draft[part.id]
-              deltaBases.delete(part.id)
+              delete draft[partTextKey(part)]
+              deltaBases.delete(partTextKey(part))
             }
           }
         }),
@@ -683,7 +742,27 @@ export function createServerSession(
       if (!load?.clearedMessageParts.has(item.messageID)) confirmOptimistic(sessionID, item.messageID, item.parts)
     })
     const touchedMessages = new Set([...(load?.touchedMessages ?? []), ...(removedMessages.get(sessionID) ?? [])])
-    const messages = reconcileFetched(merged.session, data.message[sessionID] ?? [], {
+    const fetchedByID = new Map(merged.session.map((message) => [message.id, message]))
+    const current = (data.message[sessionID] ?? []).map((message) => {
+      if (!provisionalMessages.has(message.id) || message.role !== "assistant") return message
+      const fetched = fetchedByID.get(message.id)
+      if (fetched?.role !== "assistant") return message
+      provisionalMessages.delete(message.id)
+      // Live deltas can create an assistant before its user/model metadata is
+      // loaded. Hydrate that metadata without reverting a later terminal event.
+      if (message.time.completed === undefined) return fetched
+      return {
+        ...message,
+        parentID: fetched.parentID,
+        modelID: fetched.modelID,
+        providerID: fetched.providerID,
+        agent: fetched.agent,
+        mode: fetched.mode,
+        path: fetched.path,
+        time: { ...message.time, created: fetched.time.created },
+      }
+    })
+    const messages = reconcileFetched(merged.session, current, {
       touched: touchedMessages,
       retained: load?.retainedMessages,
       preserveUnfetched,
@@ -909,6 +988,8 @@ export function createServerSession(
   }
 
   const apply = (event: { type: string; properties?: unknown; id?: string }) => {
+    const changedSession = eventSessionID(event)
+    if (changedSession) statusVersions.set(changedSession, (statusVersions.get(changedSession) ?? 0) + 1)
     requestsV2.observe(event)
     if (options?.v2 && v2(event)) return
     const eventID = eventSessionID(event)
@@ -960,7 +1041,9 @@ export function createServerSession(
         return
       }
       case "message.updated": {
-        const info = cleanMessage((event.properties as { info: Message }).info)
+        const props = event.properties as { info: Message; provisional?: boolean }
+        const info = cleanMessage(props.info)
+        if (props.provisional) provisionalMessages.set(info.id, info.sessionID)
         const load = messageLoads.get(info.sessionID)
         load?.touchedMessages.add(info.id)
         load?.removedMessages.delete(info.id)
@@ -1022,6 +1105,8 @@ export function createServerSession(
       case "message.part.updated": {
         const part = (event.properties as { part: Part }).part
         if (SKIP_PARTS.has(part.type)) return
+        if ((part.type === "text" || part.type === "reasoning") && part.time?.end !== undefined)
+          forgetStreamPart(part.messageID, part.id)
         const messages = data.message[part.sessionID]
         const load = messageLoads.get(part.sessionID)
         const missing = !messages || !Binary.search(messages, part.messageID, (message) => message.id).found
@@ -1055,12 +1140,12 @@ export function createServerSession(
         const optimistic = load?.optimisticParts.get(part.messageID)
         optimistic?.delete(part.id)
         if (optimistic?.size === 0) load?.optimisticParts.delete(part.messageID)
-        deltaBases.delete(part.id)
+        deltaBases.delete(partTextKey(part))
         trackPartChange(part.sessionID, part.messageID, part.id)
         confirmOptimisticPart(part.sessionID, part.messageID, part)
         setData(
           "part_text_accum_delta",
-          produce((draft) => void delete draft[part.id]),
+          produce((draft) => void delete draft[partTextKey(part)]),
         )
         const parts = data.part[part.messageID]
         if (!parts) {
@@ -1079,6 +1164,7 @@ export function createServerSession(
       }
       case "message.part.removed": {
         const props = event.properties as { sessionID: string; messageID: string; partID: string }
+        forgetStreamPart(props.messageID, props.partID)
         // Part removal is event-only on the server, so its tombstone lasts until a later update or eviction.
         const pending = pendingParts.get(props.sessionID) ?? new Map<string, Set<string>>()
         const parts = pending.get(props.messageID) ?? new Set<string>()
@@ -1104,8 +1190,8 @@ export function createServerSession(
         clearOptimisticPart(props.sessionID, props.messageID, props.partID)
         setData(
           produce((draft) => {
-            delete draft.part_text_accum_delta[props.partID]
-            deltaBases.delete(props.partID)
+            delete draft.part_text_accum_delta[partTextKey({ messageID: props.messageID, id: props.partID })]
+            deltaBases.delete(partTextKey({ messageID: props.messageID, id: props.partID }))
             const parts = draft.part[props.messageID]
             if (!parts) return
             const result = Binary.search(parts, props.partID, (part) => part.id)
@@ -1122,11 +1208,50 @@ export function createServerSession(
           partID: string
           field: string
           delta: string
+          offset?: number
         }
         const parts = data.part[props.messageID]
         if (!parts) return
         const result = Binary.search(parts, props.partID, (part) => part.id)
         if (!result.found) return
+        const part = parts[result.index]
+        if (
+          props.field === "text" &&
+          props.offset !== undefined &&
+          Number.isSafeInteger(props.offset) &&
+          props.offset >= 0 &&
+          (part.type === "text" || part.type === "reasoning")
+        ) {
+          const message = data.message[props.sessionID]?.find((value) => value.id === props.messageID)
+          if (part.time?.end !== undefined || (message?.role === "assistant" && message.time.completed !== undefined))
+            return
+          const streams = streamFragments.get(props.messageID) ?? new Map<string, StreamPart>()
+          streamFragments.set(props.messageID, streams)
+          const stream = streams.get(props.partID) ?? { pending: new Map<number, string>(), refreshing: false }
+          streams.set(props.partID, stream)
+          stream.pending.set(props.offset, props.delta)
+          const text = mergeStreamText(part.text, stream.pending)
+          if (text !== part.text) {
+            trackPartChange(props.sessionID, props.messageID, props.partID)
+            setData(
+              "part",
+              props.messageID,
+              result.index,
+              produce((draft) => {
+                if (draft.type === "text" || draft.type === "reasoning") draft.text = text
+              }),
+            )
+          }
+          if (stream.pending.size && !stream.refreshing) {
+            stream.refreshing = true
+            void refresh(props.sessionID)
+              .catch(() => {})
+              .finally(() => {
+                stream.refreshing = false
+              })
+          }
+          return
+        }
         trackPartChange(props.sessionID, props.messageID, props.partID)
         const load = messageLoads.get(props.sessionID)
         if (load) {
@@ -1139,11 +1264,17 @@ export function createServerSession(
         }
         const field = props.field as keyof (typeof parts)[number]
         const current = parts[result.index]?.[field]
-        if (!deltaBases.has(props.partID) && typeof current === "string")
-          deltaBases.set(props.partID, { base: current, sessionID: props.sessionID })
+        if (
+          !deltaBases.has(partTextKey({ messageID: props.messageID, id: props.partID })) &&
+          typeof current === "string"
+        )
+          deltaBases.set(partTextKey({ messageID: props.messageID, id: props.partID }), {
+            base: current,
+            sessionID: props.sessionID,
+          })
         setData(
           "part_text_accum_delta",
-          props.partID,
+          partTextKey({ messageID: props.messageID, id: props.partID }),
           (value) => (value ?? (typeof current === "string" ? current : "")) + props.delta,
         )
         setData(
@@ -1240,6 +1371,51 @@ export function createServerSession(
     refreshes.set(sessionID, item)
     return item.promise
   }
+  // Like the CLI, reconcile against the runner instead of treating one finished
+  // provider step as an idle session. Tool continuations and queued inputs may remain.
+  const statusSnapshot = (directory: string, prune = false) => {
+    const versions = new Map(statusVersions)
+    return (statuses: Record<string, SessionStatus>) => {
+      const ids = new Set([
+        ...Object.keys(data.session_status).filter((id) => data.info[id]?.directory === directory),
+        ...Object.keys(statuses),
+      ])
+      batch(() => {
+        for (const id of ids) {
+          if (versions.get(id) !== statusVersions.get(id)) continue
+          const status = statuses[id]
+          // A new host is idle until the first prompt reaches its durable inbox.
+          // Its bootstrap snapshot must not erase the pending local submission.
+          if ((!status || status.type === "idle") && optimistic.get(id)?.size) continue
+          const working = data.session_status[id]?.type !== "idle" && !!data.session_status[id]
+          if (status) setData("session_status", id, reconcile(status))
+          if (!status && !prune) setData("session_status", id, { type: "idle" })
+          if (!status && prune)
+            setData(
+              "session_status",
+              produce((draft) => {
+                delete draft[id]
+              }),
+            )
+          if (working && (!status || status.type === "idle") && options?.v2) void refresh(id).catch(() => {})
+        }
+      })
+    }
+  }
+  const refreshStatus = async (sessionID: string) => {
+    if (!options?.v2) return
+    const info = data.info[sessionID] ?? (await resolve(sessionID))
+    return runInflight(statusReads, info.directory, async () => {
+      const applySnapshot = statusSnapshot(info.directory)
+      const response = await client.session.status({ directory: info.directory }, { throwOnError: true })
+      if (
+        !response.data ||
+        !Object.values(response.data).every((status) => status && ["busy", "idle", "retry"].includes(status.type))
+      )
+        return
+      applySnapshot(response.data)
+    })
+  }
   const requestsV2 = createSessionRequests({
     client,
     v2: options?.v2 === true,
@@ -1247,6 +1423,7 @@ export function createServerSession(
     permissions: () => data.permission,
     questions: () => data.question,
     peek: (id) => data.info[id],
+    remember,
     resolve,
     setPermissions: (id, items) => setData("permission", id, items),
     setQuestions: (id, items) => setData("question", id, items),
@@ -1258,6 +1435,7 @@ export function createServerSession(
     observe: options?.observe,
     refresh: (id) => {
       void refresh(id).catch(() => {})
+      void refreshStatus(id).catch(() => {})
     },
     apply: (event) => {
       if (event.type === "message.updated") {
@@ -1283,6 +1461,8 @@ export function createServerSession(
     peek: (sessionID: string) => data.info[sessionID],
     remember,
     requests: requestsV2,
+    refreshStatus,
+    statusSnapshot,
     reconnect() {
       const ids = new Set([
         ...pinned.keys(),
@@ -1290,6 +1470,7 @@ export function createServerSession(
       ])
       ids.forEach((id) => {
         void refresh(id).catch(() => {})
+        void refreshStatus(id).catch(() => {})
       })
     },
     parts(messageID: string) {
@@ -1319,6 +1500,9 @@ export function createServerSession(
       return Date.now() - (meta.at[sessionID] ?? 0) <= ttl
     },
     optimistic: {
+      has(sessionID: string, messageID: string) {
+        return optimistic.get(sessionID)?.has(messageID) ?? false
+      },
       add(input: { sessionID: string; message: Message; parts: Part[] }) {
         const parts = input.parts
           .filter((part) => !!part?.id && !SKIP_PARTS.has(part.type))
@@ -1345,8 +1529,8 @@ export function createServerSession(
           "part_text_accum_delta",
           produce((draft) => {
             for (const part of [...(data.part[input.message.id] ?? []), ...parts]) {
-              delete draft[part.id]
-              deltaBases.delete(part.id)
+              delete draft[partTextKey(part)]
+              deltaBases.delete(partTextKey(part))
             }
           }),
         )
@@ -1362,8 +1546,8 @@ export function createServerSession(
           setData(
             produce((draft) => {
               for (const part of item.parts) {
-                delete draft.part_text_accum_delta[part.id]
-                deltaBases.delete(part.id)
+                delete draft.part_text_accum_delta[partTextKey(part)]
+                deltaBases.delete(partTextKey(part))
               }
               const parts = draft.part[input.messageID]
               if (!parts) return

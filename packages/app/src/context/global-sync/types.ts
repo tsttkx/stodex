@@ -34,6 +34,7 @@ export type ProjectMeta = {
 
 export type State = {
   status: "loading" | "partial" | "complete"
+  bootstrapError?: string
   agent: Agent[]
   command: Command[]
   reference: ReferenceInfo[]
@@ -80,7 +81,7 @@ export type State = {
     [messageID: string]: Part[]
   }
   part_text_accum_delta: {
-    [partID: string]: string
+    [messagePartKey: string]: string
   }
 }
 

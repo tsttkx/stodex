@@ -6,6 +6,7 @@ import type { Project } from "@/project/project"
 import type { Location } from "@stodex-ai/core/location"
 import { SessionStore } from "@stodex-ai/core/session/store"
 import type { SessionSchema } from "@stodex-ai/core/session/schema"
+import { FSUtil } from "@stodex-ai/core/fs-util"
 
 /** Worktree children borrow the original conversation's MCP clients. */
 export const make = Effect.fn("McpSessionScope.make")(function* (
@@ -30,12 +31,28 @@ export const make = Effect.fn("McpSessionScope.make")(function* (
     Effect.gen(function* () {
       const root = yield* owner(sessionID)
       const placement = root?.location ?? location
-      const project = yield* projects.get(root?.projectID ?? location.project.id)
+      const project =
+        (yield* projects.get(root?.projectID ?? location.project.id)) ??
+        (!root ? (yield* InstanceRef)?.project : undefined)
       if (!project) return yield* Effect.die(`Project not found for MCP session: ${sessionID}`)
       return yield* effect.pipe(
-        Effect.provideService(InstanceRef, { directory: placement.directory, worktree: project.worktree, project }),
+        // Match InstanceStore's key so Windows path aliases reuse warmed MCP clients.
+        Effect.provideService(InstanceRef, {
+          directory: FSUtil.resolve(placement.directory),
+          worktree: project.worktree,
+          project,
+        }),
         Effect.provideService(WorkspaceRef, placement.workspaceID),
       )
     })
-  return { owner, provide }
+  const background = Effect.fn("McpSessionScope.background")(function* (sessionID?: SessionSchema.ID) {
+    const session = sessionID ? yield* store.get(sessionID).pipe(Effect.orDie) : undefined
+    return (
+      session?.metadata?.webSession === true &&
+      !session.parentID &&
+      session.metadata.staticWorkflow === undefined &&
+      session.metadata.dynamicWorkflow === undefined
+    )
+  })
+  return { owner, provide, background }
 })

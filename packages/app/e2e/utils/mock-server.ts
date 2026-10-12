@@ -40,13 +40,6 @@ export async function mockStodexServer(page: Page, config: MockServerConfig) {
   let nextCursor = 0
   const staticRoutes: Record<string, unknown> = {
     "/provider": config.provider,
-    "/path": {
-      state: config.directory,
-      config: config.directory,
-      worktree: config.directory,
-      directory: config.directory,
-      home: "C:/Stodex",
-    },
     "/project": [config.project],
     "/project/current": config.project,
     "/agent": [{ name: "build", mode: "primary" }],
@@ -64,11 +57,37 @@ export async function mockStodexServer(page: Page, config: MockServerConfig) {
     if (url.port !== targetPort && url.port !== appPort) return route.fallback()
 
     const path = url.pathname
+    if (path === "/path") {
+      const header = route.request().headers()["x-stodex-directory"]
+      return json(route, {
+        state: config.directory,
+        config: config.directory,
+        worktree: config.directory,
+        home: "C:/Stodex",
+        data: config.directory,
+        plans: config.directory,
+        directory: url.searchParams.get("directory") ?? (header ? decodeURIComponent(header) : config.directory),
+      })
+    }
     if (path === "/global/event" || path === "/event") return sse(route, config.events?.(), config.eventRetry)
+    if (/^\/web\/session\/[^/]+\/connect$/.test(path)) return json(route, { connection: null })
     if (path === "/global/health") return json(route, { healthy: true })
     if (path === "/native/directory-picker" && route.request().method() === "GET")
       return json(route, { available: false })
     if (path === "/experimental/capabilities") return json(route, { backgroundSubagents: false })
+    if (path === "/experimental/session" && route.request().method() === "GET") {
+      const directory = url.searchParams.get("directory")
+      const search = url.searchParams.get("search")?.toLowerCase()
+      return json(
+        route,
+        config.sessions.filter(
+          (session) =>
+            (url.searchParams.get("roots") !== "true" || !session.parentID) &&
+            (!directory || session.directory === directory) &&
+            (!search || (typeof session.title === "string" && session.title.toLowerCase().includes(search))),
+        ),
+      )
+    }
     if (path === "/permission")
       return json(route, typeof config.permissions === "function" ? config.permissions() : (config.permissions ?? []))
     if (path === "/question")
@@ -127,6 +146,8 @@ export async function mockStodexServer(page: Page, config: MockServerConfig) {
     const todoMatch = path.match(/^\/session\/([^/]+)\/todo$/)
     if (todoMatch) return json(route, config.todos?.(todoMatch[1]!) ?? [])
     if (/^\/session\/[^/]+\/(children|diff)$/.test(path)) return json(route, [])
+    if (path === "/experimental/coordinator/state") return json(route, { tasks: [], jobs: [], executions: [] })
+    if (path === "/experimental/dynamic-workflow/state") return json(route, { runs: [], named: [] })
 
     const messagesMatch = path.match(/^\/session\/([^/]+)\/message$/)
     if (messagesMatch) {

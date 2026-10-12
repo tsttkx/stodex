@@ -69,4 +69,21 @@ test("server SDK preserves tuple headers and overrides stale authorization", asy
   expect(requests[0]?.headers.get("x-custom")).toBe("one, two")
   expect(requests[0]?.headers.get("authorization")).toBe(`Basic ${Buffer.from("用户:密码").toString("base64")}`)
   expect(requests[0]?.headers.has("0")).toBe(false)
+  expect(requests[0]?.credentials).toBe("omit")
+})
+
+test("an API authentication challenge returns to the caller without browser credential negotiation", async () => {
+  const requests: Request[] = []
+  const client = createSdkForServer({
+    server: { url: "http://localhost:4096", password: "expired" },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(new Request(input, init))
+      return new Response(null, { status: 401, headers: { "www-authenticate": 'Basic realm="Secure Area"' } })
+    }) as typeof fetch,
+  })
+  const result = await client.global.health()
+  expect(result.response.status).toBe(401)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.credentials).toBe("omit")
+  expect(requests[0]?.headers.get("authorization")).toBe(`Basic ${btoa("stodex:expired")}`)
 })

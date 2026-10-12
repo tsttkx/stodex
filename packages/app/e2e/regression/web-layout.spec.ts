@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
+import { installSseTransport } from "../utils/sse-transport"
 
 const server = fixture.serverKey
 const href = (id: string) => `/server/${base64Encode(server)}/session/${id}`
@@ -37,12 +38,45 @@ async function setup(page: Page, legacy = false) {
   await page.goto(href(fixture.sourceID))
 }
 
+test("sidebar drag previews without storage writes and saves the final width once", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await setup(page)
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("DOMStorage.enable")
+  const writes: string[] = []
+  const record = (event: { key: string }) => {
+    if (event.key.includes("web-navigation")) writes.push(event.key)
+  }
+  cdp.on("DOMStorage.domStorageItemAdded", record)
+  cdp.on("DOMStorage.domStorageItemUpdated", record)
+  const handle = page.locator('.web-navigation [role="separator"]')
+  const before = Number(await handle.getAttribute("aria-valuenow"))
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2, { steps: 40 })
+  await expect(handle).toHaveAttribute("aria-valuenow", String(before + 80))
+  expect(writes).toHaveLength(0)
+  await page.mouse.up()
+  await expect.poll(() => writes.length).toBe(1)
+  await page.reload()
+  await expect(handle).toHaveAttribute("aria-valuenow", String(before + 80))
+  await handle.focus()
+  await handle.press("ArrowLeft")
+  await expect(handle).toHaveAttribute("aria-valuenow", String(before + 64))
+  await page.reload()
+  await expect(handle).toHaveAttribute("aria-valuenow", String(before + 64))
+  await cdp.detach()
+})
+
 test("web uses a vertical session list and collapsing it preserves the mounted conversation", async ({ page }) => {
   await setup(page)
   await expect(page).toHaveTitle(fixture.sessions.find((session) => session.id === fixture.sourceID)!.title)
   const sidebar = page.locator(".web-session-sidebar")
-  await expect(sidebar.locator('[data-slot="titlebar-tabs"]')).toHaveAttribute("data-orientation", "vertical")
-  await expect(sidebar.locator(`a[data-titlebar-tab-link][href="${href(fixture.sourceID)}"]`)).toBeVisible()
+  await expect(sidebar.locator('[data-component="web-session-history"]')).toBeVisible()
+  await expect(
+    sidebar.locator(`a[data-action="history-session-select"][href="${href(fixture.sourceID)}"]`),
+  ).toBeVisible()
   const panel = page.locator('[data-component="session-panel"]').first()
   await expect(panel).toBeVisible()
   const node = await panel.elementHandle()
@@ -54,10 +88,10 @@ test("web uses a vertical session list and collapsing it preserves the mounted c
   expect(
     await node!.evaluate((element) => element === document.querySelector('[data-component="session-panel"]')),
   ).toBe(true)
-  await sidebar.locator(`a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
+  await sidebar.locator(`a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`).click()
   await expect(page).toHaveURL(href(fixture.targetID))
   await expect(page).toHaveTitle(fixture.sessions.find((session) => session.id === fixture.targetID)!.title)
-  const title = sidebar.locator('[data-active="true"] [data-slot="tab-title"]').first()
+  const title = sidebar.locator('a[aria-current="page"] > span').first()
   await expect(title).toHaveCSS("text-overflow", "ellipsis")
   expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
 })
@@ -81,11 +115,20 @@ test("Web drafts stay out of the session list until the first message is sent", 
   await setup(page)
   const created = { ...fixture.sessions[0], id: "ses_web_first_message", title: "First Web message" }
   const requests: unknown[] = []
+  const sessions = [...fixture.sessions]
+  const transport = await installSseTransport<unknown>(page, { server })
+  await page.route(
+    (url) => url.pathname === "/experimental/session",
+    (route) => route.fulfill({ json: sessions }),
+  )
+  await page.reload()
+  await transport.waitForConnection()
   await page.route(
     (url) => url.pathname === "/session",
     (route) => {
       if (route.request().method() !== "POST") return route.fallback()
       requests.push(route.request().postDataJSON())
+      sessions.push(created)
       return route.fulfill({ json: created })
     },
   )
@@ -97,7 +140,7 @@ test("Web drafts stay out of the session list until the first message is sent", 
     (url) => url.pathname === `/api/session/${created.id}/prompt`,
     (route) => route.fulfill({ json: {} }),
   )
-  const links = page.locator(".web-session-sidebar a[data-titlebar-tab-link]")
+  const links = page.locator('.web-session-sidebar a[data-action="history-session-select"]')
   const create = page.locator(".web-rail").getByRole("button", { name: "New session", exact: true })
   await create.click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
@@ -116,6 +159,10 @@ test("Web drafts stay out of the session list until the first message is sent", 
   expect(requests).toHaveLength(0)
   await page.locator('[data-action="prompt-submit"]').click()
   await expect(page).toHaveURL(href(created.id))
+  await transport.send({
+    directory: fixture.directory,
+    payload: { type: "session.created", properties: { info: created } },
+  })
   await expect(links).toHaveCount(3)
   await expect(links.filter({ hasText: created.title })).toHaveCount(1)
   expect(requests).toHaveLength(1)
@@ -147,13 +194,15 @@ test("mobile session navigation closes the drawer and desktop resize restores th
   await page.setViewportSize({ width: 390, height: 844 })
   await setup(page)
   await menu(page).click()
-  await page.locator(`.web-navigation a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
+  await page
+    .locator(`.web-navigation a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`)
+    .click()
   await expect(page).toHaveURL(href(fixture.targetID))
   await expect(page.locator(".web-navigation")).toBeHidden()
   await page.setViewportSize({ width: 1440, height: 1000 })
   await expect(page.locator(".web-session-sidebar")).toBeVisible()
   await expect(
-    page.locator(`.web-navigation a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`),
+    page.locator(`.web-navigation a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`),
   ).toBeVisible()
 })
 
@@ -175,21 +224,18 @@ test("an explicit legacy layout preference is preserved on Web", async ({ page }
   await expect(page.locator('[data-component="web-layout"]')).toHaveCount(0)
 })
 
-test("vertical session dragging persists the order without closing either session", async ({ page }) => {
+test("session history stays ordered by updated time across selection and reload", async ({ page }) => {
   await setup(page)
-  const links = page.locator(".web-session-sidebar a[data-titlebar-tab-link]")
+  const links = page.locator('.web-session-sidebar a[data-action="history-session-select"]')
   await expect(links).toHaveCount(2)
-  await expect(links.first()).toHaveAttribute("href", href(fixture.sourceID))
-  const from = await links.first().boundingBox()
-  const to = await links.last().boundingBox()
-  if (!from || !to) throw new Error("Session list bounds are unavailable")
-  await page.mouse.move(from.x + 60, from.y + from.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(to.x + 60, to.y + to.height / 2, { steps: 12 })
-  await page.mouse.up()
   await expect(links.first()).toHaveAttribute("href", href(fixture.targetID))
-  await expect(links).toHaveCount(2)
+  await expect(links.last()).toHaveAttribute("href", href(fixture.sourceID))
+  await links.last().click()
+  await expect(page).toHaveURL(href(fixture.sourceID))
+  await expect(links.first()).toHaveAttribute("href", href(fixture.targetID))
+  await expect(links.last()).toHaveAttribute("aria-current", "page")
   await page.reload()
+  await expect(links).toHaveCount(2)
   await expect(links.first()).toHaveAttribute("href", href(fixture.targetID))
   await expect(links.last()).toHaveAttribute("href", href(fixture.sourceID))
 })
@@ -271,7 +317,7 @@ test("Web session actions remain usable without a duplicate transcript header", 
   await setup(page)
   await expect(page.locator("[data-session-title]")).toHaveCount(0)
   const composer = page.locator('[data-component="session-composer"]')
-  await expect(composer.locator(".web-composer-project")).toContainText(fixture.directory.split(/[\\/]/).at(-1)!)
+  await expect(composer.locator(".web-composer-project")).toHaveCount(0)
   await composer.getByRole("button", { name: "Permissions", exact: true }).click()
   await expect(page.getByRole("menuitemradio", { name: "Default", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
@@ -297,7 +343,7 @@ test("Web session actions remain usable without a duplicate transcript header", 
 test("a short Web window can scroll the welcome page to its composer", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 320 })
   await setup(page)
-  await page.locator(".web-sidebar-heading").getByRole("button", { name: "New session", exact: true }).click()
+  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   const welcome = page.locator('[data-component="session-new-design"]')
   await expect(welcome).toBeVisible()
   const box = await welcome.boundingBox()
@@ -341,18 +387,16 @@ test("Web permission modes save real session payloads, restore after reload, and
   )
   const trigger = page.locator('[data-action="prompt-permission"]')
   const modes = [
-    ["acceptEdits", "Accept edits"],
-    ["plan", "Plan mode"],
-    ["auto", "Auto"],
-    ["dontAsk", "Don't ask"],
-    ["bypassPermissions", "Bypass permissions"],
-    ["default", "Default"],
+    ["acceptEdits", "accept edits on"],
+    ["plan", "plan mode on"],
+    ["auto", "auto mode on"],
+    ["default", "manual mode on"],
   ] as const
   for (const [value, label] of modes) {
     await trigger.click()
-    await expect(page.getByRole("menuitemradio")).toHaveCount(8)
-    await expect(page.getByRole("menuitemradio", { name: "Full access", exact: true })).toBeDisabled()
-    await expect(page.getByRole("menuitemradio", { name: "Delegate", exact: true })).toBeDisabled()
+    await expect(page.getByRole("menuitemradio")).toHaveCount(4)
+    await expect(page.getByRole("menuitemradio", { name: "Full access", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("menuitemradio", { name: "Delegate", exact: true })).toHaveCount(0)
     await page.getByRole("menuitemradio", { name: label, exact: true }).click()
     await expect(trigger).toContainText(label)
     await expect.poll(() => updates.at(-1)?.metadata.permissionMode).toBe(value)
@@ -368,10 +412,12 @@ test("Web permission modes save real session payloads, restore after reload, and
     origin: "mode",
   })
   await trigger.click()
-  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
-  await expect(trigger).toContainText("Plan mode")
-  await page.locator(`.web-navigation a[data-titlebar-tab-link][href="${href(fixture.targetID)}"]`).click()
-  await expect(trigger).toContainText("Default")
+  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).click()
+  await expect(trigger).toContainText("plan mode on")
+  await page
+    .locator(`.web-navigation a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`)
+    .click()
+  await expect(trigger).toContainText("manual mode on")
 })
 
 test("a failed Web mode save leaves the confirmed mode selected", async ({ page }) => {
@@ -385,13 +431,13 @@ test("a failed Web mode save leaves the confirmed mode selected", async ({ page 
   )
   const trigger = page.locator('[data-action="prompt-permission"]')
   await trigger.click()
-  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).click()
   await expect(page.getByText("Could not save permission mode", { exact: true })).toBeVisible()
   await expect(trigger).toBeEnabled()
-  await expect(trigger).toContainText("Default")
+  await expect(trigger).toContainText("manual mode on")
   await page.keyboard.press("Escape")
   await trigger.click()
-  await expect(page.getByRole("menuitemradio", { name: "Default", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("menuitemradio", { name: "manual mode on", exact: true })).toHaveAttribute(
     "aria-checked",
     "true",
   )
@@ -401,20 +447,24 @@ for (const width of [768, 800, 1024, 1279]) {
   test(`compact navigation preserves the file workbench at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await setup(page)
-    await expect(page.locator(".web-navigation")).toBeHidden()
+    if (width < 1024) await expect(page.locator(".web-navigation")).toBeHidden()
+    if (width >= 1024) await expect(page.locator(".web-navigation")).toBeVisible()
     await page.locator("#stodex-titlebar-right").getByRole("button", { name: "All files", exact: true }).click()
     const panel = page.locator("#review-panel")
     await expect(panel).toBeVisible()
     const bounds = await panel.boundingBox()
-    expect(bounds!.width).toBeGreaterThanOrEqual(300)
+    expect(bounds!.width).toBeGreaterThanOrEqual(width >= 1024 && width < 1280 ? 280 : 300)
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
     const filter = panel.getByRole("combobox", { name: "Filter files", exact: true })
     await filter.click()
     await expect(filter).toBeFocused()
     await menu(page).click()
-    await expect(page.locator(".web-navigation")).toHaveAttribute("aria-modal", "true")
-    await page.keyboard.press("Escape")
-    await expect(page.locator(".web-navigation")).toBeHidden()
+    if (width < 1024) {
+      await expect(page.locator(".web-navigation")).toHaveAttribute("aria-modal", "true")
+      await page.keyboard.press("Escape")
+      await expect(page.locator(".web-navigation")).toBeHidden()
+    }
+    if (width >= 1024) await expect(page.locator(".web-session-sidebar")).toBeHidden()
     await expect(panel).toBeVisible()
   })
 }

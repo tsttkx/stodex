@@ -11,6 +11,7 @@ type ServerProjectState = {
   projects: Record<string, StoredProject[]>
   lastProject: Record<string, string>
   recentlyClosed: Record<string, string[]>
+  discoveredProjects?: Record<string, string[]>
 }
 const HEALTH_POLL_INTERVAL_MS = 10_000
 // The store retains more history than is displayed. Consumers filter recently closed entries
@@ -94,6 +95,25 @@ export function createServerProjects<T extends ServerProjectState>(input: {
   return {
     list: current,
     recentlyClosed: currentClosed,
+    discover(directories: string[]) {
+      const scope = input.scope()
+      const previous = input.store.discoveredProjects?.[scope] ?? []
+      const known = new Set(
+        [...previous, ...current().map((project) => project.worktree), ...currentClosed()].map(pathKey),
+      )
+      const fresh = directories.filter((directory) => {
+        const key = pathKey(directory)
+        if (!key || known.has(key)) return false
+        known.add(key)
+        return true
+      })
+      if (known.size === previous.length && !fresh.length) return
+      batch(() => {
+        setStore("discoveredProjects", (value) => ({ ...value, [scope]: [...known] }))
+        if (fresh.length)
+          setStore("projects", scope, [...current(), ...fresh.map((worktree) => ({ worktree, expanded: false }))])
+      })
+    },
     remove,
     open(directory: string) {
       const scope = input.scope()
@@ -170,7 +190,11 @@ export function resolveServerList(input: {
       deduped.set(key, {
         ...existing,
         ...conn,
-        http: { ...existing.http, ...conn.http },
+        ...(existing.type === "http" && existing.authToken ? { authToken: true } : {}),
+        http:
+          existing.type === "http" && existing.authToken
+            ? { ...conn.http, ...existing.http }
+            : { ...existing.http, ...conn.http },
       })
     else deduped.set(key, conn)
   }
@@ -270,6 +294,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         projects: {} as Record<string, StoredProject[]>,
         lastProject: {} as Record<string, string>,
         recentlyClosed: {} as Record<string, string[]>,
+        discoveredProjects: {} as Record<string, string[]>,
       }),
     )
 
@@ -287,7 +312,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       if (state.active !== input) setState("active", input)
     }
 
-    function add(input: ServerConnection.Http) {
+    function add(input: ServerConnection.Http, options: { activate?: boolean } = {}) {
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
       const conn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
@@ -298,7 +323,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         } else {
           setStore("list", store.list.length, conn)
         }
-        setState("active", ServerConnection.key(conn))
+        if (options.activate !== false) setState("active", ServerConnection.key(conn))
         return conn
       })
     }

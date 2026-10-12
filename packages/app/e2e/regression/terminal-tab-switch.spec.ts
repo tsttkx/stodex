@@ -16,10 +16,10 @@ const PROBE = "original"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
-// Terminals are workspace-scoped: switching between session tabs in the same
+// Terminals are workspace-scoped: switching between history sessions in the same
 // workspace must keep the terminal mounted and its PTY connection open instead
 // of tearing it down and reconnecting.
-test("keeps the terminal session alive when switching session tabs in a workspace", async ({ page }) => {
+test("keeps the terminal session alive when switching history sessions in a workspace", async ({ page }) => {
   const connections = await setup(page)
 
   await page.goto(sessionHref(sessionA))
@@ -47,7 +47,7 @@ test("keeps the terminal session alive when switching session tabs in a workspac
 type Probed = HTMLElement & { __e2eProbe?: string }
 
 async function switchTab(page: Page, title: string) {
-  await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+  await page.locator('a[data-action="history-session-select"]', { hasText: title }).click()
 }
 
 async function writeProbe(page: Page) {

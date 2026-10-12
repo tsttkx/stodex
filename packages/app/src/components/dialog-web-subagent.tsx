@@ -1,7 +1,6 @@
-import { createEffect, createMemo, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useDialogContext } from "@kobalte/core/dialog"
-import { Dialog } from "@stodex-ai/ui/dialog"
+import { IconButton } from "@stodex-ai/ui/icon-button"
 import { DataProvider } from "@stodex-ai/session-ui/context"
 import type { Session } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
@@ -11,34 +10,33 @@ import { formatServerError } from "@/utils/server-errors"
 import { revertedMessageIDs } from "@/utils/session-revert"
 import { subagentStatus, type WebSubagent } from "@/utils/web-subagents"
 import { WorkflowTranscript } from "./dialog-web-workflows"
+import { WebSubagentMessage } from "./web-subagent-message"
 
-export function DialogWebSubagent(props: {
+export function WebSubagentConversation(props: {
   sdk: DirectorySDK
   sync: ServerSync
   task: () => WebSubagent
   tasks: () => WebSubagent[]
   current: () => boolean
-  trigger: () => HTMLButtonElement | undefined
+  onBack: () => void
 }) {
   const language = useLanguage()
-  const modal = useDialogContext()
-  const [state, setState] = createStore({ loading: true, error: "", retry: 0, path: [] as string[] })
+  const [state, setState] = createStore({
+    loading: true,
+    error: "",
+    retry: 0,
+    path: [] as string[],
+    process: {} as Record<string, boolean>,
+  })
   const sessionID = createMemo(() => state.path.at(-1) ?? props.task().childID)
   const selected = () =>
     props.tasks().find((item) => item.childID === sessionID()) ??
     (sessionID() === props.task().childID ? props.task() : undefined)
   const info = () => props.sync.session.data.info[sessionID()]
   const preparing = createMemo(() => selected()?.state === "preparing")
-  const current = () => props.current() && modal.isOpen()
-  createEffect(() => {
-    // Lazy loading disables the row before DialogProvider captures focus. Restore
-    // the actual trigger through Kobalte's close lifecycle, including Esc/overlay.
-    modal.isOpen()
-    modal.setTriggerRef(props.current() ? props.trigger() : undefined)
-  })
-  createEffect(() => {
-    if (!props.current() && modal.isOpen()) modal.close()
-  })
+  const current = () => props.current()
+  let backButton: HTMLButtonElement | undefined
+  onMount(() => backButton?.focus({ preventScroll: true }))
   createEffect(() => {
     if (!current()) return
     const id = sessionID()
@@ -82,16 +80,42 @@ export function DialogWebSubagent(props: {
     )
   }
   return (
-    <Dialog title={selected()?.name || info()?.title || language.t("web.subagents.title")} size="x-large">
-      <div class="web-subagent-detail" data-component="web-subagent-detail" data-subagent-session-id={sessionID()}>
-        <header>
-          <Show when={selected()?.description}>{(description) => <p>{description()}</p>}</Show>
-          <span>
-            {selected()?.agent || info()?.agent}
-            <Show when={status()}>{(value) => <> · {language.t(`web.subagents.status.${value()}`)}</>}</Show>
-          </span>
+    <>
+      <div
+        class="web-subagent-detail"
+        data-component="web-subagent-detail"
+        data-subagent-session-id={sessionID()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || !state.path.length) return
+          event.preventDefault()
+          event.stopPropagation()
+          setState("path", (path) => path.slice(0, -1))
+        }}
+      >
+        <header class="web-subagent-heading">
+          <IconButton
+            ref={backButton}
+            icon="arrow-left"
+            variant="ghost"
+            data-action="subagent-back"
+            aria-label={language.t("common.goBack")}
+            onClick={() => {
+              if (state.path.length) return setState("path", (path) => path.slice(0, -1))
+              props.onBack()
+            }}
+          />
+          <strong title={selected()?.description}>
+            <span class="web-subagent-heading-avatar" aria-hidden="true">
+              ✿
+            </span>
+            {selected()?.name || info()?.title || language.t("web.subagents.title")}
+          </strong>
+          <span>{info()?.model?.id || selected()?.model || selected()?.agent || info()?.agent}</span>
         </header>
-        <Show when={selected()?.outcome?.reason}>
+        <Show when={status()}>
+          {(value) => <div class="web-subagent-status">{language.t(`web.subagents.status.${value()}`)}</div>}
+        </Show>
+        <Show when={selected()?.outcome?.status !== "completed" && selected()?.outcome?.reason}>
           {(reason) => (
             <div data-subagent-result>
               <strong>{language.t("web.subagents.result")}</strong>
@@ -133,6 +157,19 @@ export function DialogWebSubagent(props: {
                 sync={props.sync}
                 sessionID={id}
                 messages={messages()}
+                renderMessage={(message) => {
+                  const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
+                  return (
+                    <WebSubagentMessage
+                      message={message}
+                      messages={messages()}
+                      sync={props.sync}
+                      sessionID={id}
+                      processOpen={!!state.process[key]}
+                      onProcessChange={(open) => setState("process", key, open)}
+                    />
+                  )
+                }}
                 onLoad={() => setState("error", "")}
                 onError={(target, error) => {
                   if (current() && sessionID() === target) setState("error", formatServerError(error, language.t))
@@ -141,17 +178,7 @@ export function DialogWebSubagent(props: {
             )}
           </Show>
         </DataProvider>
-        <button
-          type="button"
-          data-action="subagent-back"
-          onClick={() => {
-            if (state.path.length) return setState("path", (path) => path.slice(0, -1))
-            modal.close()
-          }}
-        >
-          {language.t("common.goBack")}
-        </button>
       </div>
-    </Dialog>
+    </>
   )
 }

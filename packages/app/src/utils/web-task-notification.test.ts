@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import type { SessionMessage, UserMessage } from "@stodex-ai/sdk/v2/client"
+import type { Part, SessionMessage, UserMessage } from "@stodex-ai/sdk/v2/client"
 import { adaptSessionMessages } from "@/context/session-v2-messages"
-import { webTaskNotification } from "./web-task-notification"
+import { webAgentNotification, webAgentPart, webTaskNotification } from "./web-task-notification"
 
 const envelope =
   '<task-notification>\n<task-id>task_a</task-id>\n<status>completed</status>\n<summary>Agent "Review &amp; verify" completed</summary>\n<usage><duration_ms>107000</duration_ms></usage>\n</task-notification>'
@@ -61,4 +61,100 @@ test("workflow failure uses CLI nested-result cleanup while monitor notification
     status: "",
     summary: 'Monitor event: "Build"',
   })
+})
+
+test("only trusted ordinary agent, Team and Workflow notifications move out of the main transcript", () => {
+  const plain = message("msg_task_notification_task_a")
+  expect(webAgentNotification(plain.info.id, webTaskNotification(plain.info, plain.parts))).toBe(true)
+  const team = message(
+    "msg_team_result_ses_team_a",
+    '<task-notification><task-id>ses_team_a</task-id><status>completed</status><summary>Teammate "Review" completed</summary></task-notification>',
+    { taskNotification: true, origin: { kind: "task-notification" } },
+  )
+  expect(webAgentNotification(team.info.id, webTaskNotification(team.info, team.parts))).toBe(true)
+  const monitor = message(
+    "msg_monitor_task_a_1",
+    '<task-notification><task-id>task_a</task-id><summary>Monitor event: "Build"</summary><event>ready</event></task-notification>',
+  )
+  expect(webAgentNotification(monitor.info.id, webTaskNotification(monitor.info, monitor.parts))).toBe(false)
+  const workflow = message(
+    "msg_workflow_notification_run_a",
+    "<task-notification><task-id>run_a</task-id><task-type>local_workflow</task-type><summary>Workflow completed</summary></task-notification>",
+  )
+  expect(webAgentNotification(workflow.info.id, webTaskNotification(workflow.info, workflow.parts))).toBe(true)
+  const pasted = message("msg_user_xml")
+  expect(webAgentNotification(pasted.info.id, webTaskNotification(pasted.info, pasted.parts))).toBe(false)
+})
+
+test("Team message origin moves teammate replies to the card without hiding user XML", () => {
+  const text = '<teammate-message from="ledger-core" summary="Core complete">The contract is ready.</teammate-message>'
+  const metadata = {
+    origin: { kind: "team-message", sessionID: "ses_team_core" },
+    teamMessage: { from: "ledger-core", senderSessionID: "ses_team_core" },
+  }
+  const input = message("msg_team_delivery", text, metadata)
+  const before = structuredClone(input)
+  expect(webAgentNotification(input.info.id, webTaskNotification(input.info, input.parts))).toBe(true)
+  expect(input).toEqual(before)
+  for (const other of [
+    message("msg_paste", text),
+    message("msg_team_paste", text),
+    message("msg_team_partial", '<teammate-message from="ledger-core">', metadata),
+    message("msg_team_mixed", `Explain this:\n${text}`, metadata),
+    message("msg_team_wrong", text, { ...metadata, origin: { kind: "user" } }),
+    message("msg_team_mismatch", text, { ...metadata, origin: { kind: "team-message", sessionID: "ses_other" } }),
+  ])
+    expect(webTaskNotification(other.info, other.parts)).toBeUndefined()
+})
+
+test("agent management moves to the card in every tool state while shell output stays in the timeline", () => {
+  const tool = (name: string, input = {}, status = "completed"): Part => ({
+    id: name,
+    sessionID: "session",
+    messageID: "message",
+    type: "tool",
+    tool: name,
+    callID: name,
+    state:
+      status === "pending"
+        ? { status, input, raw: "" }
+        : status === "running"
+          ? { status, input, time: { start: 1 } }
+          : status === "error"
+            ? { status, input, error: "Launch failed", time: { start: 1, end: 2 } }
+            : { status: "completed", input, metadata: {}, output: "done", title: name, time: { start: 1, end: 2 } },
+  })
+  for (const name of [
+    "task",
+    "workflow",
+    "TeamCreate",
+    "TeamDelete",
+    "SendMessage",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "list_agents",
+  ])
+    for (const state of ["pending", "running", "completed", "error"])
+      expect(webAgentPart(tool(name, {}, state))).toBe(true)
+  expect(webAgentPart(tool("TaskOutput", { task_id: "task_child" }))).toBe(true)
+  expect(webAgentPart(tool("TaskStop", { task_id: "ses_team_child" }))).toBe(true)
+  for (const name of ["TaskOutput", "TaskStop"]) expect(webAgentPart(tool(name, { task_id: "shell_123" }))).toBe(false)
+  for (const name of ["bash", "read", "edit", "mcp_team_search"]) expect(webAgentPart(tool(name))).toBe(false)
+  const text: Part = {
+    id: "part",
+    sessionID: "session",
+    messageID: "message",
+    type: "text",
+    text: "Explain the Workflow permission",
+  }
+  expect(webAgentPart(text)).toBe(false)
+  const permission = {
+    ...text,
+    synthetic: true,
+    metadata: { modelVisible: false, workflowInteraction: { kind: "permission" } },
+  }
+  expect(webAgentPart(permission)).toBe(true)
+  expect(webAgentPart({ ...permission, synthetic: false })).toBe(false)
 })

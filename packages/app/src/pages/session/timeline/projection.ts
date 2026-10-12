@@ -104,6 +104,7 @@ export function createTimelineProjection(input: {
     const result = new Map<string, string>()
     rows().forEach((row) => {
       if (row._tag === "Process") result.set(row.userMessageID, TimelineRow.key(row))
+      if (row._tag === "AssistantPart" || row._tag === "TurnDivider") result.delete(row.userMessageID)
     })
     return result
   })

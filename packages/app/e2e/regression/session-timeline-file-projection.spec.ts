@@ -12,6 +12,7 @@ test("renders completed write content", async ({ page }) => {
     ],
     settings: { editToolPartsExpanded: true },
   })
+  await page.locator(".assistant-process-header").click()
 
   await expect(page.locator(`[data-timeline-part-id="${id}"] [data-component="write-content"]`)).toBeVisible()
 })
@@ -47,6 +48,7 @@ test("renders a completed single-file patch", async ({ page }) => {
     ],
     settings: { editToolPartsExpanded: true },
   })
+  await page.locator(".assistant-process-header").click()
 
   await expect(page.locator(`[data-timeline-part-id="${id}"] [data-component="apply-patch-file-diff"]`)).toBeVisible()
 })

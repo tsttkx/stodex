@@ -1,3 +1,7 @@
+import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
+import { WebSessionLoading } from "@/components/web-session-loading"
+import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { WebRequestStop } from "@/pages/session/composer/web-request-stop"
 import type { Project, UserMessage, VcsFileDiff } from "@stodex-ai/sdk/v2"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"
@@ -39,6 +43,9 @@ import { base64Encode, checksum } from "@stodex-ai/core/util/encode"
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
+import { webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
+import { WebConnectionStatus } from "@/components/web-connection-status"
+import { useWebSessionTransport, WebSessionConnectionNotice } from "@/components/web-session-transport"
 import { WebSubagents } from "@/components/web-subagents"
 import { ErrorPage } from "@/pages/error"
 import { CommentsProvider, useComments } from "@/context/comments"
@@ -66,7 +73,13 @@ import {
   createSessionComposerRegionController,
   SessionComposerRegion,
 } from "@/pages/session/composer"
-import { createOpenReviewFile, createSessionTabs, createSizing, shouldShowFileTree } from "@/pages/session/helpers"
+import {
+  SESSION_OPEN_FILE_TAB,
+  createOpenReviewFile,
+  createSessionTabs,
+  createSizing,
+  shouldShowFileTree,
+} from "@/pages/session/helpers"
 import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
 import { createTimelineModel } from "@/pages/session/timeline/model"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
@@ -92,6 +105,7 @@ import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { Identifier } from "@/utils/id"
 import { diffs as list } from "@/utils/diffs"
 import { Persist, persisted } from "@/utils/persist"
+import { WebResizeHandle } from "@/components/web-resize-handle"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/session-route"
@@ -231,6 +245,7 @@ function SessionErrorFallback(props: { error: unknown; sessionID?: string; serve
 
 function ResolvedTargetSessionRoute() {
   const params = useParams<{ serverKey: string; id: string }>()
+  const platform = usePlatform()
   const tabs = useTabs()
   const sync = useServerSync()
   const serverKey = createMemo(() => requireServerKey(params.serverKey))
@@ -256,7 +271,14 @@ function ResolvedTargetSessionRoute() {
           lineage mid-resolution), which tears down the workspace subtree including
           the terminal. Same-workspace tab switches keep it open because warm
           targets resolve synchronously from the sync cache. */}
-      <Show when={directory()}>
+      <Show
+        when={directory()}
+        fallback={
+          <Show when={platform.platform === "web"}>
+            <WebSessionLoading />
+          </Show>
+        }
+      >
         <SDKProvider directory={targetDirectory}>
           <DirectoryDataProvider directory={targetDirectory} server={serverKey}>
             <TargetSessionPage />
@@ -360,9 +382,14 @@ export default function Page() {
   const location = useLocation()
   const navigate = useNavigate()
   const { params, sessionKey, workspaceKey, tabs, view } = useSessionLayout()
-  const reviewMode = () => view().review.mode() ?? "git"
+  const reviewMode = () => view().review.mode() ?? (platform.platform === "web" ? "turn" : "git")
   const reviewFile = () => view().review.file()
   const sessionOwnership = createSessionOwnership(sessionKey)
+  const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
+  const transport = useWebSessionTransport()
+  const directoryReady = () => transport.ready() && (platform.platform !== "web" || directoryStatus() === "available")
+  const directoryUnavailable = () =>
+    platform.platform === "web" && !!directoryStatus() && directoryStatus() !== "available"
   const newSessionDesign = createMemo(() => settings.general.newLayoutDesigns())
 
   createEffect(() => {
@@ -377,11 +404,19 @@ export default function Page() {
   })
 
   const [ui, setUi] = createStore({
+    webReviewOwner: "",
+    webReviewMode: undefined as "unstaged" | "staged" | "commit" | undefined,
+    webReviewCommit: "",
     pendingMessage: undefined as string | undefined,
     reviewSnap: false,
     workbenchExpanded: false,
     workbenchWidth: 0,
+    subagentsOpen: false,
+    subagentsMount: undefined as HTMLDivElement | undefined,
     workbenchElement: undefined as HTMLDivElement | undefined,
+    workbenchTabs: undefined as HTMLDivElement | undefined,
+    cardElement: undefined as HTMLDivElement | undefined,
+    webResizeWidth: undefined as number | undefined,
     scrollGesture: 0,
     scroll: {
       overflow: false,
@@ -437,17 +472,54 @@ export default function Page() {
     ),
   )
 
+  createEffect(
+    on(
+      () => [sdk().scope, sdk().directory, params.id],
+      () => setUi("subagentsOpen", false),
+    ),
+  )
   const isDesktop = createMediaQuery("(min-width: 768px)")
+  const openSubagents = (open: boolean) => {
+    if (!isDesktop()) {
+      setUi("subagentsOpen", open)
+      return
+    }
+    if (!open) {
+      tabs().close("subagents")
+      return
+    }
+    tabs().open("subagents")
+    view().reviewPanel.open()
+    queueMicrotask(() => tabs().setActive("subagents"))
+  }
   const size = createSizing()
-  const desktopReviewOpen = createMemo(() => isDesktop() && view().reviewPanel.opened())
+  const webTerminalTabs = () => platform.platform === "web" && newSessionDesign() && isDesktop()
+  // PTYs belong to the workspace and remain mounted during a session host handoff.
+  const desktopReviewOpen = createMemo(
+    () =>
+      (directoryReady() || (webTerminalTabs() && terminal.all().length > 0)) &&
+      isDesktop() &&
+      view().reviewPanel.opened(),
+  )
   const desktopV2ReviewOpen = createMemo(() => newSessionDesign() && desktopReviewOpen() && !!params.id)
-  const terminalOpen = createMemo(() => view().terminal.opened())
+  const terminalOpen = createMemo(() => directoryReady() && view().terminal.opened())
+  createEffect(
+    on(
+      () => [webTerminalTabs(), terminalOpen(), terminal.active()] as const,
+      ([web, opened, id]) => {
+        if (!web || !opened) return
+        view().reviewPanel.open()
+        if (id) tabs().open(`terminal:${id}`)
+      },
+    ),
+  )
   const desktopTerminalOpen = createMemo(() => isDesktop() && terminalOpen())
   const desktopInlineTerminalOnlyOpen = createMemo(
     () => newSessionDesign() && desktopTerminalOpen() && !desktopV2ReviewOpen(),
   )
   const desktopFileTreeOpen = createMemo(
     () =>
+      directoryReady() &&
       isDesktop() &&
       shouldShowFileTree({
         visible: settings.visibility.fileTree(),
@@ -488,17 +560,23 @@ export default function Page() {
   const sessionPanelMax = createMemo(() => {
     const available = sessionPanelAvailable()
     if (available === undefined) return 1000
+    if (platform.platform === "web") return available - Math.min(280, available / 2)
     return sessionPanelWidthMax({ available, split: splitReview() })
   })
+  const sessionPanelMin = () =>
+    platform.platform === "web" ? Math.min(320, (sessionPanelAvailable() ?? 1000) / 2) : SESSION_PANEL_WIDTH_MIN
   // Clamp at render time so window or sidebar resizes squeeze the chat panel
   // instead of the review pane, without overwriting the persisted width.
-  const sessionPanelResizedWidth = createMemo(() =>
-    clampSessionPanelWidth({
-      width: layout.session.width(),
+  const sessionPanelResizedWidth = createMemo(() => {
+    const available = sessionPanelAvailable() ?? 1000
+    const width = ui.webResizeWidth ?? layout.session.width()
+    if (platform.platform === "web") return Math.max(sessionPanelMin(), Math.min(width, sessionPanelMax()))
+    return clampSessionPanelWidth({
+      width,
       available: sessionPanelAvailable(),
       split: splitReview(),
-    }),
-  )
+    })
+  })
   const sessionPanelWidth = createMemo(() => {
     if (!desktopSidePanelOpen()) return "100%"
     if (desktopSessionResizeOpen()) return `${sessionPanelResizedWidth()}px`
@@ -508,7 +586,7 @@ export default function Page() {
   const desktopV2PanelLayout = createMemo(() =>
     sessionPanelLayout({
       review: desktopV2ReviewOpen(),
-      terminal: desktopTerminalOpen(),
+      terminal: desktopTerminalOpen() && !webTerminalTabs(),
       files: desktopFileTreeOpen(),
     }),
   )
@@ -537,7 +615,7 @@ export default function Page() {
   const info = createMemo(() => (params.id ? sync().session.get(params.id) : undefined))
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
-  const canReview = createMemo(() => !!sync().project)
+  const canReview = createMemo(() => (platform.platform === "web" ? directoryReady() : !!sync().project))
   const reviewTab = createMemo(() => isDesktop())
   const tabState = createSessionTabs({
     tabs,
@@ -561,7 +639,7 @@ export default function Page() {
 
   createEffect(() => {
     const id = params.id
-    if (platform.platform !== "web" || !id || !messagesReady()) return
+    if (platform.platform !== "web" || !directoryReady() || !id || !messagesReady()) return
     void webSessionRuntime(sdk().client, sdk().scope)
       .open(id)
       .catch((error: unknown) => {
@@ -677,12 +755,21 @@ export default function Page() {
     return open
   }, desktopReviewOpen())
 
-  const turnDiffs = createMemo(() => list(lastUserMessage()?.summary?.diffs))
+  const turnDiffs = createMemo(() => {
+    const last = lastUserMessage()
+    if (last?.summary?.diffs || platform.platform !== "web") return list(last?.summary?.diffs)
+    return webTurnDiffs(
+      messages().flatMap((message) =>
+        message.role === "assistant" && message.parentID === last?.id ? sync().session.parts(message.id) : [],
+      ),
+    )
+  })
   const nogit = createMemo(() => {
     const project = sync().project
     return !!project && project.vcs !== "git"
   })
   const changesOptions = createMemo<ChangeMode[]>(() => {
+    if (platform.platform === "web") return ["turn", "git", "branch"]
     const list: ChangeMode[] = []
     const project = sync().project
     const vcs = sync().data.vcs
@@ -693,11 +780,13 @@ export default function Page() {
     list.push("turn")
     return list
   })
-  const mobileChanges = createMemo(() => !isDesktop() && store.mobileTab === "changes")
-  const wantsReview = createMemo(() =>
-    isDesktop()
-      ? desktopFileTreeOpen() || (desktopReviewOpen() && activeTab() === "review")
-      : store.mobileTab === "changes",
+  const mobileChanges = createMemo(() => directoryReady() && !isDesktop() && store.mobileTab === "changes")
+  const wantsReview = createMemo(
+    () =>
+      directoryReady() &&
+      (isDesktop()
+        ? desktopFileTreeOpen() || (desktopReviewOpen() && activeTab() === "review")
+        : store.mobileTab === "changes"),
   )
   const vcsMode = createMemo<VcsMode | undefined>(() => {
     const mode = reviewMode()
@@ -709,7 +798,7 @@ export default function Page() {
   )
   const vcsQuery = createQuery(() => {
     const mode = vcsMode()
-    const enabled = wantsReview() && sync().project?.vcs === "git"
+    const enabled = directoryReady() && wantsReview() && sync().project?.vcs === "git"
 
     return {
       queryKey: [...vcsKey(), mode] as const,
@@ -742,6 +831,7 @@ export default function Page() {
   const reviewCount = () => reviewDiffs().length
   const hasReview = () => reviewCount() > 0
   const reviewReady = () => {
+    if (nogit()) return true
     if (reviewMode() === "git" || reviewMode() === "branch") return !vcsQuery.isPending
     return true
   }
@@ -1155,12 +1245,16 @@ export default function Page() {
     inputRef?.focus()
   }
 
-  useComposerCommands()
+  const DirectoryCommands = () => {
+    useComposerCommands({ onOpenWorkflows: () => openSubagents(true) })
+    return null
+  }
   useSessionCommands({
     navigateMessageByOffset,
     setActiveMessage,
     focusInput,
     review: reviewTab,
+    workbenchTerminals: webTerminalTabs,
     fileBrowser: () => newSessionDesign() && isDesktop() && !!params.id,
   })
 
@@ -1309,6 +1403,30 @@ export default function Page() {
   // the side panel's Show children and remounted the whole review panel on unrelated
   // updates such as session switches.
   const reviewPanelV2Props = () => ({
+    get webScope() {
+      if (ui.webReviewOwner !== params.id) return
+      return { mode: ui.webReviewMode, commit: ui.webReviewCommit }
+    },
+    onWebScopeChange: (mode: "unstaged" | "staged" | "commit" | undefined, commit: string) =>
+      setUi({ webReviewOwner: params.id ?? "", webReviewMode: mode, webReviewCommit: commit }),
+    get mode() {
+      return reviewMode()
+    },
+    onModeChange: (mode: ChangeMode) => view().review.setMode(mode),
+    onRefresh: () => {
+      if (vcsMode()) return vcsQuery.refetch({ throwOnError: true })
+      return serverSync().session.sync(params.id!, { force: true })
+    },
+    onOpenTree: () => {
+      if (newSessionDesign()) {
+        if (!reviewV2State.sidebarOpened()) reviewV2State.toggleSidebar()
+        tabs().open(SESSION_OPEN_FILE_TAB)
+        tabs().setActive(SESSION_OPEN_FILE_TAB)
+        return
+      }
+      layout.fileTree.setTab("all")
+      layout.fileTree.toggle()
+    },
     get title() {
       return changesTitleV2()
     },
@@ -1325,6 +1443,7 @@ export default function Page() {
       return activeReviewFile()
     },
     onSelectFile: focusReviewDiff,
+    onViewFile: openReviewFile,
     get diffStyle() {
       return layout.review.diffStyle()
     },
@@ -1522,7 +1641,7 @@ export default function Page() {
   createEffect(() => {
     const dir = sdk().directory
     if (!isDesktop()) return
-    if (!layout.fileTree.opened()) return
+    if (!directoryReady() || !layout.fileTree.opened()) return
     if (sync().status === "loading") return
 
     fileTreeTab()
@@ -1774,6 +1893,7 @@ export default function Page() {
 
   const followupMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
+      if (!directoryReady()) return
       const owner = sessionOwnership.capture()
       const item = (followup.items[input.sessionID] ?? []).find((entry) => entry.id === input.id)
       if (!item) return
@@ -1787,7 +1907,7 @@ export default function Page() {
             return false
           },
         )
-        if (!saved || !owner.current()) return
+        if (!saved || !owner.current() || !directoryReady()) return
       }
 
       if (input.manual) setFollowup("paused", input.sessionID, undefined)
@@ -1982,12 +2102,12 @@ export default function Page() {
   const restoring = createMemo(() => (restoreMutation.isPending ? restoreMutation.variables : undefined))
 
   const revert = (input: { sessionID: string; messageID: string }) => {
-    if (reverting()) return
+    if (!directoryReady() || reverting()) return
     return revertMutation.mutateAsync(input)
   }
 
   const restore = (id: string) => {
-    if (!params.id || reverting()) return
+    if (!directoryReady() || !params.id || reverting()) return
     return restoreMutation.mutateAsync(id)
   }
 
@@ -2012,7 +2132,7 @@ export default function Page() {
     if (followup.failed[sessionID] === item.id) return
     if (followup.paused[sessionID]) return
     if (isChildSession()) return
-    if (composer.blocked()) return
+    if (composer.blocked() || !directoryReady()) return
     if (busy(sessionID)) return
 
     void sendFollowup(sessionID, item.id)
@@ -2117,7 +2237,7 @@ export default function Page() {
           ? {
               items: rolled(),
               restoring: restoring(),
-              disabled: reverting(),
+              disabled: !directoryReady() || reverting(),
               onRestore: restore,
             }
           : undefined,
@@ -2142,27 +2262,49 @@ export default function Page() {
       <SessionComposerRegion
         controller={controller}
         promptInput={
-          <PromptInput
-            controls={inputController()}
-            ref={(el) => {
-              inputRef = el
-            }}
-            newSessionWorktree={newSessionWorktree()}
-            onNewSessionWorktreeReset={() => setStore("newSessionWorktree", "main")}
-            onSubmit={() => {
-              comments.clear()
-              resumeScroll()
-            }}
-            edit={editingFollowup()}
-            onEditLoaded={clearFollowupEdit}
-            shouldQueue={queueEnabled}
-            onQueue={queueFollowup}
-            onAbort={() => {
-              const id = params.id
-              if (!id) return
-              setFollowup("paused", id, true)
-            }}
-          />
+          <Show
+            when={platform.platform === "web" ? !directoryUnavailable() : directoryReady()}
+            fallback={
+              <Show when={transport.ready()} fallback={<WebSessionConnectionNotice />}>
+                <Show when={params.id && busy(params.id)}>
+                  <WebRequestStop />
+                </Show>
+              </Show>
+            }
+          >
+            <div
+              class="contents"
+              data-component="session-composer-availability"
+              inert={platform.platform === "web" && (!directoryReady() || !prompt.ready())}
+              aria-busy={!directoryReady() || !prompt.ready()}
+            >
+              <PromptInput
+                disabled={platform.platform === "web" && (!directoryReady() || !prompt.ready())}
+                controls={inputController()}
+                ref={(el) => {
+                  inputRef = el
+                }}
+                newSessionWorktree={newSessionWorktree()}
+                onNewSessionWorktreeReset={() => setStore("newSessionWorktree", "main")}
+                onSubmit={() => {
+                  comments.clear()
+                  resumeScroll()
+                }}
+                edit={editingFollowup()}
+                onEditLoaded={clearFollowupEdit}
+                shouldQueue={queueEnabled}
+                onQueue={queueFollowup}
+                onAbort={() => {
+                  const id = params.id
+                  if (!id) return
+                  setFollowup("paused", id, true)
+                }}
+              />
+            </div>
+            <Show when={platform.platform === "web" && transport.failed()}>
+              <WebSessionConnectionNotice />
+            </Show>
+          </Show>
         }
       />
     )
@@ -2214,7 +2356,13 @@ export default function Page() {
 
   const sessionPanelContent = () => (
     <>
-      {sessionSync() ?? ""}
+      {platform.platform === "web"
+        ? (() => {
+            // Reading the resource itself suspends the router transition and retains the old conversation.
+            if (sessionSync.error) throw sessionSync.error
+            return ""
+          })()
+        : (sessionSync() ?? "")}
       <Show when={!isDesktop() && !!params.id && settings.general.newLayoutDesigns() && !mobileTabsBottom()}>
         {mobileTabs(true)}
       </Show>
@@ -2222,23 +2370,47 @@ export default function Page() {
         <Switch>
           <Match when={params.id && mobileChanges()}>
             <div class="relative h-full overflow-hidden">
-              {reviewContent({
-                diffStyle: "unified",
-                classes: {
-                  root: "pb-8 [&_[data-slot=session-review-list]]:pb-0",
-                  header: "px-4 !h-16 !pb-4",
-                  container: "px-4",
-                },
-                loadingClass: "px-4 py-4 text-text-weak",
-                emptyClass: "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
-              })}
+              {platform.platform === "web"
+                ? reviewPanelV2()
+                : reviewContent({
+                    diffStyle: "unified",
+                    classes: {
+                      root: "pb-8 [&_[data-slot=session-review-list]]:pb-0",
+                      header: "px-4 !h-16 !pb-4",
+                      container: "px-4",
+                    },
+                    loadingClass: "px-4 py-4 text-text-weak",
+                    emptyClass: "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
+                  })}
             </div>
           </Match>
           <Match when={params.id}>
-            <Show when={messagesReady() ? params.id : undefined} keyed>
+            <Show
+              when={messagesReady() ? params.id : undefined}
+              keyed
+              fallback={
+                <Show when={platform.platform === "web"}>
+                  <div
+                    class="web-session-loading"
+                    data-component="web-session-loading"
+                    role="status"
+                    aria-label={language.t("common.loading")}
+                  >
+                    <span aria-hidden="true" />
+                  </div>
+                </Show>
+              }
+            >
               {(_id) => (
                 <MessageTimeline
                   actions={actions}
+                  onOpenReview={(path) => {
+                    if (!isDesktop()) setStore("mobileTab", "changes")
+                    view().review.setMode(path ? "git" : "turn")
+                    tabs().setActive("review")
+                    openReviewPanel()
+                    if (path) focusReviewDiff(file.normalize(path))
+                  }}
                   scroll={ui.scroll}
                   onResumeScroll={resumeScroll}
                   onPauseAutoScroll={() => autoScroll.pause(true)}
@@ -2283,8 +2455,15 @@ export default function Page() {
         </Switch>
       </div>
 
-      <Show when={platform.platform === "web" && params.id && !mobileChanges()}>
-        <WebSubagents sdk={sdk()} sync={serverSync()} sessionID={params.id!} />
+      <Show when={directoryUnavailable()}>
+        <WebDirectoryUnavailable directory={sdk().directory} status={directoryStatus()} />
+      </Show>
+      <Show when={platform.platform === "web" && sync().data.bootstrapError}>
+        <WebDirectoryUnavailable
+          directory={sdk().directory}
+          error={sync().data.bootstrapError}
+          onRetry={() => void serverSync().retryDirectory(sdk().directory)}
+        />
       </Show>
       <Show when={(params.id || !newSessionDesign()) && !mobileChanges()}>{(_) => composerRegion()}</Show>
       <Show when={!!params.id && mobileTabsBottom()}>{mobileTabs(true, true)}</Show>
@@ -2294,8 +2473,12 @@ export default function Page() {
   return (
     <SessionRouteFrame>
       <SessionHeader />
+      <Show when={platform.platform === "web"}>
+        <WebConnectionStatus />
+      </Show>
       <Show when={webWorkbench()}>
         <WebWorkbenchHeader
+          tabsRef={(element) => setUi("workbenchTabs", element)}
           width={ui.workbenchWidth}
           expanded={ui.workbenchExpanded}
           expand={() => setUi("workbenchExpanded", (value) => !value)}
@@ -2306,9 +2489,13 @@ export default function Page() {
           }}
         />
       </Show>
+      <Show when={directoryReady()}>
+        <DirectoryCommands />
+      </Show>
       <div
         ref={panelRow}
         data-component="session-panel-row"
+        data-subagents-open={ui.subagentsOpen}
         class="flex-1 min-h-0 flex flex-col md:flex-row"
         classList={{
           "gap-2 p-2": settings.general.newLayoutDesigns(),
@@ -2317,10 +2504,11 @@ export default function Page() {
         <Show when={!isDesktop() && !!params.id && !settings.general.newLayoutDesigns()}>{mobileTabs()}</Show>
 
         <div
+          data-component={platform.platform === "web" ? "session-conversation" : undefined}
           classList={{
             "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none transition-[width]": true,
             "duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
-              !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
+              platform.platform !== "web" && !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
           }}
           style={{
             width: sessionPanelWidth(),
@@ -2328,7 +2516,7 @@ export default function Page() {
           }}
         >
           {settings.general.newLayoutDesigns() ? (
-            <Show when={sessionPanelKey()} keyed>
+            <Show when={platform.platform === "web" ? !!sessionPanelKey() : sessionPanelKey()} keyed>
               {(_) => (
                 <SessionPanelFrame newLayout raised={!!params.id}>
                   <ErrorBoundary fallback={sessionErrorFallback}>{sessionPanelContent()}</ErrorBoundary>
@@ -2341,27 +2529,55 @@ export default function Page() {
             </SessionPanelFrame>
           )}
 
+          <Show when={platform.platform === "web"}>
+            <div ref={(element) => setUi("cardElement", element)} data-component="session-card-slot" />
+          </Show>
+
           <Show when={desktopSessionResizeOpen()}>
-            <div onPointerDown={() => size.start()}>
-              <ResizeHandle
-                classList={{
-                  "-right-1": settings.general.newLayoutDesigns(),
-                }}
-                direction="horizontal"
+            <Show
+              when={platform.platform === "web"}
+              fallback={
+                <div onPointerDown={() => size.start()}>
+                  <ResizeHandle
+                    classList={{
+                      "-right-1": settings.general.newLayoutDesigns(),
+                    }}
+                    direction="horizontal"
+                    size={sessionPanelResizedWidth()}
+                    min={SESSION_PANEL_WIDTH_MIN}
+                    max={sessionPanelMax()}
+                    onResize={(width) => {
+                      size.touch()
+                      layout.session.resize(width)
+                    }}
+                  />
+                </div>
+              }
+            >
+              <WebResizeHandle
+                label={language.t("session.panel.reviewAndFiles")}
                 size={sessionPanelResizedWidth()}
-                min={SESSION_PANEL_WIDTH_MIN}
+                min={sessionPanelMin()}
                 max={sessionPanelMax()}
+                onStart={() => size.start()}
                 onResize={(width) => {
                   size.touch()
+                  setUi("webResizeWidth", width)
+                }}
+                onEnd={() => {
+                  const width = ui.webResizeWidth
+                  if (width === undefined) return
                   layout.session.resize(width)
+                  setUi("webResizeWidth", undefined)
                 }}
               />
-            </div>
+            </Show>
           </Show>
         </div>
 
         <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
           <SessionSidePanel
+            subagentsMount={platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined}
             canReview={canReview}
             diffs={reviewDiffs}
             diffsReady={reviewReady}
@@ -2391,6 +2607,11 @@ export default function Page() {
               <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
                 <div class="min-h-0 flex-1">
                   <SessionSidePanel
+                    workbenchTerminals={webTerminalTabs()}
+                    tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
+                    subagentsMount={
+                      platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined
+                    }
                     canReview={canReview}
                     diffs={reviewDiffs}
                     diffsReady={reviewReady}
@@ -2425,7 +2646,7 @@ export default function Page() {
                   />
                 </div>
               </Show>
-              <Show when={terminalOpen()}>
+              <Show when={terminalOpen() && !webTerminalTabs()}>
                 <div
                   classList={{
                     "min-h-0 shrink-0": desktopV2PanelLayout().stacked,
@@ -2438,9 +2659,37 @@ export default function Page() {
             </div>
           </Show>
         </Show>
+        <Show when={platform.platform === "web" && directoryReady() && params.id}>
+          <WebSubagents
+            sdk={sdk()}
+            sync={serverSync()}
+            sessionID={params.id!}
+            opened={isDesktop() ? view().reviewPanel.opened() && tabs().active() === "subagents" : ui.subagentsOpen}
+            panelMount={ui.subagentsMount}
+            cardMount={ui.cardElement}
+            cardAutomatic={true}
+            cardFixed={
+              (desktopSessionResizeOpen()
+                ? sessionPanelResizedWidth()
+                : (sessionPanelAvailable() ?? 0) - (desktopFileTreeOpen() ? layout.fileTree.width() : 0)) >= 1140
+            }
+            onOpenChange={openSubagents}
+            onOpenFile={(path) => {
+              setUi("subagentsOpen", false)
+              openReviewFile(path)
+            }}
+            onOpenReview={() => {
+              setUi("subagentsOpen", false)
+              if (!isDesktop()) setStore("mobileTab", "changes")
+              view().review.setMode("turn")
+              tabs().setActive("review")
+              openReviewPanel()
+            }}
+          />
+        </Show>
       </div>
 
-      <Show when={!newSessionDesign()}>
+      <Show when={directoryReady() && !newSessionDesign()}>
         <TerminalPanel />
       </Show>
     </SessionRouteFrame>

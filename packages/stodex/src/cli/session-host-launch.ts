@@ -6,6 +6,9 @@ declare const STODEX_SOURCE_CLI: string | undefined
 
 export async function launchCommand(input: { executable?: string; entrypoint?: string; source?: URL } = {}) {
   const executable = input.executable ?? process.execPath
+  // Keep Windows hosts' heaps from competing
+  // for RAM and expanding the system-drive pagefile before garbage collection.
+  const flags = process.platform === "win32" ? ["--smol"] : []
   if ((input.entrypoint ?? process.argv[1])?.includes("$bunfs") || !/(?:bun|node)(?:\.exe)?$/i.test(path.basename(executable))) {
     return [executable]
   }
@@ -13,7 +16,7 @@ export async function launchCommand(input: { executable?: string; entrypoint?: s
     ? pathToFileURL(STODEX_SOURCE_CLI)
     : new URL("../cli.ts", import.meta.url))
   const cached = await cachedWorker(new URL("../dist/session-host/cache.json", source))
-  // Never compile on a user's restore path. A missing or stale development
-  // build falls back to the current source, just like the TUI worker cache.
-  return cached ? [cached] : [executable, "run", "--conditions=browser", fileURLToPath(source)]
+  // Use the same narrow entry as the executable when a development cache is
+  // stale. Loading the interactive CLI here also loads unrelated TUI commands.
+  return cached ? [cached] : [executable, "run", ...flags, "--conditions=browser", fileURLToPath(new URL("./cli/session-host-entry.ts", source))]
 }

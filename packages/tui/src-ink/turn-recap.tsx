@@ -44,6 +44,9 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
       const last = messages?.at(-1)
       pending.current = { startedAt, baseline: last?.info.role === "assistant" && last.info.time.completed ? last.info.id : undefined }
     }
+    // A remote admission may precede its transcript/live timestamp. Follow the
+    // current busy cycle's corrected UI timer, without resetting an Agent recap.
+    if (pending.current && !deferredForAgents.current) pending.current.startedAt = startedAt
     previous.current = { sessionID, busy }
     if (!enabled || busy || hasRunningAgents || !pending.current || !sessionID) return
     if (deferredForAgents.current && !postAgentBusy.current) return
@@ -68,7 +71,7 @@ export function useTurnRecap(sessionID: string | undefined, busy: boolean, start
       const message = { type: "system" as const, subtype: "turn_recap" as const, uuid: randomUUID(), content: text.trim(), timestamp: new Date().toISOString() }
       setOutputs(outputs => outputs.map(output => output.id === id ? { ...output, messages: [...(output.messages ?? []), message] } : output))
     }).catch(() => undefined)
-  }, [actions.sideQuestion, sessionID, busy, messages, showRecaps, enabled, hasRunningAgents, setOutputs])
+  }, [actions.sideQuestion, sessionID, busy, startedAt, messages, showRecaps, enabled, hasRunningAgents, setOutputs])
 }
 
 // Claude's TurnDurationMessage and away_summary surfaces, with the requested labels.

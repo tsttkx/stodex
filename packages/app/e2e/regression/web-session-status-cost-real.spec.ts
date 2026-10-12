@@ -1,8 +1,10 @@
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test } from "@playwright/test"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 
 const client = createStodexClient({
+  headers: realServerHeaders(),
   baseUrl: process.env.STODEX_CAPABILITIES_SERVER ?? "http://127.0.0.1:4096",
   directory: process.env.STODEX_CAPABILITIES_DIRECTORY ?? "",
 })
@@ -17,6 +19,9 @@ test.describe("Real session status and recorded cost", () => {
   for (const action of ["Enter", "Send"] as const)
     test(`/${action} persists real cost across reload and displays target status`, async ({ page }) => {
       const session = (await client.session.create({ title: `Status and cost ${action} audit` }, options())).data
+      expect(session.directory.replaceAll("\\", "/")).toBe(
+        process.env.STODEX_CAPABILITIES_DIRECTORY!.replaceAll("\\", "/"),
+      )
       const version = (await client.global.health(options())).data.version
       await page.goto(`/server/${base64Encode(test.info().project.use.baseURL!)}/session/${session.id}`)
       const input = page.locator('[data-component="prompt-input"]')
@@ -58,7 +63,7 @@ test.describe("Real session status and recorded cost", () => {
       await expect(status).toBeVisible()
       await expect(status).toContainText(version)
       await expect(status).toContainText(session.id)
-      await expect(status).toContainText(process.env.STODEX_CAPABILITIES_DIRECTORY!)
+      await expect(status).toContainText(session.directory)
       await page.keyboard.press("Escape")
       await expect(status).toHaveCount(0)
       expect(prompts).toEqual([])

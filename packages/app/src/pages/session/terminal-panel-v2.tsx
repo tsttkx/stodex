@@ -27,7 +27,7 @@ import { createSizing, focusTerminalById } from "@/pages/session/helpers"
 import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
-export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
+export function TerminalPanelV2(props: { stacked?: boolean; workbench?: boolean; active?: boolean } = {}) {
   const delays = [120, 240]
   const layout = useLayout()
   const terminal = useTerminal()
@@ -39,7 +39,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
 
   const isDesktop = createMediaQuery("(min-width: 768px)")
   const newLayout = createMemo(() => settings.general.newLayoutDesigns())
-  const opened = createMemo(() => view().terminal.opened())
+  const opened = createMemo(() => (props.workbench ? !!props.active : view().terminal.opened()))
   const size = createSizing()
   const height = createMemo(() => layout.terminal.height())
   const close = () => view().terminal.close()
@@ -73,7 +73,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
   })
 
   createEffect(() => {
-    if (!opened()) {
+    if (!(props.workbench ? view().terminal.opened() : opened())) {
       setStore("autoCreated", false)
       return
     }
@@ -200,7 +200,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
         "w-full": !isDesktop() || stacked(),
         "min-w-0 h-full flex-1": isDesktop() && opened() && !stacked(),
         "w-0 h-full pointer-events-none": isDesktop() && !opened(),
-        "rounded-[10px] shadow-[var(--v2-elevation-raised)]": isDesktop() && newLayout(),
+        "rounded-[10px] shadow-[var(--v2-elevation-raised)]": isDesktop() && newLayout() && !props.workbench,
         "transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[height] motion-reduce:transition-none":
           !isDesktop() && !size.active(),
       }}
@@ -237,20 +237,22 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
           when={terminal.ready()}
           fallback={
             <div class="flex flex-col h-full pointer-events-none">
-              <div class="h-10 flex items-center gap-2 px-2 border-b border-border-weaker-base bg-background-stronger overflow-hidden">
-                <For each={handoff()}>
-                  {(title) => (
-                    <div class="px-2 py-1 rounded-md bg-surface-base text-14-regular text-text-weak truncate max-w-40">
-                      {title}
-                    </div>
-                  )}
-                </For>
-                <div class="flex-1" />
-                <div class="text-text-weak pr-2">
-                  {language.t("common.loading")}
-                  {language.t("common.loading.ellipsis")}
+              <Show when={!props.workbench}>
+                <div class="h-10 flex items-center gap-2 px-2 border-b border-border-weaker-base bg-background-stronger overflow-hidden">
+                  <For each={handoff()}>
+                    {(title) => (
+                      <div class="px-2 py-1 rounded-md bg-surface-base text-14-regular text-text-weak truncate max-w-40">
+                        {title}
+                      </div>
+                    )}
+                  </For>
+                  <div class="flex-1" />
+                  <div class="text-text-weak pr-2">
+                    {language.t("common.loading")}
+                    {language.t("common.loading.ellipsis")}
+                  </div>
                 </div>
-              </div>
+              </Show>
               <div class="flex-1 flex items-center justify-center text-text-weak">{language.t("terminal.loading")}</div>
             </div>
           }
@@ -279,25 +281,48 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
             }}
           >
             <div class="flex flex-col h-full">
-              <Tabs
-                variant={newLayout() ? "normal" : "alt"}
-                value={terminal.active()}
-                onChange={(id) => terminal.open(id)}
-                class={newLayout() ? "!h-[52px] !flex-none" : "!h-auto !flex-none"}
-              >
-                <Tabs.List ref={tabList} class={newLayout() ? undefined : "h-10 border-b border-border-weaker-base"}>
-                  <For each={all()}>
-                    {(pty, index) => (
-                      <SortableTerminalTabV2 terminal={pty} index={index} newLayout={newLayout()} onClose={close} />
-                    )}
-                  </For>
-                  <div class="h-full flex items-center justify-center">
-                    <Show
-                      when={newLayout()}
-                      fallback={
-                        <TooltipKeybind
-                          title={language.t("command.terminal.new")}
-                          keybind={command.keybind("terminal.new")}
+              <Show when={!props.workbench}>
+                <Tabs
+                  variant={newLayout() ? "normal" : "alt"}
+                  value={terminal.active()}
+                  onChange={(id) => terminal.open(id)}
+                  class={newLayout() ? "!h-[52px] !flex-none" : "!h-auto !flex-none"}
+                >
+                  <Tabs.List ref={tabList} class={newLayout() ? undefined : "h-10 border-b border-border-weaker-base"}>
+                    <For each={all()}>
+                      {(pty, index) => (
+                        <SortableTerminalTabV2 terminal={pty} index={index} newLayout={newLayout()} onClose={close} />
+                      )}
+                    </For>
+                    <div class="h-full flex items-center justify-center">
+                      <Show
+                        when={newLayout()}
+                        fallback={
+                          <TooltipKeybind
+                            title={language.t("command.terminal.new")}
+                            keybind={command.keybind("terminal.new")}
+                            class="flex items-center"
+                          >
+                            <IconButton
+                              icon="plus-small"
+                              variant="ghost"
+                              iconSize="large"
+                              onClick={terminal.new}
+                              aria-label={language.t("command.terminal.new")}
+                            />
+                          </TooltipKeybind>
+                        }
+                      >
+                        <TooltipV2
+                          value={
+                            <>
+                              {language.t("command.terminal.new")}
+                              <Show when={newTerminalKeybind().length > 0}>
+                                <KeybindV2 keys={newTerminalKeybind()} variant="neutral" />
+                              </Show>
+                            </>
+                          }
+                          placement="bottom"
                           class="flex items-center"
                         >
                           <IconButton
@@ -307,35 +332,14 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
                             onClick={terminal.new}
                             aria-label={language.t("command.terminal.new")}
                           />
-                        </TooltipKeybind>
-                      }
-                    >
-                      <TooltipV2
-                        value={
-                          <>
-                            {language.t("command.terminal.new")}
-                            <Show when={newTerminalKeybind().length > 0}>
-                              <KeybindV2 keys={newTerminalKeybind()} variant="neutral" />
-                            </Show>
-                          </>
-                        }
-                        placement="bottom"
-                        class="flex items-center"
-                      >
-                        <IconButton
-                          icon="plus-small"
-                          variant="ghost"
-                          iconSize="large"
-                          onClick={terminal.new}
-                          aria-label={language.t("command.terminal.new")}
-                        />
-                      </TooltipV2>
-                    </Show>
-                  </div>
-                </Tabs.List>
-              </Tabs>
+                        </TooltipV2>
+                      </Show>
+                    </div>
+                  </Tabs.List>
+                </Tabs>
+              </Show>
               <div class="flex-1 min-h-0 relative">
-                <Show when={opened() && terminal.active()} keyed>
+                <Show when={(props.workbench || opened()) && terminal.active()} keyed>
                   {(id) => {
                     const ops = terminal.bind()
                     return (

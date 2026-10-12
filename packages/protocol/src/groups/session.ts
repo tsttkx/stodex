@@ -175,15 +175,13 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Session.Info }),
         error: SessionNotFoundError,
-      })
-        .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({
-            identifier: "v2.session.get",
-            summary: "Get session",
-            description: "Retrieve a session by ID.",
-          }),
-        ),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "v2.session.get",
+          summary: "Get session",
+          description: "Retrieve a session by ID.",
+        }),
+      ),
     )
     .add(
       HttpApiEndpoint.get("session.agentTasks", "/api/session/:sessionID/agent-tasks", {
@@ -208,7 +206,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         success: HttpApiSchema.NoContent,
         error: SessionNotFoundError,
       })
-        .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.switchAgent",
@@ -224,7 +221,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         success: HttpApiSchema.NoContent,
         error: SessionNotFoundError,
       })
-        .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.switchModel",
@@ -245,7 +241,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         success: Schema.Struct({ data: SessionInput.Admitted }),
         error: [ConflictError, SessionNotFoundError],
       })
-        .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.prompt",
@@ -253,6 +248,17 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
             description: "Durably admit one session input and schedule agent-loop execution unless resume is false.",
           }),
         ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.activateInput", "/api/session/:sessionID/input/:inputID/activate", {
+        params: { sessionID: Session.ID, inputID: SessionMessage.ID },
+        success: HttpApiSchema.NoContent,
+        error: [SessionNotFoundError, ConflictError, ServiceUnavailableError],
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "v2.session.activateInput",
+        summary: "Activate a saved prompt",
+        description: "Open the owning runtime and wake this pending input. Completed, cancelled and held inputs never resume execution.",
+      })),
     )
     .add(
       HttpApiEndpoint.post("session.compact", "/api/session/:sessionID/compact", {
@@ -315,7 +321,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         success: Schema.Struct({ data: Schema.Boolean }),
         error: [SessionNotFoundError, ServiceUnavailableError],
       })
-        .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.openRuntime",
@@ -545,31 +550,27 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         query: { inputIDs: Schema.Array(SessionMessage.ID).pipe(optional) },
         success: Schema.Struct({ cancelled: Schema.Array(SessionMessage.ID) }),
         error: SessionNotFoundError,
-      })
-        .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({
-            identifier: "v2.session.interrupt",
-            summary: "Interrupt session execution",
-            description:
-              "Interrupt active execution and cancel only the specified pending interactive inputs. Returns the IDs confirmed cancelled.",
-          }),
-        ),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "v2.session.interrupt",
+          summary: "Interrupt session execution",
+          description:
+            "Interrupt active execution and cancel only the specified pending interactive inputs. Returns the IDs confirmed cancelled.",
+        }),
+      ),
     )
     .add(
       HttpApiEndpoint.get("session.message", "/api/session/:sessionID/message/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },
         success: Schema.Struct({ data: SessionMessage.Message }),
         error: [SessionNotFoundError, MessageNotFoundError],
-      })
-        .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({
-            identifier: "v2.session.message",
-            summary: "Get session message",
-            description: "Retrieve one projected message owned by the Session.",
-          }),
-        ),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "v2.session.message",
+          summary: "Get session message",
+          description: "Retrieve one projected message owned by the Session.",
+        }),
+      ),
     )
     .annotateMerge(
       OpenApi.annotations({

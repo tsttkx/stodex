@@ -1,7 +1,93 @@
 import { describe, expect, test } from "bun:test"
-import { createTextFragment, getCursorPosition, getNodeLength, getTextLength, setCursorPosition } from "./editor-dom"
+import {
+  createTextFragment,
+  getCursorPosition,
+  getNodeLength,
+  getTextLength,
+  setCursorPosition,
+  visitEditorDOM,
+} from "./editor-dom"
 
 describe("prompt-input editor dom", () => {
+  test("parses the captured Chromium insertText DOM to the original prompt bytes", () => {
+    const editor = document.createElement("div")
+    editor.innerHTML =
+      '请保留中文🙂🧪与空段。<div><br></div><div><br></div><div>## 示例</div><div>```ts</div><div>const path = "C:\\\\demo folder\\\\file.ts"</div><div><br></div><div>  const values = [1, 2]  </div><div>console.log("中文🙂🧪", values)</div><div>```</div><div><br></div><div><br></div><div>结束；只检查发送内容，不执行任务。</div>'
+    const text: string[] = []
+    visitEditorDOM(editor, {
+      text: (value) => text.push(value),
+      pill: () => {
+        throw new Error("Unexpected pill")
+      },
+    })
+    expect(text.join("")).toBe(
+      '请保留中文🙂🧪与空段。\n\n\n## 示例\n```ts\nconst path = "C:\\\\demo folder\\\\file.ts"\n\n  const values = [1, 2]  \nconsole.log("中文🙂🧪", values)\n```\n\n\n结束；只检查发送内容，不执行任务。',
+    )
+    expect(getTextLength(editor)).toBe(text.join("").length)
+    document.body.appendChild(editor)
+    try {
+      const range = document.createRange()
+      range.selectNodeContents(editor)
+      range.collapse(false)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+      expect(getCursorPosition(editor)).toBe(text.join("").length)
+    } finally {
+      editor.remove()
+    }
+  })
+
+  test.each([
+    ["a<div><br></div><div><br></div><div>b</div>", "a\n\n\nb"],
+    ["<div>a</div><div><br></div><div>b</div>", "a\n\nb"],
+    ["<p>a</p><p><br></p><p>b</p>", "a\n\nb"],
+    ["a<div>b</div>", "a\nb"],
+    ["<div><br></div><div>a</div><div><br></div><div><br></div>", "\na\n\n"],
+    ["a<br><br><br>b<br><br>", "a\n\n\nb\n\n"],
+    ["<div>a<br><br>b</div>", "a\n\nb"],
+    ["<div><br></div>", ""],
+  ])("reads browser block boundaries without counting placeholder breaks twice: %s", (html, expected) => {
+    const editor = document.createElement("div")
+    editor.innerHTML = html
+    const text: string[] = []
+    visitEditorDOM(editor, {
+      text: (value) => text.push(value),
+      pill: () => {
+        throw new Error("Unexpected pill")
+      },
+    })
+    expect(text.join("")).toBe(expected)
+  })
+
+  test("preserves ordered file/resource and agent pills and surrounding line boundaries", () => {
+    const editor = document.createElement("div")
+    editor.innerHTML =
+      'intro<div><span data-type="file" data-path="README.md">@README.md</span> then <span data-type="agent" data-name="explore">@explore</span></div><div><br></div><div>end</div>'
+    const items: Array<string | HTMLElement> = []
+    visitEditorDOM(editor, { text: (value) => items.push(value), pill: (element) => items.push(element) })
+    expect(items.map((item) => (typeof item === "string" ? item : item.textContent)).join("")).toBe(
+      "intro\n@README.md then @explore\n\nend",
+    )
+    const pills = items.filter((item): item is HTMLElement => typeof item !== "string")
+    expect(pills).toEqual(Array.from(editor.querySelectorAll("span")))
+    expect(pills[0]?.dataset.path).toBe("README.md")
+    expect(pills[1]?.dataset.name).toBe("explore")
+  })
+
+  test("round-trips multiline Unicode, indentation, fences, and trailing newlines without normalization", () => {
+    const content = "中文🙂🧪\n\n\n```ts\n  const values = [1, 2]  \n\n```\n\n"
+    const editor = document.createElement("div")
+    editor.appendChild(createTextFragment(content))
+    const text: string[] = []
+    visitEditorDOM(editor, {
+      text: (value) => text.push(value),
+      pill: () => {
+        throw new Error("Unexpected pill")
+      },
+    })
+    expect(text.join("")).toBe(content)
+  })
+
   test("createTextFragment preserves newlines with consecutive br nodes", () => {
     const fragment = createTextFragment("foo\n\nbar")
     const container = document.createElement("div")

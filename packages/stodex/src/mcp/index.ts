@@ -308,10 +308,12 @@ export interface Interface {
   readonly project: () => Effect.Effect<ConfigMcpProject.ProjectInfo>
   readonly approveProject: (name: string, choice: ConfigMcpProject.Choice) => Effect.Effect<void, NotFoundError>
   readonly setEnabled: (name: string, enabled: boolean) => Effect.Effect<void, NotFoundError>
-  readonly status: (sessionID?: string) => Effect.Effect<Record<string, Status>>
+  readonly status: (sessionID?: string, background?: boolean) => Effect.Effect<Record<string, Status>>
   readonly clients: (sessionID?: string) => Effect.Effect<Record<string, MCPClient>>
-  readonly instructions: (sessionID?: string) => Effect.Effect<ServerInstructions[]>
-  readonly tools: (sessionID?: string) => Effect.Effect<Record<string, McpTool>>
+  readonly instructions: (sessionID?: string, background?: boolean) => Effect.Effect<ServerInstructions[]>
+  readonly tools: (sessionID?: string, background?: boolean) => Effect.Effect<Record<string, McpTool>>
+  readonly pending?: () => Effect.Effect<readonly string[]>
+  readonly waitForServers?: (names: readonly string[]) => Effect.Effect<void>
   readonly callTool: (
     sessionID: string,
     name: string,
@@ -1083,6 +1085,7 @@ const layer = Layer.effect(
       }
     }
 
+    const startup = new WeakMap<State, Map<string, Deferred.Deferred<void>>>()
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
         const cfgExit = yield* Effect.exit(cfgSvc.get())
@@ -1108,6 +1111,8 @@ const layer = Layer.effect(
           sessions: new Map(),
         }
 
+        const pending = new Map<string, Deferred.Deferred<void>>()
+        startup.set(s, pending)
         yield* Effect.forEach(
           Object.entries(config),
           ([key, mcp]) =>
@@ -1122,14 +1127,33 @@ const layer = Layer.effect(
                 return
               }
 
-              const result = yield* create(key, mcp)
-              s.status[key] = result.status
-              if (result.mcpClient) {
-                s.clients[key] = result.mcpClient
-                s.defs[key] = result.defs!
-                if (result.instructions) s.instructions[key] = result.instructions
-                watch(s, key, result.mcpClient, bridge, mcp.timeout)
-              }
+              const done = yield* Deferred.make<void>()
+              pending.set(key, done)
+              const attempt = {}
+              const attempts = connectionAttempts.get(s) ?? new Map<string, object>()
+              attempts.set(key, attempt)
+              connectionAttempts.set(s, attempts)
+              yield* Effect.gen(function* () {
+                const result = yield* create(key, mcp)
+                if (connectionAttempts.get(s)?.get(key) !== attempt) {
+                  if (result.mcpClient) yield* closeOwnedClients(result.mcpClient)
+                  return
+                }
+                attempts.delete(key)
+                s.status[key] = result.status
+                if (result.mcpClient) {
+                  s.clients[key] = result.mcpClient
+                  s.defs[key] = result.defs!
+                  if (result.instructions) s.instructions[key] = result.instructions
+                  watch(s, key, result.mcpClient, bridge, mcp.timeout)
+                }
+              }).pipe(
+                Effect.ensuring(Effect.gen(function* () {
+                  pending.delete(key)
+                  yield* Deferred.succeed(done, undefined)
+                })),
+                Effect.forkScoped,
+              )
             }),
           { concurrency: "unbounded" },
         )
@@ -1170,6 +1194,24 @@ const layer = Layer.effect(
         return s
       }),
     )
+
+    const getState = Effect.fn("MCP.getState")(function* (background = false) {
+      const current = yield* InstanceState.get(state)
+      if (!background)
+        yield* Effect.forEach(startup.get(current)?.values() ?? [], Deferred.await, { discard: true, concurrency: "unbounded" })
+      return current
+    })
+
+    const pending = Effect.fn("MCP.pending")(function* () {
+      return [...(startup.get(yield* getState(true))?.keys() ?? [])]
+    })
+    const waitForServers = Effect.fn("MCP.waitForServers")(function* (names: readonly string[]) {
+      const current = yield* getState(true)
+      yield* Effect.forEach(names, (name) => {
+        const done = startup.get(current)?.get(name)
+        return done ? Deferred.await(done) : Effect.void
+      }, { discard: true, concurrency: "unbounded" })
+    })
 
     function closeClient(s: SessionState, name: string) {
       connectionAttempts.get(s)?.delete(name)
@@ -1227,8 +1269,8 @@ const layer = Layer.effect(
       }
     }
 
-    const status = Effect.fn("MCP.status")(function* (sessionID?: string) {
-      const s = yield* InstanceState.get(state)
+    const status = Effect.fn("MCP.status")(function* (sessionID?: string, background = false) {
+      const s = yield* getState(background)
       const view = sessionView(s, sessionID)
 
       const cfg = yield* cfgSvc.get()
@@ -1250,7 +1292,7 @@ const layer = Layer.effect(
     })
 
     const clients = Effect.fn("MCP.clients")(function* (sessionID?: string) {
-      return sessionView(yield* InstanceState.get(state), sessionID).state.clients
+      return sessionView(yield* getState(), sessionID).state.clients
     })
 
     const project = Effect.fn("MCP.project")(function* () {
@@ -1284,7 +1326,7 @@ const layer = Layer.effect(
         return
       }
       const names = choice === "yes_all" ? pending.pending.map((server) => server.name) : [name]
-      const initialized = yield* InstanceState.get(state)
+      const initialized = yield* getState()
       yield* Effect.forEach(
         names,
         (name) => {
@@ -1297,7 +1339,7 @@ const layer = Layer.effect(
     })
 
     const inspect = Effect.fn("MCP.inspect")(function* () {
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       const cfg = yield* cfgSvc.get()
       const statuses = yield* status()
       const available = Object.entries(yield* tools())
@@ -1338,9 +1380,9 @@ const layer = Layer.effect(
       )
     })
 
-    const instructions = Effect.fn("MCP.instructions")(function* (sessionID?: string) {
-      const view = sessionView(yield* InstanceState.get(state), sessionID).state
-      const available = Object.entries(yield* tools(sessionID))
+    const instructions = Effect.fn("MCP.instructions")(function* (sessionID?: string, background = false) {
+      const view = sessionView(yield* getState(background), sessionID).state
+      const available = Object.entries(yield* tools(sessionID, background))
       return Object.entries(view.instructions)
         .filter(([name]) => view.status[name]?.status === "connected")
         .sort(([a], [b]) => a.localeCompare(b))
@@ -1353,7 +1395,7 @@ const layer = Layer.effect(
 
     const sessionMutex = KeyedMutex.makeUnsafe<string>()
     const releaseSessionUnlocked = Effect.fn("MCP.releaseSessionUnlocked")(function* (sessionID: string) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       const session = s.sessions.get(sessionID)
       if (!session) return
       stopRecovery(session.state)
@@ -1373,7 +1415,7 @@ const layer = Layer.effect(
     ) =>
       sessionMutex.withLock(sessionID)(
         Effect.gen(function* () {
-          const s = yield* InstanceState.get(state)
+          const s = yield* getState()
           const previous = s.sessions.get(sessionID)
           const fingerprint = JSON.stringify([config, strict, definition])
           const unchanged = definition && previous?.fingerprint === fingerprint
@@ -1432,7 +1474,7 @@ const layer = Layer.effect(
       )
 
     const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       const pending = connectionAttempts.get(s) ?? new Map<string, object>()
       const attempt = {}
       pending.set(name, attempt)
@@ -1457,7 +1499,7 @@ const layer = Layer.effect(
     })
 
     const add = Effect.fn("MCP.add")(function* (name: string, mcp: ConfigMCPV1.Info) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       s.config[name] = mcp
       yield* createAndStore(name, mcp)
       return { status: s.status }
@@ -1470,7 +1512,7 @@ const layer = Layer.effect(
 
     const disconnect = Effect.fn("MCP.disconnect")(function* (name: string) {
       yield* requireMcpConfig(name)
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       yield* closeClient(s, name)
       delete s.clients[name]
       s.status[name] = { status: "disabled" }
@@ -1478,7 +1520,7 @@ const layer = Layer.effect(
 
     const setEnabled = Effect.fn("MCP.setEnabled")(function* (name: string, enabled: boolean) {
       const config = yield* requireMcpConfig(name)
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       const directory = yield* InstanceState.directory
       // Match Claude's save-before-disconnect order without disposing unrelated sessions or MCP clients.
       if ((yield* cfgSvc.get()).mcp_origins?.[name]?.endsWith(".mcp.json")) {
@@ -1512,10 +1554,10 @@ const layer = Layer.effect(
       return server && isMcpConfigured(server) ? McpPolicy.blocked(name, server, config) : undefined
     }
 
-    const tools: Interface["tools"] = Effect.fn("MCP.tools")(function* (sessionID?: string) {
+    const tools: Interface["tools"] = Effect.fn("MCP.tools")(function* (sessionID?: string, background = false) {
       const result: Record<string, McpTool> = Object.create(null)
       const entries: Array<{ server: string; name: string; tool: McpTool }> = []
-      const current = yield* InstanceState.get(state)
+      const current = yield* getState(background)
       const view = sessionView(current, sessionID)
       const effectContext = yield* Effect.context()
 
@@ -1697,7 +1739,7 @@ const layer = Layer.effect(
 
     const prompts = Effect.fn("MCP.prompts")(function* (sessionID?: string) {
       return yield* collectFromConnected(
-        sessionView(yield* InstanceState.get(state), sessionID).state,
+        sessionView(yield* getState(), sessionID).state,
         McpCatalog.prompts,
         "prompts",
       )
@@ -1705,7 +1747,7 @@ const layer = Layer.effect(
 
     const resources = Effect.fn("MCP.resources")(function* (clientName?: string, sessionID?: string) {
       return yield* collectFromConnected(
-        sessionView(yield* InstanceState.get(state), sessionID).state,
+        sessionView(yield* getState(), sessionID).state,
         McpCatalog.resources,
         "resources",
         (resource) => resource.uri,
@@ -1715,7 +1757,7 @@ const layer = Layer.effect(
 
     const resourceTemplates = Effect.fn("MCP.resourceTemplates")(function* (clientName?: string, sessionID?: string) {
       return yield* collectFromConnected(
-        sessionView(yield* InstanceState.get(state), sessionID).state,
+        sessionView(yield* getState(), sessionID).state,
         McpCatalog.resourceTemplates,
         "resource templates",
         (template) => template.uriTemplate,
@@ -1730,7 +1772,7 @@ const layer = Layer.effect(
       meta?: Record<string, unknown>,
       sessionID?: string,
     ) {
-      const view = sessionView(yield* InstanceState.get(state), sessionID)
+      const view = sessionView(yield* getState(), sessionID)
       const client = Object.hasOwn(view.state.clients, clientName) ? view.state.clients[clientName] : undefined
       if (!client || view.state.status[clientName]?.status !== "connected") {
         yield* Effect.logWarning(`client not found for ${label}`, { clientName })
@@ -1788,7 +1830,7 @@ const layer = Layer.effect(
     })
 
     const getMcpConfig = Effect.fnUntraced(function* (mcpName: string) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* getState()
       if (s.config[mcpName]) return s.config[mcpName]
 
       const cfg = yield* cfgSvc.get()
@@ -1897,7 +1939,7 @@ const layer = Layer.effect(
           return { status: "failed", error: "Failed to get tools" } satisfies Status
         }
 
-        const s = yield* InstanceState.get(state)
+        const s = yield* getState()
         return yield* storeClient(s, mcpName, client, listed, client.getInstructions()?.trim(), mcpConfig.timeout)
       }
 
@@ -1981,7 +2023,7 @@ const layer = Layer.effect(
 
     const getAuthStatus = Effect.fn("MCP.getAuthStatus")(function* (mcpName: string) {
       const runtimeConfig = (yield* InstanceState.has(state))
-        ? (yield* InstanceState.get(state)).config[mcpName]
+        ? (yield* getState()).config[mcpName]
         : undefined
       const mcpConfig = runtimeConfig ?? (yield* cfgSvc.get()).mcp?.[mcpName]
       if (!mcpConfig || !isMcpConfigured(mcpConfig) || mcpConfig.type !== "remote") return "not_authenticated"
@@ -1997,6 +2039,8 @@ const layer = Layer.effect(
       approveProject,
       setEnabled,
       status,
+      pending,
+      waitForServers,
       clients,
       instructions,
       tools,

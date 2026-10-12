@@ -1,7 +1,7 @@
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { Dialog } from "@stodex-ai/ui/dialog"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
@@ -14,14 +14,25 @@ type Tab = "discover" | "installed" | "marketplaces" | "errors"
 
 // CCB PluginSettings tabs and Installed -> detail navigation, adapted to the
 // existing Stodex installer/config origins. Marketplace services are not present.
-export function DialogWebPlugins(props: { sdk: DirectorySDK; sync: ServerSync; initialTab?: Tab }) {
+export function DialogWebPlugins(props: {
+  sdk: DirectorySDK
+  sync: ServerSync
+  initialTab?: Tab
+  current: () => boolean
+}) {
   const sdk = props.sdk
   const sync = props.sync
   const language = useLanguage()
-  const dialog = useDialog()
-  const lifetime = { alive: true }
+  const modal = useDialogContext()
+  const controller = new AbortController()
+  const options = { throwOnError: true as const, signal: controller.signal }
+  const current = () => !controller.signal.aborted && props.current() && modal.isOpen()
+  createEffect(() => {
+    if (!props.current() || !modal.isOpen()) controller.abort()
+    if (!props.current() && modal.isOpen()) modal.close()
+  })
   onCleanup(() => {
-    lifetime.alive = false
+    controller.abort()
   })
   const [state, setState] = createStore({
     data: undefined as PluginData | undefined,
@@ -42,7 +53,7 @@ export function DialogWebPlugins(props: { sdk: DirectorySDK; sync: ServerSync; i
     state.page
     state.tab
     queueMicrotask(() => {
-      if (lifetime.alive)
+      if (current())
         (
           content?.querySelector<HTMLElement>("[autofocus], input, button:not(:disabled):not([role=tab])") ?? content
         )?.focus()
@@ -53,18 +64,19 @@ export function DialogWebPlugins(props: { sdk: DirectorySDK; sync: ServerSync; i
       ? error.message
       : formatServerError(error)
   const read = async () => {
-    const response = await sdk.client.plugin.list({}, { throwOnError: true })
-    if (lifetime.alive) setState("data", reconcile(response.data))
+    if (!current()) return
+    const response = await sdk.client.plugin.list({}, options)
+    if (current()) setState("data", reconcile(response.data))
   }
   const reload = async () => {
-    if ((state.loading && state.data) || state.pending) return
+    if (!current() || (state.loading && state.data) || state.pending) return
     setState({ loading: true, error: "" })
     await read()
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", errorText(error))
+        if (current()) setState("error", errorText(error))
       })
       .finally(() => {
-        if (lifetime.alive) setState("loading", false)
+        if (current()) setState("loading", false)
       })
   }
   onMount(() => void reload())
@@ -76,42 +88,42 @@ export function DialogWebPlugins(props: { sdk: DirectorySDK; sync: ServerSync; i
     ),
   )
   const back = () => {
-    if (state.page === "list") return dialog.close()
+    if (state.page === "list") return modal.close()
     setState({ page: "list", selected: undefined, error: "" })
   }
   const change = async (action: "install" | "uninstall" | "reload") => {
-    if (state.pending) return
+    if (!current() || state.pending) return
     const selected = state.selected
     const input = { spec: state.spec.trim(), scope: state.scope, force: state.force }
     if ((action === "install" && !input.spec) || (action === "uninstall" && !selected?.editable)) return
     setState({ pending: true, error: "", result: "" })
     await (async () => {
       if (action === "install") {
-        const response = await sdk.client.plugin.install(input, { throwOnError: true })
-        if (lifetime.alive)
-          setState("result", response.data.items.map((item) => `${item.mode}: ${item.file}`).join("\n"))
+        const response = await sdk.client.plugin.install(input, options)
+        if (current()) setState("result", response.data.items.map((item) => `${item.mode}: ${item.file}`).join("\n"))
       }
       if (action === "uninstall" && selected)
-        await sdk.client.plugin.uninstall({ spec: selected.spec, source: selected.source }, { throwOnError: true })
+        await sdk.client.plugin.uninstall({ spec: selected.spec, source: selected.source }, options)
       if (action === "reload") {
-        await sdk.client.config.reloadPlugins({}, { throwOnError: true })
+        await sdk.client.config.reloadPlugins({}, options)
+        if (!current()) return
         const [commands, agents] = await Promise.all([
-          sdk.client.command.list({}, { throwOnError: true }),
-          sdk.client.app.agents({}, { throwOnError: true }),
+          sdk.client.command.list({}, options),
+          sdk.client.app.agents({}, options),
         ])
+        if (!current()) return
         const [, setDirectory] = sync.child(sdk.directory)
         setDirectory("command", reconcile(commands.data))
         setDirectory("agent", reconcile(agents.data))
       }
       await read()
-      if (lifetime.alive)
-        setState({ page: "list", selected: undefined, tab: action === "reload" ? state.tab : "installed" })
+      if (current()) setState({ page: "list", selected: undefined, tab: action === "reload" ? state.tab : "installed" })
     })()
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", errorText(error))
+        if (current()) setState("error", errorText(error))
       })
       .finally(() => {
-        if (lifetime.alive) setState("pending", false)
+        if (current()) setState("pending", false)
       })
   }
   return (

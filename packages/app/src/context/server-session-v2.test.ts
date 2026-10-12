@@ -1,3 +1,4 @@
+import { readPartText } from "@stodex-ai/session-ui/message-part-text"
 import { afterEach, describe, expect, test } from "bun:test"
 import { createServer } from "node:http"
 import { once } from "node:events"
@@ -5,6 +6,7 @@ import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import type { Session, SessionMessage } from "@stodex-ai/sdk/v2/client"
 import { createServerSession } from "./server-session"
 import { createRefreshQueue } from "./global-sync/queue"
+import { sessionPermissionRequest } from "../pages/session/composer/session-request-tree"
 
 const servers: ReturnType<typeof createServer>[] = []
 afterEach(() =>
@@ -46,6 +48,17 @@ const assistant: SessionMessage = {
     { id: "b-answer", type: "text", text: "Shared answer" },
   ],
 }
+
+const streamingAssistant = (text: string): SessionMessage => ({
+  ...assistant,
+  time: { created: 2 },
+  content: [{ id: "stream", type: "text", text }],
+})
+
+const streamDelta = (offset: number, delta: string) => ({
+  type: "session.next.text.delta",
+  properties: { sessionID: "session", assistantMessageID: "msg_2", textID: "stream", timestamp: 3, offset, delta },
+})
 
 async function setup(
   handler?: (request: Request) => Response | null | Promise<Response | null | undefined> | undefined,
@@ -99,6 +112,539 @@ async function setup(
 }
 
 describe("shared V2 session projection", () => {
+  test("status reconciliation repairs a missed CLI idle event and stays directory scoped", async () => {
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/session/status") return
+      expect(new URL(request.url).searchParams.get("directory")).toBe("/repo")
+      return Response.json({})
+    })
+    fixture.session.remember({ ...info, id: "other", directory: "/other" })
+    for (const sessionID of ["session", "other"])
+      fixture.session.apply({
+        type: "session.status",
+        properties: { sessionID, status: { type: "busy" } },
+      })
+    await fixture.session.refreshStatus("session")
+    expect(fixture.session.data.session_status.session.type).toBe("idle")
+    expect(fixture.session.data.session_status.other.type).toBe("busy")
+  })
+
+  test("late idle snapshots cannot erase a new CLI provider step", async () => {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<Response>()
+    const fixture = await setup((request) => {
+      if (new URL(request.url).pathname !== "/session/status") return
+      started.resolve()
+      return gate.promise
+    })
+    fixture.session.apply({ type: "session.status", properties: { sessionID: "session", status: { type: "busy" } } })
+    const pending = fixture.session.refreshStatus("session")
+    await started.promise
+    fixture.session.apply({
+      type: "session.next.step.started",
+      properties: {
+        sessionID: "session",
+        assistantMessageID: "msg_new",
+        timestamp: 10,
+        agent: "general",
+        model: { id: "model", providerID: "provider" },
+      },
+    })
+    gate.resolve(Response.json({}))
+    await pending
+    expect(fixture.session.data.session_status.session.type).toBe("busy")
+  })
+
+  test.each(["busy", "retry"] as const)("status reconciliation preserves a runner that is still %s", async (type) => {
+    const status = type === "busy" ? { type } : { type, attempt: 1, message: "Retrying", next: 100 }
+    const fixture = await setup((request) =>
+      new URL(request.url).pathname === "/session/status" ? Response.json({ session: status }) : undefined,
+    )
+    await fixture.session.refreshStatus("session")
+    expect(fixture.session.data.session_status.session).toEqual(status)
+  })
+
+  test("failed status reads leave the current running state intact", async () => {
+    const fixture = await setup((request) =>
+      new URL(request.url).pathname === "/session/status" ? new Response("offline", { status: 503 }) : undefined,
+    )
+    fixture.session.apply({ type: "session.status", properties: { sessionID: "session", status: { type: "busy" } } })
+    await expect(fixture.session.refreshStatus("session")).rejects.toBeDefined()
+    expect(fixture.session.data.session_status.session.type).toBe("busy")
+  })
+
+  test.each(["native", "legacy"] as const)(
+    "cold %s permissions restore the child's ancestry for the host dock",
+    async (kind) => {
+      const fixture = await setup((request) => {
+        const path = new URL(request.url).pathname
+        if (path === (kind === "native" ? "/api/permission/request" : "/permission")) {
+          const item = { id: "cold-permission", sessionID: "child" }
+          return Response.json(
+            kind === "native"
+              ? { data: [{ ...item, action: "bash", resources: ["git status"] }] }
+              : [{ ...item, permission: "bash", patterns: ["git status"], metadata: {}, always: [] }],
+          )
+        }
+        if (path === "/session/child") return Response.json({ ...info, id: "child", parentID: "intermediate" })
+        if (path === "/session/intermediate") return Response.json({ ...info, id: "intermediate", parentID: "session" })
+      })
+      expect(fixture.session.data.info.child).toBeUndefined()
+      await fixture.session.requests.load("/repo")
+      expect(
+        sessionPermissionRequest(
+          Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+          fixture.session.data.permission,
+          "session",
+        )?.id,
+      ).toBe("cold-permission")
+      expect(
+        sessionPermissionRequest(
+          Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+          fixture.session.data.permission,
+          "unrelated",
+        ),
+      ).toBeUndefined()
+      expect(fixture.requests.filter((path) => path === "/session/intermediate")).toHaveLength(1)
+    },
+  )
+
+  test("a late cold ancestry lookup does not overwrite a newer live parent or another server", async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<Response>()
+    const fixture = await setup((request) => {
+      const path = new URL(request.url).pathname
+      if (path === "/api/permission/request")
+        return Response.json({ data: [{ id: "cold", sessionID: "child", action: "bash", resources: ["git status"] }] })
+      if (path === "/session/child") {
+        started.resolve()
+        return held.promise
+      }
+    })
+    const other = await setup()
+    const loading = fixture.session.requests.load("/repo")
+    await started.promise
+    fixture.session.remember({ ...info, id: "other-parent" })
+    fixture.session.remember({ ...info, id: "child", parentID: "other-parent", title: "Live child" })
+    held.resolve(Response.json({ ...info, id: "child", parentID: "session", title: "Stale child" }))
+    await loading
+    expect(fixture.session.data.info.child?.title).toBe("Live child")
+    expect(
+      sessionPermissionRequest(
+        Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+        fixture.session.data.permission,
+        "session",
+      ),
+    ).toBeUndefined()
+    expect(
+      sessionPermissionRequest(
+        Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+        fixture.session.data.permission,
+        "other-parent",
+      )?.id,
+    ).toBe("cold")
+    expect(other.session.data.info.child).toBeUndefined()
+    expect(other.session.data.permission.child).toBeUndefined()
+  })
+
+  test("a live parent change while another ancestor loads warms the newly selected lineage", async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<Response>()
+    const fixture = await setup((request) => {
+      const path = new URL(request.url).pathname
+      if (path === "/api/permission/request")
+        return Response.json({ data: [{ id: "moved-request", sessionID: "child", action: "bash", resources: [] }] })
+      if (path === "/session/child") return Response.json({ ...info, id: "child", parentID: "old-parent" })
+      if (path === "/session/old-parent") {
+        started.resolve()
+        return held.promise
+      }
+      if (path === "/session/new-parent") return Response.json({ ...info, id: "new-parent", parentID: "session" })
+    })
+    const loading = fixture.session.requests.load("/repo")
+    await started.promise
+    fixture.session.apply({
+      type: "session.updated",
+      properties: { info: { ...info, id: "child", parentID: "new-parent" } },
+    })
+    held.resolve(Response.json({ ...info, id: "old-parent" }))
+    await loading
+    expect(fixture.session.data.info.child?.parentID).toBe("new-parent")
+    expect(fixture.session.data.info["new-parent"]?.parentID).toBe("session")
+    expect(
+      sessionPermissionRequest(
+        Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+        fixture.session.data.permission,
+        "session",
+      )?.id,
+    ).toBe("moved-request")
+    expect(
+      sessionPermissionRequest(
+        Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+        fixture.session.data.permission,
+        "old-parent",
+      ),
+    ).toBeUndefined()
+  })
+
+  test.each(["child", "intermediate"])(
+    "a deleted %s is not restored by a late cold permission lookup",
+    async (deletedID) => {
+      const started = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<Response>()
+      const fixture = await setup((request) => {
+        const path = new URL(request.url).pathname
+        if (path === "/api/permission/request")
+          return Response.json({ data: [{ id: "deleted-request", sessionID: "child", action: "bash", resources: [] }] })
+        if (path === "/session/child") return Response.json({ ...info, id: "child", parentID: "intermediate" })
+        if (path === "/session/intermediate") {
+          started.resolve()
+          return held.promise
+        }
+      })
+      const loading = fixture.session.requests.load("/repo")
+      await started.promise
+      fixture.session.apply({ type: "session.deleted", properties: { info: { ...info, id: deletedID } } })
+      held.resolve(Response.json({ ...info, id: "intermediate", parentID: "session" }))
+      await loading
+      expect(fixture.session.data.info[deletedID]).toBeUndefined()
+      expect(fixture.session.data.permission.child).toBeUndefined()
+      expect(
+        sessionPermissionRequest(
+          Object.values(fixture.session.data.info).filter((item): item is Session => item !== undefined),
+          fixture.session.data.permission,
+          "session",
+        ),
+      ).toBeUndefined()
+    },
+  )
+
+  test("reused native text and reasoning IDs isolate messages, sessions, updates and eviction", async () => {
+    const makeMessage = (id: string, label: string): SessionMessage => ({
+      ...assistant,
+      id,
+      time: { created: 2 },
+      content: [
+        { id: "txt-0", type: "text", text: `${label} answer` },
+        { id: "reasoning-0", type: "reasoning", text: `${label} thought`, time: { created: 2 } },
+      ],
+    })
+    const fixture = await setup((request) => {
+      const path = new URL(request.url).pathname
+      if (path === "/api/session/session/message")
+        return Response.json({
+          data: [makeMessage("msg_2", "First"), makeMessage("msg_3", "Second"), user],
+          cursor: {},
+        })
+      if (path === "/api/session/other/message")
+        return Response.json({ data: [makeMessage("msg_4", "Other")], cursor: {} })
+      if (path === "/session/other/message") return Response.json([])
+      if (path === "/session/other") return Response.json({ ...info, id: "other" })
+    })
+    fixture.session.remember({ ...info, id: "other" })
+    await fixture.session.sync("session")
+    await fixture.session.sync("other")
+    const text = (messageID: string, id: string) => {
+      const part = fixture.session.parts(messageID).find((value) => value.id === id)
+      if (part?.type !== "text" && part?.type !== "reasoning") throw new Error("Missing native part")
+      return readPartText(fixture.session.data.part_text_accum_delta, part)
+    }
+    const delta = (sessionID: string, messageID: string, partID: string, suffix: string) =>
+      fixture.session.apply({
+        type: "message.part.delta",
+        properties: { sessionID, messageID, partID, field: "text", delta: suffix },
+      })
+    for (const partID of ["txt-0", "reasoning-0"]) {
+      delta("session", "msg_2", partID, " first delta")
+      delta("session", "msg_3", partID, " second delta")
+      delta("other", "msg_4", partID, " other delta")
+      const kind = partID === "txt-0" ? "answer" : "thought"
+      expect(text("msg_2", partID)).toBe(`First ${kind} first delta`)
+      expect(text("msg_3", partID)).toBe(`Second ${kind} second delta`)
+      expect(text("msg_4", partID)).toBe(`Other ${kind} other delta`)
+    }
+    // An old HTTP prefix cannot mix either message's accumulated legacy suffix.
+    await fixture.session.sync("session", { force: true })
+    expect(text("msg_2", "txt-0")).toBe("First answer first delta")
+    expect(text("msg_3", "txt-0")).toBe("Second answer second delta")
+    fixture.session.apply({
+      type: "message.part.removed",
+      properties: { sessionID: "session", messageID: "msg_2", partID: "txt-0" },
+    })
+    expect(text("msg_3", "txt-0")).toBe("Second answer second delta")
+    expect(text("msg_4", "txt-0")).toBe("Other answer other delta")
+    fixture.session.apply({
+      type: "message.part.updated",
+      properties: {
+        part: { ...fixture.session.parts("msg_3").find((part) => part.id === "txt-0")!, text: "Second canonical" },
+      },
+    })
+    expect(text("msg_3", "txt-0")).toBe("Second canonical")
+    expect(text("msg_4", "txt-0")).toBe("Other answer other delta")
+    fixture.session.evict("session")
+    expect(text("msg_4", "txt-0")).toBe("Other answer other delta")
+    expect(text("msg_4", "reasoning-0")).toBe("Other thought other delta")
+  })
+
+  test("resumes exact UTF-16 positions from an active snapshot without duplicating overlapping live deltas", async () => {
+    const fixture = await setup((request) =>
+      new URL(request.url).pathname === "/api/session/session/message"
+        ? Response.json({ data: [streamingAssistant("A😀"), user], cursor: {} })
+        : undefined,
+    )
+    await fixture.session.sync("session")
+    const reads = fixture.requests.length
+    fixture.session.apply(streamDelta(0, "A😀"))
+    fixture.session.apply(streamDelta(1, "😀Z"))
+    fixture.session.apply(streamDelta(3, "Z"))
+    fixture.session.apply(streamDelta(4, " tail"))
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "A😀Z tail" })
+    expect(fixture.requests.length).toBe(reads)
+  })
+
+  test("a slow older active snapshot cannot truncate positioned deltas already displayed", async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let held = false
+    const fixture = await setup(async (request) => {
+      if (new URL(request.url).pathname !== "/api/session/session/message") return
+      if (held) {
+        started.resolve()
+        await release.promise
+      }
+      return Response.json({ data: [streamingAssistant("pre"), user], cursor: {} })
+    })
+    await fixture.session.sync("session")
+    held = true
+    const loading = fixture.session.sync("session", { force: true })
+    await started.promise
+    fixture.session.apply(streamDelta(3, "fix"))
+    fixture.session.apply(streamDelta(6, "!"))
+    release.resolve()
+    await loading
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "prefix!" })
+  })
+
+  test.each([false, true])(
+    "first offset-zero delta hydrates message ownership while preserving later completion (%s)",
+    async (completed) => {
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const refreshed = Promise.withResolvers<void>()
+      let reads = 0
+      const fixture = await setup(async (request) => {
+        if (new URL(request.url).pathname !== "/api/session/session/message") return
+        reads++
+        if (reads > 1) refreshed.resolve()
+        started.resolve()
+        await release.promise
+        return Response.json({ data: [streamingAssistant("prefix"), user], cursor: {} })
+      })
+      const loading = fixture.session.sync("session")
+      await started.promise
+      fixture.session.apply(streamDelta(0, "prefix!"))
+      if (completed)
+        fixture.session.apply({
+          type: "session.next.text.ended",
+          properties: {
+            sessionID: "session",
+            assistantMessageID: "msg_2",
+            textID: "stream",
+            timestamp: 9,
+            text: "prefix!",
+          },
+        })
+      if (completed)
+        fixture.session.apply({
+          type: "session.next.step.ended",
+          properties: {
+            sessionID: "session",
+            assistantMessageID: "msg_2",
+            timestamp: 10,
+            finish: "stop",
+            cost: 0.5,
+            tokens: { input: 7, output: 3, reasoning: 2, cache: { read: 0, write: 0 } },
+          },
+        })
+      release.resolve()
+      await loading
+      const message = fixture.session.data.message.session.find((item) => item.id === "msg_2")
+      expect(message).toMatchObject({
+        parentID: user.id,
+        modelID: "model",
+        providerID: "provider",
+        agent: "general",
+        time: { created: 2 },
+      })
+      expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "prefix!" })
+      if (completed) {
+        expect(message).toMatchObject({
+          time: { completed: 10 },
+          finish: "stop",
+          cost: 0.5,
+          tokens: { input: 7, output: 3, reasoning: 2 },
+        })
+        await refreshed.promise
+        await fixture.session.sync("session")
+      }
+      if (!completed) expect(fixture.requests.filter((path) => path === "/api/session/session/message")).toHaveLength(1)
+    },
+  )
+
+  test("live deltas received before the first history response wait for its missing prefix", async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const refreshed = Promise.withResolvers<void>()
+    let reads = 0
+    const fixture = await setup(async (request) => {
+      if (new URL(request.url).pathname !== "/api/session/session/message") return
+      reads++
+      if (reads > 1) refreshed.resolve()
+      started.resolve()
+      await release.promise
+      return Response.json({ data: [streamingAssistant("prefix"), user], cursor: {} })
+    })
+    const loading = fixture.session.sync("session")
+    await started.promise
+    fixture.session.apply(streamDelta(6, "!"))
+    fixture.session.apply(streamDelta(7, "suffix"))
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "" })
+    release.resolve()
+    await loading
+    expect(fixture.session.data.message.session.find((message) => message.id === "msg_2")).toMatchObject({
+      parentID: user.id,
+      modelID: "model",
+      providerID: "provider",
+      agent: "general",
+      time: { created: 2 },
+    })
+    await refreshed.promise
+    await fixture.session.sync("session")
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "prefix!suffix" })
+  })
+
+  test("a missing prefix buffers out-of-order deltas and hydrates once before joining the exact offsets", async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let reads = 0
+    const fixture = await setup(async (request) => {
+      if (new URL(request.url).pathname !== "/api/session/session/message") return
+      reads++
+      if (reads > 1) {
+        started.resolve()
+        await release.promise
+      }
+      return Response.json({ data: [streamingAssistant(reads === 1 ? "pre" : "prefix"), user], cursor: {} })
+    })
+    await fixture.session.sync("session")
+    fixture.session.apply(streamDelta(7, "later"))
+    fixture.session.apply(streamDelta(6, "!"))
+    await started.promise
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "pre" })
+    const loading = fixture.session.sync("session")
+    release.resolve()
+    await loading
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "prefix!later" })
+    expect(reads).toBe(2)
+  })
+
+  test("canonical completion wins over a longer provisional prefix and ignores late positioned deltas", async () => {
+    let done = false
+    const fixture = await setup((request) =>
+      new URL(request.url).pathname === "/api/session/session/message"
+        ? Response.json({
+            data: [
+              done
+                ? { ...streamingAssistant("final"), time: { created: 2, completed: 4 }, finish: "stop" }
+                : streamingAssistant("prefix"),
+              user,
+            ],
+            cursor: {},
+          })
+        : undefined,
+    )
+    await fixture.session.sync("session")
+    fixture.session.apply(streamDelta(6, " provisional"))
+    done = true
+    await fixture.session.sync("session", { force: true })
+    fixture.session.apply(streamDelta(5, " stale"))
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "final" })
+  })
+
+  test("Text.Ended remains canonical when an older active HTTP snapshot finishes afterwards", async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let held = false
+    const fixture = await setup(async (request) => {
+      if (new URL(request.url).pathname !== "/api/session/session/message") return
+      if (held) {
+        started.resolve()
+        await release.promise
+      }
+      return Response.json({ data: [streamingAssistant("prefix"), user], cursor: {} })
+    })
+    await fixture.session.sync("session")
+    held = true
+    const loading = fixture.session.sync("session", { force: true })
+    await started.promise
+    fixture.session.apply(streamDelta(6, " provisional"))
+    fixture.session.apply({
+      type: "session.next.text.ended",
+      properties: { sessionID: "session", assistantMessageID: "msg_2", textID: "stream", timestamp: 4, text: "final" },
+    })
+    release.resolve()
+    await loading
+    fixture.session.apply(streamDelta(5, " stale"))
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "final", time: { end: 4 } })
+  })
+
+  test("positioned reasoning stays open and uses its own fragment offsets", async () => {
+    const fixture = await setup((request) =>
+      new URL(request.url).pathname === "/api/session/session/message"
+        ? Response.json({
+            data: [
+              { ...streamingAssistant("answer"), content: [{ id: "stream", type: "reasoning", text: "think" }] },
+              user,
+            ],
+            cursor: {},
+          })
+        : undefined,
+    )
+    await fixture.session.sync("session")
+    fixture.session.apply({
+      type: "session.next.reasoning.delta",
+      properties: {
+        sessionID: "session",
+        assistantMessageID: "msg_2",
+        reasoningID: "stream",
+        timestamp: 3,
+        offset: 0,
+        delta: "thinking",
+      },
+    })
+    expect(fixture.session.parts("msg_2")[0]).toMatchObject({ text: "thinking", time: { start: 2 } })
+    expect(fixture.session.parts("msg_2")[0]).not.toHaveProperty("time.end")
+  })
+
+  test("identical message and fragment IDs on separate servers never share buffered stream state", async () => {
+    const first = await setup((request) =>
+      new URL(request.url).pathname === "/api/session/session/message"
+        ? Response.json({ data: [streamingAssistant("first"), user], cursor: {} })
+        : undefined,
+    )
+    const second = await setup((request) =>
+      new URL(request.url).pathname === "/api/session/session/message"
+        ? Response.json({ data: [streamingAssistant("other"), user], cursor: {} })
+        : undefined,
+    )
+    await first.session.sync("session")
+    await second.session.sync("session")
+    first.session.apply(streamDelta(5, "-one"))
+    second.session.apply(streamDelta(5, "-two"))
+    expect(first.session.parts("msg_2")[0]).toMatchObject({ text: "first-one" })
+    expect(second.session.parts("msg_2")[0]).toMatchObject({ text: "other-two" })
+  })
+
   test("a reconnect snapshot recovers an uncached permission session after one HTTP 503", async () => {
     const reads: string[] = []
     const failures: unknown[] = []
@@ -118,7 +664,11 @@ describe("shared V2 session projection", () => {
       paused: () => false,
       bootstrap: async () => {},
       bootstrapInstance: (directory) =>
-        fixture.session.requests.load(directory).catch((error: unknown) => { failures.push(error) })
+        fixture.session.requests
+          .load(directory)
+          .catch((error: unknown) => {
+            failures.push(error)
+          })
           .finally(() => completed.resolve()),
     })
     try {
@@ -161,40 +711,44 @@ describe("shared V2 session projection", () => {
     expect(fixture.session.data.permission.session.map((item) => item.id)).toEqual(["known"])
   })
 
-  test.each(["clear", "dispose"] as const)("%s aborts an uncached permission lookup without stale writes", async (action) => {
-    const started = Promise.withResolvers<void>()
-    const stale = Promise.withResolvers<Response>()
-    const reads: string[] = []
-    const fixture = await setup((request) => {
-      const url = new URL(request.url)
-      if (url.pathname === "/api/permission/request")
-        return Response.json({
-          data: [{ id: reads.length === 0 ? "stale" : "current", sessionID: "child", action: "edit", resources: [] }],
-        })
-      if (url.pathname !== "/session/child") return
-      reads.push(request.url)
-      if (reads.length !== 1) return Response.json({ ...info, id: "child" })
-      started.resolve()
-      return stale.promise
-    })
-    const old = fixture.session.requests.load("/repo")
-    try {
-      await started.promise
-      if (action === "clear") fixture.session.requests.clear("/repo/")
-      if (action === "dispose") fixture.session.requests.dispose()
-      await old
-      expect(fixture.session.data.permission.child).toBeUndefined()
-      expect(fixture.session.data.info.child).toBeUndefined()
-      await fixture.session.requests.load("/repo")
-      stale.resolve(Response.json({ ...info, id: "child" }))
-      expect(reads).toHaveLength(action === "clear" ? 2 : 1)
-      if (action === "clear") expect(fixture.session.data.permission.child.map((item) => item.id)).toEqual(["current"])
-      if (action === "dispose") expect(fixture.session.data.permission.child).toBeUndefined()
-    } finally {
-      stale.resolve(Response.json({ ...info, id: "child" }))
-      fixture.session.requests.dispose()
-    }
-  })
+  test.each(["clear", "dispose"] as const)(
+    "%s aborts an uncached permission lookup without stale writes",
+    async (action) => {
+      const started = Promise.withResolvers<void>()
+      const stale = Promise.withResolvers<Response>()
+      const reads: string[] = []
+      const fixture = await setup((request) => {
+        const url = new URL(request.url)
+        if (url.pathname === "/api/permission/request")
+          return Response.json({
+            data: [{ id: reads.length === 0 ? "stale" : "current", sessionID: "child", action: "edit", resources: [] }],
+          })
+        if (url.pathname !== "/session/child") return
+        reads.push(request.url)
+        if (reads.length !== 1) return Response.json({ ...info, id: "child" })
+        started.resolve()
+        return stale.promise
+      })
+      const old = fixture.session.requests.load("/repo")
+      try {
+        await started.promise
+        if (action === "clear") fixture.session.requests.clear("/repo/")
+        if (action === "dispose") fixture.session.requests.dispose()
+        await old
+        expect(fixture.session.data.permission.child).toBeUndefined()
+        expect(fixture.session.data.info.child).toBeUndefined()
+        await fixture.session.requests.load("/repo")
+        stale.resolve(Response.json({ ...info, id: "child" }))
+        expect(reads).toHaveLength(action === "clear" ? 2 : 1)
+        if (action === "clear")
+          expect(fixture.session.data.permission.child.map((item) => item.id)).toEqual(["current"])
+        if (action === "dispose") expect(fixture.session.data.permission.child).toBeUndefined()
+      } finally {
+        stale.resolve(Response.json({ ...info, id: "child" }))
+        fixture.session.requests.dispose()
+      }
+    },
+  )
 
   test("a permission answered during its uncached session lookup retry stays answered", async () => {
     const failed = Promise.withResolvers<void>()

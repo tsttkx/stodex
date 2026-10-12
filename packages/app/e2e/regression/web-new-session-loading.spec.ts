@@ -1,3 +1,4 @@
+import { expandHistorySession } from "../utils/history-navigation"
 import { expect, test, type Page } from "@playwright/test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
@@ -88,7 +89,11 @@ async function setup(page: Page, input: { otherProject?: boolean; failure?: numb
   await page.goto(input.warm ? `/server/${base64Encode(fixture.serverKey)}/session/${previous.id}` : href)
   if (input.warm) {
     await expect(page).toHaveTitle(previous.title)
-    await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href}"]`).click()
+    const historySessionLink = page.locator(
+      `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href}"]`,
+    )
+    await expandHistorySession(historySessionLink)
+    await historySessionLink.click()
     await expect(page).toHaveURL(href)
   }
   await expect(create(page)).toBeVisible()

@@ -10,7 +10,7 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
-import { permissionModes } from "@/context/permission-mode"
+import { permissionModeLabels, permissionModes } from "@/context/permission-mode"
 import { showToast } from "@/utils/toast"
 import { usePlatform, type DisplayBackend } from "@/context/platform"
 import { useServerSync } from "@/context/server-sync"
@@ -296,7 +296,7 @@ export const SettingsGeneral: Component = () => {
               options={[...permissionModes]}
               current={dir() ? permission.mode(params.id, dir()!) : "default"}
               value={(mode) => mode}
-              label={(mode) => language.t(`permission.mode.${mode}`)}
+              label={(mode) => permissionModeLabels[mode]}
               disabled={
                 !dir() ||
                 permission.saving(params.id, dir()!) ||

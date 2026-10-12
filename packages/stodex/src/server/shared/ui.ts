@@ -2,6 +2,7 @@ import { FSUtil } from "@stodex-ai/core/fs-util"
 import { Effect, Stream } from "effect"
 import { HttpBody, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { createHash } from "node:crypto"
+import { realpath } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { ProxyUtil } from "../proxy-util"
@@ -9,11 +10,12 @@ import { ProxyUtil } from "../proxy-util"
 declare const STODEX_SOURCE_CLI: string | undefined
 
 let embeddedUIPromise: Promise<Record<string, string> | null> | undefined
+const localUIRoots = new WeakMap<Record<string, string>, string>()
 
 export const UI_UPSTREAM = new URL("https://app.opencode.ai")
 
 export const csp = (hash = "") =>
-  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${hash ? ` 'sha256-${hash}'` : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' data:; connect-src * data:`
+  `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${hash ? ` 'sha256-${hash}'` : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' data:; connect-src * data:; frame-src 'self' http: https:`
 export const DEFAULT_CSP = csp()
 
 export function themePreloadHash(body: string) {
@@ -68,11 +70,13 @@ export function embeddedUI(disableEmbeddedWebUi: boolean) {
 export async function localUI(directory: string) {
   if (!(await Bun.file(path.join(directory, "index.html")).exists())) return null
   const files = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: directory, onlyFiles: true }))
-  return Object.fromEntries(
+  const result = Object.fromEntries(
     files
       .filter((file) => !file.endsWith(".map"))
       .map((file) => [file.replaceAll("\\", "/"), path.join(directory, file)]),
   )
+  localUIRoots.set(result, await realpath(directory))
+  return result
 }
 
 function notFound() {
@@ -93,13 +97,42 @@ export function serveEmbeddedUIEffect(
   fs: FSUtil.Interface,
   embeddedWebUI: Record<string, string>,
 ) {
-  const file = embeddedWebUI[requestPath.replace(/^\//, "")] ?? embeddedWebUI["index.html"] ?? null
-  if (!file) return Effect.succeed(notFound())
-
-  return fs.readFile(file).pipe(
-    Effect.map((body) => embeddedUIResponse(file, body)),
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(notFound())),
-  )
+  return Effect.gen(function* () {
+    const key = yield* Effect.try({
+      try: () => decodeURIComponent(requestPath).replace(/^\//, ""),
+      catch: () => undefined,
+    }).pipe(Effect.catch(() => Effect.void))
+    if (
+      key === undefined ||
+      /[\\:\u0000-\u001f\u007f]/.test(key) ||
+      key.startsWith("/") ||
+      key.split("/").some((segment) => segment === "." || segment === "..") ||
+      key.toLowerCase().endsWith(".map")
+    )
+      return notFound()
+    const asset = /^assets(?:\/|$)/.test(key) || path.posix.extname(key) !== ""
+    const root = localUIRoots.get(embeddedWebUI)
+    if (root) {
+      // A local index is read live. Resolve newly promoted hashed assets from
+      // the same root, without retaining a stale inventory or rescanning it.
+      const candidate = yield* fs
+        .realPath(path.join(root, key || "index.html"))
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void))
+      if (!candidate && asset) return notFound()
+      const file = candidate ?? (yield* fs.realPath(path.join(root, "index.html")))
+      const relative = path.relative(root, file)
+      if (relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative)) return notFound()
+      if (!(yield* fs.isFile(file))) return notFound()
+      return embeddedUIResponse(file, yield* fs.readFile(file))
+    }
+    const file = Object.hasOwn(embeddedWebUI, key)
+      ? embeddedWebUI[key]
+      : asset
+        ? undefined
+        : embeddedWebUI["index.html"]
+    if (!file) return notFound()
+    return embeddedUIResponse(file, yield* fs.readFile(file))
+  }).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(notFound())))
 }
 
 export function serveUIEffect(

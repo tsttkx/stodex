@@ -4,6 +4,7 @@ import {
   adaptSessionToolResult,
   adaptV2PermissionRequest,
   adaptV2QuestionRequest,
+  isInterruptedMessage,
 } from "./session-v2-messages"
 
 type Change = { type: string; properties?: unknown }
@@ -39,7 +40,7 @@ export function createSessionV2Events(input: {
       cost: 0,
       tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     }
-    input.apply({ type: "message.updated", properties: { info } })
+    input.apply({ type: "message.updated", properties: { info, provisional: true } })
     return info
   }
   const updatePart = (part: Part) => input.apply({ type: "message.part.updated", properties: { part } })
@@ -158,10 +159,15 @@ export function createSessionV2Events(input: {
               costKnown: event.properties.costKnown,
             }
           : {
-              error: {
-                name: "APIError" as const,
-                data: { message: event.properties.error.message, isRetryable: false },
-              },
+              error: isInterruptedMessage(event.properties.error.message)
+                ? {
+                    name: "MessageAbortedError" as const,
+                    data: { message: event.properties.error.message },
+                  }
+                : {
+                    name: "APIError" as const,
+                    data: { message: event.properties.error.message, isRetryable: false },
+                  },
             }
       input.apply({
         type: "message.updated",
@@ -195,7 +201,14 @@ export function createSessionV2Events(input: {
       if ("delta" in props) {
         input.apply({
           type: "message.part.delta",
-          properties: { sessionID: props.sessionID, messageID: info.id, partID: id, field: "text", delta: props.delta },
+          properties: {
+            sessionID: props.sessionID,
+            messageID: info.id,
+            partID: id,
+            field: "text",
+            delta: props.delta,
+            ...("offset" in props && typeof props.offset === "number" ? { offset: props.offset } : {}),
+          },
         })
         return true
       }

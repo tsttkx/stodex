@@ -1327,6 +1327,7 @@ export type GlobalEvent = {
           assistantMessageID: string
           textID: string
           delta: string
+          offset?: number
         }
       }
     | {
@@ -1360,6 +1361,7 @@ export type GlobalEvent = {
           assistantMessageID: string
           reasoningID: string
           delta: string
+          offset?: number
         }
       }
     | {
@@ -2656,6 +2658,25 @@ export type NativePickerUnavailable = {
   message: string
 }
 
+export type WebConnectionError = {
+  message: string
+}
+
+export type PromptInput = {
+  text: string
+  subtask?: PromptSubtask
+  files?: Array<PromptInputFileAttachment>
+  agents?: Array<PromptAgentAttachment>
+  additionalDirectories?: Array<string>
+  additionalDirectoryInstructions?: boolean
+  format?: PromptOutputFormat
+  system?: string
+  tools?: {
+    [key: string]: boolean
+  }
+  execution?: PromptExecution
+}
+
 export type Model = {
   id: string
   providerID: string
@@ -3114,6 +3135,7 @@ export type Path = {
   config: string
   worktree: string
   directory: string
+  directoryStatus?: "available" | "missing" | "not-directory" | "unavailable"
 }
 
 export type VcsInfo = {
@@ -3134,6 +3156,16 @@ export type VcsFileDiff = {
   additions: number
   deletions: number
   status?: "added" | "deleted" | "modified"
+}
+
+export type VcsReviewResult = {
+  diffs: Array<VcsFileDiff>
+  commits: Array<{
+    id: string
+    title: string
+    timestamp: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }>
+  more: boolean
 }
 
 export type VcsApplyError = {
@@ -3690,21 +3722,6 @@ export type SessionNotFoundError = {
   _tag: "SessionNotFoundError"
   sessionID: string
   message: string
-}
-
-export type PromptInput = {
-  text: string
-  subtask?: PromptSubtask
-  files?: Array<PromptInputFileAttachment>
-  agents?: Array<PromptAgentAttachment>
-  additionalDirectories?: Array<string>
-  additionalDirectoryInstructions?: boolean
-  format?: PromptOutputFormat
-  system?: string
-  tools?: {
-    [key: string]: boolean
-  }
-  execution?: PromptExecution
 }
 
 export type MessageNotFoundError = {
@@ -5685,6 +5702,26 @@ export type ConfigV2ExperimentalPolicy = {
   resource: string
 }
 
+export type PromptInputFileAttachment = {
+  uri: string
+  name?: string
+  description?: string
+  source?: PromptSource
+}
+
+export type SessionInputAdmitted = {
+  admittedSeq: number
+  id: string
+  sessionID: string
+  prompt: Prompt
+  delivery: "steer" | "queue"
+  timeCreated: number
+  promotedSeq?: number
+  agentTaskID?: string
+  cancelledSeq?: number
+  held?: boolean
+}
+
 export type ConfigOutputStyleInfo = {
   name: string
   description: string
@@ -6063,26 +6100,6 @@ export type SessionAgentTaskMember = {
     cancellationSource?: "agent" | "user"
     durationMs?: number
   }
-}
-
-export type PromptInputFileAttachment = {
-  uri: string
-  name?: string
-  description?: string
-  source?: PromptSource
-}
-
-export type SessionInputAdmitted = {
-  admittedSeq: number
-  id: string
-  sessionID: string
-  prompt: Prompt
-  delivery: "steer" | "queue"
-  timeCreated: number
-  promotedSeq?: number
-  agentTaskID?: string
-  cancelledSeq?: number
-  held?: boolean
 }
 
 export type TaskListStatus = "pending" | "in_progress" | "completed"
@@ -7792,6 +7809,7 @@ export type SessionNextTextDelta = {
     assistantMessageID: string
     textID: string
     delta: string
+    offset?: number
   }
 }
 
@@ -7813,6 +7831,7 @@ export type SessionNextReasoningDelta = {
     assistantMessageID: string
     reasoningID: string
     delta: string
+    offset?: number
   }
 }
 
@@ -9358,6 +9377,7 @@ export type EventSessionNextTextDelta = {
     assistantMessageID: string
     textID: string
     delta: string
+    offset?: number
   }
 }
 
@@ -9394,6 +9414,7 @@ export type EventSessionNextReasoningDelta = {
     assistantMessageID: string
     reasoningID: string
     delta: string
+    offset?: number
   }
 }
 
@@ -10549,6 +10570,143 @@ export type NativeDirectoryPickerOpenResponses = {
 export type NativeDirectoryPickerOpenResponse =
   NativeDirectoryPickerOpenResponses[keyof NativeDirectoryPickerOpenResponses]
 
+export type WebConnectionStatusData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/web/connection"
+}
+
+export type WebConnectionStatusErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type WebConnectionStatusError = WebConnectionStatusErrors[keyof WebConnectionStatusErrors]
+
+export type WebConnectionStatusResponses = {
+  /**
+   * Success
+   */
+  200: {
+    clients: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type WebConnectionStatusResponse = WebConnectionStatusResponses[keyof WebConnectionStatusResponses]
+
+export type WebConnectionConnectData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/web/session/{sessionID}/connect"
+}
+
+export type WebConnectionConnectErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * WebConnectionError
+   */
+  503: WebConnectionError
+}
+
+export type WebConnectionConnectError = WebConnectionConnectErrors[keyof WebConnectionConnectErrors]
+
+export type WebConnectionConnectResponses = {
+  /**
+   * Success
+   */
+  200: {
+    connection: {
+      url: string
+      authorization: string
+    } | null
+  }
+}
+
+export type WebConnectionConnectResponse = WebConnectionConnectResponses[keyof WebConnectionConnectResponses]
+
+export type WebConnectionSubmitData = {
+  body?: {
+    id: string
+    prompt: PromptInput
+    model: ModelRef
+    agent: string
+    delivery?: "steer" | "queue"
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/web/session/{sessionID}/submit"
+}
+
+export type WebConnectionSubmitErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * WebConnectionError
+   */
+  503: WebConnectionError
+}
+
+export type WebConnectionSubmitError = WebConnectionSubmitErrors[keyof WebConnectionSubmitErrors]
+
+export type WebConnectionSubmitResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: SessionInputAdmitted
+  }
+}
+
+export type WebConnectionSubmitResponse = WebConnectionSubmitResponses[keyof WebConnectionSubmitResponses]
+
+export type WebConnectionInterruptData = {
+  body?: {
+    inputIDs: Array<string>
+  }
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/web/session/{sessionID}/interrupt"
+}
+
+export type WebConnectionInterruptErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * WebConnectionError
+   */
+  503: WebConnectionError
+}
+
+export type WebConnectionInterruptError = WebConnectionInterruptErrors[keyof WebConnectionInterruptErrors]
+
+export type WebConnectionInterruptResponses = {
+  /**
+   * Success
+   */
+  200: {
+    cancelled: Array<string>
+  }
+}
+
+export type WebConnectionInterruptResponse = WebConnectionInterruptResponses[keyof WebConnectionInterruptResponses]
+
 export type EventSubscribeData = {
   body?: never
   path?: never
@@ -11460,9 +11618,11 @@ export type ExperimentalSessionListData = {
     roots?: boolean | "true" | "false"
     start?: number
     cursor?: number
+    cursorID?: string
     search?: string
     limit?: number
     archived?: boolean | "true" | "false"
+    hasConversation?: "true" | "false"
   }
   url: "/experimental/session"
 }
@@ -11926,6 +12086,37 @@ export type VcsDiffResponses = {
 }
 
 export type VcsDiffResponse = VcsDiffResponses[keyof VcsDiffResponses]
+
+export type VcsReviewData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    mode: "unstaged" | "staged" | "commit" | "history"
+    commit?: string
+    offset?: string
+  }
+  url: "/vcs/review"
+}
+
+export type VcsReviewErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type VcsReviewError = VcsReviewErrors[keyof VcsReviewErrors]
+
+export type VcsReviewResponses = {
+  /**
+   * VcsReviewResult
+   */
+  200: VcsReviewResult
+}
+
+export type VcsReviewResponse = VcsReviewResponses[keyof VcsReviewResponses]
 
 export type VcsDiffRawData = {
   body?: never
@@ -16766,6 +16957,50 @@ export type V2SessionPromptResponses = {
 
 export type V2SessionPromptResponse = V2SessionPromptResponses[keyof V2SessionPromptResponses]
 
+export type V2SessionActivateInputData = {
+  body?: never
+  path: {
+    sessionID: string
+    inputID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/input/{inputID}/activate"
+}
+
+export type V2SessionActivateInputErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2SessionActivateInputError = V2SessionActivateInputErrors[keyof V2SessionActivateInputErrors]
+
+export type V2SessionActivateInputResponses = {
+  /**
+   * <No Content>
+   */
+  204: void
+}
+
+export type V2SessionActivateInputResponse = V2SessionActivateInputResponses[keyof V2SessionActivateInputResponses]
+
 export type V2SessionCompactData = {
   body?: never
   path: {
@@ -17626,7 +17861,7 @@ export type V2SessionMessageErrors = {
   /**
    * SessionNotFoundError | MessageNotFoundError
    */
-  404: MessageNotFoundError | SessionNotFoundError
+  404: SessionNotFoundError | MessageNotFoundError
 }
 
 export type V2SessionMessageError = V2SessionMessageErrors[keyof V2SessionMessageErrors]

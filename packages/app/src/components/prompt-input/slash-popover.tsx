@@ -10,6 +10,7 @@ export type AtOption = { type: "file"; path: string; display: string; recent?: b
 export interface SlashCommand {
   id: string
   trigger: string
+  aliases?: string
   title: string
   description?: string
   keybind?: string

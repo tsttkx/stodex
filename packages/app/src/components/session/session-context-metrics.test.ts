@@ -77,6 +77,21 @@ describe("getSessionContext", () => {
     expect(ctx?.usage).toBeNull()
   })
 
+  test("uses measured zero while ignoring explicitly unknown token placeholders", () => {
+    const measured = assistant("measured", { input: 26000, output: 0, reasoning: 0, read: 0, write: 0 }, 0.06)
+    const zero = { ...assistant("zero", { input: 0, output: 0, reasoning: 0, read: 0, write: 0 }, 0), usageKnown: true }
+    const unknown = {
+      ...assistant("unknown", { input: 50000, output: 0, reasoning: 0, read: 0, write: 0 }, 0),
+      usageKnown: false,
+    }
+    const providers = [{ id: "openai", models: { "gpt-4.1": { limit: { context: 200000 } } } }]
+
+    expect(getSessionContext([measured, unknown], providers)?.usage).toBe(13)
+    expect(getSessionContext([measured, zero], providers)?.message.id).toBe("zero")
+    expect(getSessionContext([measured, zero], providers)?.usage).toBe(0)
+    expect(getSessionContext([unknown], providers)).toBeUndefined()
+  })
+
   test("recomputes when message array is mutated in place", () => {
     const messages = [assistant("a1", { input: 10, output: 10, reasoning: 10, read: 10, write: 10 }, 0.25)]
     const providers = [{ id: "openai", models: {} }]

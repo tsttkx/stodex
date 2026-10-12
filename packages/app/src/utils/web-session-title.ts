@@ -1,14 +1,6 @@
 import type { Session, StodexClient } from "@stodex-ai/sdk/v2/client"
-
-export function isDefaultSessionTitle(title?: string) {
-  return !title?.trim() || /^(New session|Child session)( - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)?$/.test(title)
-}
-
-export function taskTitle(text: string) {
-  const title = text.trim().replace(/\s+/g, " ")
-  const characters = Array.from(title)
-  return characters.length > 120 ? `${characters.slice(0, 117).join("")}...` : title
-}
+import { taskTitle } from "@stodex-ai/core/util/session-title"
+export { isDefaultSessionTitle, taskTitle } from "@stodex-ai/core/util/session-title"
 
 // Read the beginning, independently of the timeline's newest-first pagination.
 // Only unnamed sessions need this request; callers share its cached result.

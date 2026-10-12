@@ -47,7 +47,7 @@ async function setup(
   await mockStodexServer(page, {
     sessions: [session()],
     directory: session().directory,
-    project: fixture.project,
+    project: { ...fixture.project, icon: { color: "purple" } },
     provider: fixture.provider,
     pageMessages: (_id, _limit, before) => {
       state.historyPages.push(before)
@@ -127,8 +127,8 @@ async function setup(
         state: session().directory,
         home: "C:/Stodex",
       })
-    if (url.pathname === "/project") return json([fixture.project])
-    if (url.pathname === "/project/current") return json(fixture.project)
+    if (url.pathname === "/project") return json([{ ...fixture.project, icon: { color: "purple" } }])
+    if (url.pathname === "/project/current") return json({ ...fixture.project, icon: { color: "purple" } })
     if (url.pathname === "/session") return json([session()])
     if (url.pathname === `/session/${sessionID}`) return json(session())
     if (url.pathname === `/session/${sessionID}/message`) return json([...old, ...latest])

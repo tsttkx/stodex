@@ -6,5 +6,31 @@ const args = process.argv.slice(2)
 if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
   process.stdout.write(InstallationVersion + "\n")
 } else {
+  // Bun chooses the JSX transform when the process starts. Changing NODE_ENV
+  // inside the UI loader mixes jsxDEV calls with production React after a
+  // development cache expires. Start source launches in one consistent mode.
+  const mode = process.env.NODE_ENV ?? "production"
+  if (!import.meta.path.includes("$bunfs") &&
+    (process.env.NODE_ENV === undefined || process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH === undefined)) {
+    const cache = Bun.fileURLToPath(new URL(`../dist/transpiler/${Bun.version}-${mode}/`, import.meta.url))
+    const child = Bun.spawn([process.execPath, ...process.execArgv, ...process.argv.slice(1)], {
+      // Bun 1.3 can reuse development JSX from its shared disk cache in a
+      // production process. Keep source caches separate by runtime mode.
+      env: { ...process.env, NODE_ENV: mode,
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? cache },
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    })
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
+    const handlers = signals.map((signal) => {
+      const forward = () => child.kill(signal)
+      process.on(signal, forward)
+      return { signal, forward }
+    })
+    const code = await child.exited
+    for (const handler of handlers) process.off(handler.signal, handler.forward)
+    process.exit(code)
+  }
   await import("./cli")
 }

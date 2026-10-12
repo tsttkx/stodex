@@ -1,8 +1,25 @@
 import { describe, expect, test } from "bun:test"
-import { createRoot, createSignal } from "solid-js"
+import { createEffect, createRoot, createSignal } from "solid-js"
 import { createSessionOwnership } from "@/pages/session/session-ownership"
 
 describe("createSessionOwnership", () => {
+  test("notifies an independent dialog root when the session owner is disposed", () => {
+    const session = createRoot((dispose) => ({ dispose, owner: createSessionOwnership(() => "A").capture() }))
+    const seen: boolean[] = []
+    const closeDialog = createRoot((dispose) => {
+      createEffect(() => seen.push(session.owner.current()))
+      return dispose
+    })
+    try {
+      expect(seen).toEqual([true])
+      session.dispose()
+      expect(seen).toEqual([true, false])
+    } finally {
+      closeDialog()
+      session.dispose()
+    }
+  })
+
   test("invalidates captured work when its Solid owner is disposed", () => {
     let current = true
     createRoot((dispose) => {

@@ -1,6 +1,7 @@
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import type { ServerConnection } from "@/context/server"
 import { decode64 } from "@/utils/base64"
+import { webMetadataFetch } from "./web-metadata-fetch"
 
 export function authTokenFromCredentials(input: { username?: string; password: string }) {
   return btoa(
@@ -50,6 +51,10 @@ export function createSdkForServer({
 
   return createStodexClient({
     ...config,
+    fetch: config.fetch ?? webMetadataFetch,
+    // API authentication is explicit and scoped to this server. Browser-managed
+    // Basic auth would turn a background 401 into a blocking native login dialog.
+    credentials: "omit",
     headers: {
       ...(config.headers instanceof Headers || Array.isArray(config.headers)
         ? Object.fromEntries(new Headers(config.headers).entries())

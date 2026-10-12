@@ -3,6 +3,7 @@ import type { CoordinatorRunSnapshot, DynamicWorkflowRunProgress } from "@stodex
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
+import { dragColumn } from "../utils/resize"
 import {
   assistantMessage,
   session,
@@ -26,6 +27,8 @@ async function setup(
     pagedHistory?: boolean
     permission?: boolean
     completedUsage?: boolean
+    completedCount?: number
+    failedTeam?: boolean
   } = {},
 ) {
   const reads: { path: string; server: string; query: URLSearchParams; directory: string }[] = []
@@ -200,7 +203,12 @@ async function setup(
             json: {
               runs: [
                 dynamic,
-                completed,
+                ...Array.from({ length: input.completedCount ?? 1 }, (_, index) => ({
+                  ...completed,
+                  runId: index ? `completed-audit-${index}` : completed.runId,
+                  workflowName: index ? `completed-audit-${index}` : completed.workflowName,
+                  updatedAt: Number(completed.updatedAt) - index,
+                })),
                 { ...dynamic, runId: "foreign-audit", workflowName: "foreign-audit", hostSessionID: "ses_foreign" },
               ],
               named: [],
@@ -241,10 +249,6 @@ async function setup(
     },
     { server: fixture.serverKey, directory: session().directory },
   )
-  await page.goto(input.draft ? "/new-session?draftId=draft_workflow_audit" : href)
-  await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
-  // Arrive after the host composer has mounted; an initial child permission
-  // correctly replaces that composer with the real permission controls.
   if (input.permission)
     await page.route(
       (url) => url.pathname === "/permission",
@@ -262,6 +266,14 @@ async function setup(
           ],
         }),
     )
+  await page.route(
+    (url) => url.pathname === "/teams",
+    (route) =>
+      route.fulfill(input.failedTeam ? { status: 503, json: { message: "Team service unavailable" } } : { json: [] }),
+  )
+  await page.goto(input.draft ? "/new-session?draftId=draft_workflow_audit" : href)
+  if (input.permission) await expect(page.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  if (!input.permission) await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   return { reads, writes, history, pages, coordinator }
 }
 
@@ -270,8 +282,8 @@ async function open(page: Page, action: "Send" | "Enter" = "Enter") {
   await editor.fill("/workflow")
   if (action === "Send") await page.locator('[data-action="prompt-submit"]').click()
   if (action === "Enter") await editor.press("Enter")
-  await expect(page.locator('[data-component="web-workflows"]')).toBeVisible()
-  return page.getByRole("dialog")
+  await expect(page.locator('[data-component="web-subagents"]').or(page.getByRole("dialog"))).toBeVisible()
+  return page.getByRole("dialog").or(page.locator('[data-component="web-subagents"]'))
 }
 
 for (const action of ["Send", "Enter"] as const) {
@@ -283,25 +295,28 @@ for (const action of ["Send", "Enter"] as const) {
     await expect(dialog.locator('[data-run-id="static-audit"]')).toBeVisible()
     await expect(dialog.locator('[data-run-id="dynamic-audit"]')).toBeVisible()
     await expect(dialog).not.toContainText("foreign-audit")
-    await expect(dialog).not.toContainText("completed-audit")
+    await expect(dialog.locator('[data-workflows-group="done"] [data-run-id="completed-audit"]')).toBeVisible()
     expect(state.history.filter((id) => id !== sessionID)).toEqual([])
     await dialog.locator('[data-run-id="dynamic-audit"]').focus()
     await page.keyboard.press("h")
     await expect(dialog.locator('[data-run-id="completed-audit"]')).toBeVisible()
     await expect(dialog).not.toContainText("foreign-audit")
-    await dialog.getByRole("button", { name: "Active", exact: true }).click()
+    await page.keyboard.press("h")
     await dialog.locator('[data-run-id="static-audit"]').focus()
     await page.keyboard.press("ArrowRight")
     await expect(dialog.getByRole("navigation", { name: "Phases" })).toContainText("implementation")
+    await dialog.locator('[data-phase-id="1"]').click()
     await dialog.locator(`[data-agent-id="${staticChild}"]`).press("Enter")
     const transcript = dialog.locator(`[data-session-id="${staticChild}"]`)
     await expect(transcript).toContainText(`Actual saved result from ${staticChild}`)
     expect(state.history).toContain(staticChild)
     await expect(page).toHaveURL(new RegExp(`${href}$`))
     await page.keyboard.press("ArrowLeft")
+    await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "members")
+    await page.keyboard.press("Escape")
     await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
     await page.keyboard.press("Escape")
-    await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "list")
+    await expect(dialog.locator('[data-run-id="static-audit"]')).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(dialog).toHaveCount(0)
     expect(state.writes).toEqual([])
@@ -318,6 +333,22 @@ for (const action of ["Send", "Enter"] as const) {
   })
 }
 
+test("compact card folds Workflow details independently from the unified subagents entry", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1000 })
+  const state = await setup(page)
+  const card = page.locator('[data-component="web-session-card"]')
+  const toggle = card.locator('[data-card-section="workflows"] .web-session-card-disclosure')
+  await expect(toggle).toHaveAttribute("aria-expanded", "true")
+  await toggle.click()
+  await expect(card.locator('[data-action="workflows-toggle"]')).toBeHidden()
+  await expect(card.locator('[data-action="subagents-toggle"]')).toBeVisible()
+  await toggle.press("Enter")
+  await expect(card.locator('[data-action="workflows-toggle"]')).toBeVisible()
+  await card.locator('[data-action="workflows-toggle"]').click()
+  await expect(page.locator('[data-component="web-subagents"] [data-run-id="dynamic-audit"]')).toBeVisible()
+  expect(state.writes).toEqual([])
+})
+
 test("Static Workflow controls retain execution/task identities and confirmation", async ({ page }) => {
   const state = await setup(page)
   const dialog = await open(page)
@@ -325,6 +356,7 @@ test("Static Workflow controls retain execution/task identities and confirmation
   await dialog.getByRole("button", { name: "Pause", exact: true }).click()
   await expect(dialog.getByRole("button", { name: "Resume", exact: true })).toBeVisible()
   await dialog.getByRole("button", { name: "Resume", exact: true }).click()
+  await dialog.locator('[data-phase-id="1"]').click()
   await dialog.locator(`[data-agent-id="${staticChild}"]`).click()
   await dialog.getByRole("button", { name: "Stop Agent", exact: true }).click()
   expect(state.writes).toHaveLength(2)
@@ -359,6 +391,7 @@ test("Dynamic Workflow controls and saved definitions use the existing scoped en
   await dialog.getByLabel("Workflow name", { exact: true }).fill("saved-audit")
   await dialog.getByRole("button", { name: "Save Workflow", exact: true }).click()
   await expect(dialog).toContainText(".stodex/workflows/saved-audit.js")
+  await dialog.locator('[data-phase-id="analysis"]').click()
   await dialog.locator('[data-agent-id="0"]').click()
   await expect(dialog.locator(`[data-session-id="${dynamicChild}"]`)).toContainText(
     `Actual saved result from ${dynamicChild}`,
@@ -398,6 +431,81 @@ test("Workflow rejected control remains an explicit error instead of a false suc
   await expect(dialog.getByRole("group", { name: "Confirm this operation on" })).toBeVisible()
 })
 
+for (const decision of ["once", "always", "reject"] as const) {
+  test(`Workflow relaunch permission remains reachable inside the pending side panel: ${decision}`, async ({
+    page,
+  }) => {
+    await setup(page)
+    const state = { pending: false, replies: [] as unknown[] }
+    let release = () => {}
+    const replied = new Promise<void>((resolve) => (release = resolve))
+    await page.route(/\/experimental\/dynamic-workflow\/relaunch(?:\?.*)?$/, async (route) => {
+      state.pending = true
+      await replied
+      await route.fulfill({
+        json:
+          decision === "reject"
+            ? { ok: false, reason: "Workflow launch denied" }
+            : { ok: true, runId: "dynamic-audit" },
+      })
+    })
+    await page.route(
+      (url) => url.pathname === "/permission",
+      (route) =>
+        route.fulfill({
+          json: state.pending
+            ? [
+                {
+                  id: "per_other_run",
+                  sessionID: staticChild,
+                  permission: "edit",
+                  patterns: ["unrelated-file.ts"],
+                  metadata: {},
+                  always: [],
+                },
+                {
+                  id: "per_workflow_resume",
+                  sessionID,
+                  permission: "workflow.start",
+                  patterns: [],
+                  always: [],
+                  metadata: {
+                    description: "Resume the saved project review",
+                    approvalScope: "dynamic-workflow-session",
+                    approvalSessionID: sessionID,
+                  },
+                },
+              ]
+            : [],
+        }),
+    )
+    await page.route(new RegExp(`/session/${sessionID}/permissions/per_workflow_resume(?:\\?.*)?$`), async (route) => {
+      state.replies.push(route.request().postDataJSON())
+      state.pending = false
+      await route.fulfill({ json: true })
+      release()
+    })
+    const dialog = await open(page)
+    await dialog.locator('[data-run-id="completed-audit"]').click()
+    await dialog.getByRole("button", { name: "Resume", exact: true }).click()
+    const dock = dialog.locator('[data-workflow-permission="per_workflow_resume"]')
+    await expect(dock).toContainText("Resume the saved project review")
+    await expect(dialog).not.toContainText("unrelated-file.ts")
+    expect(state.replies).toEqual([])
+    await dock
+      .getByRole("button", {
+        name: decision === "once" ? "Allow once" : decision === "always" ? "Allow always" : "Deny",
+        exact: true,
+      })
+      .click()
+    await expect.poll(() => state.replies).toEqual([{ response: decision }])
+    await expect(dock).toHaveCount(0)
+    if (decision === "reject") await expect(dialog.getByRole("alert")).toContainText("Workflow launch denied")
+    if (decision !== "reject") await expect(dialog.getByRole("button", { name: "Pause", exact: true })).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`${href}$`))
+  })
+}
+
 test("a fresh draft has no inherited Workflow history and creates no session", async ({ page }) => {
   const state = await setup(page, { draft: true })
   const mutations: string[] = []
@@ -419,6 +527,7 @@ test("a thousand-message child transcript keeps a bounded DOM and preserves expa
   await setup(page, { longHistory: true })
   const dialog = await open(page)
   await dialog.locator('[data-run-id="dynamic-audit"]').click()
+  await dialog.locator('[data-phase-id="analysis"]').click()
   await dialog.locator('[data-agent-id="0"]').click()
   const transcript = dialog.locator(`[data-session-id="${dynamicChild}"]`)
   await expect(transcript).toBeVisible()
@@ -429,7 +538,8 @@ test("a thousand-message child transcript keeps a bounded DOM and preserves expa
   await transcript.evaluate((element) => element.scrollTo({ top: element.scrollHeight }))
   await expect(transcript).toContainText("Historical answer 499")
   const last = transcript.locator('[data-message-id="msg_long_0499_reply"]')
-  await last.locator('[data-component="tool-trigger"]').click()
+  await last.locator(".web-subagent-work-toggle").click()
+  await last.locator(".web-tool-row").click()
   await expect(last.locator('[data-component="tool-output"]')).toContainText("Persisted tool result 3384")
   await transcript.evaluate((element) => element.scrollTo({ top: 0 }))
   await expect(transcript).toContainText("Historical prompt 0")
@@ -440,54 +550,55 @@ test("a thousand-message child transcript keeps a bounded DOM and preserves expa
   await expect(page).toHaveURL(new RegExp(`${href}$`))
 })
 
-for (const action of ["History", "h", "History while refreshing"] as const) {
-  test(`Workflow ${action} immediately restores context usage after reload without loading child transcripts`, async ({
-    page,
-  }) => {
-    const state = await setup(page, { completedUsage: true })
-    await page.reload()
-    const dialog = await open(page)
-    await expect(dialog.locator('[data-run-id="dynamic-audit"]')).toContainText("200 tokens")
-    // Freeze the poll timer after initial loading so only the user's selection
-    // can request the missing history summary.
-    await page.clock.install()
-    await page.clock.pauseAt(new Date(Date.now() + 1000))
-    const release = Promise.withResolvers<void>()
-    const bodies: unknown[] = []
-    await page.route(/\/session\/usage(?:\?.*)?$/, async (route) => {
-      bodies.push(route.request().postDataJSON())
-      await release.promise
-      await route.fulfill({
-        json: { [staticChild]: { tokenCount: 100, toolCount: 2 }, [dynamicChild]: { tokenCount: 21601, toolCount: 2 } },
-      })
+test("completed Workflow usage loads on entry without loading child transcripts", async ({ page }) => {
+  const state = await setup(page, { completedUsage: true })
+  await page.reload()
+  const usage: unknown[] = []
+  await page.route(/\/session\/usage(?:\?.*)?$/, (route) => {
+    usage.push(route.request().postDataJSON())
+    return route.fulfill({
+      json: { [staticChild]: { tokenCount: 100, toolCount: 2 }, [dynamicChild]: { tokenCount: 21601, toolCount: 2 } },
     })
-    try {
-      if (action === "History while refreshing") {
-        await dialog.getByRole("button", { name: "Refresh", exact: true }).click({ force: true })
-        await expect.poll(() => bodies.length).toBe(1)
-      }
-      if (action !== "h") await dialog.getByRole("button", { name: /History/ }).click({ force: true })
-      if (action === "h") {
-        await dialog.locator('[data-run-id="dynamic-audit"]').focus()
-        await page.keyboard.press("h")
-      }
-      const completed = dialog.locator('[data-run-id="completed-audit"]')
-      await expect(completed).toContainText("— tokens")
-      await expect(completed).not.toContainText("40984")
-      await expect.poll(() => bodies.length).toBe(1)
-      expect(bodies[0]).toEqual({ sessionIDs: [staticChild, dynamicChild], mode: "context" })
-      release.resolve()
-      await expect(completed).toContainText("21601 tokens")
-      expect(bodies).toHaveLength(action === "History while refreshing" ? 2 : 1)
-      expect(state.history.filter((id) => id !== sessionID)).toEqual([])
-      expect(state.writes).toEqual([])
-      await expect(page).toHaveURL(new RegExp(`${href}$`))
-    } finally {
-      release.resolve()
-      await page.clock.resume()
-    }
   })
-}
+  const panel = await open(page)
+  const completed = panel.locator('[data-run-id="completed-audit"]')
+  await expect(completed).not.toContainText("tokens")
+  expect(usage).toEqual([])
+  await completed.click()
+  await expect.poll(() => usage.length).toBeGreaterThan(0)
+  expect(usage[0]).toEqual({ sessionIDs: [staticChild, dynamicChild], mode: "context" })
+  await panel.locator('[data-phase-id="analysis"]').click()
+  const member = panel.locator('[data-agent-id="0"]')
+  await expect(member).not.toContainText("tokens")
+  expect(state.history.filter((id) => id !== sessionID)).toEqual([])
+  await member.click()
+  await expect(panel.locator(".web-workflow-metrics")).toContainText("21.6k tokens")
+  expect(state.writes).toEqual([])
+})
+
+test("Workflow keeps the list compact and measured tokens in agent rows and child detail", async ({ page }) => {
+  const state = await setup(page)
+  await page.route(/\/session\/usage(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: { [staticChild]: { tokenCount: 1000, toolCount: 2 }, [dynamicChild]: { tokenCount: 26363, toolCount: 3 } },
+    }),
+  )
+  const dialog = await open(page)
+  await expect(dialog.locator('[data-run-id="static-audit"]')).not.toContainText("tokens")
+  const run = dialog.locator('[data-run-id="dynamic-audit"]')
+  await expect(run).not.toContainText("tokens")
+  await run.click()
+  await dialog.locator('[data-phase-id="analysis"]').click()
+  const agent = dialog.locator('[data-agent-id="0"]')
+  await expect(agent).not.toContainText("tokens")
+  await agent.click()
+  await expect(dialog.locator(`[data-session-id="${dynamicChild}"]`)).toContainText(
+    `Actual saved result from ${dynamicChild}`,
+  )
+  await expect(dialog.locator("p").filter({ hasText: "26.4k tokens · 3 tools" })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`${href}$`))
+  expect(state.writes).toEqual([])
+})
 
 test("Workflow history toggle keeps keyboard focus inside the list and opens the selected run", async ({ page }) => {
   const state = await setup(page)
@@ -500,11 +611,11 @@ test("Workflow history toggle keeps keyboard focus inside the list and opens the
   await expect(completed).toBeFocused()
   await page.keyboard.press("Enter")
   await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
-  await expect(dialog.locator("header")).toContainText("completed-audit")
+  await expect(dialog.locator(".web-workflow-header")).toContainText("completed-audit")
   await page.keyboard.press("Escape")
   await expect(completed).toBeFocused()
   await page.keyboard.press("h")
-  await expect(dialog.locator('[data-run-id="completed-audit"]')).toHaveCount(0)
+  await expect(dialog.locator('[data-run-id="completed-audit"]')).toBeVisible()
   await expect.poll(() => dialog.locator("[data-run-id]:focus").count()).toBe(1)
   await page.keyboard.press("Enter")
   await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
@@ -516,6 +627,7 @@ test("loading older Workflow child messages preserves the visible message and it
   const state = await setup(page, { pagedHistory: true })
   const dialog = await open(page)
   await dialog.locator('[data-run-id="dynamic-audit"]').click()
+  await dialog.locator('[data-phase-id="analysis"]').click()
   await dialog.locator('[data-agent-id="0"]').click()
   const transcript = dialog.locator(`[data-session-id="${dynamicChild}"]`)
   const older = dialog.getByRole("button", { name: "Load older messages", exact: true })
@@ -554,28 +666,37 @@ test("loading older Workflow child messages preserves the visible message and it
   await transcript.evaluate((element) => element.scrollTo({ top: 0 }))
   await expect(transcript).toContainText("Historical prompt 0")
   await page.keyboard.press("Escape")
-  await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
+  await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "members")
   expect(state.writes).toEqual([])
   await expect(page).toHaveURL(new RegExp(`${href}$`))
 })
 
 test("Static child permission is visible while running and cannot override terminal job status", async ({ page }) => {
   const state = await setup(page, { permission: true })
-  const dialog = await open(page)
+  // The permission dock replaces the composer; Workflow stays reachable from the palette.
+  await expect(page.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  await page.keyboard.press("Control+Shift+P")
+  await page.getByRole("dialog").locator("input").first().fill("Workflow")
+  await page.getByRole("option").filter({ hasText: "Workflow" }).click()
+  const dialog = page.locator('[data-component="web-subagents"]')
+  await expect(page.locator('[data-component="web-subagents"]').or(page.getByRole("dialog"))).toBeVisible()
   await dialog.locator('[data-run-id="static-audit"]').click()
+  await dialog.locator('[data-phase-id="1"]').click()
   const child = dialog.locator(`[data-agent-id="${staticChild}"]`)
   await expect(child).toContainText("Waiting for permission")
   for (const status of ["completed", "failed"] as const) {
     state.coordinator.jobs[0].status = status
     await page.keyboard.press("Escape")
+    await page.keyboard.press("Escape")
     const refreshed = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname.endsWith("/coordinator/state") && response.request().method() === "GET",
     )
-    await dialog.getByRole("button", { name: "Refresh", exact: true }).click()
+    await dialog.locator("[data-workflow-row]").first().press("h")
     await refreshed
     await dialog.locator('[data-run-id="static-audit"]').click()
-    await expect(child).toContainText(status === "completed" ? "Completed" : "Failed")
+    await dialog.locator('[data-phase-id="1"]').click()
+    await expect(child).toHaveAttribute("data-status", status)
     await expect(child).not.toContainText("Waiting for permission")
     await child.click()
     await expect(dialog.getByRole("button", { name: "Stop Agent", exact: true })).toHaveCount(0)
@@ -600,6 +721,7 @@ test("scrolling while an older Workflow page is pending preserves the latest rea
   try {
     const dialog = await open(page)
     await dialog.locator('[data-run-id="dynamic-audit"]').click()
+    await dialog.locator('[data-phase-id="analysis"]').click()
     await dialog.locator('[data-agent-id="0"]').click()
     const transcript = dialog.locator(`[data-session-id="${dynamicChild}"]`)
     const older = dialog.getByRole("button", { name: "Load older messages", exact: true })
@@ -653,11 +775,298 @@ test("scrolling while an older Workflow page is pending preserves the latest rea
     await transcript.evaluate((element) => element.scrollTo({ top: 0 }))
     await expect(transcript).toContainText("Historical prompt 0")
     await page.keyboard.press("Escape")
-    await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
+    await expect(dialog.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "members")
     expect(state.writes).toEqual([])
     await expect(page).toHaveURL(new RegExp(`${href}$`))
   } finally {
     gate.resolve()
     await page.unrouteAll({ behavior: "wait" })
   }
+})
+
+for (const width of [1920, 390]) {
+  test(`Workflow card opens the shared side panel and preserves the host draft at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1080 })
+    const state = await setup(page)
+    const editor = page.locator('[data-component="prompt-input"]')
+    await editor.fill("Keep this unsent draft")
+    if (width === 1920) await expect(page.locator(".web-session-card-fixed")).toBeVisible()
+    if (width === 390) {
+      await expect(page.locator(".web-session-card-fixed")).toHaveCount(0)
+      await page.locator('[data-action="subagents-menu"]').click()
+    }
+    const entry = page.locator('[data-action="workflows-toggle"]')
+    await expect(entry).toContainText("2 active · 1 done")
+    await expect(entry.locator(".web-running-ring")).toBeVisible()
+    expect(state.history.filter((id) => id !== sessionID)).toEqual([])
+    await entry.click()
+    const panel = page.locator('[data-component="web-subagents"]')
+    await expect(panel).toBeVisible()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.locator(".web-session-card-fixed")).toHaveCount(0)
+    const initialWidth = (await panel.boundingBox())!.width
+    if (width === 1920) {
+      await dragColumn(page, page.getByRole("separator", { name: "Review and files", exact: true }), -120)
+      await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0)
+    }
+    await panel.locator('[data-run-id="dynamic-audit"]').click()
+    await panel.locator('[data-phase-id="analysis"]').click()
+    await panel.locator('[data-agent-id="0"]').click()
+    await expect(panel.locator(".web-subagent-detail")).toContainText(`Actual saved result from ${dynamicChild}`)
+    if (width === 1920)
+      await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0)
+    await expect(page).toHaveURL(new RegExp(`${href}$`))
+    await page.locator('[data-action="subagents-close"]').click()
+    await expect(panel).toHaveCount(0)
+    await expect(editor).toHaveText("Keep this unsent draft")
+    expect(state.writes).toEqual([])
+    if (width === 1920) {
+      await page.getByRole("button", { name: "Collapse workbench" }).click()
+      await expect(page.locator(".web-session-card-fixed")).toBeVisible()
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+  })
+}
+
+for (const width of [1920, 390]) {
+  test(`Workflow uses grouped compact rows with show-more at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const state = await setup(page, { completedCount: 17, failedTeam: width === 390 })
+    const panel = await open(page)
+    const active = panel.locator('[data-workflows-group="active"]')
+    const done = panel.locator('[data-workflows-group="done"]')
+    await expect(active.getByRole("heading")).toContainText("2")
+    await expect(done.getByRole("heading")).toContainText("17")
+    await expect(active.locator("[data-run-id]")).toHaveCount(2)
+    await expect(done.locator("[data-run-id]")).toHaveCount(10)
+    await expect(panel.locator(".web-workflow-tabs")).toHaveCount(0)
+    await expect(panel.locator(".web-workflow-directory")).toHaveCount(0)
+    const row = done.locator("[data-run-id]").first()
+    await expect(row.locator(".web-subagents-avatar")).toBeVisible()
+    await expect(row.locator("strong")).toHaveText("completed-audit")
+    await expect(row.locator("time")).toBeVisible()
+    await expect(row).not.toContainText("tokens")
+    const more = panel.getByRole("button", { name: "Show 7 more", exact: true })
+    await more.click()
+    await expect(done.locator("[data-run-id]")).toHaveCount(17)
+    await expect(more).toHaveCount(0)
+    const last = done.locator('[data-run-id="completed-audit-16"]')
+    await last.click()
+    await expect(panel.locator(".web-workflow-header")).toContainText("completed-audit-16")
+    await page.keyboard.press("Escape")
+    await expect(done.locator("[data-run-id]")).toHaveCount(17)
+    await expect(last).toBeFocused()
+    await expect(last).toBeInViewport({ ratio: 0.99 })
+    // An unrelated failing Team poll must not detach the Workflow list.
+    await page.waitForResponse((response) => new URL(response.url()).pathname === "/teams")
+    await page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/coordinator/state"))
+    await expect(last).toBeInViewport({ ratio: 0.99 })
+    await expect(last).toBeFocused()
+    await expect(panel).not.toContainText("foreign-audit")
+    expect(state.writes).toEqual([])
+    expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    await page.screenshot({ path: `.tmp/web-luna-acceptance/workflow-grouped-${width}.png` })
+  })
+}
+
+test("both entries merge workflows and ordinary agents without counting workflow members twice", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  const state = await setup(page)
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/agent-tasks`,
+    (route) =>
+      route.fulfill({
+        json: {
+          data: ["ses_independent_agent", staticChild].map((childID) => ({
+            taskID: childID,
+            childID,
+            parentID: sessionID,
+            name: childID === staticChild ? "Duplicate worker" : "Independent review",
+            description: "Review",
+            agent: "general",
+            state: "running",
+            background: true,
+            contextMode: "fresh",
+            timeCreated: 1700000000000,
+            timeUpdated: 1700000000000,
+          })),
+        },
+      }),
+  )
+  await page.route(
+    (url) => url.pathname === "/session/ses_independent_agent",
+    (route) =>
+      route.fulfill({
+        json: { ...session(), id: "ses_independent_agent", parentID: sessionID, title: "Independent review" },
+      }),
+  )
+  await page.reload()
+  const editor = page.locator('[data-component="prompt-input"]')
+  await editor.fill("Preserve this draft")
+  for (const action of ["workflows-toggle", "subagents-toggle"]) {
+    await page.locator(`[data-action="${action}"]`).click()
+    const panel = page.locator('[data-component="web-subagents"]')
+    await expect(page.locator('.web-workbench-header [role="tab"][data-value="subagents"]')).toHaveText("Subagents")
+    await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 3")
+    await expect(panel.locator('[data-subagents-group="done"] h3')).toHaveText("Done · 1")
+    await expect(panel).toContainText("Independent review")
+    await expect(panel).not.toContainText("Duplicate worker")
+    await expect(panel.locator("[data-run-id]")).toHaveCount(3)
+    await panel.locator('[data-subagent-session-id="ses_independent_agent"]').click()
+    await expect(panel.locator(".web-subagent-detail")).toContainText("Actual saved result from ses_independent_agent")
+    await page.keyboard.press("Escape")
+    await expect(panel.locator('[data-subagent-session-id="ses_independent_agent"]')).toBeFocused()
+    await page.locator('[data-action="subagents-close"]').click()
+    await expect(editor).toHaveText("Preserve this draft")
+    await page.getByRole("button", { name: "Collapse workbench" }).click()
+  }
+  expect(state.writes).toEqual([])
+  await expect(page).toHaveURL(new RegExp(`${href}$`))
+})
+
+test("phase and member collections preserve their expansion, scroll and focus on each return", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 850 })
+  const state = await setup(page)
+  const phases = Array.from({ length: 17 }, (_, index) => `phase-${index}`)
+  const children = phases.flatMap((phase, phaseIndex) =>
+    Array.from({ length: phaseIndex === 16 ? 17 : 1 }, (_, index) => ({
+      ...session(),
+      id: `ses_nested_${phaseIndex}_${index}`,
+      parentID: sessionID,
+      title: `Review member ${phaseIndex}-${index}`,
+      metadata: {
+        dynamicWorkflow: { workflowID: "nested-review", agentID: phaseIndex * 100 + index, hostSessionID: sessionID },
+      },
+      time: { created: 1700000000000, updated: 1700000001000 },
+    })),
+  )
+  await page.route(
+    (url) => url.pathname === `/session/${sessionID}/children`,
+    (route) => route.fulfill({ json: children }),
+  )
+  await page.route(
+    (url) => /^\/session\/ses_nested_\d+_\d+$/.test(url.pathname),
+    (route) =>
+      route.fulfill({
+        json: children.find((child) => new URL(route.request().url()).pathname.endsWith("/" + child.id)),
+      }),
+  )
+  await page.route(
+    (url) => url.pathname.endsWith("/dynamic-workflow/state"),
+    (route) =>
+      route.fulfill({
+        json: {
+          runs: [
+            {
+              runId: "nested-review",
+              hostSessionID: sessionID,
+              workflowName: "nested-review",
+              status: "completed",
+              declaredPhases: phases,
+              phases: phases.map((title) => ({ title, status: "done" })),
+              agents: phases.flatMap((phase, phaseIndex) =>
+                Array.from({ length: phaseIndex === 16 ? 17 : 1 }, (_, index) => ({
+                  id: phaseIndex * 100 + index,
+                  label: `Review member ${phaseIndex}-${index}`,
+                  agentType: "explore",
+                  status: "done",
+                  resultKind: "ok",
+                  phase,
+                  sessionId: `ses_nested_${phaseIndex}_${index}`,
+                })),
+              ),
+              agentCount: 33,
+              startedAt: 1700000000000,
+              updatedAt: 1700000001000,
+            },
+          ],
+          named: [],
+        },
+      }),
+  )
+  const panel = await open(page)
+  await panel.locator('[data-run-id="nested-review"]').click()
+  const collection = panel.locator("[data-collection]")
+  await expect(collection.locator('[data-collection-group="done"] h3')).toHaveText("Done · 17")
+  await expect(collection.locator("[data-phase-id]")).toHaveCount(10)
+  await page.screenshot({ path: testInfo.outputPath("phases-default.png") })
+  await collection.getByRole("button", { name: "Show 7 more", exact: true }).click()
+  const phase = panel.locator('[data-phase-id="phase-16"]')
+  await phase.scrollIntoViewIfNeeded()
+  const phaseScroll = await collection.evaluate((element) => element.scrollTop)
+  expect(phaseScroll).toBeGreaterThan(0)
+  await phase.click()
+  await expect(collection).toHaveAttribute("data-collection", "members")
+  await page.screenshot({ path: testInfo.outputPath("members-default.png") })
+  await expect(collection.locator('[data-collection-group="done"] h3')).toHaveText("Done · 17")
+  await collection.getByRole("button", { name: "Show 7 more", exact: true }).click()
+  const member = panel.locator('[data-agent-id="1616"]')
+  await member.scrollIntoViewIfNeeded()
+  await expect(member).toHaveAttribute("data-status", "completed")
+  await expect(member.locator("time")).toBeVisible()
+  await member.focus()
+  const memberScroll = await collection.evaluate((element) => element.scrollTop)
+  expect(memberScroll).toBeGreaterThan(0)
+  await page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/dynamic-workflow/state"))
+  await expect(member).toBeFocused()
+  await expect.poll(() => collection.evaluate((element) => element.scrollTop)).toBe(memberScroll)
+  await page.screenshot({ path: testInfo.outputPath("members.png") })
+  await member.press("ArrowRight")
+  await expect(panel.locator(".web-subagent-detail")).toContainText("Actual saved result from ses_nested_16_16")
+  await page.keyboard.press("ArrowLeft")
+  await expect(member).toBeFocused()
+  await expect.poll(() => collection.evaluate((element) => element.scrollTop)).toBe(memberScroll)
+  await panel.locator(".web-workflow-location").getByRole("button").click()
+  await expect(phase).toBeFocused()
+  await expect(collection.locator("[data-phase-id]")).toHaveCount(17)
+  await expect.poll(() => collection.evaluate((element) => element.scrollTop)).toBe(phaseScroll)
+  await page.screenshot({ path: testInfo.outputPath("phases.png") })
+  await page.keyboard.press("Escape")
+  await expect(panel.locator('[data-run-id="nested-review"]')).toBeFocused()
+  await page.screenshot({ path: testInfo.outputPath("unified-list.png") })
+  expect(state.writes).toEqual([])
+  await expect(page).toHaveURL(new RegExp(`${href}$`))
+})
+
+test("unified subagents use the real workbench tabs and retain their hierarchy across tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await setup(page)
+  const panel = await open(page)
+  const workbench = page.locator('[data-component="session-workbench"]')
+  const header = page.locator(".web-workbench-header")
+  await expect(workbench.locator('[data-component="web-subagents"]')).toBeVisible()
+  await expect(header.getByRole("tab", { name: "Subagents", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(panel.locator(".web-subagents-heading")).toHaveCount(0)
+  await panel.locator('[data-run-id="static-audit"]').click()
+  await expect(panel.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
+  await header.getByRole("tab", { name: /Changes/ }).click()
+  await expect(panel).toBeHidden()
+  await header.getByRole("tab", { name: "Subagents", exact: true }).click()
+  await expect(panel.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
+  const width = (await workbench.boundingBox())!.width
+  await header.getByRole("button", { name: "Enter full screen" }).hover()
+  await expect(page.getByRole("tooltip")).toContainText("Enter full screen")
+  await header.getByRole("button", { name: "Enter full screen" }).click()
+  await expect(page.locator('[data-component="session-conversation"]')).toBeHidden()
+  await expect(page.locator(".web-navigation")).toBeHidden()
+  await expect.poll(async () => (await workbench.boundingBox())!.width).toBeGreaterThan(width)
+  await header.getByRole("button", { name: "Exit full screen" }).click()
+  await expect(page.locator('[data-component="session-conversation"]')).toBeVisible()
+  await expect(page.locator(".web-navigation")).toBeVisible()
+  await expect.poll(async () => (await workbench.boundingBox())!.width).toBeCloseTo(width, 0)
+  await header.getByRole("button", { name: "Collapse workbench" }).click()
+  await expect(workbench).toBeHidden()
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await expect(header.getByRole("tab", { name: "Subagents", exact: true })).toBeVisible()
+  await header.getByRole("button", { name: "Enter full screen" }).click()
+  await expect(page.locator(".web-navigation")).toBeHidden()
+  await header.getByRole("button", { name: "Collapse workbench" }).click()
+  await expect(page.locator(".web-navigation")).toBeVisible()
+  await expect(page.locator('[data-component="session-conversation"]')).toBeVisible()
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await page.screenshot({ path: ".tmp/subagents-workbench-tabs.png" })
+  await expect(page).toHaveURL(href)
 })

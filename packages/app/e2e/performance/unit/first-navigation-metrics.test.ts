@@ -15,6 +15,7 @@ test("reports blank frames before first destination and stable paint", () => {
     firstDestinationObservedMs: 48,
     stableDestinationObservedMs: 80,
     sourceSamples: 1,
+    loadingSamples: 0,
     blankSamples: 1,
     unknownSamples: 0,
     destinationSamples: 3,
@@ -29,4 +30,15 @@ test("does not report stability for interrupted destination frames", () => {
       { observedAtMs: 48, source: false, destination: true, content: true },
     ]).stableDestinationObservedMs,
   ).toBeNull()
+})
+
+test("distinguishes an explicit loading indicator from an unexplained empty conversation", () => {
+  const result = summarizeFirstNavigation([
+    { observedAtMs: 16, source: false, destination: false, content: true, loading: true },
+    { observedAtMs: 32, source: false, destination: false, content: true, loading: false },
+    { observedAtMs: 48, source: false, destination: false, content: false, loading: false },
+  ])
+  expect(result.loadingSamples).toBe(1)
+  expect(result.unknownSamples).toBe(1)
+  expect(result.blankSamples).toBe(1)
 })

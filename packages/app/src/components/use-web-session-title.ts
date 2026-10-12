@@ -9,7 +9,10 @@ import { isDefaultSessionTitle, loadWebSessionTitle, taskTitle } from "@/utils/w
 export function useWebSessionTitle(session: Accessor<Session | undefined>, context: Accessor<ServerCtx | undefined>) {
   const platform = usePlatform()
   const language = useLanguage()
-  const unnamed = () => platform.platform === "web" && !!session() && isDefaultSessionTitle(session()?.title)
+  const unnamed = () => {
+    const value = session()
+    return platform.platform === "web" && !!value && isDefaultSessionTitle(value.title, value.metadata?.manualTitle)
+  }
   const title = useQuery(() => ({
     queryKey: [context()?.sdk.scope, "web-session-title", session()?.id],
     enabled: unnamed() && !!context(),
@@ -37,7 +40,7 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     refreshed = revision
     void title.refetch({ cancelRefetch: false })
   })
-  return createMemo(() => {
+  const resolved = createMemo(() => {
     const value = session()
     if (!value) return
     if (!unnamed()) return value.title
@@ -50,6 +53,21 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
       const text = message && sync.parts(message.id).find((part) => part.type === "text" && !part.synthetic)
       if (text?.type === "text" && text.text.trim()) return taskTitle(text.text)
     }
-    return language.t("command.session.new")
+  })
+  createEffect(() => {
+    const value = resolved()
+    const id = session()?.id
+    if (value && id) context()?.queryClient.setQueryData(["web-session-display-title", id], value)
+  })
+  return createMemo(() => {
+    const value = session()
+    if (!value) return
+    // Keep the resolved title while a connection's transcript query catches up.
+    // This cache is scoped to the server and copied only by authenticated handoff.
+    return (
+      resolved() ??
+      context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id]) ??
+      language.t("command.session.new")
+    )
   })
 }

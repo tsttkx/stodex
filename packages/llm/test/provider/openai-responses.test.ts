@@ -40,6 +40,37 @@ const expectToolOutput = (body: OpenAIResponses.OpenAIResponsesBody): OpenAITool
 }
 
 describe("OpenAI Responses route", () => {
+  for (const provider of ["deepseek", "custom-deepseek"]) {
+    it.effect(`replays plain reasoning through the ${provider} Responses endpoint`, () =>
+      Effect.gen(function* () {
+        const selected = OpenAIResponses.route.with({
+          provider,
+          endpoint: { baseURL: "https://api.deepseek.com" },
+        }).model({ id: "deepseek-flash" })
+        const response = yield* LLMClient.generate(LLM.request({ model: selected, prompt: "Check." })).pipe(
+          Effect.provide(fixedResponse(sseEvents(
+            { type: "response.output_item.added", item: { type: "reasoning", id: "ds_1" } },
+            { type: "response.reasoning_text.delta", item_id: "ds_1", delta: "Check " },
+            { type: "response.reasoning_text.delta", item_id: "ds_1", delta: "the result." },
+            { type: "response.output_item.done", item: { type: "reasoning", id: "ds_1", encrypted_content: "opaque" } },
+            { type: "response.output_item.done", item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "echo", arguments: "{}" } },
+            { type: "response.completed", response: {} },
+          ))),
+        )
+        const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(LLM.request({
+          model: selected,
+          messages: [response.message, Message.tool({ id: "call_1", name: "echo", result: "OK" })],
+        }))
+        expect(prepared.body.input[0]).toEqual({
+          type: "reasoning", summary: [], content: [{ type: "reasoning_text", text: "Check the result." }],
+        })
+        expect(prepared.body.input[1]).toMatchObject({ type: "function_call", call_id: "call_1" })
+        expect(prepared.body.input[2]).toMatchObject({ type: "function_call_output", call_id: "call_1" })
+        expect(JSON.stringify(prepared.body)).not.toContain("opaque")
+      }),
+    )
+  }
+
   for (const id of ["__proto__", "constructor", "toString"]) {
     it.effect(`replays reasoning summaries with item ID ${id}`, () =>
       Effect.gen(function* () {

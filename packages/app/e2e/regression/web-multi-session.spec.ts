@@ -1,3 +1,5 @@
+import { expandHistorySession } from "../utils/history-navigation"
+import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test, type Page, type Response } from "@playwright/test"
 import { createStodexClient, type SessionMessage, type PermissionRequest } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -70,7 +72,7 @@ test.describe(`Real Web sessions with ${model.providerID}/${model.id}`, () => {
         return {
           ...project,
           directory,
-          client: createStodexClient({ baseUrl: backend, directory }),
+          client: createStodexClient({ headers: realServerHeaders(), baseUrl: backend, directory }),
           sessionID: "",
           inputID: "",
           text: "",
@@ -78,7 +80,7 @@ test.describe(`Real Web sessions with ${model.providerID}/${model.id}`, () => {
         }
       }),
     )
-    const client = createStodexClient({ baseUrl: backend })
+    const client = createStodexClient({ headers: realServerHeaders(), baseUrl: backend })
     const provider = (await client.provider.list(undefined, options())).data
     expect(provider?.connected).toContain(model.providerID)
     expect(provider?.all.find((item) => item.id === model.providerID)?.models[model.id]).toBeDefined()
@@ -192,9 +194,12 @@ test.describe(`Real Web sessions with ${model.providerID}/${model.id}`, () => {
         // An empty draft must not create a backend session or a sidebar task row.
         const before = requests.filter((request) => request.path === "/session").length
         await openProjectDraft(page, target.name)
-        await expect(page.locator('.web-session-sidebar a[data-titlebar-tab-link][href*="/new-session"]')).toHaveCount(
-          0,
-        )
+        await expect(page.locator('[data-component="web-session-history"]')).toBeVisible()
+        await expect(
+          page.locator(
+            '[data-component="web-session-history"] a[data-action="history-session-select"][href*="/new-session"]',
+          ),
+        ).toHaveCount(0)
         await selectModel(page)
         await page.locator('[data-action="prompt-permission"]').click()
         await page.getByRole("menuitemradio", { name: "Bypass permissions", exact: true }).click()
@@ -298,9 +303,11 @@ test.describe(`Real Web sessions with ${model.providerID}/${model.id}`, () => {
       // Change conversations while provider streams and tool calls are in flight.
       for (const target of [targets[0], targets[1], targets[2]]) {
         console.log(`Switching to ${target.name}`)
-        await page
-          .locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${sessionHref(baseURL, target.sessionID)}"]`)
-          .click()
+        const historySessionLink = page.locator(
+          `[data-component="web-session-history"] a[data-action="history-session-select"][href="${sessionHref(baseURL, target.sessionID)}"]`,
+        )
+        await expandHistorySession(historySessionLink)
+        await historySessionLink.click()
         await expect(page).toHaveURL(sessionHref(baseURL, target.sessionID))
         await expect(page.locator('[data-component="session-timeline"]')).toContainText(target.marker)
         await expect(page.locator('[data-action="prompt-submit"]')).toHaveAttribute("aria-label", /^(Stop|Send)$/)
@@ -401,9 +408,11 @@ test.describe(`Real Web sessions with ${model.providerID}/${model.id}`, () => {
           body: JSON.stringify({ sessionID: target.sessionID, directory: target.directory, history }),
           contentType: "application/json",
         })
-        await page
-          .locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${sessionHref(baseURL, target.sessionID)}"]`)
-          .click()
+        const historySessionLink = page.locator(
+          `[data-component="web-session-history"] a[data-action="history-session-select"][href="${sessionHref(baseURL, target.sessionID)}"]`,
+        )
+        await expandHistorySession(historySessionLink)
+        await historySessionLink.click()
         await page.reload()
         await expect(page).toHaveURL(sessionHref(baseURL, target.sessionID))
         await expect(page.locator('[data-component="session-timeline"]')).toContainText(target.marker)
@@ -552,7 +561,7 @@ test("retained multi-session tasks resume and survive independent Web reloads", 
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
   const target = audit.targets[2]
-  const client = createStodexClient({ baseUrl: backend, directory: target.directory })
+  const client = createStodexClient({ headers: realServerHeaders(), baseUrl: backend, directory: target.directory })
   const approvalPage = await context.newPage()
   approvalPage.on("pageerror", (error) => errors.push(error.message))
   const approvalAbort = new AbortController()
@@ -591,9 +600,11 @@ test("retained multi-session tasks resume and survive independent Web reloads", 
       expect((await readFile(path.join(item.directory, "RESULT.md"), "utf8")).trim().length).toBeGreaterThan(20)
       const checked = await execute("bun", ["test"], { cwd: item.directory, timeout: 30_000 })
       await writeFile(path.join(path.dirname(auditPath!), `${item.name}-tests.log`), checked.stdout + checked.stderr)
-      await page
-        .locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${sessionHref(baseURL, item.sessionID)}"]`)
-        .click()
+      const historySessionLink = page.locator(
+        `[data-component="web-session-history"] a[data-action="history-session-select"][href="${sessionHref(baseURL, item.sessionID)}"]`,
+      )
+      await expandHistorySession(historySessionLink)
+      await historySessionLink.click()
       await page.reload()
       await expect(page).toHaveURL(sessionHref(baseURL, item.sessionID))
       await expect(page.locator('[data-component="session-timeline"]')).toContainText(projects[index].marker)
@@ -793,7 +804,7 @@ async function monitorPermissions(
   while (!signal.aborted) {
     for (const target of targets.filter((item) => item.sessionID)) {
       if (signal.aborted) return
-      const client = createStodexClient({ baseUrl: backend, directory: target.directory })
+      const client = createStodexClient({ headers: realServerHeaders(), baseUrl: backend, directory: target.directory })
       const [legacy, native] = await Promise.all([
         client.permission.list({ directory: target.directory }, options()),
         client.v2.permission.request.list({ location: { directory: target.directory } }, options()),

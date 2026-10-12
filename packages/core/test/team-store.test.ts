@@ -15,6 +15,41 @@ import { tmpdir } from "./fixture/tmpdir"
 const it = testEffect(Layer.empty)
 
 describe("Claude team store", () => {
+  it.live("listing keeps creation order and observes external updates and invalid files", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.gen(function* () {
+        const store = yield* TeamStore.Service
+        const fs = yield* FSUtil.Service
+        const created = yield* store.create({
+          name: "listing-seed", leadAgentId: "team-lead", leadSessionID: "ses_seed",
+          leadAgentType: "general", cwd: tmp.path,
+        })
+        yield* Effect.forEach(Array.from({ length: 20 }, (_, index) => index), (index) =>
+          fs.writeWithDirs(path.join(tmp.path, "teams", `team-${index}`, "team.json"), JSON.stringify({
+            ...created.info, name: `team-${index}`, createdAt: 20 - index,
+            members: [{ ...created.info.members[0], sessionID: `ses_member_${index}` }],
+          })),
+        )
+        yield* fs.writeWithDirs(path.join(tmp.path, "teams", "incomplete", "team.json"), "{")
+        yield* fs.writeWithDirs(path.join(tmp.path, "teams", "invalid", "team.json"), "{}")
+        const listed = yield* store.list()
+        expect(listed).toHaveLength(21)
+        expect(listed.slice(0, 20).map((team) => team.name)).toEqual(
+          Array.from({ length: 20 }, (_, index) => `team-${19 - index}`),
+        )
+        expect((yield* store.findBySession("ses_member_11"))?.name).toBe("team-11")
+        const changed = { ...listed[0], createdAt: created.info.createdAt + 1 }
+        yield* fs.writeWithDirs(path.join(tmp.path, "teams", changed.name, "team.json"), JSON.stringify(changed))
+        expect((yield* store.list()).at(-1)).toEqual(changed)
+      }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([TeamStore.node, FSUtil.node]), [
+        [Database.node, Database.layerFromPath(":memory:")],
+        [Global.node, Global.layerWith({ data: tmp.path, state: tmp.path })],
+      ]))),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
   it.live("member identities cannot share a sanitized mailbox", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),

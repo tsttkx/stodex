@@ -1,3 +1,4 @@
+import { expandHistorySession } from "../utils/history-navigation"
 import { expect, test, type Page } from "@playwright/test"
 import type { SessionMessage } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -21,64 +22,73 @@ const sessions = projects.map((item, index) =>
   }),
 )
 const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session/${id}`
-const preview = '[data-component="session-tab-popover"]'
+const preview = '[data-component="web-history-preview"]'
 const link = (page: Page, index: number) =>
-  page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(sessions[index].id)}"]`)
+  page.locator(`.web-session-sidebar a[data-action="history-session-select"][href="${href(sessions[index].id)}"]`)
 
 test.use({ viewport: { width: 1440, height: 960 } })
 
-test("a sidebar preview does not intercept the adjacent project session click", async ({ page }) => {
+test("project headings match recent row hover and current selection", async ({ page }) => {
+  await setup(page)
+  await page.locator('[data-action="history-projects"]').click()
+  const current = page.locator('[data-action="history-directory-toggle"][data-active="true"]')
+  const recent = page.locator('.web-history-recent .web-history-row[data-active="true"]')
+  const appearance = await recent.evaluate((element) => ({
+    background: getComputedStyle(element).backgroundColor,
+    radius: getComputedStyle(element).borderRadius,
+  }))
+  await page.mouse.move(600, 40)
+  await expect(current).toHaveCSS("background-color", appearance.background)
+  await expect(current).toHaveCSS("border-radius", appearance.radius)
+  const other = page.locator('[data-action="history-directory-toggle"]').filter({ hasText: names[1] })
+  await other.hover()
+  await expect(other).toHaveCSS("background-color", appearance.background)
+  await page.mouse.move(600, 40)
+  await expect(other).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+  await page.locator(`.web-history-recent a[data-session-id="${sessions[1].id}"]`).click()
+  await expect(other).toHaveAttribute("data-active", "true")
+  await page.mouse.move(600, 40)
+  await expect(other).toHaveCSS("background-color", appearance.background)
+  await page.screenshot({ path: ".tmp/sidebar-performance/project-selection.png" })
+})
+
+test("hovering a history title never intercepts an adjacent session click", async ({ page }) => {
   await setup(page)
   await link(page, 0).hover()
+  await expect(page.locator(preview).locator("span[title]")).toHaveAttribute("title", sessions[0].directory)
   await expect(page.locator(preview)).toBeVisible()
-  // The noninteractive preview really covers the adjacent row at this viewport;
-  // keep a normal pointer click so a blocking overlay cannot be bypassed.
-  const card = await page.locator(preview).boundingBox()
   const adjacent = await link(page, 1).boundingBox()
-  expect(card).not.toBeNull()
-  expect(adjacent).not.toBeNull()
-  if (!card || !adjacent) throw new Error("Expected visible preview and adjacent session")
-  expect(card.y).toBeLessThan(adjacent.y + adjacent.height / 2)
-  expect(card.y + card.height).toBeGreaterThan(adjacent.y + adjacent.height / 2)
-  await test.info().attach("preview-pointer-boundary", {
-    body: JSON.stringify(
-      await page.locator(preview).evaluate(
-        (element, point) => {
-          const hit = document.elementFromPoint(point.x, point.y)
-          return {
-            contentPointerEvents: getComputedStyle(element).pointerEvents,
-            positionerPointerEvents: element.parentElement
-              ? getComputedStyle(element.parentElement).pointerEvents
-              : undefined,
-            hitTag: hit?.tagName,
-            hitSlot: hit?.getAttribute("data-slot"),
-            hitPreview: !!hit?.closest('[data-component="session-tab-popover"]'),
-          }
-        },
-        { x: adjacent.x + adjacent.width / 2, y: adjacent.y + adjacent.height / 2 },
-      ),
-    ),
-    contentType: "application/json",
-  })
+  if (!adjacent) throw new Error("Expected an adjacent history row")
+  expect(
+    await link(page, 1).evaluate((element) => {
+      const box = element.getBoundingClientRect()
+      return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    }),
+  ).toBe(true)
   await link(page, 1).click()
   await expect(page).toHaveURL(href(sessions[1].id))
   await expect(page.locator('[data-component="session-timeline"]')).toContainText("Transcript stock-reducer")
+  await page.mouse.move(500, 20)
   await link(page, 1).hover()
-  await expect(page.locator(preview)).toBeVisible()
+  await expect(page.locator(preview).locator("span[title]")).toHaveAttribute("title", sessions[1].directory)
   await link(page, 2).click()
   await expect(page).toHaveURL(href(sessions[2].id))
 })
 
-test("sidebar previews keep each directory's metadata when projects share the global ID", async ({ page }) => {
+test("history titles and selected working directories stay distinct when projects share the global ID", async ({
+  page,
+}) => {
   await setup(page)
   for (const index of [0, 1, 2, 0]) {
-    await page.mouse.move(900, 450)
-    await expect(page.locator(preview)).toBeHidden()
     await link(page, index).hover()
-    await expect(page.locator(preview)).toBeVisible()
-    await expect(page.locator(`${preview} [data-slot="project"]`)).toHaveText(projects[index].name)
-    await expect(page.locator(`${preview} [data-slot="detail"]`)).toHaveText(projects[index].worktree)
-    await expect(page.locator(`${preview} [data-slot="title"]`)).toHaveText(sessions[index].title)
+    await expect(link(page, index)).toHaveText(sessions[index].title)
+    await expect(page.locator(preview).locator("span[title]")).toHaveAttribute("title", sessions[index].directory)
+    await link(page, index).click()
+    await expect(page).toHaveURL(href(sessions[index].id))
+    await expect(page.locator('[data-component="session-timeline"]')).toContainText(`Transcript ${names[index]}`)
+    await page.mouse.move(500, 20)
+    await link(page, index).hover()
+    await expect(page.locator(preview).locator("span[title]")).toHaveAttribute("title", projects[index].worktree)
   }
 })
 
@@ -92,9 +102,8 @@ async function setup(page: Page) {
   })
   await page.route(/\/(?:project(?:\/current)?|path)(?:\?.*)?$/, async (route) => {
     const url = new URL(route.request().url())
-    const directory = (
-      route.request().headers()["x-stodex-directory"] ?? url.searchParams.get("directory")
-    )?.replaceAll("\\", "/")
+    const header = route.request().headers()["x-stodex-directory"]
+    const directory = (header ? decodeURIComponent(header) : url.searchParams.get("directory"))?.replaceAll("\\", "/")
     const current = projects.find((item) => item.worktree === directory) ?? projects[2]
     if (url.pathname === "/project") return route.fulfill({ json: projects })
     if (url.pathname === "/project/current") return route.fulfill({ json: current })
@@ -142,5 +151,6 @@ async function setup(page: Page) {
   )
   await page.goto(href(sessions[2].id))
   await expect(page.locator('[data-component="session-timeline"]')).toContainText("Transcript csv-records")
+  for (const index of [0, 1]) await expandHistorySession(link(page, index))
   for (const index of [0, 1, 2]) await expect(link(page, index)).toBeVisible()
 }

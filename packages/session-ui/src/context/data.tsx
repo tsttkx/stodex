@@ -33,7 +33,7 @@ type Data = {
     [messageID: string]: Part[]
   }
   part_text_accum_delta?: {
-    [partID: string]: string
+    [messagePartKey: string]: string
   }
 }
 

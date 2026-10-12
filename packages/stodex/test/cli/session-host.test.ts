@@ -32,6 +32,111 @@ function cleanup(hosts: ReturnType<typeof SessionHost.manager>, sessionID: Sessi
 }
 
 describe("independent Session hosts (real CLI processes)", () => {
+  cliIt.live("Web saves before cold host startup, cancels during handoff, and activates an exact retry once", ({ home, llm }) =>
+    Effect.gen(function* () {
+      const stateDirectory = path.join(home, "early-web-hosts")
+      const hosts = SessionHost.manager({ stateDirectory, env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))) })
+      const source = SessionSchema.ID.create()
+      const target = SessionSchema.ID.create()
+      yield* Effect.addFinalizer(() => Effect.all([cleanup(hosts, source, stateDirectory), cleanup(hosts, target, stateDirectory)]))
+      const a = yield* hosts.ensure({ sessionID: source, directory: home })
+      const post = (route: string, body: unknown = {}, url = a.url, headers = a.headers) => fetch(`${url}${route}`, {
+        method: "POST", headers: { ...headers, Origin: url, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+      })
+      const model = { providerID: "test", id: "test-model" }
+      const first = { id: "msg_web_cold_cancel", prompt: { text: "Cancelled before startup", execution: { interactive: true } }, model, agent: "general" }
+      yield* Effect.promise(async () => {
+        expect((await post("/api/session", { id: target, location: { directory: home }, model })).ok).toBe(true)
+        const admitted = await post(`/web/session/${target}/submit`, first)
+        expect(admitted.status).toBe(200)
+        expect(await admitted.json()).toMatchObject({ data: { id: first.id, sessionID: target } })
+        // A cold process cannot register before the response: admission is independent of readiness.
+        expect(await SessionHost.find(target, { stateDirectory })).toBeUndefined()
+        const cancelled = await post(`/web/session/${target}/interrupt`, { inputIDs: [first.id] })
+        expect(cancelled.status).toBe(200)
+        expect(await cancelled.json()).toEqual({ cancelled: [first.id] })
+      })
+      const b = yield* hosts.ensure({ sessionID: target, directory: home })
+      yield* Effect.promise(async () => {
+        const retry = await post(`/web/session/${target}/submit`, first)
+        expect(await retry.json()).toMatchObject({ data: { cancelledSeq: expect.any(Number) } })
+        const activate = await post(`/api/session/${target}/input/${first.id}/activate`, {}, b.url, b.headers)
+        expect(activate.status).toBe(204)
+        const messages = await fetch(`${b.url}/api/session/${target}/message`, { headers: b.headers })
+        expect(await messages.text()).not.toContain(first.prompt.text)
+      })
+      expect(yield* llm.calls).toBe(0)
+      yield* llm.pushMatch(hit => Array.isArray(hit.body.tools) && hit.body.tools.length > 0, reply().text("EARLY_WEB_REPLY").stop())
+      const second = { ...first, id: "msg_web_cold_success", prompt: { text: "Reply once after saved admission", execution: { interactive: true } } }
+      yield* Effect.promise(async () => {
+        const results = await Promise.all([post(`/web/session/${target}/submit`, second), post(`/web/session/${target}/submit`, second)])
+        expect(results.map(result => result.status)).toEqual([200, 200])
+      })
+      yield* pollWithTimeout(Effect.promise(async () => (await (await fetch(`${b.url}/api/session/${target}/message`, { headers: b.headers })).text()).includes("EARLY_WEB_REPLY") ? true : undefined), "Saved Web prompt did not run on its owner", "30 seconds")
+      yield* Effect.promise(async () => {
+        // Retrying completed admission must not invoke provider history again.
+        expect((await post(`/web/session/${target}/submit`, second)).status).toBe(200)
+        expect((await post(`/api/session/${target}/input/${second.id}/activate`, {}, b.url, b.headers)).status).toBe(204)
+        const wrongOwner = await post(`/api/session/${target}/input/msg_does_not_exist/activate`)
+        expect(wrongOwner.status).toBe(409)
+        const denied = await fetch(`${a.url}/web/session/${target}/submit`, { method: "POST", headers: { ...a.headers, Origin: "https://untrusted.example", "Content-Type": "application/json" }, body: JSON.stringify(second) })
+        expect(denied.ok).toBe(false)
+      })
+      expect((yield* llm.hits).filter(hit => Array.isArray(hit.body.tools) && hit.body.tools.length > 0)).toHaveLength(1)
+    }), 180_000)
+
+  cliIt.live("Web reconnects a historical session to its CLI host and releases browser presence", ({ home, llm }) =>
+    Effect.gen(function* () {
+      const stateDirectory = path.join(home, "web-hosts")
+      const hosts = SessionHost.manager({ stateDirectory, env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))) })
+      const first = SessionSchema.ID.create()
+      const second = SessionSchema.ID.create()
+      yield* Effect.addFinalizer(() => Effect.all([cleanup(hosts, first, stateDirectory), cleanup(hosts, second, stateDirectory)]))
+      const a = yield* hosts.ensure({ sessionID: first, directory: home })
+      const b = yield* hosts.ensure({ sessionID: second, directory: home })
+      const post = async (url: string, headers: Readonly<Record<string, string>>, body: unknown = {}) => {
+        const response = await fetch(url, { method: "POST", headers: { ...headers, Origin: new URL(url).origin, "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`)
+        return response
+      }
+      yield* Effect.promise(async () => {
+        for (const host of [a, b]) await post(`${host.url}/api/session`, host.headers, { id: host.sessionID, location: { directory: home }, model: { providerID: "test", id: "test-model" } })
+      })
+      // The browser is still on A when it selects B, just as after a CLI resume.
+      const target = yield* Effect.promise(async () => (await (await post(`${a.url}/web/session/${second}/connect`, a.headers)).json()).connection)
+      expect(target.url).toBe(b.url)
+      expect(target.authorization).toBe(b.headers.Authorization)
+      expect((yield* hosts.ensure({ sessionID: second, directory: home })).pid).toBe(b.pid)
+      expect(yield* Effect.promise(async () => (await (await post(`${b.url}/web/session/${second}/connect`, b.headers)).json()).connection)).toBeNull()
+      const abort = new AbortController()
+      yield* Effect.addFinalizer(() => Effect.sync(() => abort.abort()))
+      const stream = yield* Effect.promise(() => fetch(`${target.url}/global/event`, { headers: { Authorization: target.authorization, "x-stodex-client": "web" }, signal: abort.signal }))
+      expect(stream.ok).toBe(true)
+      const reader = stream.body!.getReader()
+      const consuming = (async () => { while (!(await reader.read()).done) {} })().catch(() => undefined)
+      yield* Effect.addFinalizer(() => Effect.promise(async () => { abort.abort(); await reader.cancel().catch(() => undefined); await consuming }))
+      const status = () => Effect.promise(async () => (await (await fetch(`${b.url}/web/connection`, { headers: b.headers })).json()).clients)
+      yield* pollWithTimeout(status().pipe(Effect.map(n => n === 1 ? true : undefined)), "Web presence missing", "15 seconds")
+      const alias = yield* Effect.promise(async () => (await (await fetch(`${b.url.replace("127.0.0.1", "localhost")}/web/connection`, { headers: b.headers })).json()).clients)
+      expect(alias).toBe(1)
+      expect((yield* Effect.promise(() => SessionHost.attachment(second, { stateDirectory }))).attached).toBe(true)
+      yield* llm.pushMatch(hit => Array.isArray(hit.body.tools) && hit.body.tools.length > 0, reply().text("WEB_RESUMED_REPLY").stop())
+      yield* Effect.promise(async () => {
+        await post(`${target.url}/api/session/${second}/runtime/open`, { Authorization: target.authorization })
+        await post(`${target.url}/api/session/${second}/prompt`, { Authorization: target.authorization }, { prompt: { text: "Reply to the historical session from Web" } })
+      })
+      yield* pollWithTimeout(Effect.promise(async () => (await (await fetch(`${b.url}/api/session/${second}/message`, { headers: b.headers })).text()).includes("WEB_RESUMED_REPLY") ? true : undefined), "Web prompt never received an assistant reply", "30 seconds")
+      expect((yield* llm.hits).filter(hit => Array.isArray(hit.body.tools) && hit.body.tools.length > 0)).toHaveLength(1)
+      abort.abort()
+      yield* Effect.promise(() => reader.cancel().catch(() => undefined))
+      yield* pollWithTimeout(status().pipe(Effect.map(n => n === 0 ? true : undefined)), "Web presence was not released", "15 seconds")
+      expect((yield* Effect.promise(() => SessionHost.attachment(second, { stateDirectory }))).attached).toBe(false)
+      const denied = yield* Effect.promise(() => fetch(`${a.url}/web/session/${second}/connect`, { method: "POST" }))
+      expect(denied.status).toBe(401)
+      const remote = yield* Effect.promise(() => fetch(`${a.url}/web/session/${second}/connect`, { method: "POST", headers: { ...a.headers, Origin: "https://untrusted.example" } }))
+      expect(remote.status).not.toBe(200)
+    }), 180_000)
+
   for (const background of [false, true])
     cliIt.live(
       `terminal leases preserve the shared provider and last exit respects background=${background}`,

@@ -70,7 +70,16 @@ for (const profile of profiles) {
     await timeline.send(status("busy"), 150)
 
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(profile.thinking ? 1 : 0)
+    if (profile.body) {
+      await expect(page.locator(".assistant-process-header")).toHaveAttribute("aria-expanded", "true")
+      const disclosure = page.locator(".assistant-process-step-label")
+      await expect(disclosure).toContainText("Inspecting stability")
+      await disclosure.click()
+    }
     await expect(page.locator(`[data-timeline-part-id="${reasoningID}"]`)).toHaveCount(profile.body ? 1 : 0)
+    if (profile.body) {
+      await expect(page.locator(`[data-timeline-part-id="${reasoningID}"]`)).toContainText("Inspecting stability")
+    }
     if (!profile.summaries && profile.reasoning.trim()) {
       await expect(page.getByText("Inspecting stability", { exact: true })).toBeVisible()
     }

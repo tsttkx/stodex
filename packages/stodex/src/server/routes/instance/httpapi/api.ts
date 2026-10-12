@@ -38,6 +38,7 @@ import { LocationMiddleware } from "@stodex-ai/server/location"
 import { SessionLocationMiddleware } from "@stodex-ai/server/middleware/session-location"
 import { GlobalApi } from "./groups/global"
 import { NativeApi } from "./groups/native"
+import { WebConnectionApi } from "./groups/web-connection"
 import { Authorization } from "./middleware/authorization"
 import { SchemaErrorMiddleware } from "./middleware/schema-error"
 
@@ -65,6 +66,7 @@ export const RootHttpApi = HttpApi.make("stodex-root")
   .addHttpApi(ControlPlaneApi)
   .addHttpApi(GlobalApi)
   .addHttpApi(NativeApi)
+  .addHttpApi(WebConnectionApi)
   .middleware(SchemaErrorMiddleware)
   .middleware(Authorization)
 

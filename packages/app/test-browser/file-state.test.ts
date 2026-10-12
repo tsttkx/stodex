@@ -1,5 +1,7 @@
 import { beforeAll, expect, mock, test } from "bun:test"
-import { createMemo, createRoot, createSignal } from "solid-js"
+import { createComponent, createMemo, createSignal, type Accessor } from "solid-js"
+import { render } from "solid-js/web"
+import { MemoryRouter } from "@solidjs/router"
 import { ServerScope } from "../src/utils/server-scope"
 
 const context = { init: (): unknown => undefined }
@@ -14,12 +16,6 @@ beforeAll(async () => {
     },
   }))
   mock.module("@/context/platform", () => ({ usePlatform: () => ({ platform: "web" }) }))
-  mock.module("@solidjs/router", () => ({
-    useParams: () => ({}),
-    useLocation: () => ({ pathname: "", query: {} }),
-    useNavigate: () => () => undefined,
-    useSearchParams: () => [{}, () => undefined],
-  }))
   mock.module("@/context/sdk", () => ({
     useSDK: () => () => ({
       directory: directory(),
@@ -29,7 +25,20 @@ beforeAll(async () => {
       event: { listen: () => () => undefined },
     }),
   }))
-  mock.module("@/context/sync", () => ({ useSync: () => undefined }))
+  mock.module("@/context/sync", () => ({
+    useSync: () => () => ({
+      data: {
+        path: {
+          directory: directory(),
+          directoryStatus: "available",
+          worktree: directory(),
+          home: "/fixture-home",
+          state: "/fixture-state",
+          config: "/fixture-config",
+        },
+      },
+    }),
+  }))
   mock.module("@/context/server-sdk", () => ({ useServerSDK: () => () => ({ scope: ServerScope.local }) }))
   mock.module("@/context/language", () => ({ useLanguage: () => ({ t: (key: string) => key }) }))
   mock.module("@/context/layout", () => ({ useLayout: () => ({ tabs: () => ({ all: () => [] }) }) }))
@@ -40,25 +49,41 @@ beforeAll(async () => {
 test.each(["constructor", "__proto__", "toString"])(
   "file state loads prototype-named file %s after directory changes",
   async (name) => {
-    const state = createRoot((dispose) => {
-      const file = context.init() as ReturnType<typeof files.useFile>
-      return { dispose, file, content: createMemo(() => file.get(name)?.content?.content) }
-    })
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const state: { file?: ReturnType<typeof files.useFile>; content?: Accessor<string | undefined> } = {}
+    // File's navigation guard requires the same real Router owner as the app.
+    const dispose = render(
+      () =>
+        createComponent(MemoryRouter, {
+          root: () => {
+            const file = context.init() as ReturnType<typeof files.useFile>
+            state.file = file
+            state.content = createMemo(() => file.get(name)?.content?.content)
+            return undefined
+          },
+        }),
+      container,
+    )
     try {
+      const file = state.file
+      const content = state.content
+      if (!file || !content) throw new Error("File context was not mounted within MemoryRouter")
       for (const next of ["first", "second"]) {
         setDirectory(`/file-state-${name}-${next}`)
-        expect(state.file.get(name)).toBeUndefined()
-        await state.file.load(name)
-        expect(state.file.get(name)).toMatchObject({
+        expect(file.get(name)).toBeUndefined()
+        await file.load(name)
+        expect(file.get(name)).toMatchObject({
           path: name,
           loaded: true,
           loading: false,
           content: { content: "fixture" },
         })
-        expect(state.content()).toBe("fixture")
+        expect(content()).toBe("fixture")
       }
     } finally {
-      state.dispose()
+      dispose()
+      container.remove()
     }
   },
 )

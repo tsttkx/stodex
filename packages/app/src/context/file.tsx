@@ -1,3 +1,4 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { createSimpleContext } from "@stodex-ai/ui/context"
@@ -60,7 +61,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
   gate: false,
   init: () => {
     const sdk = useSDK()
-    useSync()
+    const sync = useSync()
     const params = useParams()
     const serverSDK = useServerSDK()
     const language = useLanguage()
@@ -68,6 +69,8 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const layout = useLayout()
 
     const scope = createMemo(() => sdk().directory)
+    const directoryReady = () =>
+      platform.platform !== "web" || webDirectoryStatus(sync().data.path, scope()) === "available"
     const path = createPathHelpers(scope)
     const tabs = layout.tabs(() =>
       SessionStateKey.from(serverSDK().scope, SessionRouteKey.fromRoute(base64Encode(sdk().directory), params.id)),
@@ -86,9 +89,11 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       scope,
       normalizeDir: path.normalizeDir,
       list: (dir) =>
-        sdk()
-          .client.file.list({ path: dir })
-          .then((x) => (x.data ?? []).map((node) => ({ ...node, path: path.normalizeDir(node.path) }))),
+        !directoryReady()
+          ? Promise.resolve([])
+          : sdk()
+              .client.file.list({ path: dir })
+              .then((x) => (x.data ?? []).map((node) => ({ ...node, path: path.normalizeDir(node.path) }))),
       onError: (message) => {
         showToast({
           variant: "error",
@@ -176,6 +181,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     }
 
     const load = (input: string, options?: { force?: boolean }) => {
+      if (!directoryReady()) return Promise.resolve()
       const file = path.normalize(input)
       if (!file) return Promise.resolve()
 
@@ -215,6 +221,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     }
 
     const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal }) => {
+      if (!directoryReady()) return Promise.resolve([])
       const client = sdk().client
       const fresh = platform.platform === "web"
       const request = (signal?: AbortSignal) =>
@@ -267,6 +274,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     // CodeBuddy saveTab: coalesce saves and drain edits made while the request is in flight.
     const save = (input: string): Promise<boolean> => {
+      if (!directoryReady()) return Promise.resolve(false)
       const key = path.normalize(input)
       const pending = saving.get(key)
       if (pending) return pending
@@ -275,7 +283,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       const run = async () => {
         for (;;) {
           const current = store.file[key]
-          if (!current || scope() !== directory) return false
+          if (!directoryReady() || !current || scope() !== directory) return false
           if (current.draft === undefined) return true
           const text = current.draft
           const base = current.baseContent ?? current.content?.content ?? ""
@@ -359,13 +367,17 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       tab: path.tab,
       pathFromTab: path.pathFromTab,
       tree: {
-        list: tree.listDir,
-        refresh: (input: string) => tree.listDir(input, { force: true }),
+        list: (...args: Parameters<typeof tree.listDir>) =>
+          directoryReady() ? tree.listDir(...args) : Promise.resolve(),
+        refresh: (input: string) => (directoryReady() ? tree.listDir(input, { force: true }) : Promise.resolve()),
         state: tree.dirState,
         children: tree.children,
-        expand: tree.expandDir,
+        expand: (...args: Parameters<typeof tree.expandDir>) => {
+          if (directoryReady()) tree.expandDir(...args)
+        },
         collapse: tree.collapseDir,
         toggle(input: string) {
+          if (!directoryReady()) return
           if (tree.dirState(input)?.expanded) {
             tree.collapseDir(input)
             return

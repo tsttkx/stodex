@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import path from "node:path"
+import { symlink } from "node:fs/promises"
 import { describe, expect } from "bun:test"
 import { Flag } from "@stodex-ai/core/flag/flag"
 import { ConfigProvider, Effect, Layer, Option } from "effect"
@@ -13,12 +15,14 @@ import {
   HttpServerResponse,
 } from "effect/unstable/http"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { RuntimeFlags } from "../../src/effect/runtime-flags"
 import { ServerAuth } from "../../src/server/auth"
 import { uiAuthorizationRouterMiddleware } from "../../src/server/routes/instance/httpapi/middleware/authorization"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
-import { serveEmbeddedUIEffect, serveUIEffect } from "../../src/server/shared/ui"
+import { localUI, serveEmbeddedUIEffect, serveUIEffect } from "../../src/server/shared/ui"
 import { testEffect } from "../lib/effect"
+import { tmpdirScoped } from "../fixture/fixture"
 
 const testStateLayer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -41,7 +45,9 @@ const testStateLayer = Layer.effectDiscard(
 )
 
 const fsUtilLayer = AppNodeBuilder.build(FSUtil.node)
-const it = testEffect(Layer.mergeAll(testStateLayer, fsUtilLayer, RuntimeFlags.layer()))
+const it = testEffect(
+  Layer.mergeAll(testStateLayer, fsUtilLayer, AppNodeBuilder.build(CrossSpawnSpawner.node), RuntimeFlags.layer()),
+)
 
 function authConfigLayer(input?: { password?: string; username?: string }) {
   return ServerAuth.Config.configLayer({
@@ -381,7 +387,67 @@ describe("HttpApi UI fallback", () => {
     }),
   )
 
-  it.live("allows embedded UI terminal wasm and theme preload CSP", () =>
+  it.live("serves newly promoted local assets with the same cached inventory and keeps SPA routes", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const fs = yield* FSUtil.Service
+      yield* Effect.promise(() => Bun.write(path.join(directory, "index.html"), "<html>old</html>"))
+      const files = yield* Effect.promise(() => localUI(directory))
+      expect(files).not.toBeNull()
+      if (!files) throw new Error("missing local UI fixture")
+      yield* Effect.promise(() => Bun.write(path.join(directory, "assets", "new.js"), "export const promoted = true"))
+      yield* Effect.promise(() =>
+        Bun.write(path.join(directory, "index.html"), '<html><script src="/assets/new.js"></script></html>'),
+      )
+      expect(files["assets/new.js"]).toBeUndefined()
+      const asset = yield* serveEmbeddedUIEffect("/assets/new.js", fs, files).pipe(Effect.map(HttpServerResponse.toWeb))
+      expect(asset.status).toBe(200)
+      expect(asset.headers.get("content-type")).toContain("javascript")
+      expect(yield* responseText(asset)).toBe("export const promoted = true")
+      const route = yield* serveEmbeddedUIEffect("/server/local/session/ses_test", fs, files).pipe(
+        Effect.map(HttpServerResponse.toWeb),
+      )
+      expect(route.status).toBe(200)
+      expect(route.headers.get("content-security-policy")).toContain("default-src 'self'")
+      expect(yield* responseText(route)).toContain("/assets/new.js")
+    }),
+  )
+
+  it.live("returns real 404s for absent assets, source maps, malformed paths and local junction escapes", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const outside = yield* tmpdirScoped()
+      const fs = yield* FSUtil.Service
+      yield* Effect.promise(() => Bun.write(path.join(directory, "index.html"), "<html>shell</html>"))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "assets", "app.js.map"), "private source"))
+      yield* Effect.promise(() => Bun.write(path.join(outside, "outside.js"), "outside root"))
+      const files = yield* Effect.promise(() => localUI(directory))
+      if (!files) throw new Error("missing local UI fixture")
+      yield* Effect.promise(() =>
+        symlink(outside, path.join(directory, "escape"), process.platform === "win32" ? "junction" : "dir"),
+      )
+      for (const requestPath of [
+        "/assets/missing.js",
+        "/missing.css",
+        "/assets/app.js.map",
+        "/%",
+        "/%2e%2e/outside.js",
+        "/%5coutside.js",
+        "/C:/outside.js",
+        "/escape/outside.js",
+      ]) {
+        const response = yield* serveEmbeddedUIEffect(requestPath, fs, files).pipe(Effect.map(HttpServerResponse.toWeb))
+        expect(response.status).toBe(404)
+        expect(yield* responseText(response)).not.toContain("outside root")
+      }
+      const embedded = yield* serveEmbeddedUIEffect("/assets/missing.js", fs, {
+        "index.html": path.join(directory, "index.html"),
+      }).pipe(Effect.map(HttpServerResponse.toWeb))
+      expect(embedded.status).toBe(404)
+    }),
+  )
+
+  it.live("allows terminal wasm, theme preload and sandboxed browser frames without enabling remote scripts", () =>
     Effect.gen(function* () {
       const script = 'document.documentElement.dataset.theme = "dark"'
 
@@ -407,6 +473,10 @@ describe("HttpApi UI fallback", () => {
       expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'")
       expect(csp).toContain(`'sha256-${createHash("sha256").update(script).digest("base64")}'`)
       expect(csp).toContain("connect-src * data:")
+      expect(csp).toContain("frame-src 'self' http: https:")
+      expect(csp.split(";").find((directive) => directive.trim().startsWith("script-src"))).toBe(
+        ` script-src 'self' 'wasm-unsafe-eval' 'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+      )
     }),
   )
 

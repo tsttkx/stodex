@@ -382,6 +382,8 @@ export namespace Text {
       assistantMessageID: SessionMessage.ID,
       textID: Schema.String,
       delta: Schema.String,
+      // Starting character position in JavaScript UTF-16 code units.
+      offset: NonNegativeInt.pipe(optional),
     },
   })
   export type Delta = typeof Delta.Type
@@ -420,6 +422,8 @@ export namespace Reasoning {
       assistantMessageID: SessionMessage.ID,
       reasoningID: Schema.String,
       delta: Schema.String,
+      // Starting character position in JavaScript UTF-16 code units.
+      offset: NonNegativeInt.pipe(optional),
     },
   })
   export type Delta = typeof Delta.Type

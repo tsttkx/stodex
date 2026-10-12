@@ -51,19 +51,19 @@ export const run: typeof import("./public/entrypoint").run = Effect.fn("Tui.run"
         loadTheme: () => theme(input.config.theme),
         saveTheme: (setting) => input.saveTheme?.(setting),
       })
-      const root = await createRoot({ exitOnCtrlC: false, patchConsole: true })
       const keybindings = createKeybindingRuntime({
         configDirectory,
         directory: input.directory,
         overrides: input.config.keybinds,
       })
-      const exit = () => root.unmount()
-      root.render(
-        <ThemeProvider initialState={theme(input.config.theme)} onThemeSave={input.saveTheme}>
-          <TuiRoot input={input} keybindings={keybindings} onExit={exit} />
-        </ThemeProvider>,
-      )
+      const root = await createRoot({ exitOnCtrlC: false, patchConsole: true })
       try {
+        const exit = () => root.unmount()
+        root.render(
+          <ThemeProvider initialState={theme(input.config.theme)} onThemeSave={input.saveTheme}>
+            <TuiRoot input={input} keybindings={keybindings} onExit={exit} />
+          </ThemeProvider>,
+        )
         await root.waitUntilExit()
       } finally {
         keybindings.dispose()
@@ -96,6 +96,7 @@ export function TuiRoot({
     keybindings.setDirectory(currentInput.directory)
   }, [currentInput.directory, keybindings])
   const releaseConnection = useCallback((sessionID: string, attempt: number) => {
+    if (!input.host) return Promise.resolve()
     if (current.current.args.sessionID === sessionID ||
       (attempt !== navigation.current && pendingNavigation.current?.sessionID === sessionID)) return Promise.resolve()
     const pending = releasing.current.get(sessionID)
@@ -108,7 +109,6 @@ export function TuiRoot({
   }, [input.host])
   const navigateSession = useCallback(
     async (sessionID: string, directory: string, fromAgentView = false, prompt?: string, cancellation?: AbortSignal, agentViewReturn?: TuiInput["args"]["agentViewReturn"], sessionHint?: Session) => {
-      if (!input.host) throw new Error("This connection does not provide independent local session hosts")
       cancellation?.throwIfAborted()
       pendingNavigation.current?.controller.abort()
       const controller = new AbortController()
@@ -123,10 +123,12 @@ export function TuiRoot({
         // can acquire a new lease; otherwise its late cleanup detaches the retry.
         await releasing.current.get(sessionID)
         signal.throwIfAborted()
-        const connecting = input.host.connect(sessionID, directory)
+        const source = current.current
+        const connecting = input.host
+          ? input.host.connect(sessionID, directory)
+          : Promise.resolve({ url: source.url, headers: source.headers })
         // Local hosts share durable history. Read it while the destination host
         // starts; its event subscription reconciles writes made during attachment.
-        const source = current.current
         const sourceClient = createStodexClient({
           baseUrl: source.url,
           directory,
@@ -155,8 +157,8 @@ export function TuiRoot({
           ...input,
           ...connection,
           directory,
-          fetch: undefined,
-          events: undefined,
+          fetch: input.host ? undefined : source.fetch,
+          events: input.host ? undefined : source.events,
           args: {
             sessionID, fromAgentView, prompt,
             agentViewReturn: fromAgentView
@@ -166,7 +168,7 @@ export function TuiRoot({
               : undefined,
           },
         }
-        const client = createStodexClient({ baseUrl: next.url, directory, headers: next.headers })
+        const client = createStodexClient({ baseUrl: next.url, directory, headers: next.headers, fetch: next.fetch })
         const ready = await (async () => {
           const initial = client.session.get({ sessionID }, { throwOnError: true, signal })
           const runtime = client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal })
@@ -189,7 +191,7 @@ export function TuiRoot({
               const core = session.directory === directory && !initial.data.metadata?.sessionWorktree ? prefetchedCore : undefined
               const destination = { ...next, directory: session.directory }
               const targetClient = session.directory === directory ? client : createStodexClient({
-                baseUrl: next.url, directory: session.directory, headers: next.headers,
+                baseUrl: next.url, directory: session.directory, headers: next.headers, fetch: next.fetch,
               })
               // A stuck source host must not hold a ready destination hostage.
               // Reuse only complete prefetched history; otherwise read the destination.
@@ -225,7 +227,10 @@ export function TuiRoot({
     },
     [input, releaseConnection],
   )
-  const activeInput = useMemo(() => ({ ...currentInput, ...(input.host ? { navigateSession } : {}) }), [currentInput, input.host, navigateSession])
+  const activeInput = useMemo(
+    () => ({ ...currentInput, navigateSession: input.host ? navigateSession : input.navigateSession ?? navigateSession }),
+    [currentInput, input.host, input.navigateSession, navigateSession],
+  )
   const view = (
     <KeybindingSetup
       loadBindings={keybindings.load}
@@ -234,7 +239,7 @@ export function TuiRoot({
       onWarnings={setKeybindingWarnings}
     >
       <ClaudeAppStateProvider settings={{ syntaxHighlightingDisabled: input.config.syntax_highlighting_disabled ?? false }}>
-        <AppStateProvider key={`${currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput} prepared={prepared}>
+        <AppStateProvider key={`${input.host ? "local" : currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput} prepared={prepared}>
           <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} onScreenModeChange={setScreenActive} />
         </AppStateProvider>
       </ClaudeAppStateProvider>

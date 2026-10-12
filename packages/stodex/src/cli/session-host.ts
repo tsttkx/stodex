@@ -22,6 +22,7 @@ const Registration = Schema.Struct({
   version: Schema.String,
   background: Schema.Boolean,
   closing: Schema.optional(Schema.Boolean),
+  shared: Schema.optional(Schema.Boolean),
   startedAt: Schema.Number,
 })
 type Registration = typeof Registration.Type
@@ -118,6 +119,15 @@ async function connection(record: Registration, options: Options): Promise<Agent
 
 const failure = (cause: unknown) =>
   new AgentHost.Error({ message: cause instanceof Error ? cause.message : String(cause) })
+
+/** Lookup for interruption must never start a missing host. */
+export async function find(sessionID: SessionSchema.ID, options: Options = {}) {
+  const record = await read(sessionID, options)
+  if (!record) return
+  const live = await connection(record, options)
+  if (!live && alive(record.pid)) throw new Error("The Session host is alive but unavailable")
+  return live
+}
 
 /** One authenticated process per complete Session ID. This owns processes, never model execution. */
 export function manager(options: Options = {}): AgentHost.Interface & {
@@ -255,6 +265,7 @@ export function manager(options: Options = {}): AgentHost.Interface & {
         // probe must not prevent a busy host from receiving that request in the first place.
         const live = await credentials(record, options)
         if (!live) throw new Error("Session host credentials are unavailable; retry closing it")
+        if (record.shared && await sharedWork(live, sessionID)) return
         // Attachment admission uses this same lock. Once closing is persisted,
         // a new renderer cannot attach between this check and runtime settlement.
         await write(files(sessionID, options).registration, { ...record, closing: true })
@@ -272,16 +283,19 @@ export function manager(options: Options = {}): AgentHost.Interface & {
           headers: live.headers,
           signal: AbortSignal.timeout(10_000),
         })
-        if (!response.ok) {
+        const info = response.ok
+          ? Schema.decodeUnknownSync(Schema.Struct({ data: AgentView.Info }))(await response.json()).data
+          : await missingSession(live, sessionID, response.status).then(missing => missing ? undefined : false)
+        if (info === false) {
           idle.delete(sessionID)
           return
         }
-        const info = Schema.decodeUnknownSync(Schema.Struct({ data: AgentView.Info }))(await response.json()).data
         const lease = await attachment(sessionID, options)
+        const shared = record.shared && await sharedWork(live, sessionID)
         const state = idleTime(idle.get(sessionID), {
           now,
-          updatedAt: info.updatedAt,
-          eligible: !lease.attached && !info.pinned && info.status !== "working" && info.status !== "needs_input",
+          updatedAt: info?.updatedAt ?? -1,
+          eligible: !shared && !lease.attached && !info?.pinned && info?.status !== "working" && info?.status !== "needs_input",
         })
         idle.set(sessionID, state)
         if (state.elapsed < idleRetentionMs) return
@@ -289,6 +303,43 @@ export function manager(options: Options = {}): AgentHost.Interface & {
         return { record, live }
       }).pipe(Effect.flatMap((target) => retire(target).pipe(Effect.as(!!target)))),
   }
+}
+
+async function sharedWork(host: AgentHost.Connection, owner: SessionSchema.ID) {
+  const response = await fetch(`${host.url}/api/session/active`, {
+    headers: host.headers,
+    signal: AbortSignal.timeout(10_000),
+  })
+  // Failure to inspect shared execution must never authorize process retirement.
+  if (!response.ok) return true
+  const statuses = Schema.decodeUnknownSync(Schema.Struct({
+    data: Schema.Record(Schema.String, Schema.Struct({ type: Schema.Literal("running") })),
+  }))(await response.json())
+  return Object.keys(statuses.data).some((id) => id !== owner)
+}
+
+export async function share(sessionID: SessionSchema.ID, options: Options = {}) {
+  await using lock = await Flock.acquire(lockKey(sessionID), {
+    dir: path.join(directory(options), "locks"),
+    timeoutMs: 70_000,
+  })
+  const record = await read(sessionID, options)
+  if (!record || record.closing || !alive(record.pid)) throw new Error("The shared Session host is unavailable")
+  if (!record.shared) await write(files(sessionID, options).registration, { ...record, shared: true })
+}
+
+async function missingSession(live: AgentHost.Connection, sessionID: SessionSchema.ID, status: number) {
+  if (status !== 400 && status !== 404) return false
+  // Agent View rejects both deleted sessions and managed children. Only an authoritative
+  // missing-session response may start the normal idle grace period for a deleted host.
+  const response = await fetch(`${live.url}/api/session/${sessionID}`, {
+    headers: live.headers,
+    signal: AbortSignal.timeout(10_000),
+    redirect: "error",
+  })
+  if (response.status !== 404) return false
+  const body = await response.json().catch(() => undefined)
+  return body?._tag === "SessionNotFoundError" && body.sessionID === sessionID
 }
 
 type Idle = { observedAt: number; updatedAt: number; elapsed: number }
@@ -446,10 +497,13 @@ export async function run(input: { sessionID: SessionSchema.ID; directory: strin
   process.env.STODEX_HOST_SESSION_ID = input.sessionID
   process.env.STODEX_CLIENT = "tui"
   process.chdir(input.directory)
+  const started = performance.now()
   const { Server } = await import("../server/server")
+  console.info("session host startup", { stage: "modules-ready", elapsedMs: Math.round(performance.now() - started) })
   // Hosts publish their address through registration and do not need port 4096.
   // Avoid constructing a failed listener first when another host already owns it.
   const server = await Server.listen({ hostname: "127.0.0.1", port: 0, preferDefaultPort: false })
+  console.info("session host startup", { stage: "listener-ready", elapsedMs: Math.round(performance.now() - started) })
   await write(target.registration, {
     schemaVersion: 1,
     hostID: input.hostID,

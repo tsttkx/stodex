@@ -1,5 +1,6 @@
-import { For, Show, onCleanup, onMount } from "solid-js"
+import { createEffect, For, Show, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { Dialog } from "@stodex-ai/ui/dialog"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -7,11 +8,22 @@ import { useLanguage } from "@/context/language"
 type Section = { title: string; rows: { label: string; value: string }[]; loading: boolean; error?: string }
 
 // CCB Status properties backed by the captured directory/server, never the global server selector.
-export function DialogWebStatus(props: { sdk: DirectorySDK; sessionID?: string; selectedModel?: string }) {
+export function DialogWebStatus(props: {
+  sdk: DirectorySDK
+  sessionID?: string
+  selectedModel?: string
+  current: () => boolean
+}) {
   const sdk = props.sdk
   const language = useLanguage()
   const t = language.t
   const controller = new AbortController()
+  const modal = useDialogContext()
+  const current = () => !controller.signal.aborted && props.current() && modal.isOpen()
+  createEffect(() => {
+    if (!props.current() || !modal.isOpen()) controller.abort()
+    if (!props.current() && modal.isOpen()) modal.close()
+  })
   onCleanup(() => controller.abort())
   const [sections, setSections] = createStore<Section[]>([
     { title: t("web.status.server"), rows: [], loading: true },
@@ -26,12 +38,13 @@ export function DialogWebStatus(props: { sdk: DirectorySDK; sessionID?: string; 
   const row = (label: string, value: string) => ({ label, value })
   const none = () => [row("", t("web.status.none"))]
   const read = async (index: number, request: () => Promise<Section["rows"]>) => {
+    if (!current()) return
     await request().then(
       (rows) => {
-        if (!controller.signal.aborted) setSections(index, { rows, loading: false })
+        if (current()) setSections(index, { rows, loading: false })
       },
       (error: unknown) => {
-        if (!controller.signal.aborted)
+        if (current())
           setSections(index, {
             loading: false,
             error: error instanceof Error ? error.message : t("common.requestFailed"),

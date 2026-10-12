@@ -9,6 +9,7 @@ import {
   type ProviderMetadata,
   type ToolContent,
 } from "@stodex-ai/llm"
+import { OpenAIResponses } from "@stodex-ai/llm/protocols/openai-responses"
 import { Schema } from "effect"
 import { quote } from "shell-quote"
 import { SessionMessage } from "../message"
@@ -220,7 +221,7 @@ const assistant = (message: SessionMessage.Assistant, model?: Model) => {
   const content = message.content.flatMap((item): ContentPart[] => {
     if (item.type === "text") return [{ type: "text", text: item.text }]
     if (item.type === "reasoning")
-      return sameModel
+      return sameModel || (model !== undefined && OpenAIResponses.usesReasoningText(model))
         ? [
             {
               type: "reasoning",

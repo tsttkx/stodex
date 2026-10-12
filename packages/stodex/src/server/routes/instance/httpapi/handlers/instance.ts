@@ -3,6 +3,7 @@ import { Command } from "@/command"
 import * as InstanceState from "@/effect/instance-state"
 import { Format } from "@/format"
 import { Global } from "@stodex-ai/core/global"
+import { FSUtil } from "@stodex-ai/core/fs-util"
 import { LSP } from "@/lsp/lsp"
 import { Vcs } from "@/project/vcs"
 import { Skill } from "@/skill"
@@ -20,6 +21,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     const lsp = yield* LSP.Service
     const skill = yield* Skill.Service
     const vcs = yield* Vcs.Service
+    const fs = yield* FSUtil.Service
 
     const dispose = Effect.fn("InstanceHttpApi.dispose")(function* () {
       yield* markInstanceForDisposal(yield* InstanceState.context)
@@ -37,6 +39,22 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
         config: global.config,
         worktree: ctx.worktree,
         directory: ctx.directory,
+        directoryStatus: yield* fs.stat(ctx.directory).pipe(
+          Effect.map(
+            (stat) => (stat.type === "Directory" ? "available" : "not-directory") as "available" | "not-directory",
+          ),
+          Effect.catch((error) => {
+            const cause = error.reason.cause
+            const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined
+            return Effect.succeed(
+              code === "ENOENT"
+                ? ("missing" as const)
+                : code === "ENOTDIR"
+                  ? ("not-directory" as const)
+                  : ("unavailable" as const),
+            )
+          }),
+        ),
       }
     })
 
@@ -102,6 +120,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       .handle("vcs", getVcs)
       .handle("vcsStatus", getVcsStatus)
       .handle("vcsDiff", getVcsDiff)
+      .handle("vcsReview", (ctx) => vcs.review(ctx.query))
       .handle("vcsDiffRaw", getVcsDiffRaw)
       .handle("vcsApply", applyVcs)
       .handle("command", getCommand)

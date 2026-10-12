@@ -1,0 +1,731 @@
+[
+  {
+    "label": "baseline-1",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "passed": true,
+    "seconds": 167,
+    "worker": [
+      94
+    ],
+    "reviewer": [
+      71
+    ],
+    "turns": 9,
+    "input": 59167,
+    "output": 2881,
+    "reasoning": 1086,
+    "cache": 39936,
+    "total": 103070,
+    "tools": 12,
+    "report": "D:\\stodex-tests\\workflow-luna-baseline-1-1790243413093\\report.json"
+  },
+  {
+    "label": "baseline-2",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-aa6163d9-e13a-4f83-8f93-ea4effeb4596\\session-host-entry.exe",
+    "passed": true,
+    "seconds": 331,
+    "worker": [
+      232
+    ],
+    "reviewer": [
+      96
+    ],
+    "turns": 15,
+    "input": 56987,
+    "output": 4047,
+    "reasoning": 2001,
+    "cache": 118272,
+    "total": 181307,
+    "tools": 21,
+    "report": "D:\\stodex-tests\\workflow-luna-baseline-2-1790243836308\\report.json"
+  },
+  {
+    "label": "baseline-csv-recheck-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-aa6163d9-e13a-4f83-8f93-ea4effeb4596\\session-host-entry.exe",
+    "executableSHA256": "cd5d7ba4374b2880b7ab68a7252a3ce352bdb867ea2e3459a6ec239ab44751f2",
+    "passed": true,
+    "seconds": 278,
+    "worker": [
+      173
+    ],
+    "reviewer": [
+      100
+    ],
+    "turns": 13,
+    "input": 40540,
+    "output": 4939,
+    "reasoning": 4341,
+    "cache": 130560,
+    "total": 180380,
+    "tools": 18,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-baseline-csv-recheck-1-1790250083645\\report.json"
+  },
+  {
+    "label": "candidate-1",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 344,
+    "worker": [
+      270
+    ],
+    "reviewer": [
+      68
+    ],
+    "turns": 12,
+    "input": 31535,
+    "output": 3067,
+    "reasoning": 1573,
+    "cache": 105472,
+    "total": 141647,
+    "tools": 15,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-candidate-1-1790244199773\\report.json"
+  },
+  {
+    "label": "candidate-2",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 182,
+    "worker": [
+      111
+    ],
+    "reviewer": [
+      64
+    ],
+    "turns": 10,
+    "input": 32320,
+    "output": 3075,
+    "reasoning": 1963,
+    "cache": 83968,
+    "total": 121326,
+    "tools": 13,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-candidate-2-1790244554538\\report.json"
+  },
+  {
+    "label": "csv-baseline-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-aa6163d9-e13a-4f83-8f93-ea4effeb4596\\session-host-entry.exe",
+    "executableSHA256": "cd5d7ba4374b2880b7ab68a7252a3ce352bdb867ea2e3459a6ec239ab44751f2",
+    "passed": true,
+    "seconds": 543,
+    "worker": [
+      395
+    ],
+    "reviewer": [
+      141
+    ],
+    "turns": 17,
+    "input": 40446,
+    "output": 4975,
+    "reasoning": 4484,
+    "cache": 192512,
+    "total": 242417,
+    "tools": 23,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-csv-baseline-1-1790244741992\\report.json"
+  },
+  {
+    "label": "csv-candidate-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 684,
+    "worker": [
+      511
+    ],
+    "reviewer": [
+      167
+    ],
+    "turns": 18,
+    "input": 70654,
+    "output": 6192,
+    "reasoning": 5608,
+    "cache": 303104,
+    "total": 385558,
+    "tools": 23,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-csv-candidate-1-1790245295236\\report.json"
+  },
+  {
+    "label": "csv-english-high-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "en",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 299,
+    "worker": [
+      163
+    ],
+    "reviewer": [
+      128
+    ],
+    "turns": 17,
+    "input": 55711,
+    "output": 4463,
+    "reasoning": 4299,
+    "cache": 150528,
+    "total": 215001,
+    "tools": 23,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-csv-english-high-1-1790246988807\\report.json"
+  },
+  {
+    "label": "csv-medium-1",
+    "scenario": "csv",
+    "effort": "medium",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 466,
+    "worker": [
+      209,
+      42
+    ],
+    "reviewer": [
+      144,
+      63
+    ],
+    "turns": 22,
+    "input": 101068,
+    "output": 5582,
+    "reasoning": 2085,
+    "cache": 168448,
+    "total": 277183,
+    "tools": 25,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "medium"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-csv-medium-1-1790246151106\\report.json"
+  },
+  {
+    "label": "english-high-1",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "en",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 355,
+    "worker": [
+      233
+    ],
+    "reviewer": [
+      114
+    ],
+    "turns": 12,
+    "input": 23139,
+    "output": 3258,
+    "reasoning": 1191,
+    "cache": 104960,
+    "total": 132548,
+    "tools": 17,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-english-high-1-1790246623051\\report.json"
+  },
+  {
+    "label": "final-csv-high-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-9e049a86-439f-499b-89ee-72e611e3f2ee\\session-host-entry.exe",
+    "executableSHA256": "4b415c6754ef2736c22f062cf17b7e20a7558d6790967fa9d01626a3d68077a9",
+    "passed": false,
+    "seconds": 446,
+    "worker": [
+      173
+    ],
+    "reviewer": [
+      269
+    ],
+    "turns": 10,
+    "input": 43714,
+    "output": 4811,
+    "reasoning": 3708,
+    "cache": 77312,
+    "total": 129545,
+    "tools": 14,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-final-csv-high-1-1790248473996\\report.json"
+  },
+  {
+    "label": "final-high-1",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-9e049a86-439f-499b-89ee-72e611e3f2ee\\session-host-entry.exe",
+    "executableSHA256": "4b415c6754ef2736c22f062cf17b7e20a7558d6790967fa9d01626a3d68077a9",
+    "passed": true,
+    "seconds": 407,
+    "worker": [
+      317
+    ],
+    "reviewer": [
+      83
+    ],
+    "turns": 14,
+    "input": 40489,
+    "output": 4600,
+    "reasoning": 2765,
+    "cache": 123392,
+    "total": 171246,
+    "tools": 18,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-final-high-1-1790248058533\\report.json"
+  },
+  {
+    "label": "final-high-2",
+    "scenario": "reservation",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-9e049a86-439f-499b-89ee-72e611e3f2ee\\session-host-entry.exe",
+    "executableSHA256": "4b415c6754ef2736c22f062cf17b7e20a7558d6790967fa9d01626a3d68077a9",
+    "passed": true,
+    "seconds": 453,
+    "worker": [
+      241
+    ],
+    "reviewer": [
+      207
+    ],
+    "turns": 11,
+    "input": 37884,
+    "output": 3876,
+    "reasoning": 2107,
+    "cache": 89600,
+    "total": 133467,
+    "tools": 15,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-final-high-2-1790248925354\\report.json"
+  },
+  {
+    "label": "medium-1",
+    "scenario": "reservation",
+    "effort": "medium",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-c94fb003-8413-4ac8-b901-ffd6a61b943e\\session-host-entry.exe",
+    "executableSHA256": "7b27c0c19bc6f689783a338ecdb52d215dcb806f322d06a3db27569485bdef55",
+    "passed": true,
+    "seconds": 157,
+    "worker": [
+      117
+    ],
+    "reviewer": [
+      36
+    ],
+    "turns": 10,
+    "input": 39751,
+    "output": 2550,
+    "reasoning": 711,
+    "cache": 66048,
+    "total": 109060,
+    "tools": 12,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "medium"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-medium-1-1790245988104\\report.json"
+  },
+  {
+    "label": "mixed-csv-high-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "en-reviewer",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": false,
+    "seconds": 331,
+    "worker": [
+      242
+    ],
+    "reviewer": [
+      83
+    ],
+    "turns": 13,
+    "input": 25910,
+    "output": 4864,
+    "reasoning": 4049,
+    "cache": 139776,
+    "total": 174599,
+    "tools": 16,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-mixed-csv-high-1-1790252055141\\report.json"
+  },
+  {
+    "label": "mixed-long-high-1",
+    "scenario": "reservation-long",
+    "effort": "high",
+    "promptLanguage": "en-reviewer",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 182,
+    "worker": [
+      117
+    ],
+    "reviewer": [
+      58
+    ],
+    "turns": 12,
+    "input": 29132,
+    "output": 3606,
+    "reasoning": 1631,
+    "cache": 122880,
+    "total": 157249,
+    "tools": 15,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-mixed-long-high-1-1790252394755\\report.json"
+  },
+  {
+    "label": "release-long-high-1",
+    "scenario": "reservation-long",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-8aa539ef-09ae-494f-a92d-2e059887b99d\\session-host-entry.exe",
+    "executableSHA256": "a0fdc9da79f760c8013b6e15a2d156876e8e3ee8e9ec96fe358101ac5e6e2214",
+    "passed": true,
+    "seconds": 344,
+    "worker": [
+      116
+    ],
+    "reviewer": [
+      223
+    ],
+    "turns": 15,
+    "input": 36185,
+    "output": 4051,
+    "reasoning": 2671,
+    "cache": 168960,
+    "total": 211867,
+    "tools": 20,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-release-long-high-1-1790247295186\\report.json"
+  },
+  {
+    "label": "selected-native-long-1",
+    "scenario": "reservation-long",
+    "effort": "high",
+    "promptLanguage": "native",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-fb60f12c-ab6d-42cc-8334-5dc4f38b09bf\\session-host-entry.exe",
+    "executableSHA256": "935ab77b93fc9e4465d839512f76cd3cdbe1030533d8cd4e7c46f0f2030caa46",
+    "passed": true,
+    "seconds": 187,
+    "worker": [
+      95
+    ],
+    "reviewer": [
+      87
+    ],
+    "turns": 10,
+    "input": 35035,
+    "output": 3638,
+    "reasoning": 1710,
+    "cache": 87552,
+    "total": 127935,
+    "tools": 15,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-selected-native-long-1-1790252765249\\report.json"
+  },
+  {
+    "label": "translated-csv-high-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "en-final",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 381,
+    "worker": [
+      262
+    ],
+    "reviewer": [
+      116
+    ],
+    "turns": 13,
+    "input": 43490,
+    "output": 5422,
+    "reasoning": 4577,
+    "cache": 122368,
+    "total": 175857,
+    "tools": 20,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-translated-csv-high-1-1790251016956\\report.json"
+  },
+  {
+    "label": "translated-csv-high-2",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "en-final",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 258,
+    "worker": [
+      194
+    ],
+    "reviewer": [
+      61
+    ],
+    "turns": 14,
+    "input": 23103,
+    "output": 4885,
+    "reasoning": 4080,
+    "cache": 134144,
+    "total": 166212,
+    "tools": 17,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-translated-csv-high-2-1790251684688\\report.json"
+  },
+  {
+    "label": "translated-long-high-1",
+    "scenario": "reservation-long",
+    "effort": "high",
+    "promptLanguage": "en-final",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 238,
+    "worker": [
+      161
+    ],
+    "reviewer": [
+      70
+    ],
+    "turns": 13,
+    "input": 28630,
+    "output": 4193,
+    "reasoning": 2338,
+    "cache": 137728,
+    "total": 172889,
+    "tools": 19,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-translated-long-high-1-1790251406942\\report.json"
+  },
+  {
+    "label": "verified-csv-high-1",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 487,
+    "worker": [
+      200
+    ],
+    "reviewer": [
+      282
+    ],
+    "turns": 15,
+    "input": 40588,
+    "output": 6153,
+    "reasoning": 6409,
+    "cache": 177664,
+    "total": 230814,
+    "tools": 20,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-verified-csv-high-1-1790249392422\\report.json"
+  },
+  {
+    "label": "verified-csv-high-2",
+    "scenario": "csv",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 476,
+    "worker": [
+      301
+    ],
+    "reviewer": [
+      168
+    ],
+    "turns": 20,
+    "input": 87014,
+    "output": 7815,
+    "reasoning": 5812,
+    "cache": 209408,
+    "total": 310049,
+    "tools": 24,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-verified-csv-high-2-1790250367769\\report.json"
+  },
+  {
+    "label": "verified-long-high-1",
+    "scenario": "reservation-long",
+    "effort": "high",
+    "promptLanguage": "zh",
+    "executable": "D:\\techCode\\packages\\opencode\\dist\\session-host\\build-e7de5288-44d6-4810-a968-6ec8cc74ea9b\\session-host-entry.exe",
+    "executableSHA256": "ad490baacc24de6216f06dee2880e8d47f6db58452cc8c1e8e8f60e239d6dc98",
+    "passed": true,
+    "seconds": 187,
+    "worker": [
+      88
+    ],
+    "reviewer": [
+      94
+    ],
+    "turns": 11,
+    "input": 44658,
+    "output": 5360,
+    "reasoning": 2477,
+    "cache": 104960,
+    "total": 157455,
+    "tools": 16,
+    "model": [
+      {
+        "provider": "tiaohe",
+        "model": "gpt-5.6-luna",
+        "variant": "high"
+      }
+    ],
+    "report": "D:\\stodex-tests\\workflow-luna-verified-long-high-1-1790249889619\\report.json"
+  }
+]

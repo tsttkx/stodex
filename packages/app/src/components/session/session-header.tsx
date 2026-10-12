@@ -1,3 +1,4 @@
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { AppIcon } from "@stodex-ai/ui/app-icon"
 import { Button } from "@stodex-ai/ui/button"
 import { DropdownMenu } from "@stodex-ai/ui/dropdown-menu"
@@ -151,12 +152,16 @@ export function SessionHeader() {
   const { params, view, tabs } = useSessionLayout()
 
   const projectDirectory = createMemo(() => sdk().directory)
+  const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
+  const directoryReady = () => platform.platform !== "web" || directoryStatus() === "available"
   const project = createMemo(() => {
     const directory = projectDirectory()
     if (!directory) return
     return layout.projects.list().find((p) => p.worktree === directory || p.sandboxes?.includes(directory))
   })
   const name = createMemo(() => {
+    if (platform.platform === "web" && directoryStatus() && directoryStatus() !== "available")
+      return language.t("web.directory.unavailable.title")
     const current = project()
     if (current) return current.name || getFilename(current.worktree)
     return getFilename(projectDirectory())
@@ -210,6 +215,7 @@ export function SessionHeader() {
   })
 
   const toggleTerminal = () => {
+    if (!directoryReady()) return
     const next = !view().terminal.opened()
     view().terminal.toggle()
     if (!next) return
@@ -237,13 +243,16 @@ export function SessionHeader() {
     messageAgentColor(params.id ? sync().data.message[params.id] : undefined, sync().data.agent),
   )
   const v2ActionsState = createMemo<SessionHeaderV2ActionsState>(() => ({
-    statusVisible: status(),
+    statusVisible: directoryReady() && status(),
     statusLabel: language.t("status.popover.trigger"),
     reviewLabel: language.t("command.review.toggle"),
     reviewKeybind: reviewTooltipKeybind(command),
     reviewVisible: isDesktop(),
+    reviewEnabled: directoryReady(),
     reviewOpened: view().reviewPanel.opened(),
-    onReviewToggle: () => view().reviewPanel.toggle(),
+    onReviewToggle: () => {
+      if (directoryReady()) view().reviewPanel.toggle()
+    },
   }))
 
   const selectApp = (app: OpenApp) => {
@@ -252,6 +261,7 @@ export function SessionHeader() {
   }
 
   const openDir = (app: OpenApp) => {
+    if (!directoryReady()) return
     if (opening() || !canOpen() || !platform.openPath) return
     const directory = projectDirectory()
     if (!directory) return
@@ -291,7 +301,7 @@ export function SessionHeader() {
 
   return (
     <>
-      <Show when={search() && centerMount()}>
+      <Show when={directoryReady() && search() && centerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Button
@@ -299,6 +309,7 @@ export function SessionHeader() {
               variant="ghost"
               size="small"
               class="hidden md:flex w-[240px] max-w-full min-w-0 items-center gap-2 justify-between rounded-md border border-border-weak-base bg-surface-panel shadow-none cursor-default"
+              disabled={!directoryReady()}
               onClick={() => command.trigger("file.open")}
               aria-label={language.t("session.header.searchFiles")}
             >
@@ -442,7 +453,7 @@ export function SessionHeader() {
                     </div>
                   </Show>
                   <div class="flex items-center gap-1">
-                    <Show when={status()}>
+                    <Show when={directoryReady() && status()}>
                       <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
                         <StatusPopover />
                       </Tooltip>
@@ -454,6 +465,7 @@ export function SessionHeader() {
                       <Button
                         variant="ghost"
                         class="group/terminal-toggle titlebar-icon w-8 h-6 p-0 box-border shrink-0"
+                        disabled={!directoryReady()}
                         onClick={toggleTerminal}
                         aria-label={language.t("command.terminal.toggle")}
                         aria-expanded={view().terminal.opened()}
@@ -471,6 +483,7 @@ export function SessionHeader() {
                         <Button
                           variant="ghost"
                           class="group/review-toggle titlebar-icon w-8 h-6 p-0 box-border"
+                          disabled={!directoryReady()}
                           onClick={() => view().reviewPanel.toggle()}
                           aria-label={language.t("command.review.toggle")}
                           aria-expanded={view().reviewPanel.opened()}
@@ -487,6 +500,7 @@ export function SessionHeader() {
                         <Button
                           variant="ghost"
                           class="titlebar-icon w-8 h-6 p-0 box-border"
+                          disabled={!directoryReady()}
                           onClick={() => layout.fileTree.toggle()}
                           aria-label={language.t("command.fileTree.toggle")}
                           aria-expanded={layout.fileTree.opened()}
@@ -517,6 +531,7 @@ export function SessionHeader() {
                       variant="ghost-muted"
                       size="large"
                       aria-label={language.t("session.files.all")}
+                      disabled={!directoryReady()}
                       onClick={() => {
                         void tabs().open(SESSION_OPEN_FILE_TAB)
                         tabs().setActive(SESSION_OPEN_FILE_TAB)
@@ -528,6 +543,7 @@ export function SessionHeader() {
                       variant="ghost-muted"
                       size="large"
                       aria-label={language.t("command.file.open")}
+                      disabled={!directoryReady()}
                       onClick={() => command.trigger("file.open")}
                     />
                     <IconButtonV2
@@ -536,6 +552,7 @@ export function SessionHeader() {
                       size="large"
                       aria-label={language.t("command.terminal.toggle")}
                       aria-expanded={view().terminal.opened()}
+                      disabled={!directoryReady()}
                       onClick={toggleTerminal}
                     />
                   </div>
@@ -556,6 +573,7 @@ type SessionHeaderV2ActionsState = {
   reviewLabel: string
   reviewKeybind: string[]
   reviewVisible: boolean
+  reviewEnabled: boolean
   reviewOpened: boolean
   onReviewToggle: () => void
 }
@@ -589,6 +607,7 @@ function SessionHeaderV2Actions(props: { state: SessionHeaderV2ActionsState }) {
             size="large"
             class="!w-9 shrink-0"
             state={props.state.reviewOpened ? "pressed" : undefined}
+            disabled={!props.state.reviewEnabled}
             onClick={props.state.onReviewToggle}
             aria-label={props.state.reviewLabel}
             aria-expanded={props.state.reviewOpened}

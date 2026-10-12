@@ -29,7 +29,12 @@ const layer = Layer.effectDiscard(Effect.gen(function* () {
       if (!scope) return
       const saved = {
         ...scope, sourceSessionID: request.sessionID, requestID: request.id, kind: "permission" as const,
-        text: [`待授权操作：${request.action}`, ...request.resources.map((resource) => `- ${resource}`)].join("\n"),
+        // Launch resources are internal approval keys, not user-facing targets.
+        // Keep them on the permission request; notifications use its description.
+        text: request.action === "workflow.start"
+          ? ["待授权操作：启动 Dynamic Workflow", ...(typeof request.metadata?.description === "string" && request.metadata.description.trim()
+            ? [`说明：${request.metadata.description}`] : [])].join("\n")
+          : [`待授权操作：${request.action}`, ...request.resources.map((resource) => `- ${resource}`)].join("\n"),
       }
       pending.set(`${event.type.startsWith("permission.v2.") ? "v2" : "v1"}:${request.id}`, saved)
       yield* interactions.record({ ...saved, event: "requested", notify: true,

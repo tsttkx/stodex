@@ -1,4 +1,5 @@
-import { createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { createStore } from "solid-js/store"
 import type { StodexClient } from "@stodex-ai/sdk/v2/client"
 import { useSDK } from "@/context/sdk"
@@ -31,6 +32,7 @@ export function DialogSelectMcp(props: {
   args?: string
   action?: WebMcpAction
   client?: StodexClient
+  current?: () => boolean
   onChanged?: () => void | Promise<unknown>
 }) {
   const web = usePlatform().platform === "web"
@@ -40,8 +42,19 @@ export function DialogSelectMcp(props: {
   const query = useQueryClient()
   const language = useLanguage()
   const lifetime = { active: true }
+  const modal = useDialogContext()
+  const controller = new AbortController()
+  const current = () =>
+    lifetime.active && (!props.current || (props.current() && modal.isOpen() && !controller.signal.aborted))
+  const owner = props.current ? { current, signal: controller.signal } : undefined
+  createEffect(() => {
+    if (!props.current) return
+    if (!props.current() || !modal.isOpen()) controller.abort()
+    if (!props.current() && modal.isOpen()) modal.close()
+  })
   onCleanup(() => {
     lifetime.active = false
+    controller.abort()
   })
   const [state, setState] = createStore<WebMcpState & { loading: boolean; pending?: WebMcpAction }>({
     project: { pending: [], errors: [] },
@@ -50,27 +63,29 @@ export function DialogSelectMcp(props: {
     pending: props.action ?? parseWebMcpArgs(props.args),
   })
   const apply = (next: WebMcpState) => {
-    if (lifetime.active) setState({ ...next, message: next.message, error: next.error })
+    if (current()) setState({ ...next, message: next.message, error: next.error })
   }
   const run = async (action?: WebMcpAction) => {
-    if (lifetime.active) setState({ loading: true, error: undefined, message: undefined })
-    await (action ? runWebMcpAction(client, action) : readWebMcpState(client))
+    if (!current()) return
+    setState({ loading: true, error: undefined, message: undefined })
+    await (action ? runWebMcpAction(client, action, owner) : readWebMcpState(client, owner?.signal))
       .then((next) => {
-        if (!lifetime.active) return
+        if (!current()) return
         apply(next)
         setState("pending", next.project.pending.length || next.project.errors.length ? action : undefined)
       })
       .catch((error: unknown) => {
-        if (lifetime.active) setState("error", webMcpError(error))
+        if (current()) setState("error", webMcpError(error))
       })
       .finally(async () => {
-        if (lifetime.active) setState("loading", false)
+        if (!current()) return
+        setState("loading", false)
         await Promise.resolve()
-          .then(() => props.onChanged?.())
+          .then(() => current() && props.onChanged?.())
           .catch((error: unknown) => {
-            if (lifetime.active) setState("error", webMcpError(error))
+            if (current()) setState("error", webMcpError(error))
           })
-        if (sdk)
+        if (current() && sdk)
           await Promise.all(
             ["mcp", "mcpResources"].map((key) =>
               query.invalidateQueries({ queryKey: [sdk.scope, sdk.directory, key] }),
@@ -82,15 +97,15 @@ export function DialogSelectMcp(props: {
     if (web) void run(state.pending)
   })
   const approve = async (name: string, choice: "yes" | "yes_all" | "no") => {
-    if (state.loading) return
+    if (!current() || state.loading) return
     setState({ loading: true, error: undefined })
     // A rejection must never be reversed by a pending `/mcp enable all` command.
     if (choice === "no") setState("pending", undefined)
     await client.mcp
-      .approveProject({ name, choice }, { throwOnError: true })
+      .approveProject({ name, choice }, { throwOnError: true, signal: owner?.signal })
       .then(() => run(state.pending))
       .catch((error: unknown) => {
-        if (lifetime.active) setState({ loading: false, error: webMcpError(error) })
+        if (current()) setState({ loading: false, error: webMcpError(error) })
       })
   }
 
@@ -103,7 +118,7 @@ export function DialogSelectMcp(props: {
   )
 
   const toggle = (name: string) => {
-    if (pending()) return
+    if (!current() || pending()) return
     if (legacy) return legacy.toggle.mutate(name)
     const status = state.statuses[name]?.status
     if (!status) return

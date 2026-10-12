@@ -14,8 +14,12 @@ test("keeps one connection open while delivering multiple events", async ({ page
   const first = await timeline.transport.send(partUpdated(textPart("prt_transport_first", "first event")))
   const second = await timeline.transport.send(partUpdated(textPart("prt_transport_second", "second event")))
 
+  await page.locator(".assistant-process-header").click()
+  await page.locator(".assistant-process-step-label").filter({ hasText: "first event" }).click()
   await timeline.waitForPart("prt_transport_first")
   await timeline.waitForPart("prt_transport_second")
+  await expect(page.locator('[data-timeline-part-id="prt_transport_first"]')).toHaveText("first event")
+  await expect(page.locator('[data-timeline-part-id="prt_transport_second"]')).toContainText("second event")
   expect(first.connectionID).toBe(second.connectionID)
   expect(await timeline.transport.connections()).toHaveLength(1)
   expect(await timeline.transport.acknowledgements()).toHaveLength(2)
@@ -28,8 +32,12 @@ test("delivers a burst from one stream chunk", async ({ page }) => {
     partUpdated(textPart("prt_transport_burst_b", "burst b")),
   ])
 
+  await page.locator(".assistant-process-header").click()
+  await page.locator(".assistant-process-step-label").filter({ hasText: "burst a" }).click()
   await timeline.waitForPart("prt_transport_burst_a")
   await timeline.waitForPart("prt_transport_burst_b")
+  await expect(page.locator('[data-timeline-part-id="prt_transport_burst_a"]')).toHaveText("burst a")
+  await expect(page.locator('[data-timeline-part-id="prt_transport_burst_b"]')).toContainText("burst b")
   expect(acknowledgements.map((item) => item.chunkCount)).toEqual([1, 1])
   expect(new Set(acknowledgements.map((item) => item.deliveryID)).size).toBe(2)
 })

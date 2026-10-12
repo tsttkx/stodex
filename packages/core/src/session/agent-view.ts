@@ -24,6 +24,7 @@ import { KeyedMutex } from "../effect/keyed-mutex"
 import { SessionCopy } from "./copy"
 import { AgentHost } from "./agent-host"
 import { SessionSchema } from "./schema"
+import { WebSessionHost } from "./web-host"
 import { SessionMessage } from "./message"
 import { SessionInput } from "./input"
 import { SessionStore } from "./store"
@@ -151,8 +152,12 @@ const layer = Layer.effect(
         Effect.timeout("15 seconds"),
         Effect.mapError((error) => new Error({ message: `Background session is unavailable: ${String(error)}` })),
       )
-    const connection = (session: SessionSchema.Info) =>
-      hosts.ensure({ sessionID: session.id, directory: session.location.directory }).pipe(Effect.mapError(failure))
+    const connection = (session: SessionSchema.Info) => Effect.gen(function* () {
+      const owner = WebSessionHost.owner(session)
+      const placement = owner === session.id ? session : yield* store.get(SessionSchema.ID.make(owner))
+      if (!placement) return yield* new Error({ message: "The Web session's host conversation is unavailable" })
+      return yield* hosts.ensure({ sessionID: placement.id, directory: placement.location.directory }).pipe(Effect.mapError(failure))
+    })
     const admit = (host: AgentHost.Connection, sessionID: string, messageID: string, text: string) => {
       const target = promptTransport.request({ sessionID, messageID, text })
       return request({ ...host, headers: { ...host.headers, ...target.headers } }, target.path, target.body)
@@ -252,9 +257,9 @@ const layer = Layer.effect(
       return row(session, assistant ? "completed" : "idle", connected)
     })
     const pending = Effect.fn("AgentView.pending")(function* (sessionID: SessionSchema.ID) {
-      if (process.env.STODEX_HOST_SESSION_ID && process.env.STODEX_HOST_SESSION_ID !== sessionID)
+      const session = yield* get(sessionID)
+      if (process.env.STODEX_HOST_SESSION_ID && process.env.STODEX_HOST_SESSION_ID !== WebSessionHost.owner(session))
         return yield* new Error({ message: "This host does not own the requested session" })
-      yield* get(sessionID)
       const related = yield* database.db
         .select({ id: SessionTable.id, directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
         .from(SessionTable)
@@ -322,6 +327,8 @@ const layer = Layer.effect(
     })
     const background = Effect.fn("AgentView.background")(function* (sessionID: SessionSchema.ID) {
       const session = yield* get(sessionID)
+      if (WebSessionHost.owner(session) !== session.id)
+        return yield* new Error({ message: "A shared Web conversation cannot detach its host process" })
       if (process.env.STODEX_HOST_SESSION_ID && process.env.STODEX_HOST_SESSION_ID !== sessionID) {
         // The board can restore an existing root without opening its runtime or
         // replaying a prompt. Registration still belongs to the target's owner.

@@ -1,3 +1,4 @@
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { describe, expect, test } from "bun:test"
 import type {
   Message,
@@ -45,17 +46,22 @@ describe("app session cache", () => {
       session_diff: { ses_1: [] },
       todo: { ses_1: [] as Todo[] },
       message: {},
-      part: { msg_1: [part("prt_1", "ses_1", "msg_1")] },
+      part: { msg_1: [part("prt_1", "ses_1", "msg_1")], msg_2: [part("prt_1", "ses_2", "msg_2")] },
       permission: { ses_1: [] as PermissionRequest[] },
       question: { ses_1: [] as QuestionRequest[] },
-      part_text_accum_delta: { prt_1: "streamed text" },
+      part_text_accum_delta: {
+        [partTextKey({ messageID: "msg_1", id: "prt_1" })]: "streamed text",
+        [partTextKey({ messageID: "msg_2", id: "prt_1" })]: "other stream",
+      },
     }
 
     dropSessionCaches(store, ["ses_1"])
 
     expect(store.message.ses_1).toBeUndefined()
     expect(store.part.msg_1).toBeUndefined()
-    expect(store.part_text_accum_delta.prt_1).toBeUndefined()
+    expect(store.part_text_accum_delta[partTextKey({ messageID: "msg_1", id: "prt_1" })]).toBeUndefined()
+    expect(store.part_text_accum_delta[partTextKey({ messageID: "msg_2", id: "prt_1" })]).toBe("other stream")
+    expect(store.part.msg_2).toHaveLength(1)
     expect(store.todo.ses_1).toBeUndefined()
     expect(store.session_diff.ses_1).toBeUndefined()
     expect(store.session_status.ses_1).toBeUndefined()

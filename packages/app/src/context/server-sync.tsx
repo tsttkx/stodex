@@ -1,7 +1,7 @@
 import type { Config, McpResource, StodexClient, Path, Project, ProviderAuthResponse } from "@stodex-ai/sdk/v2/client"
 import { showToast } from "@/utils/toast"
 import { getFilename } from "@stodex-ai/core/util/path"
-import { type Accessor, batch, createMemo, getOwner, onCleanup, onMount, untrack } from "solid-js"
+import { type Accessor, batch, createEffect, createMemo, getOwner, onCleanup, onMount, untrack } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import type { InitError } from "../pages/error"
@@ -219,6 +219,23 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         return items.map((item) => (item.id === info.id ? info : item))
       })
     },
+  })
+
+  createEffect(() => {
+    if (platform.platform !== "web") return
+    const busy = Object.keys(session.data.session_status).filter(
+      (id) => session.data.session_status[id]?.type !== "idle",
+    )
+    if (!busy.length) return
+    // SSE remains primary; this repairs a missed idle event without polling transcripts.
+    const timer = setInterval(
+      () =>
+        busy.forEach((id) => {
+          void session.refreshStatus(id).catch(() => {})
+        }),
+      2000,
+    )
+    onCleanup(() => clearInterval(timer))
   })
 
   const children = createChildStoreManager({
@@ -513,13 +530,19 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     },
     child: children.child,
     peek: children.peek,
+    cachedPath(directory: string) {
+      // ServerSync owns its cache; a nested QueryProvider may use another client.
+      return queryClient.getQueryData(queryOptionsApi.path(directoryKey(directory)).queryKey)
+    },
     disableMcp: children.disableMcp,
     queryOptions: queryOptionsApi,
+    retryDirectory: bootstrapInstance,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
     project: projectApi,
     session,
     mcp: {
+      preload: (directory: string) => queryClient.ensureQueryData(queryOptionsApi.mcp(directoryKey(directory))),
       toggle: async (directory: string, name: string) => {
         const key = directoryKey(directory)
         const sdk = sdkFor(key)

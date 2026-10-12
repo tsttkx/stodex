@@ -15,7 +15,7 @@ const contentSelector = '[data-message-id], [data-component="prompt-input"]'
 const draftID = "draft_first_navigation"
 
 benchmark.describe("performance: first navigation paint", () => {
-  benchmark("opens an unvisited session tab without a blank frame", async ({ page, report }) => {
+  benchmark("opens an unvisited saved session without a blank frame", async ({ page, report }) => {
     await setup(page)
     const href = stressSessionHref(fixture.targetID)
     const result = await measureFirstNavigation(page, {
@@ -25,7 +25,9 @@ benchmark.describe("performance: first navigation paint", () => {
       destinationSelector: messageSelector(fixture.expected.targetMessageIDs.at(-1)!),
       contentSelector,
       navigate: async () => {
-        await page.locator(`[data-slot="titlebar-tabs"] a[href="${href}"]`).first().click()
+        await page
+          .locator(`[data-component="web-session-history"] a[data-action="history-session-select"][href="${href}"]`)
+          .click()
         await expectSessionTitle(page, fixture.expected.targetTitle)
       },
     })

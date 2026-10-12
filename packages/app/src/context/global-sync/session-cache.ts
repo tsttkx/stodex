@@ -1,3 +1,4 @@
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import type {
   Message,
   Part,
@@ -29,7 +30,7 @@ export function dropSessionCaches(store: SessionCache, sessionIDs: Iterable<stri
     const parts = store.part[key]
     if (!parts?.some((part) => stale.has(part?.sessionID ?? ""))) continue
     for (const part of parts) {
-      delete store.part_text_accum_delta[part.id]
+      delete store.part_text_accum_delta[partTextKey(part)]
     }
     delete store.part[key]
   }

@@ -7,6 +7,8 @@ import { cachedWorker } from "../../src/cli/tui/worker-cache"
 import { launchCommand } from "../../src/cli/session-host-launch"
 import { tmpdir } from "../fixture/fixture"
 
+const hostFlags = process.platform === "win32" ? ["--smol"] : []
+
 test("worker cache accepts equivalent entry paths while still rejecting missing records and changed files", async () => {
   await using dir = await tmpdir()
   const entry = path.join(dir.path, "worker.ts")
@@ -193,10 +195,10 @@ test("native Session host cache launches without Bun and keeps running builds in
     const child = Bun.spawn([process.execPath, "--child"], { stdout: "pipe", stderr: "pipe" })
     const nestedResult = await new Response(child.stdout).text()
     if (await child.exited !== 0) throw new Error(await new Response(child.stderr).text())
-    console.log(JSON.stringify({ executable: process.execPath, config: await Bun.file(process.argv[2]).json(), workerResult, nestedResult: nestedResult.trim(), local: process.env.STODEX_CACHE_TEST_LOCAL, override: process.env.STODEX_CACHE_TEST_OVERRIDE }))
+    console.log(JSON.stringify({ executable: process.execPath, smol: process.execArgv.includes("--smol"), config: await Bun.file(process.argv[2]).json(), workerResult, nestedResult: nestedResult.trim(), local: process.env.STODEX_CACHE_TEST_LOCAL, override: process.env.STODEX_CACHE_TEST_OVERRIDE }))
     await Bun.stdin.text()
   `)
-  const fallback = [process.execPath, "run", "--conditions=browser", fileURLToPath(source)]
+  const fallback = [process.execPath, "run", ...hostFlags, "--conditions=browser", fileURLToPath(new URL("./cli/session-host-entry.ts", source))]
   const resolve = () => launchCommand({ executable: process.execPath, entrypoint: "test.ts", source })
   const launcher = path.join(dir.path, "launcher.ts")
   const launcherDirectory = path.join(dir.path, "dist", "worker")
@@ -226,7 +228,7 @@ test("native Session host cache launches without Bun and keeps running builds in
     if (output.done) throw new Error(await new Response(running.stderr).text())
     expect(output.done).toBe(false)
     expect(JSON.parse(new TextDecoder().decode(output.value))).toEqual({
-      executable, config: { model: "first" }, workerResult: "NESTED_WORKER_OK", nestedResult: "NESTED_HOST_OK", local: "destination-only", override: "inherited",
+      executable, smol: process.platform === "win32", config: { model: "first" }, workerResult: "NESTED_WORKER_OK", nestedResult: "NESTED_HOST_OK", local: "destination-only", override: "inherited",
     })
     reader.releaseLock()
     await rename(`${nested}.held`, nested)
@@ -246,7 +248,7 @@ test("native Session host cache launches without Bun and keeps running builds in
   }
 }, 60_000)
 
-test("a bundled TUI worker falls back to the actual source CLI when the host cache is missing", async () => {
+test("a bundled TUI worker falls back to the dedicated host source when the host cache is missing", async () => {
   await using dir = await tmpdir()
   const entry = path.join(dir.path, "worker.ts")
   const source = path.join(dir.path, "src", "cli.ts")
@@ -259,7 +261,7 @@ test("a bundled TUI worker falls back to the actual source CLI when the host cac
   const child = Bun.spawn([process.execPath, path.join(outdir, built.entry)], { stdout: "pipe", stderr: "pipe" })
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
-  expect(JSON.parse(stdout)).toEqual([process.execPath, "run", "--conditions=browser", source])
+  expect(JSON.parse(stdout)).toEqual([process.execPath, "run", ...hostFlags, "--conditions=browser", path.join(dir.path, "src", "cli", "session-host-entry.ts")])
 })
 
 test.each([["JavaScript", false], ["native", true]] as const)("CodeMode %s worker runs outside the source directory", async (_label, executable) => {

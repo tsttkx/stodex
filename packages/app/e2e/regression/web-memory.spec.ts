@@ -1,3 +1,4 @@
+import { expandHistorySession } from "../utils/history-navigation"
 import { expect, test, type Locator, type Page, type Request } from "@playwright/test"
 import type { WebMemory } from "@stodex-ai/schema/web-memory"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -175,6 +176,19 @@ async function setup(page: Page, locked = false) {
   return state
 }
 
+async function selectServerSession(page: Page, server: string) {
+  // The sidebar now lists one server's history, not tabs from every server.
+  // Use the real Home server picker while retaining the in-app memory drafts.
+  await page.locator(".web-brand").click()
+  await page
+    .getByRole("button")
+    .filter({ has: page.locator('[data-action="home-server-collapse"]') })
+    .filter({ hasText: new URL(server).host })
+    .click()
+  await page.locator('[data-component="home-session-row"]').filter({ hasText: session().title }).click()
+  await expect(page).toHaveURL(href(sessionID, server))
+}
+
 async function open(page: Page) {
   const input = page.locator('[data-component="prompt-input"]')
   await input.fill("/memory")
@@ -287,17 +301,21 @@ test("memory drafts are isolated by project directory and server while surviving
   await setup(page)
   await edit(page, await file(await open(page), userPath), "First project private draft\n")
   await close(page)
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(secondID)}"]`).click()
+  const historySessionLink = page.locator(
+    `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(secondID)}"]`,
+  )
+  await expandHistorySession(historySessionLink)
+  await historySessionLink.click()
   const other = await file(await open(page), userPath)
   await expect(other.locator(".view-lines")).toContainText("Other host memory")
   await expect(other.locator(".view-lines")).not.toContainText("private draft")
   await close(page)
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(sessionID, secondServer)}"]`).click()
+  await selectServerSession(page, secondServer)
   const host = await file(await open(page), userPath)
   await expect(host.locator(".view-lines")).toContainText("First second host memory")
   await expect(host.locator(".view-lines")).not.toContainText("private draft")
   await close(page)
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(sessionID)}"]`).click()
+  await selectServerSession(page, fixture.serverKey)
   await expect((await file(await open(page), userPath)).locator(".view-lines")).toContainText(
     "First project private draft",
   )
@@ -394,7 +412,11 @@ test("closing a pending memory file read cannot replace the editor opened in ano
     await state.readStarted.promise
     await close(page)
     state.holdRead = undefined
-    await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(secondID)}"]`).click()
+    const historySessionLink = page.locator(
+      `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(secondID)}"]`,
+    )
+    await expandHistorySession(historySessionLink)
+    await historySessionLink.click()
     const editor = await file(await open(page), userPath)
     await expect(editor.locator(".view-lines")).toContainText("Other host memory")
     gate.resolve()
@@ -422,7 +444,11 @@ for (const boundary of ["global", "effective"] as const)
       await close(page)
       state.holdGlobal = undefined
       state.holdEffective = undefined
-      await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href="${href(secondID)}"]`).click()
+      const historySessionLink = page.locator(
+        `[data-component="web-session-history"] a[data-action="history-session-select"][href="${href(secondID)}"]`,
+      )
+      await expandHistorySession(historySessionLink)
+      await historySessionLink.click()
       await expect(page).toHaveURL(href(secondID))
       const responded = page.waitForResponse(
         (response) =>

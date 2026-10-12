@@ -13,7 +13,9 @@ import { Transcript } from "../src-ink/transcript"
 
 test.each([100, 60])("the Stodex welcome stays above the first message at %s columns", async columns => {
   const previous = process.env.CLAUDE_CODE_NO_FLICKER
+  const previousTerminal = process.env.TERM_PROGRAM
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
+  process.env.TERM_PROGRAM = "kitty"
   const store = createStore<AppState>({
     loading: false, commandsLoading: false, sessionID: "submit-session", permissionMode: "default", editorMode: "normal",
     sessions: [], dreamSessions: [], messages: {}, todos: {}, status: {}, liveActivity: {}, hookActivities: {}, pendingInputs: {},
@@ -44,7 +46,13 @@ test.each([100, 60])("the Stodex welcome stays above the first message at %s col
     expect(screen()).toContain("D:\\workspace")
     expect(screen()).toContain("▄██████▄")
     expect(screen()).toContain("Web UI")
-    expect(screen().replace(/\s/g, "")).toContain("http://127.0.0.1:58212/?auth_token=c3RvZGV4OnRlc3Q%3D")
+    expect(screen()).toContain("http://127.0.0.1:58212")
+    expect(screen()).not.toContain("auth_token")
+    expect(screen()).not.toContain("c3RvZGV4OnRlc3Q")
+    const frame = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
+    expect(Array.from({ length: frame.height }, (_, y) =>
+      Array.from({ length: frame.width }, (_, x) => cellAt(frame, x, y)?.hyperlink),
+    ).flat()).toContain("http://127.0.0.1:58212/?auth_token=c3RvZGV4OnRlc3Q%3D")
     await Bun.write(`../../.tmp/stodex-welcome-${columns}.txt`, screen())
     scrollRef.current?.scrollToBottom()
     store.setState(current => ({ ...current, messages: { "submit-session": [{
@@ -65,6 +73,8 @@ test.each([100, 60])("the Stodex welcome stays above the first message at %s col
   } finally {
     instance.unmount()
     instance.cleanup()
+    if (previousTerminal === undefined) delete process.env.TERM_PROGRAM
+    if (previousTerminal !== undefined) process.env.TERM_PROGRAM = previousTerminal
     if (previous === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
     else process.env.CLAUDE_CODE_NO_FLICKER = previous
   }

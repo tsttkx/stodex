@@ -2382,6 +2382,13 @@ export type SessionsPromptOutput = {
   }
 }["data"]
 
+export type SessionsActivateInputInput = {
+  readonly sessionID: { readonly sessionID: string; readonly inputID: string }["sessionID"]
+  readonly inputID: { readonly sessionID: string; readonly inputID: string }["inputID"]
+}
+
+export type SessionsActivateInputOutput = void
+
 export type SessionsCompactInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly requestID?: { readonly requestID?: string | undefined }["requestID"]

@@ -1,19 +1,28 @@
-import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { createVirtualizer, elementScroll } from "@tanstack/solid-virtual"
 import { Dialog } from "@stodex-ai/ui/dialog"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { IconButton } from "@stodex-ai/ui/icon-button"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { DataProvider } from "@stodex-ai/session-ui/context"
 import { Part } from "@stodex-ai/session-ui/message-part"
-import type { CoordinatorState, Message, Session, SessionStatus, SessionUsageResponse } from "@stodex-ai/sdk/v2"
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
+import type { CoordinatorState, Message, Session, SessionUsageResponse } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
+import { usePermission } from "@/context/permission"
+import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
+import { WebSubagentIcon } from "./web-subagent-icon"
+import { WebSubagentMessage } from "./web-subagent-message"
+import { getRelativeTime } from "@/utils/time"
+import { formatContextTokens } from "@/utils/web-context-format"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import { revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import {
   sessionWorkflowRuns,
   workflowItems,
+  workflowPhases,
   workflowRuns,
   workflowTokens,
   type MessageBundle,
@@ -24,26 +33,46 @@ import "./dialog-web-workflows.css"
 
 // CCB's Workflow list -> Phases/Agents -> child transcript navigation. Both
 // engines retain their existing control APIs and permission boundaries.
-export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync; sessionID?: string }) {
+export function DialogWebWorkflows(props: {
+  sdk: DirectorySDK
+  sync: ServerSync
+  sessionID?: string
+  current: () => boolean
+  onClose?: () => void
+  initialRunID?: string
+  onBack?: () => void
+}) {
   const sdk = props.sdk
   const sync = props.sync
   const sessionID = props.sessionID
   const language = useLanguage()
-  const dialog = useDialog()
+  const permission = usePermission()
+  const modal = props.onClose ? { isOpen: () => true, close: props.onClose } : useDialogContext()
   const lifetime = { alive: true, reading: false, refresh: false }
   const usageCache = new Map<string, { updatedAt: number; usage: SessionUsageResponse }>()
   const abort = new AbortController()
   const options = { throwOnError: true as const, signal: abort.signal }
+  const current = () => lifetime.alive && !abort.signal.aborted && props.current() && modal.isOpen()
+  createEffect(() => {
+    if (!props.current() || !modal.isOpen()) abort.abort()
+    if (!props.current() && modal.isOpen()) modal.close()
+  })
   const [state, setState] = createStore({
     items: [] as WorkflowItem[],
-    page: "list" as "list" | "phases" | "agent",
+    page: (props.initialRunID ? "phases" : "list") as "list" | "phases" | "agent",
     history: false,
-    runID: "",
+    limit: 10,
+    listScroll: 0,
+    listSelection: "",
+    collections: {} as Record<string, { scroll: number; selection: string; limit: number }>,
+    updatedAt: Date.now(),
+    runID: props.initialRunID ?? "",
     agentID: "",
     nestedSessionID: "",
     phase: undefined as string | undefined,
     loading: true,
     pending: false,
+    responding: "",
     error: "",
     detailError: "",
     detailLoading: false,
@@ -52,6 +81,8 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
     name: "",
     scope: "project" as "project" | "personal",
     saved: "",
+    process: {} as Record<string, boolean>,
+    tools: {} as Record<string, boolean>,
   })
   let content: HTMLDivElement | undefined
   const active = (run: WorkflowItem) => ["running", "paused", "permission"].includes(run.status)
@@ -71,45 +102,85 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
     }
   })
   const detailSessionID = createMemo(() => (state.page === "agent" ? agent()?.sessionId : undefined))
+  const permissionRequest = createMemo(() => {
+    const selected = run()
+    return Object.values(sync.session.data.permission)
+      .flat()
+      .find(
+        (request) =>
+          !permission.autoResponds(request, sdk.directory) &&
+          ((request.sessionID === sessionID && request.permission === "workflow.start") ||
+            (selected &&
+              (request.metadata.workflowID === selected.id ||
+                selected.agents.some((child) => child.sessionId === request.sessionID)))),
+      )
+  })
+  const decide = (response: "once" | "always" | "reject") => {
+    const request = permissionRequest()
+    if (!current() || !request || state.responding) return
+    setState({ responding: request.id, error: "" })
+    void sync.session.requests
+      .permission(request.sessionID, request.id, response)
+      .catch((error: unknown) => {
+        if (current()) setState("error", formatServerError(error, language.t))
+      })
+      .finally(() => {
+        if (current()) setState("responding", "")
+      })
+  }
   const visible = createMemo(() => state.items.filter((item) => (state.history ? !active(item) : active(item))))
   const phases = createMemo(() => {
     const selected = run()
     if (!selected) return []
-    // CCB mergePhases: declared order, then recorded phases, then agent-only phases.
+    const ungrouped = selected.agents.filter((item) => !item.phase)
     return [
-      ...new Set([
-        ...(selected.declaredPhases ?? []),
-        ...(selected.dynamic?.phases.map((item) => item.title) ?? []),
-        ...selected.agents.flatMap((item) => (item.phase ? [item.phase] : [])),
-      ]),
-    ].map((id) => {
-      const agents = selected.agents.filter((item) => item.phase === id)
-      const actual = selected.dynamic?.phases.find((item) => item.title === id)
-      const done = agents.filter((item) => item.status === "completed").length
-      return {
-        id,
-        name: selected.phaseNames?.[id] ?? id,
-        done,
-        total: agents.length,
-        status: agents.some((item) => item.status === "running" || item.status === "permission")
-          ? "running"
-          : agents.some((item) => item.status === "paused")
-            ? "paused"
-            : agents.some((item) => item.status === "failed")
-              ? "failed"
-              : agents.some((item) => item.status === "stopped")
-                ? "stopped"
-                : actual?.status === "done" || agents.length
-                  ? "completed"
-                  : actual?.status === "running"
-                    ? "running"
-                    : "pending",
-      }
-    })
+      ...workflowPhases(selected),
+      ...(ungrouped.length
+        ? [
+            {
+              id: "",
+              name: language.t("web.subagents.title"),
+              done: ungrouped.filter((item) => item.status === "completed").length,
+              total: ungrouped.length,
+              status:
+                ["permission", "running", "paused", "pending", "failed", "stopped"].find((status) =>
+                  ungrouped.some((item) => item.status === status),
+                ) ?? "completed",
+            },
+          ]
+        : []),
+    ]
   })
   const agents = createMemo(
-    () => run()?.agents.filter((item) => state.phase === undefined || item.phase === state.phase) ?? [],
+    () => run()?.agents.filter((item) => state.phase === undefined || (item.phase ?? "") === state.phase) ?? [],
   )
+  const collectionKey = () => JSON.stringify([state.runID, state.phase ?? null])
+  const collection = () => state.collections[collectionKey()] ?? { scroll: 0, selection: "", limit: 10 }
+  const remember = (value: Partial<ReturnType<typeof collection>>) =>
+    setState("collections", collectionKey(), { ...collection(), ...value })
+  const entries = createMemo(() =>
+    state.phase === undefined
+      ? phases().map((phase) => ({
+          id: phase.id,
+          label: phase.name,
+          status: phase.status,
+          time: Math.max(
+            0,
+            ...(run()
+              ?.agents.filter((item) => (item.phase ?? "") === phase.id)
+              .map((item) => item.finishedAt ?? item.updatedAt ?? item.startedAt ?? item.createdAt ?? 0) ?? []),
+          ),
+          count: `${phase.done}/${phase.total}`,
+        }))
+      : agents().map((item) => ({
+          id: item.id,
+          label: item.label,
+          status: item.status,
+          time: item.finishedAt ?? item.updatedAt ?? item.startedAt ?? item.createdAt ?? 0,
+          count: "",
+        })),
+  )
+  const entryByID = createMemo(() => new Map(entries().map((item) => [item.id, item])))
   const transcript = createMemo(() => {
     const id = detailSessionID()
     if (!id) return []
@@ -122,6 +193,7 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
   const bundles = (id: string): MessageBundle[] =>
     (sync.session.data.message[id] ?? []).map((info) => ({ info, parts: sync.session.parts(info.id) }))
   const read = async () => {
+    if (!current()) return
     if (lifetime.reading || !sessionID) {
       if (!sessionID) setState("loading", false)
       return
@@ -135,6 +207,7 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
         sdk.client.session.status({}, options),
         sdk.client.permission.list({}, options),
       ])
+      if (!current()) return
       const sessions = new Map<string, Session>(children.data.map((item) => [item.id, item]))
       const messages = { [sessionID]: bundles(sessionID) }
       const dynamicRuns = sessionWorkflowRuns(
@@ -158,7 +231,7 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
       // Metadata/usage only for list rows; full histories are loaded when an Agent opens.
       const missing = ids.filter((id) => !sessions.has(id))
       for (let offset = 0; offset < missing.length; offset += 8) {
-        if (!lifetime.alive) return
+        if (!current()) return
         await Promise.all(
           missing.slice(offset, offset + 8).map(async (id) => {
             const info = await sync.session.resolve(id).catch((error: unknown) => {
@@ -180,7 +253,8 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
         new Set(permissions.data.map((item) => item.sessionID)),
         [...sessions.values()],
         messages,
-        { ...sync.session.data.session_status, ...status.data } as Record<string, SessionStatus>,
+        // This endpoint returns the full active set: absent entries are idle, not cached busy sessions.
+        status.data,
         state.runID,
       )
       const usage: SessionUsageResponse = {}
@@ -196,7 +270,7 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
         ),
       ]
       for (let offset = 0; offset < usageIDs.length; offset += 100) {
-        if (!lifetime.alive) return
+        if (!current()) return
         Object.assign(
           usage,
           (
@@ -207,7 +281,7 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
           ).data,
         )
       }
-      if (!lifetime.alive) return
+      if (!current()) return
       measure.forEach((item) =>
         usageCache.set(item.id, {
           updatedAt: item.updatedAt,
@@ -239,22 +313,22 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
           { key: "id" },
         ),
       )
-      setState("error", "")
+      setState({ error: "", updatedAt: Date.now() })
     })()
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", formatServerError(error, language.t))
+        if (current()) setState("error", formatServerError(error, language.t))
       })
       .finally(() => {
         lifetime.reading = false
-        if (lifetime.alive) setState("loading", false)
-        if (lifetime.alive && lifetime.refresh) {
+        if (current()) setState("loading", false)
+        if (current() && lifetime.refresh) {
           lifetime.refresh = false
           void read()
         }
       })
   }
   const showHistory = (history: boolean) => {
-    setState("history", history)
+    setState({ history, listSelection: "" })
     if (lifetime.reading) {
       lifetime.refresh = true
       return
@@ -264,7 +338,11 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
   onMount(() => {
     void read()
     const timer = setInterval(() => {
-      if (!state.pending) void read()
+      if (!state.pending) return void read()
+      // Relaunch waits for permission. Keep its existing prompt reachable inside the modal.
+      void sync.session.requests.load(sdk.directory).catch((error: unknown) => {
+        if (current()) setState("error", formatServerError(error, language.t))
+      })
     }, 3000)
     onCleanup(() => clearInterval(timer))
   })
@@ -274,33 +352,50 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
   })
   createEffect(() => {
     state.page
+    state.phase
+    run()?.id
     detailSessionID()
     state.history
     state.saving
     state.confirm
     queueMicrotask(() => {
-      if (lifetime.alive)
+      if (current())
         (
           content?.querySelector<HTMLElement>("[autofocus]") ??
+          (state.page === "phases"
+            ? [...(content?.querySelectorAll<HTMLElement>("[data-collection-row]") ?? [])].find(
+                (element) => element.dataset.collectionRow === collection().selection,
+              )
+            : undefined) ??
+          (props.onClose && state.page === "list" && state.listSelection
+            ? [...(content?.querySelectorAll<HTMLElement>("[data-run-id]") ?? [])].find(
+                (element) => element.dataset.runId === state.listSelection,
+              )
+            : undefined) ??
+          (props.onClose && state.page === "list"
+            ? content?.querySelector<HTMLElement>(
+                `[data-workflows-group="${state.history ? "done" : "active"}"] [data-workflow-row]`,
+              )
+            : undefined) ??
           content?.querySelector<HTMLElement>("[data-workflow-row]") ??
           content?.querySelector<HTMLElement>("button:not(:disabled)") ??
           content
-        )?.focus()
+        )?.focus({ preventScroll: true })
     })
   })
   createEffect(() => {
     const id = detailSessionID()
-    if (!id) return
+    if (!current() || !id) return
     const selection = { alive: true }
     sync.session.pin(id)
     setState({ detailLoading: true, detailError: "" })
     void sync.session
       .sync(id, { force: true })
       .catch((error: unknown) => {
-        if (selection.alive) setState("detailError", formatServerError(error, language.t))
+        if (selection.alive && current()) setState("detailError", formatServerError(error, language.t))
       })
       .finally(() => {
-        if (selection.alive) setState("detailLoading", false)
+        if (selection.alive && current()) setState("detailLoading", false)
       })
     onCleanup(() => {
       selection.alive = false
@@ -312,15 +407,17 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
     if (state.confirm) return setState("confirm", undefined)
     if (state.saving) return setState("saving", false)
     if (state.page === "agent") return setState({ page: "phases", agentID: "", nestedSessionID: "" })
+    if (state.page === "phases" && state.phase !== undefined) return setState("phase", undefined)
+    if (state.page === "phases" && props.onBack) return props.onBack()
     if (state.page === "phases") return setState({ page: "list", runID: "", phase: undefined, saved: "" })
-    dialog.close()
+    modal.close()
   }
   const change = async (
     action: "pause" | "resume" | "stop" | "stopAgent" | "restartAgent" | "save" | "resumeRun" | "rerun",
   ) => {
     const selected = run()
     const child = agent()
-    if (!sessionID || !selected || state.pending) return
+    if (!current() || !sessionID || !selected || state.pending) return
     setState({ pending: true, error: "", saved: "" })
     await (async () => {
       if (action === "save") {
@@ -329,10 +426,12 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
           selected.kind === "static"
             ? await sdk.client.experimental.coordinator.save({ workflowSavePayload: input }, options)
             : await sdk.client.experimental.dynamicWorkflow.save({ workflowSavePayload: input }, options)
+        if (!current()) return
         if (!response.data.ok) throw new Error(response.data.reason ?? "Workflow could not be saved")
         const commands = await sdk.client.command.list({}, options)
+        if (!current()) return
         sync.child(sdk.directory)[1]("command", reconcile(commands.data))
-        if (lifetime.alive) setState({ saved: response.data.path ?? input.name, saving: false })
+        if (current()) setState({ saved: response.data.path ?? input.name, saving: false })
         return
       }
       if (action === "resumeRun" || action === "rerun") {
@@ -347,7 +446,7 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
           options,
         )
         if (!response.data.ok) throw new Error(response.data.reason ?? "Workflow could not be launched")
-        if (lifetime.alive && response.data.runId) setState({ runID: response.data.runId, history: false })
+        if (current() && response.data.runId) setState({ runID: response.data.runId, history: false })
         return
       }
       const agentAction = action === "stopAgent" || action === "restartAgent"
@@ -407,338 +506,593 @@ export function DialogWebWorkflows(props: { sdk: DirectorySDK; sync: ServerSync;
       if (!response.data.ok) throw new Error(response.data.reason ?? "Workflow control failed")
     })()
       .then(async () => {
-        if (lifetime.alive) {
+        if (current()) {
           setState("confirm", undefined)
           await read()
         }
       })
       .catch((error: unknown) => {
-        if (lifetime.alive) setState("error", formatServerError(error, language.t))
+        if (current()) setState("error", formatServerError(error, language.t))
       })
       .finally(() => {
-        if (lifetime.alive) setState("pending", false)
+        if (current()) setState("pending", false)
       })
   }
   const statusText = (status: string) => language.t(`web.workflow.status.${status}` as "web.workflow.status.running")
   const metrics = (item: WorkflowAgent) =>
-    `${item.role}${item.attempt ? ` · #${item.attempt}` : ""} · ${item.model ?? "—"} · ${item.tokenCount ?? "—"} tokens · ${item.toolCount ?? "—"} tools`
-  return (
-    <Dialog title={language.t("web.workflow.title")} size={state.page === "list" ? "normal" : "x-large"}>
-      <div
-        ref={content}
-        tabindex={-1}
-        class="web-workflows"
-        data-component="web-workflows"
-        data-page={state.page}
-        data-kb-top-layer
-        onKeyDown={(event) => {
-          if (event.isComposing || event.defaultPrevented) return
-          const typing =
-            event.target instanceof HTMLElement &&
-            (event.target.matches("input,textarea,select") || event.target.isContentEditable)
-          if (event.key === "Escape" || (!typing && event.key === "ArrowLeft")) {
-            event.preventDefault()
-            event.stopPropagation()
-            back()
-            return
-          }
-          if (typing || state.pending || state.saving || state.confirm) return
-          if (state.page === "list" && event.key.toLowerCase() === "h") {
-            event.preventDefault()
-            showHistory(!state.history)
-            return
-          }
-          const row =
-            event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-workflow-row]") : undefined
-          if (!row) return
-          if (event.key === "ArrowRight") {
-            event.preventDefault()
-            row.click()
-            return
-          }
-          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
-          const rows = [...row.parentElement!.querySelectorAll<HTMLElement>("[data-workflow-row]")]
-          const index = rows.indexOf(row) + (event.key === "ArrowUp" ? -1 : 1)
+    `${item.role}${item.attempt ? ` · #${item.attempt}` : ""} · ${item.model ?? "—"} · ${formatContextTokens(item.tokenCount)} tokens · ${item.toolCount ?? "—"} tools`
+  const body = (
+    <div
+      ref={content}
+      tabindex={-1}
+      class="web-workflows"
+      data-component="web-workflows"
+      data-page={state.page === "phases" && state.phase !== undefined ? "members" : state.page}
+      data-embedded={!!props.onClose}
+      data-kb-top-layer
+      onKeyDown={(event) => {
+        if (event.isComposing || event.defaultPrevented) return
+        const typing =
+          event.target instanceof HTMLElement &&
+          (event.target.matches("input,textarea,select") || event.target.isContentEditable)
+        if (event.key === "Escape" || (!typing && event.key === "ArrowLeft")) {
           event.preventDefault()
-          rows[Math.max(0, Math.min(index, rows.length - 1))]?.focus()
-        }}
-      >
+          event.stopPropagation()
+          back()
+          return
+        }
+        if (typing || state.pending || state.saving || state.confirm) return
+        if (state.page === "list" && event.key.toLowerCase() === "h") {
+          event.preventDefault()
+          showHistory(!state.history)
+          return
+        }
+        const row =
+          event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-workflow-row]") : undefined
+        if (!row) return
+        if (event.key === "ArrowRight") {
+          event.preventDefault()
+          row.click()
+          return
+        }
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
+        const rows = [
+          ...(row.closest("[data-collection]") ?? row.parentElement!).querySelectorAll<HTMLElement>(
+            "[data-workflow-row]",
+          ),
+        ]
+        const index = rows.indexOf(row) + (event.key === "ArrowUp" ? -1 : 1)
+        event.preventDefault()
+        rows[Math.max(0, Math.min(index, rows.length - 1))]?.focus()
+      }}
+    >
+      <Show when={!props.onClose}>
         <p class="web-workflow-directory" title={sdk.directory}>
           {sdk.directory}
         </p>
-        <Show when={state.error}>
-          <p role="alert">{state.error}</p>
-        </Show>
-        <Show when={state.saved}>
-          <p role="status">{state.saved}</p>
-        </Show>
-        <Show when={state.loading}>
-          <p role="status">{language.t("common.loading")}</p>
-        </Show>
-        <Show when={state.page === "list"}>
-          <div class="web-workflow-actions">
-            <button aria-pressed={!state.history} onClick={() => showHistory(false)}>
-              {language.t("web.workflow.active")}
-            </button>
-            <button aria-pressed={state.history} onClick={() => showHistory(true)}>
-              {language.t("web.workflow.history")} (h)
-            </button>
-            <button disabled={state.loading} onClick={() => void read()}>
-              {language.t("common.refresh")}
-            </button>
-          </div>
-          <div class="web-workflow-list">
-            <For each={visible()}>
-              {(item) => (
-                <button
-                  data-workflow-row
-                  data-run-id={item.id}
-                  class="web-workflow-row"
-                  onClick={() => setState({ runID: item.id, page: "phases", phase: undefined, error: "" })}
-                >
-                  <strong title={item.name}>{item.name}</strong>
-                  <span>
-                    {item.kind === "static" ? "Static Workflow" : "Dynamic Workflow"} · {statusText(item.status)}
-                  </span>
-                  <span>{item.description}</span>
-                  <small>
-                    {item.agentDone}/{item.agentTotal} Agents · {item.tokens ?? "—"} tokens ·{" "}
-                    {new Date(item.startedAt).toLocaleString()}
-                  </small>
-                </button>
-              )}
-            </For>
-            <Show when={!state.loading && !visible().length}>
-              <p>{language.t(state.history ? "web.workflow.emptyHistory" : "web.workflow.empty")}</p>
-            </Show>
-          </div>
-        </Show>
-        <Show when={state.page !== "list" && run()}>
-          {(selected) => (
+      </Show>
+      <Show when={state.error}>
+        <p role="alert">{state.error}</p>
+      </Show>
+      <Show when={state.saved}>
+        <p role="status">{state.saved}</p>
+      </Show>
+      <Show when={state.loading}>
+        <p role="status">{language.t("common.loading")}</p>
+      </Show>
+      <Show when={state.page === "list"}>
+        <Show
+          when={props.onClose}
+          fallback={
             <>
-              <header>
-                <strong>{selected().name}</strong>
-                <span>
-                  {selected().kind === "static" ? "Static Workflow" : "Dynamic Workflow"} ·{" "}
-                  {statusText(selected().status)}
-                </span>
-                <p>{selected().description}</p>
-              </header>
-              <Show when={selected().waiting}>
-                <p role="status">{selected().waiting}</p>
-              </Show>
-              <Show when={selected().dynamic?.error}>
-                <pre role="alert">{selected().dynamic?.error}</pre>
-              </Show>
-              <Show when={state.page === "phases" && !state.saving && !state.confirm}>
-                <div class="web-workflow-actions">
-                  <Show when={active(selected())}>
-                    <button
-                      disabled={state.pending}
-                      onClick={() => void change(selected().status === "paused" ? "resume" : "pause")}
-                    >
-                      {language.t(selected().status === "paused" ? "web.workflow.resume" : "web.workflow.pause")}
-                    </button>
-                    <button disabled={state.pending} onClick={() => setState("confirm", "stop")}>
-                      {language.t("web.workflow.stop")}
-                    </button>
-                  </Show>
-                  <Show when={!active(selected()) && selected().kind === "dynamic"}>
-                    <button disabled={state.pending} onClick={() => void change("resumeRun")}>
-                      {language.t("web.workflow.resume")}
-                    </button>
-                    <button disabled={state.pending} onClick={() => void change("rerun")}>
-                      {language.t("web.workflow.rerun")}
-                    </button>
-                  </Show>
-                  <button
-                    disabled={state.pending}
-                    onClick={() => setState({ saving: true, name: selected().name, saved: "" })}
-                  >
-                    {language.t("web.workflow.save")}
-                  </button>
-                </div>
-                <div class="web-workflow-phases">
-                  <nav aria-label="Phases">
-                    <h3>Phases</h3>
+              <div class="web-workflow-actions web-workflow-tabs">
+                <button aria-pressed={!state.history} onClick={() => showHistory(false)}>
+                  {language.t("web.workflow.active")}
+                </button>
+                <button aria-pressed={state.history} onClick={() => showHistory(true)}>
+                  {language.t("web.workflow.history")} (h)
+                </button>
+                <button disabled={state.loading} onClick={() => void read()}>
+                  {language.t("common.refresh")}
+                </button>
+              </div>
+              <div class="web-workflow-list">
+                <For each={visible()}>
+                  {(item) => (
                     <button
                       data-workflow-row
-                      aria-pressed={state.phase === undefined}
-                      onClick={() => setState("phase", undefined)}
+                      data-run-id={item.id}
+                      data-status={item.status}
+                      class="web-workflow-row"
+                      onClick={() => setState({ runID: item.id, page: "phases", phase: undefined, error: "" })}
                     >
-                      All
+                      <span class="web-workflow-row-heading">
+                        <strong title={item.name}>{item.name}</strong>
+                        <span class="web-workflow-status" data-status={item.status}>
+                          {statusText(item.status)}
+                        </span>
+                      </span>
+                      <span class="web-workflow-kind">
+                        {item.kind === "static" ? "Static Workflow" : "Dynamic Workflow"}
+                      </span>
+                      <Show when={item.description}>
+                        <span class="web-workflow-description">{item.description}</span>
+                      </Show>
+                      <small>
+                        {item.agentDone}/{item.agentTotal} Agents · {formatContextTokens(item.tokens)} tokens ·{" "}
+                        {new Date(item.startedAt).toLocaleString()}
+                      </small>
                     </button>
-                    <For each={phases()}>
-                      {(phase) => (
-                        <button
-                          data-workflow-row
-                          aria-pressed={state.phase === phase.id}
-                          onClick={() => setState("phase", phase.id)}
-                        >
-                          <strong>{phase.name}</strong>
-                          <span>
-                            {statusText(phase.status)} · {phase.done}/{phase.total}
-                          </span>
-                        </button>
+                  )}
+                </For>
+                <Show when={!state.loading && !visible().length}>
+                  <p>{language.t(state.history ? "web.workflow.emptyHistory" : "web.workflow.empty")}</p>
+                </Show>
+              </div>
+            </>
+          }
+        >
+          <div
+            class="web-subagents-list web-workflow-groups"
+            ref={(element) => queueMicrotask(() => (element.scrollTop = state.listScroll))}
+            onScroll={(event) => setState("listScroll", event.currentTarget.scrollTop)}
+          >
+            <For each={["active", "done"] as const}>
+              {(group) => {
+                const items = () => state.items.filter((item) => (group === "active" ? active(item) : !active(item)))
+                return (
+                  <section data-workflows-group={group}>
+                    <h3>
+                      {language.t(`web.subagents.${group}`)} · {items().length}
+                    </h3>
+                    <For each={(group === "active" ? items() : items().slice(0, state.limit)).map((item) => item.id)}>
+                      {(id, index) => (
+                        <Show when={state.items.find((item) => item.id === id)}>
+                          {(item) => (
+                            <button
+                              type="button"
+                              data-workflow-row
+                              data-run-id={item().id}
+                              data-status={item().status}
+                              data-subagent-status={item().status}
+                              class="web-subagents-row"
+                              title={`${item().kind === "static" ? "Static Workflow" : "Dynamic Workflow"} · ${statusText(item().status)}${item().description ? `\n${item().description}` : ""}`}
+                              onClick={(event) => {
+                                setState({
+                                  runID: item().id,
+                                  listScroll:
+                                    event.currentTarget.closest(".web-workflow-groups")?.scrollTop ?? state.listScroll,
+                                  listSelection: item().id,
+                                  page: "phases",
+                                  phase: undefined,
+                                  error: "",
+                                })
+                                void read()
+                              }}
+                            >
+                              <span class="web-subagents-avatar" data-color={index() % 4} aria-hidden="true">
+                                ✿
+                              </span>
+                              <strong>{item().name}</strong>
+                              <Show when={item().status !== "completed"}>
+                                <span class="web-subagents-state">{statusText(item().status)}</span>
+                              </Show>
+                              <time
+                                dateTime={new Date(item().updatedAt).toISOString()}
+                                title={new Date(item().updatedAt).toLocaleString()}
+                              >
+                                {getRelativeTime(new Date(item().updatedAt).toISOString(), language.t, state.updatedAt)}
+                              </time>
+                            </button>
+                          )}
+                        </Show>
                       )}
                     </For>
-                  </nav>
-                  <section aria-label="Agents">
-                    <h3>Agents</h3>
-                    <For each={agents()}>
-                      {(item) => (
-                        <button
-                          data-workflow-row
-                          data-agent-id={item.id}
-                          class="web-workflow-row"
-                          onClick={() => setState({ agentID: item.id, page: "agent" })}
-                        >
-                          <strong>{item.label}</strong>
-                          <span>
-                            {statusText(item.status)}
-                            {item.scope ? ` · ${item.scope}` : ""}
-                          </span>
-                          <small>{metrics(item)}</small>
-                        </button>
-                      )}
-                    </For>
-                    <Show when={!agents().length}>
-                      <p>{language.t("web.workflow.noAgents")}</p>
+                    <Show when={!state.loading && !items().length}>
+                      <p class="web-subagents-empty">
+                        {language.t(group === "active" ? "web.workflow.empty" : "web.workflow.emptyHistory")}
+                      </p>
+                    </Show>
+                    <Show when={group === "done" && items().length > state.limit}>
+                      <button
+                        type="button"
+                        class="web-subagents-more"
+                        data-action="workflows-more"
+                        onClick={() => setState("limit", (value) => value + 10)}
+                      >
+                        {language.t("web.subagents.showMore", { count: Math.min(10, items().length - state.limit) })}
+                      </button>
                     </Show>
                   </section>
-                </div>
-              </Show>
-              <Show when={state.page === "agent" && !state.confirm && agent()}>
-                {(child) => (
-                  <>
-                    <h3>{child().label}</h3>
-                    <p>
-                      <Show when={!state.nestedSessionID}>{statusText(child().status)} · </Show>
-                      {metrics(child())}
-                    </p>
-                    <Show when={child().error}>
-                      <pre role="alert">{child().error}</pre>
-                    </Show>
-                    <Show
-                      when={
-                        !state.nestedSessionID &&
-                        active(selected()) &&
-                        ["running", "paused", "permission"].includes(child().status) &&
-                        (selected().kind === "dynamic" || child().taskID)
-                      }
-                    >
-                      <div class="web-workflow-actions">
-                        <button disabled={state.pending} onClick={() => setState("confirm", "stopAgent")}>
-                          {language.t("web.workflow.stopAgent")}
-                        </button>
-                        <Show
-                          when={
-                            child().status === "running" && (selected().kind === "static" || /^\d+$/.test(child().id))
-                          }
-                        >
-                          <button disabled={state.pending} onClick={() => setState("confirm", "restartAgent")}>
-                            {language.t("web.workflow.restartAgent")}
-                          </button>
-                        </Show>
-                      </div>
-                    </Show>
-                    <Show when={state.detailError}>
-                      <p role="alert">{state.detailError}</p>
-                    </Show>
-                    <Show when={state.detailLoading}>
-                      <p role="status">{language.t("common.loading")}</p>
-                    </Show>
-                    <Show when={child().sessionId} keyed fallback={<p>{language.t("web.workflow.noTranscript")}</p>}>
-                      {(id) => (
-                        <div>
-                          <DataProvider
-                            directory={sdk.directory}
-                            onNavigateToSession={(target) => {
-                              const known = run()?.agents.find((item) => item.sessionId === target)
-                              setState(known ? { agentID: known.id, nestedSessionID: "" } : { nestedSessionID: target })
-                            }}
-                            onSessionHref={() => ""}
-                            data={{
-                              ...sync.session.data,
-                              session: Object.values(sync.session.data.info).filter((item): item is Session => !!item),
-                            }}
-                          >
-                            <WorkflowTranscript
-                              sync={sync}
-                              sessionID={id}
-                              messages={transcript()}
-                              onLoad={() => setState("detailError", "")}
-                              onError={(selectedID, error) => {
-                                if (lifetime.alive && detailSessionID() === selectedID)
-                                  setState("detailError", formatServerError(error, language.t))
-                              }}
-                            />
-                          </DataProvider>
-                        </div>
-                      )}
-                    </Show>
-                  </>
-                )}
-              </Show>
-              <Show when={state.saving}>
-                <form
-                  class="web-workflow-save"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    void change("save")
-                  }}
-                >
-                  <label for="workflow-name">{language.t("web.workflow.name")}</label>
-                  <input
-                    autofocus
-                    id="workflow-name"
-                    required
-                    pattern="[a-z0-9]+(-[a-z0-9]+)*"
-                    value={state.name}
+                )
+              }}
+            </For>
+          </div>
+        </Show>
+      </Show>
+      <Show when={state.page !== "list" && run()}>
+        {(selected) => (
+          <>
+            <Show when={state.page !== "agent"}>
+              <header class="web-workflow-header">
+                <span class="web-workflow-row-heading">
+                  <span class="web-workflow-location">
+                    <IconButton
+                      icon="arrow-left"
+                      variant="ghost"
+                      aria-label={language.t("common.goBack")}
+                      disabled={state.pending}
+                      onClick={back}
+                    />
+                    <strong>
+                      {state.phase === undefined
+                        ? selected().name
+                        : phases().find((item) => item.id === state.phase)?.name}
+                    </strong>
+                  </span>
+                  <span class="web-workflow-status" data-status={selected().status}>
+                    {statusText(selected().status)}
+                  </span>
+                </span>
+                <span class="web-workflow-kind">
+                  {selected().kind === "static" ? "Static Workflow" : "Dynamic Workflow"}
+                </span>
+                <Show when={selected().description}>
+                  <p class="web-workflow-description">{selected().description}</p>
+                </Show>
+              </header>
+            </Show>
+            <Show when={selected().waiting}>
+              <p role="status">{selected().waiting}</p>
+            </Show>
+            <Show when={selected().dynamic?.error}>
+              <pre role="alert">{selected().dynamic?.error}</pre>
+            </Show>
+            <Show when={state.page === "phases" && !state.saving && !state.confirm}>
+              <div class="web-workflow-actions">
+                <Show when={active(selected())}>
+                  <button
                     disabled={state.pending}
-                    onInput={(event) => setState("name", event.currentTarget.value)}
-                  />
-                  <label for="workflow-scope">{language.t("web.workflow.scope")}</label>
-                  <select
-                    id="workflow-scope"
-                    value={state.scope}
-                    disabled={state.pending}
-                    onChange={(event) => setState("scope", event.currentTarget.value as "project" | "personal")}
+                    onClick={() => void change(selected().status === "paused" ? "resume" : "pause")}
                   >
-                    <option value="project">{language.t("web.workflow.project")}</option>
-                    <option value="personal">{language.t("web.workflow.personal")}</option>
-                  </select>
-                  <button type="submit" disabled={state.pending}>
-                    {language.t("web.workflow.save")}
+                    {language.t(selected().status === "paused" ? "web.workflow.resume" : "web.workflow.pause")}
                   </button>
-                </form>
-              </Show>
-              <Show when={state.confirm}>
-                {(action) => (
-                  <div role="group" aria-label={language.t("web.workflow.confirm")}>
-                    <p>
-                      {language.t("web.workflow.confirm")} {action() === "stop" ? selected().name : agent()?.label}
-                    </p>
-                    <button autofocus disabled={state.pending} onClick={() => void change(action())}>
-                      {language.t(`web.workflow.${action()}`)}
-                    </button>
+                  <button disabled={state.pending} onClick={() => setState("confirm", "stop")}>
+                    {language.t("web.workflow.stop")}
+                  </button>
+                </Show>
+                <Show when={!active(selected()) && selected().kind === "dynamic"}>
+                  <button disabled={state.pending} onClick={() => void change("resumeRun")}>
+                    {language.t("web.workflow.resume")}
+                  </button>
+                  <button disabled={state.pending} onClick={() => void change("rerun")}>
+                    {language.t("web.workflow.rerun")}
+                  </button>
+                </Show>
+                <button
+                  disabled={state.pending}
+                  onClick={() => setState({ saving: true, name: selected().name, saved: "" })}
+                >
+                  {language.t("web.workflow.save")}
+                </button>
+              </div>
+              <Show when={collectionKey()} keyed>
+                {(key) => (
+                  <div
+                    class="web-subagents-list web-workflow-collection"
+                    data-collection-key={key}
+                    data-collection={state.phase === undefined ? "phases" : "members"}
+                    role="navigation"
+                    aria-label={state.phase === undefined ? "Phases" : "Agents"}
+                    ref={(element) =>
+                      queueMicrotask(() => {
+                        element.scrollTop = collection().scroll
+                      })
+                    }
+                    onScroll={(event) => {
+                      if (
+                        event.currentTarget.dataset.collectionKey === collectionKey() &&
+                        event.currentTarget.isConnected
+                      )
+                        remember({ scroll: event.currentTarget.scrollTop })
+                    }}
+                  >
+                    <For each={["active", "done"] as const}>
+                      {(group) => {
+                        const items = () =>
+                          entries().filter(
+                            (item) =>
+                              ["running", "paused", "permission", "pending"].includes(item.status) ===
+                              (group === "active"),
+                          )
+                        return (
+                          <section data-collection-group={group}>
+                            <h3>
+                              {language.t(group === "active" ? "web.subagents.active" : "web.subagents.done")} ·{" "}
+                              {items().length}
+                            </h3>
+                            <For
+                              each={(group === "done" ? items().slice(0, collection().limit) : items()).map(
+                                (item) => item.id,
+                              )}
+                            >
+                              {(id) => (
+                                <Show when={entryByID().get(id)}>
+                                  {(item) => (
+                                    <button
+                                      type="button"
+                                      class="web-subagents-row"
+                                      data-workflow-row
+                                      data-collection-row={item().id}
+                                      data-phase-id={state.phase === undefined ? item().id : undefined}
+                                      data-agent-id={state.phase !== undefined ? item().id : undefined}
+                                      data-status={item().status}
+                                      data-subagent-status={item().status}
+                                      onClick={(event) => {
+                                        remember({
+                                          selection: item().id,
+                                          scroll:
+                                            event.currentTarget.closest("[data-collection]")?.scrollTop ??
+                                            collection().scroll,
+                                        })
+                                        if (state.phase === undefined) return setState("phase", item().id)
+                                        setState({ agentID: item().id, page: "agent" })
+                                      }}
+                                    >
+                                      <WebSubagentIcon
+                                        seed={`${selected().id}:${state.phase ?? "phases"}:${item().id}`}
+                                      />
+                                      <strong title={item().label}>{item().label}</strong>
+                                      <Show when={item().count}>
+                                        <span class="web-subagents-state">{item().count}</span>
+                                      </Show>
+                                      <Show when={item().status !== "completed"}>
+                                        <span class="web-subagents-state">{statusText(item().status)}</span>
+                                      </Show>
+                                      <Show when={item().time > 0}>
+                                        <time
+                                          dateTime={new Date(item().time).toISOString()}
+                                          title={new Date(item().time).toLocaleString()}
+                                        >
+                                          {getRelativeTime(
+                                            new Date(item().time).toISOString(),
+                                            language.t,
+                                            state.updatedAt,
+                                          )}
+                                        </time>
+                                      </Show>
+                                    </button>
+                                  )}
+                                </Show>
+                              )}
+                            </For>
+                            <Show when={!items().length}>
+                              <p class="web-subagents-empty">
+                                {language.t(
+                                  state.phase === undefined
+                                    ? group === "active"
+                                      ? "web.workflow.emptyPhasesActive"
+                                      : "web.workflow.emptyPhasesDone"
+                                    : group === "active"
+                                      ? "web.subagents.emptyActive"
+                                      : "web.subagents.emptyDone",
+                                )}
+                              </p>
+                            </Show>
+                            <Show when={group === "done" && items().length > collection().limit}>
+                              <button
+                                type="button"
+                                class="web-subagents-more"
+                                onClick={() => remember({ limit: collection().limit + 10 })}
+                              >
+                                {language.t("web.subagents.showMore", {
+                                  count: Math.min(10, items().length - collection().limit),
+                                })}
+                              </button>
+                            </Show>
+                          </section>
+                        )
+                      }}
+                    </For>
                   </div>
                 )}
               </Show>
+            </Show>
+            <Show when={state.page === "agent" && !state.confirm && agent()}>
+              {(child) => (
+                <>
+                  <header class="web-workflow-header">
+                    <span class="web-workflow-row-heading">
+                      <Show when={props.onClose}>
+                        <IconButton
+                          icon="arrow-left"
+                          variant="ghost"
+                          aria-label={language.t("common.goBack")}
+                          disabled={state.pending}
+                          onClick={back}
+                        />
+                      </Show>
+                      <h3>{child().label}</h3>
+                      <Show when={!state.nestedSessionID}>
+                        <span class="web-workflow-status" data-status={child().status}>
+                          {statusText(child().status)}
+                        </span>
+                      </Show>
+                    </span>
+                    <p class="web-workflow-metrics">{metrics(child())}</p>
+                  </header>
+                  <Show when={child().error}>
+                    <pre role="alert">{child().error}</pre>
+                  </Show>
+                  <Show
+                    when={
+                      !state.nestedSessionID &&
+                      active(selected()) &&
+                      ["running", "paused", "permission"].includes(child().status) &&
+                      (selected().kind === "dynamic" || child().taskID)
+                    }
+                  >
+                    <div class="web-workflow-actions">
+                      <button disabled={state.pending} onClick={() => setState("confirm", "stopAgent")}>
+                        {language.t("web.workflow.stopAgent")}
+                      </button>
+                      <Show
+                        when={
+                          child().status === "running" && (selected().kind === "static" || /^\d+$/.test(child().id))
+                        }
+                      >
+                        <button disabled={state.pending} onClick={() => setState("confirm", "restartAgent")}>
+                          {language.t("web.workflow.restartAgent")}
+                        </button>
+                      </Show>
+                    </div>
+                  </Show>
+                  <Show when={state.detailError}>
+                    <p role="alert">{state.detailError}</p>
+                  </Show>
+                  <Show when={state.detailLoading}>
+                    <p role="status">{language.t("common.loading")}</p>
+                  </Show>
+                  <Show when={child().sessionId} keyed fallback={<p>{language.t("web.workflow.noTranscript")}</p>}>
+                    {(id) => (
+                      <div
+                        class="web-workflow-transcript-container"
+                        classList={{ "web-subagent-detail": !!props.onClose }}
+                      >
+                        <DataProvider
+                          directory={sdk.directory}
+                          onNavigateToSession={(target) => {
+                            const known = run()?.agents.find((item) => item.sessionId === target)
+                            setState(known ? { agentID: known.id, nestedSessionID: "" } : { nestedSessionID: target })
+                          }}
+                          onSessionHref={() => ""}
+                          data={{
+                            ...sync.session.data,
+                            session: Object.values(sync.session.data.info).filter((item): item is Session => !!item),
+                          }}
+                        >
+                          <WorkflowTranscript
+                            sync={sync}
+                            sessionID={id}
+                            messages={transcript()}
+                            renderMessage={
+                              props.onClose
+                                ? (message) => {
+                                    const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
+                                    return (
+                                      <WebSubagentMessage
+                                        message={message}
+                                        messages={transcript()}
+                                        sync={sync}
+                                        sessionID={id}
+                                        processOpen={!!state.process[key]}
+                                        toolState={state.tools}
+                                        onToolChange={(id, open) => setState("tools", id, open)}
+                                        onProcessChange={(open) => setState("process", key, open)}
+                                      />
+                                    )
+                                  }
+                                : undefined
+                            }
+                            onLoad={() => setState("detailError", "")}
+                            onError={(selectedID, error) => {
+                              if (current() && detailSessionID() === selectedID)
+                                setState("detailError", formatServerError(error, language.t))
+                            }}
+                          />
+                        </DataProvider>
+                      </div>
+                    )}
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={state.saving}>
+              <form
+                class="web-workflow-save"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void change("save")
+                }}
+              >
+                <label for="workflow-name">{language.t("web.workflow.name")}</label>
+                <input
+                  autofocus
+                  id="workflow-name"
+                  required
+                  pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                  value={state.name}
+                  disabled={state.pending}
+                  onInput={(event) => setState("name", event.currentTarget.value)}
+                />
+                <label for="workflow-scope">{language.t("web.workflow.scope")}</label>
+                <select
+                  id="workflow-scope"
+                  value={state.scope}
+                  disabled={state.pending}
+                  onChange={(event) => setState("scope", event.currentTarget.value as "project" | "personal")}
+                >
+                  <option value="project">{language.t("web.workflow.project")}</option>
+                  <option value="personal">{language.t("web.workflow.personal")}</option>
+                </select>
+                <button type="submit" disabled={state.pending}>
+                  {language.t("web.workflow.save")}
+                </button>
+              </form>
+            </Show>
+            <Show when={state.confirm}>
+              {(action) => (
+                <div role="group" aria-label={language.t("web.workflow.confirm")}>
+                  <p>
+                    {language.t("web.workflow.confirm")} {action() === "stop" ? selected().name : agent()?.label}
+                  </p>
+                  <button autofocus disabled={state.pending} onClick={() => void change(action())}>
+                    {language.t(`web.workflow.${action()}`)}
+                  </button>
+                </div>
+              )}
+            </Show>
+            <Show when={!props.onClose || state.confirm || state.saving}>
               <button disabled={state.pending} onClick={back}>
                 {language.t("common.goBack")}
               </button>
-            </>
-          )}
-        </Show>
-        <Show when={state.page !== "list" && !run() && !state.loading}>
-          <p>{language.t("web.workflow.missing")}</p>
-          <button onClick={back}>{language.t("common.goBack")}</button>
-        </Show>
-        <Show when={state.pending}>
-          <p role="status">{language.t("common.loading")}</p>
-        </Show>
-      </div>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={state.page !== "list" && !run() && !state.loading}>
+        <p>{language.t("web.workflow.missing")}</p>
+        <button onClick={back}>{language.t("common.goBack")}</button>
+      </Show>
+      <Show when={permissionRequest()} keyed>
+        {(request) => (
+          <div data-workflow-permission={request.id}>
+            <SessionPermissionDock request={request} responding={state.responding === request.id} onDecide={decide} />
+          </div>
+        )}
+      </Show>
+      <Show when={state.pending && !permissionRequest()}>
+        <p role="status">{language.t("common.loading")}</p>
+      </Show>
+    </div>
+  )
+  if (props.onClose) return body
+  return (
+    <Dialog
+      title={language.t("web.workflow.title")}
+      size={state.page === "list" ? "normal" : "x-large"}
+      classList={{
+        "web-workflow-agent-dialog":
+          state.page === "agent" &&
+          !!agent()?.sessionId &&
+          !state.confirm &&
+          !state.error &&
+          !state.detailError &&
+          !agent()?.error &&
+          !run()?.dynamic?.error,
+      }}
+    >
+      {body}
     </Dialog>
   )
 }
@@ -749,6 +1103,7 @@ export function WorkflowTranscript(props: {
   messages: Message[]
   onLoad: () => void
   onError: (sessionID: string, error: unknown) => void
+  renderMessage?: (message: Message) => JSX.Element
 }) {
   const language = useLanguage()
   const lifetime = { alive: true }
@@ -840,6 +1195,7 @@ export function WorkflowTranscript(props: {
                 {(message) => (
                   <article
                     data-message-id={message().id}
+                    data-message-role={message().role}
                     data-index={row.index}
                     ref={(element) =>
                       queueMicrotask(() => {
@@ -854,24 +1210,33 @@ export function WorkflowTranscript(props: {
                       transform: `translateY(${row.start}px)`,
                     }}
                   >
-                    <strong>{message().role === "user" ? "Prompt" : "Agent"}</strong>
-                    <For
-                      each={visibleRevertParts(
-                        props.sync.session.parts(message().id),
-                        message().id,
-                        props.sync.session.data.info[props.sessionID]?.revert,
-                      )}
+                    <Show
+                      when={props.renderMessage}
+                      fallback={
+                        <>
+                          <strong>{message().role === "user" ? "Prompt" : "Agent"}</strong>
+                          <For
+                            each={visibleRevertParts(
+                              props.sync.session.parts(message().id),
+                              message().id,
+                              props.sync.session.data.info[props.sessionID]?.revert,
+                            )}
+                          >
+                            {(part) => (
+                              <Part
+                                part={part}
+                                message={message()}
+                                virtualizeDiff
+                                toolOpen={state.toolOpen[partTextKey(part)]}
+                                onToolOpenChange={(open) => setState("toolOpen", partTextKey(part), open)}
+                              />
+                            )}
+                          </For>
+                        </>
+                      }
                     >
-                      {(part) => (
-                        <Part
-                          part={part}
-                          message={message()}
-                          virtualizeDiff
-                          toolOpen={state.toolOpen[part.id]}
-                          onToolOpenChange={(open) => setState("toolOpen", part.id, open)}
-                        />
-                      )}
-                    </For>
+                      {(render) => render()(message())}
+                    </Show>
                   </article>
                 )}
               </Show>

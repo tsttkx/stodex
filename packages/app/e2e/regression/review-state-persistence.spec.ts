@@ -30,7 +30,10 @@ test("restores review mode and selected file per session", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Branch changes" })).toBeVisible()
   await expectSelectedFile(page, "beta.ts")
   await selectMode(page, "Branch changes", "Git changes")
-  await expectSelectedFile(page, "alpha.ts")
+  await expect(page.locator('.web-review-file[data-file="src/alpha.ts"] .web-review-file-toggle')).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  )
   await selectMode(page, "Git changes", "Branch changes")
   await expectSelectedFile(page, "beta.ts")
 
@@ -50,16 +53,16 @@ async function selectMode(page: Page, current: string, next: string) {
 }
 
 async function selectFile(page: Page, file: string) {
-  await page.getByRole("button", { name: file }).click()
+  await page.locator(".web-review-file-toggle").filter({ hasText: file }).click()
   await expectSelectedFile(page, file)
 }
 
 async function expectSelectedFile(page: Page, file: string) {
-  await expect(page.locator('[data-slot="session-review-v2-file-name"]')).toHaveText(file)
+  await expect(page.locator('[data-slot="session-review-v2-file-name"]').filter({ hasText: file })).toHaveText(file)
 }
 
 async function switchSession(page: Page, title: string) {
-  await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+  await page.locator('a[data-action="history-session-select"]', { hasText: title }).click()
   await expectSessionTitle(page, title)
 }
 

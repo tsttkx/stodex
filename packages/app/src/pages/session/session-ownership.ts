@@ -1,34 +1,36 @@
 import { createComputed, onCleanup } from "solid-js"
+import { createStore } from "solid-js/store"
 
 export function createSessionOwnership(sessionKey: () => string) {
   let current = sessionKey()
-  let generation = 0
+  const [state, setState] = createStore({ generation: 0 })
   const transition = () => {
     const next = sessionKey()
     if (next === current) return
     current = next
-    generation++
+    setState("generation", (value) => value + 1)
   }
   createComputed(transition)
-  onCleanup(() => generation++)
+  // Dialogs live in an independent root: disposal must notify their owner guards.
+  onCleanup(() => setState("generation", (value) => value + 1))
 
   return {
     key: () => {
       transition()
-      return `${generation}:${current}`
+      return `${state.generation}:${current}`
     },
     capture() {
       transition()
-      const captured = generation
+      const captured = state.generation
       return {
         key: `${captured}:${current}`,
         current: () => {
           transition()
-          return generation === captured
+          return state.generation === captured
         },
         run<T>(action: () => T) {
           transition()
-          if (generation !== captured) return
+          if (state.generation !== captured) return
           return action()
         },
       }

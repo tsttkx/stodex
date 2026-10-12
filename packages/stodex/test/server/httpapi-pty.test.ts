@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { PtyID } from "@stodex-ai/core/pty/schema"
+import { PtyTicket } from "@stodex-ai/core/pty/ticket"
 import { Server } from "../../src/server/server"
 import { PtyPaths } from "../../src/server/routes/instance/httpapi/groups/pty"
 import { resetDatabase } from "../fixture/db"
@@ -9,6 +10,8 @@ import { Config, Effect, Layer, Queue, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
+import { WebSocketTracker } from "../../src/server/routes/instance/httpapi/websocket-tracker"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { Pty } from "@stodex-ai/core/pty"
 import { testEffect } from "../lib/effect"
 
@@ -35,6 +38,7 @@ const effectIt = testEffect(
     testStateLayer,
     Socket.layerWebSocketConstructorGlobal,
     servedRoutes.pipe(
+      Layer.provideMerge(AppNodeBuilder.build(WebSocketTracker.node)),
       Layer.provide(Socket.layerWebSocketConstructorGlobal),
       Layer.provideMerge(NodeHttpServer.layerTest),
       Layer.provideMerge(NodeServices.layer),
@@ -252,21 +256,32 @@ describe("pty HttpApi bridge", () => {
       message: `PTY session not found: ${missingID}`,
     })
   })
-  ;(process.platform === "win32" ? effectIt.live.skip : effectIt.live)(
+  effectIt.live(
     "serves PTY websocket output and input through Effect routes",
     () =>
       Effect.gen(function* () {
         const dir = yield* tmpdirScoped({ git: true, config: { formatter: false, lsp: false } })
         const created = yield* HttpClientRequest.post(PtyPaths.create).pipe(
           directoryHeader(dir),
-          HttpClientRequest.bodyJson({ command: "/bin/cat", title: "websocket" }),
+          HttpClientRequest.bodyJson(
+            process.platform === "win32"
+              ? { command: "cmd.exe", args: ["/D", "/Q"], title: "websocket" }
+              : { command: "/bin/cat", title: "websocket" },
+          ),
           Effect.flatMap(HttpClient.execute),
         )
         expect(created.status).toBe(200)
         const info = yield* Schema.decodeUnknownEffect(Pty.Info)(yield* created.json)
 
+        const issued = yield* HttpClientRequest.post(PtyPaths.connectToken.replace(":ptyID", info.id)).pipe(
+          directoryHeader(dir),
+          HttpClientRequest.setHeader("x-stodex-ticket", "1"),
+          HttpClient.execute,
+        )
+        expect(issued.status).toBe(200)
+        const token = yield* Schema.decodeUnknownEffect(PtyTicket.ConnectToken)(yield* issued.json)
         const socket = yield* Socket.makeWebSocket(
-          `${(yield* serverUrl()).replace(/^http/, "ws")}${PtyPaths.connect.replace(":ptyID", info.id)}?cursor=-1&directory=${encodeURIComponent(dir)}`,
+          `${(yield* serverUrl()).replace(/^http/, "ws")}${PtyPaths.connect.replace(":ptyID", info.id)}?cursor=-1&directory=${encodeURIComponent(dir)}&ticket=${encodeURIComponent(token.ticket)}`,
           { closeCodeIsError: () => false },
         )
         const messages = yield* Queue.unbounded<string>()
@@ -285,7 +300,7 @@ describe("pty HttpApi bridge", () => {
             return yield* takeUntil(expected, next)
           })
 
-        yield* write("ping-route\n")
+        yield* write(process.platform === "win32" ? "echo ping-route\r" : "ping-route\n")
         expect(yield* takeUntil("ping-route")).toContain("ping-route")
         yield* write(new Socket.CloseEvent(1000, "done")).pipe(Effect.catch(() => Effect.void))
 

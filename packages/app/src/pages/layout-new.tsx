@@ -48,7 +48,7 @@ export default function NewLayout(props: ParentProps) {
       >
         <WebLayout update={update}>{props.children}</WebLayout>
       </Show>
-      {import.meta.env.DEV && <DebugBar inline />}
+      {platform.platform !== "web" && import.meta.env.DEV && <DebugBar inline />}
       <HelpButton />
       <ToastRegion v2 />
     </div>

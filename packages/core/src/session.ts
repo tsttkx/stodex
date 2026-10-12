@@ -31,9 +31,11 @@ import { Slug } from "./util/slug"
 import { ProjectTable } from "./project/sql"
 import path from "path"
 import { fromRow, updateMetadata } from "./session/info"
+import { WebSessionHost } from "./session/web-host"
 import { SessionFork } from "./session/fork"
 import { SessionRunner } from "./session/runner/index"
 import { SessionStore } from "./session/store"
+import { SessionLiveMessage } from "./session/live-message"
 import { SessionExecution } from "./session/execution"
 import { makeGlobalNode } from "./effect/app-node"
 import { LayerNodePlatform } from "./effect/app-node-platform"
@@ -233,6 +235,11 @@ export interface Interface {
     delivery?: SessionInput.Delivery
     resume?: boolean
   }) => Effect.Effect<SessionInput.Admitted, NotFoundError | PromptConflictError>
+  /** Wake only an unpromoted, uncancelled durable input; never resume provider history. */
+  readonly activateInput: (input: {
+    sessionID: SessionSchema.ID
+    id: SessionMessage.ID
+  }) => Effect.Effect<void, NotFoundError | PromptConflictError | OperationUnavailableError>
   readonly shell: (input: {
     id?: EventV2.ID
     sessionID: SessionSchema.ID
@@ -355,6 +362,19 @@ const layer = Layer.effect(
             }),
         ),
       )
+
+    const liveMessage = Effect.fn("V2Session.liveMessage")(function* (
+      sessionID: SessionSchema.ID,
+      message: SessionMessage.Message,
+    ) {
+      if (message.type !== "assistant" || message.time.completed !== undefined) return message
+      const live = yield* SessionLiveMessage.read(sessionID, message.id)
+      if (live) return live
+      // The provider may finish and unregister after the page's durable read.
+      // Only refresh this unfinished row; never bootstrap a Location to read it.
+      const latest = yield* store.message(message.id)
+      return latest?.sessionID === sessionID ? latest.message : message
+    })
 
     const result = Service.of({
       create: Effect.fn("V2Session.create")(function* (input) {
@@ -597,11 +617,14 @@ ${input.question}`,
         const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(
           Effect.orDie,
         )
-        return yield* Effect.forEach(direction === "previous" ? rows.toReversed() : rows, decode)
+        return yield* Effect.forEach(direction === "previous" ? rows.toReversed() : rows, (row) =>
+          decode(row).pipe(Effect.flatMap((message) => liveMessage(input.sessionID, message))),
+        )
       }),
       message: Effect.fn("V2Session.message")(function* (input) {
         const stored = yield* store.message(input.messageID)
-        return stored?.sessionID === input.sessionID ? stored.message : undefined
+        if (stored?.sessionID !== input.sessionID) return
+        return yield* liveMessage(input.sessionID, stored.message)
       }),
       context: Effect.fn("V2Session.context")(function* (sessionID) {
         yield* result.get(sessionID)
@@ -673,6 +696,34 @@ ${input.question}`,
           }),
         ),
       ),
+      activateInput: Effect.fn("V2Session.activateInput")(function* (input) {
+        const session = yield* result.get(input.sessionID)
+        const admitted = yield* SessionInput.find(db, input.id)
+        if (!admitted || admitted.sessionID !== session.id)
+          return yield* new PromptConflictError({ sessionID: session.id, messageID: input.id })
+        if (admitted.promotedSeq !== undefined || admitted.cancelledSeq !== undefined || admitted.held) return
+        // A handoff may retry after the HTTP response is lost. Its only authority
+        // is this still-pending input, not a forced continuation of old history.
+        const owner = process.env.STODEX_HOST_SESSION_ID
+        if (owner) {
+          const visited = new Set<string>()
+          const ancestry = [session]
+          while (ancestry.at(-1)!.parentID) {
+            const current = ancestry.at(-1)!
+            if (visited.has(current.id)) return yield* new OperationUnavailableError({ operation: "openRuntime" })
+            visited.add(current.id)
+            ancestry.push(yield* result.get(current.parentID!))
+          }
+          if (WebSessionHost.owner(ancestry.at(-1)!) !== owner)
+            return yield* new OperationUnavailableError({ operation: "openRuntime" })
+        }
+        yield* result.openRuntime(session.id)
+        // Cancellation can win while opening the runtime. The runner also checks
+        // pending input eligibility before promoting anything.
+        const current = yield* SessionInput.find(db, input.id)
+        if (!current || current.promotedSeq !== undefined || current.cancelledSeq !== undefined || current.held) return
+        yield* (execution.wakeUser ?? execution.wake)(session.id)
+      }),
       shell: Effect.fn("V2Session.shell")((input) => {
         const eventID = input.id ?? EventV2.ID.create()
         const resume = input.resume === true

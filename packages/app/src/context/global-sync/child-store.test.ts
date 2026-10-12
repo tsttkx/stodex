@@ -8,6 +8,7 @@ import { ServerScope } from "@/utils/server-scope"
 
 let createChildStoreManager: typeof import("./child-store").createChildStoreManager
 const querySingles: Array<() => { queryKey?: unknown[]; enabled?: boolean }> = []
+const paths = new Map<string, State["path"]>()
 const persist: typeof import("@/utils/persist").persisted = (_target, store) => [
   store[0],
   store[1],
@@ -56,10 +57,14 @@ beforeAll(async () => {
       querySingles.push(options)
       return {
         get isLoading() {
-          return options().queryKey?.[1] === "path"
+          return options().queryKey?.[1] === "path" && !paths.has(String(options().queryKey?.[0]))
         },
         get data() {
-          if (options().queryKey?.[1] === "path") throw new Error("pending path data read")
+          if (options().queryKey?.[1] === "path") {
+            const value = paths.get(String(options().queryKey?.[0]))
+            if (!value) throw new Error("pending path data read")
+            return value
+          }
           if (options().queryKey?.[1] === "mcp") return options().enabled ? { demo: { status: "disabled" } } : undefined
           if (options().queryKey?.[1] === "lsp") return []
           if (options().queryKey?.[1] === "providers") return provider
@@ -142,7 +147,7 @@ describe("createChildStoreManager", () => {
     }
   })
 
-  test("provides the requested directory while the path query is pending", () => {
+  test("does not claim a workspace owner while the path query is pending", () => {
     let manager: ReturnType<typeof createChildStoreManager> | undefined
 
     const dispose = createOwner((owner) => {
@@ -166,7 +171,7 @@ describe("createChildStoreManager", () => {
 
       const [store] = manager.child("/project", { bootstrap: false })
 
-      expect(store.path.directory).toBe("/project")
+      expect(store.path.directory).toBe("")
       expect(store.path.worktree).toBe("")
     } finally {
       dispose()
@@ -207,6 +212,14 @@ describe("createChildStoreManager", () => {
       expect(query().enabled).toBe(false)
       expect(resourceQuery().enabled).toBe(false)
 
+      setStore("status", "partial")
+      manager.child("/project", { bootstrap: false, mcp: true })
+      expect(query().enabled).toBe(false)
+      expect(resourceQuery().enabled).toBe(false)
+      expect(mcpLoads).toEqual([])
+      manager.disableMcp("/project")
+
+      paths.set("/project", { ...store.path, directory: "/project", directoryStatus: "available" })
       setStore("status", "complete")
       manager.child("/project", { bootstrap: false, mcp: true })
       expect(query().enabled).toBe(true)
@@ -218,7 +231,39 @@ describe("createChildStoreManager", () => {
       expect(query().enabled).toBe(false)
       expect(manager.mcp("/project")).toBe(false)
     } finally {
+      paths.delete("/project")
       dispose()
     }
+  })
+
+  test("unavailable paths never enable workspace services or fall back to global providers", () => {
+    const offset = querySingles.length
+    const loads: string[] = []
+    const dispose = createOwner((owner) => {
+      const manager = createChildStoreManager({
+        owner,
+        scope: ServerScope.local,
+        persist,
+        isBooting: () => false,
+        isLoadingSessions: () => false,
+        onBootstrap() {},
+        onMcp: (directory) => loads.push(directory),
+        onDispose() {},
+        translate: (key) => key,
+        queryOptions: queryOptionsApi,
+        global: { provider },
+      })
+      const [store, setStore] = manager.child("/missing", { bootstrap: false })
+      expect(querySingles.slice(offset + 1).every((query) => query().enabled === false)).toBe(true)
+      paths.set("/missing", { ...store.path, directory: "/missing", directoryStatus: "missing" })
+      setStore("status", "complete")
+      manager.child("/missing", { bootstrap: false, mcp: true })
+      expect(querySingles.slice(offset + 1).every((query) => query().enabled === false)).toBe(true)
+      expect(store.provider.all.size).toBe(0)
+      expect(store.provider.connected).toEqual([])
+      expect(loads).toEqual([])
+    })
+    paths.delete("/missing")
+    dispose()
   })
 })

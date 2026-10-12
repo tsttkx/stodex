@@ -20,8 +20,8 @@ const withCategory = (category: string) => {
   })
 }
 
-export const useComposerCommands = () => {
-  useWebManagementCommands()
+export const useComposerCommands = (options?: { onOpenWorkflows?: () => void }) => {
+  useWebManagementCommands(options)
   useTargetSettingsCommand()
   useWebCopyBackgroundCommands()
   useWebContextPlanEffortCommands()

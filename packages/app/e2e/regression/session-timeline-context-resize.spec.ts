@@ -32,8 +32,14 @@ test.describe("regression: session timeline context group resize", () => {
 
     await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
     await expectSessionTitle(page, title)
-    await expectAppVisible(page.locator(`[data-timeline-part-ids="${contextIDs.join(",")}"]`).first())
+    await page.locator(".assistant-process-header").click()
+    await expectAppVisible(page.locator(".web-context-group"))
     await expectAppVisible(page.locator(`[data-timeline-part-id="${followingTextID}"]`).first())
+    // Finish the prerequisite Thought disclosure before isolating the inner
+    // context expansion; both animations and the original geometry limit remain.
+    await page.locator(".assistant-process-steps-outer").evaluate(async (element) => {
+      await Promise.all(element.getAnimations().map((animation) => animation.finished))
+    })
     await settle(page)
 
     const samples = await sampleExpansion(page)
@@ -44,7 +50,7 @@ test.describe("regression: session timeline context group resize", () => {
     expect(samples.at(-1)?.expanded).toBe("true")
   })
 
-  test("paints a stable exploring to explored transition", async ({ page }) => {
+  test("paints a stable Thinking to Thought transition as context tools complete", async ({ page }) => {
     const events: { directory: string; payload: Record<string, unknown> }[] = []
     await page.setViewportSize({ width: 1400, height: 900 })
     await mockServer(page, events, [
@@ -57,17 +63,19 @@ test.describe("regression: session timeline context group resize", () => {
     await expectSessionTitle(page, title)
     const devtools = await page.context().newCDPSession(page)
     await devtools.send("Emulation.setCPUThrottlingRate", { rate: 4 })
-    const context = page.locator(`[data-timeline-part-ids="${contextIDs.join(",")}"]`).first()
+    const context = page.locator(".web-context-group")
     await expectAppVisible(context)
-    await expect(context.locator('[data-component="tool-status-title"]')).toHaveAttribute("aria-label", "Exploring")
+    await expect(context.locator(":scope > .web-tool-row")).toHaveAccessibleName(
+      "Read ×1 · Glob ×1 · Grep ×1 · List ×1",
+    )
+    const process = page.locator(".assistant-process-header")
+    await expect(process.locator(".assistant-process-title")).toHaveText("Thinking")
 
-    const contextSelector = `[data-timeline-part-ids="${contextIDs.join(",")}"]`
     const regions = defineVisualRegions({
       status: {
-        selector: `${contextSelector} [data-component="tool-status-title"]`,
-        opacitySelectors: ['[data-slot="tool-status-active"]', '[data-slot="tool-status-done"]'],
+        selector: ".assistant-process-title",
       },
-      context: { selector: contextSelector, closest: '[data-timeline-row="AssistantPart"]' },
+      header: { selector: ".assistant-process-header" },
       following: {
         selector: `[data-timeline-part-id="${followingTextID}"]`,
         closest: '[data-timeline-row="AssistantPart"]',
@@ -97,26 +105,31 @@ test.describe("regression: session timeline context group resize", () => {
       await page.waitForTimeout(delay)
     }
 
-    await expect(context.locator('[data-component="tool-status-title"]')).toHaveAttribute("aria-label", "Explored")
+    events.push({ directory, payload: { type: "session.status", properties: { sessionID, status: { type: "idle" } } } })
+    await expect(process.locator(".assistant-process-title")).toHaveText("Thought")
+    await expect(process).toHaveAttribute("aria-expanded", "false")
+    await expect(page.locator(".assistant-process-steps")).toHaveAttribute("aria-hidden", "true")
     await page.waitForTimeout(700)
     const trace = await stopVisualProbe<keyof typeof regions>(page)
     const labels = trace.samples
-      .map((sample) => sample.regions.status?.label)
+      .map((sample) => sample.regions.status?.text)
       .filter((value): value is string => !!value)
       .filter((value, index, all) => value !== all[index - 1])
     const issues = analyzeVisualObservations(
       trace.samples,
       visualPlan(regions, [
-        { type: "required", regions: ["context", "following"] },
+        { type: "required", regions: ["header", "following"] },
         { type: "opacity", regions: "all" },
         { type: "continuity", regions: "all" },
+        // Completing the process intentionally collapses its steps. The header
+        // and final answer must stay painted without overlapping as it shrinks.
         { type: "motion", regions: "all" },
         { type: "label-stability", regions: "all" },
-        { type: "flow", regions: ["context", "following"] },
+        { type: "flow", regions: ["header", "following"] },
       ]),
     )
 
-    expect(labels).toEqual(["Exploring", "Explored"])
+    expect(labels).toEqual(["Thinking", "Thought"])
     expect(issues, JSON.stringify(trace.samples, null, 2)).toEqual([])
   })
 })
@@ -138,7 +151,7 @@ async function configurePage(page: Page) {
 
 async function sampleExpansion(page: Page) {
   return page.evaluate(
-    ({ contextIDs, followingTextID }) =>
+    ({ followingTextID }) =>
       new Promise<
         {
           frame: number
@@ -152,11 +165,11 @@ async function sampleExpansion(page: Page) {
           expanded: string | null
         }[]
       >((resolve) => {
-        const context = document.querySelector<HTMLElement>(`[data-timeline-part-ids="${contextIDs.join(",")}"]`)
+        const context = document.querySelector<HTMLElement>(".web-context-group")
         const text = document.querySelector<HTMLElement>(`[data-timeline-part-id="${followingTextID}"]`)
         const scroller = context?.closest<HTMLElement>(".scroll-view__viewport")
-        const trigger = context?.querySelector<HTMLElement>('[data-slot="collapsible-trigger"]')
-        const contextRow = context?.closest<HTMLElement>('[data-timeline-row="AssistantPart"]')
+        const trigger = context?.querySelector<HTMLElement>(":scope > .web-tool-row")
+        const contextRow = context
         const textRow = text?.closest<HTMLElement>('[data-timeline-row="AssistantPart"]')
         if (!context || !text || !scroller || !trigger || !contextRow || !textRow)
           throw new Error("missing regression nodes")
@@ -207,7 +220,7 @@ async function sampleExpansion(page: Page) {
         }
         requestAnimationFrame(tick)
       }),
-    { contextIDs, followingTextID },
+    { followingTextID },
   )
 }
 
@@ -318,6 +331,18 @@ async function mockServer(
     project: project(),
     provider: provider(),
     sessions: [session()],
+    sessionStatus: {
+      [sessionID]: {
+        type: fixtureMessages.some((message) =>
+          message.parts.some((part) => {
+            const state = part.state
+            return typeof state === "object" && state !== null && "status" in state && state.status === "running"
+          }),
+        )
+          ? "busy"
+          : "idle",
+      },
+    },
     pageMessages: () => ({ items: fixtureMessages }),
     events: () => events.splice(0, 1),
     eventRetry: 50,

@@ -42,7 +42,11 @@ async function setup(
         ]),
       )
     },
-    { server: fixture.serverKey, directory: fixture.directory, sessionID: input.navigate ? fixture.sourceID : undefined },
+    {
+      server: fixture.serverKey,
+      directory: fixture.directory,
+      sessionID: input.navigate ? fixture.sourceID : undefined,
+    },
   )
   await page.goto("/new-session?draftId=native_picker")
   return { calls, opened: opened.promise }
@@ -57,9 +61,14 @@ async function currentDirectory(page: Page, targetID?: string) {
   }, targetID)
 }
 
+async function chooseDirectory(page: Page) {
+  await page.locator('[data-action="prompt-project"]').click()
+  await page.getByRole("menuitem", { name: "Add project", exact: true }).click()
+}
+
 test("Web applies the native selected absolute directory and does not show a browser picker", async ({ page }) => {
   const state = await setup(page, { paths: ["D:\\中文 空目录"] })
-  await page.locator('[data-action="prompt-project"]').click()
+  await chooseDirectory(page)
   await expect.poll(() => currentDirectory(page)).toBe("D:\\中文 空目录")
   await expect(page.getByRole("dialog")).not.toBeVisible()
   expect(state.calls).toEqual(["GET", "POST"])
@@ -70,20 +79,37 @@ test("Web native cancellation preserves the draft directory without opening fall
   const response = page.waitForResponse(
     (response) => response.url().endsWith("/native/directory-picker") && response.request().method() === "POST",
   )
-  await page.locator('[data-action="prompt-project"]').click()
+  await chooseDirectory(page)
   await response
   await expect.poll(() => currentDirectory(page)).toBe(fixture.directory)
   await expect(page.getByRole("dialog")).not.toBeVisible()
   expect(state.calls).toEqual(["GET", "POST"])
 })
 
-test("Web duplicate clicks share one pending native picker", async ({ page }) => {
+test("Web duplicate clicks share one pending native picker", async ({ page }, testInfo) => {
   const gate = Promise.withResolvers<void>()
   const state = await setup(page, { paths: ["D:\\chosen"], gate: gate.promise })
-  await page.locator('[data-action="prompt-project"]').click()
+  await chooseDirectory(page)
   await state.opened
-  await page.locator('[data-action="prompt-project"]').click()
-  gate.resolve()
+  await chooseDirectory(page)
+  // Project actions run after the menu unmounts and its two-frame close callback.
+  // Keep the first host response pending until that actual callback has run.
+  await expect(page.getByRole("menu")).toHaveCount(0)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      ),
+  )
+  await testInfo.attach("native-picker-before-first-response", {
+    body: JSON.stringify({ firstResponseStillGated: true, calls: state.calls }),
+    contentType: "application/json",
+  })
+  try {
+    expect(state.calls).toEqual(["GET", "POST"])
+  } finally {
+    gate.resolve()
+  }
   await expect.poll(() => currentDirectory(page)).toBe("D:\\chosen")
   expect(state.calls).toEqual(["GET", "POST"])
 })
@@ -91,9 +117,11 @@ test("Web duplicate clicks share one pending native picker", async ({ page }) =>
 test("Web ignores a native picker result after navigating to an existing session", async ({ page }) => {
   const gate = Promise.withResolvers<void>()
   const state = await setup(page, { paths: ["D:\\old-draft-selection"], gate: gate.promise, navigate: true })
-  await page.locator('[data-action="prompt-project"]').click()
+  await chooseDirectory(page)
   await state.opened
-  await page.locator(`.web-session-sidebar a[data-titlebar-tab-link][href$="/session/${fixture.sourceID}"]`).click()
+  await page
+    .locator(`.web-session-sidebar a[data-action="history-session-select"][href$="/session/${fixture.sourceID}"]`)
+    .click()
   await expect(page).not.toHaveURL(/draftId=native_picker/)
   const url = page.url()
   const response = page.waitForResponse(
@@ -108,7 +136,7 @@ test("Web ignores a native picker result after navigating to an existing session
 
 test("Web native refusal shows the error and preserves the current draft", async ({ page }) => {
   const state = await setup(page, { paths: null, denied: true })
-  await page.locator('[data-action="prompt-project"]').click()
+  await chooseDirectory(page)
   await expect(page.getByText("System folder selection requires a local browser.", { exact: true })).toBeVisible()
   await expect.poll(() => currentDirectory(page)).toBe(fixture.directory)
   await expect(page.getByRole("dialog")).not.toBeVisible()

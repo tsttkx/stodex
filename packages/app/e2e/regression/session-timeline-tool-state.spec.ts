@@ -16,6 +16,7 @@ test("updates expanded web search links without resetting expansion", async ({ p
       assistantMessage([toolPart(searchID, "websearch", "completed", input, { output: "https://example.com/one" })]),
     ],
   })
+  await page.locator(".assistant-process-header").click()
   const wrapper = page.locator(`[data-timeline-part-id="${searchID}"]`)
   const trigger = wrapper.locator('[data-slot="collapsible-trigger"]')
   await trigger.click()
@@ -36,8 +37,9 @@ test("preserves an expanded tool error card across duplicate delivery", async ({
   const toolID = "prt_duplicate_error"
   const failed = toolPart(toolID, "bash", "error", { command: "exit 1" }, { error: "Command failed visibly" })
   const timeline = await setupTimeline(page, { messages: [userMessage(), assistantMessage([failed])] })
-  const wrapper = page.locator(`[data-timeline-part-id="${toolID}"]`)
-  const trigger = wrapper.locator('[data-slot="collapsible-trigger"]')
+  await page.locator(".assistant-process-header").click()
+  const wrapper = page.locator(`[data-tool-part-id="${toolID}"]`)
+  const trigger = wrapper.locator(":scope > .web-tool-row")
   await trigger.click()
   await expect(trigger).toHaveAttribute("aria-expanded", "true")
   await timeline.send(partUpdated(failed), 150)
@@ -62,6 +64,7 @@ test("renders multiple question answers and preserves open state on answer updat
       ]),
     ],
   })
+  await page.locator(".assistant-process-header").click()
   const wrapper = page.locator(`[data-timeline-part-id="${questionID}"]`)
   const trigger = wrapper.locator('[data-slot="collapsible-trigger"]')
   await expect(trigger).toHaveAttribute("aria-expanded", "true")

@@ -14,7 +14,8 @@ async function start(directory: string) {
   const hostID = crypto.randomUUID()
   const control = path.join(directory, "control.json")
   const requests = path.join(directory, "requests.jsonl")
-  await Bun.write(control, JSON.stringify({ health: true, close: "success", result: true }))
+  const state = { health: true, close: "success", result: true, status: 400, session: 404, missing: true }
+  await Bun.write(control, JSON.stringify(state))
   await Bun.write(requests, "")
   const child = spawn(process.execPath, ["-e", `
     const { appendFile } = await import("node:fs/promises");
@@ -23,6 +24,11 @@ async function start(directory: string) {
       await appendFile(process.env.STODEX_TEST_REQUESTS, JSON.stringify({ route, method: request.method }) + "\\n");
       const initial = await Bun.file(process.env.STODEX_TEST_CONTROL).json();
       if (route === "/api/health") return initial.health ? Response.json({healthy:true}) : new Response("busy", {status:503});
+      if (route.endsWith("/status")) return new Response("status unavailable", {status:initial.status});
+      if (route === ${JSON.stringify(`/api/session/${sessionID}`)}) return Response.json(
+        initial.missing ? {_tag:"SessionNotFoundError",sessionID:${JSON.stringify(sessionID)},message:"Session not found"} : {},
+        {status:initial.session}
+      );
       while ((await Bun.file(process.env.STODEX_TEST_CONTROL).json()).close === "wait") await Bun.sleep(10);
       const latest = await Bun.file(process.env.STODEX_TEST_CONTROL).json();
       if (latest.close === "failure") return new Response("members still settling", {status:503});
@@ -57,7 +63,6 @@ async function start(directory: string) {
   await mkdir(path.dirname(registration))
   await SessionHost.write(registration, record)
   await SessionHost.write(secret, { hostID, password: "test" })
-  const state = { health: true, close: "success", result: true }
   return {
     record,
     registration,
@@ -78,6 +83,40 @@ async function start(directory: string) {
     },
   }
 }
+
+test("deleted session hosts retire only after the full idle grace period", async () => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  const now = Date.now()
+  for (let minute = 0; minute < 5; minute++)
+    expect(await Effect.runPromise(host.manager.collectIdle(host.record.sessionID, now + minute * 60_000))).toBe(false)
+  expect(await Effect.runPromise(host.manager.collectIdle(host.record.sessionID, now + 5 * 60_000))).toBe(true)
+  await host.exited
+  expect(await Bun.file(host.registration).exists()).toBe(false)
+}, 20_000)
+
+test.each(["attached", "existing", "transient", "unverified"] as const)(
+  "deleted-session retirement resets its clock for %s hosts",
+  async scenario => {
+    await using temp = await tmpdir()
+    await using host = await start(temp.path)
+    const now = Date.now()
+    const collect = (minute: number) => Effect.runPromise(host.manager.collectIdle(host.record.sessionID, now + minute * 60_000))
+    for (let minute = 0; minute < 4; minute++) expect(await collect(minute)).toBe(false)
+    const lease = scenario === "attached" ? await SessionHost.attach(host.record.sessionID, { stateDirectory: temp.path }) : undefined
+    if (scenario === "existing") await host.configure({ session: 200 })
+    if (scenario === "transient") await host.configure({ status: 503 })
+    if (scenario === "unverified") await host.configure({ missing: false })
+    for (let minute = 4; minute < 10; minute++) expect(await collect(minute)).toBe(false)
+    await lease?.release()
+    await host.configure({ status: 400, session: 404, missing: true })
+    for (let minute = 10; minute < 14; minute++) expect(await collect(minute)).toBe(false)
+    expect(await collect(14)).toBe(scenario === "attached")
+    if (scenario !== "attached") expect(await collect(15)).toBe(true)
+    await host.exited
+    expect(await Bun.file(host.registration).exists()).toBe(false)
+  }, 20_000,
+)
 
 async function waitFor(input: () => Promise<boolean>) {
   const deadline = Date.now() + 5000

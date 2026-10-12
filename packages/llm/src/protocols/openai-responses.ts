@@ -12,6 +12,7 @@ import {
   type FinishReason,
   type JsonSchema,
   type LLMRequest,
+  type Model,
   type ProviderMetadata,
   type ReasoningPart,
   type TextPart,
@@ -59,6 +60,7 @@ const OpenAIResponsesReasoningItem = Schema.Struct({
   type: Schema.tag("reasoning"),
   id: Schema.optionalKey(Schema.String),
   summary: Schema.Array(OpenAIResponsesReasoningSummaryText),
+  content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.tag("reasoning_text"), text: Schema.String }))),
   encrypted_content: optionalNull(Schema.String),
 })
 
@@ -300,6 +302,11 @@ const lowerReasoning = (part: ReasoningPart): OpenAIResponsesReasoningInput | un
   }
 }
 
+// DeepSeek Responses consumes plain reasoning content, not OpenAI summaries or encrypted state.
+export const usesReasoningText = (model: Model) =>
+  model.route.protocol === ADAPTER &&
+  (model.provider === "deepseek" || /^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(model.route.endpoint.baseURL ?? ""))
+
 const hostedToolItemID = (part: ToolResultPart) => {
   const openai = part.providerMetadata?.openai
   return ProviderShared.isRecord(openai) && typeof openai.itemId === "string" && openai.itemId.length > 0
@@ -372,6 +379,15 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
     }
 
     if (message.role === "assistant") {
+      if (usesReasoningText(request.model)) {
+        const reasoning = message.content.filter((part) => part.type === "reasoning")
+        if (reasoning.length > 0)
+          input.push({
+            type: "reasoning",
+            summary: [],
+            content: [{ type: "reasoning_text", text: reasoning.map((part) => part.text).join("") }],
+          })
+      }
       const content: TextPart[] = []
       const reasoningItems = new Map<string, OpenAIResponsesReasoningReplay>()
       const reasoningReferences = new Set<string>()
@@ -387,6 +403,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
           continue
         }
         if (part.type === "reasoning") {
+          if (usesReasoningText(request.model)) continue
           flushText()
           const reasoning = lowerReasoning(part)
           if (!reasoning) continue
@@ -452,7 +469,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
   // that state only on the last block, so filter after they have been joined.
   return store === false
     ? input.filter(
-        (item) => !("type" in item) || item.type !== "reasoning" || typeof item.encrypted_content === "string",
+        (item) => !("type" in item) || item.type !== "reasoning" || typeof item.encrypted_content === "string" || item.content !== undefined,
       )
     : input
 })

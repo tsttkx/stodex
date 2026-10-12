@@ -156,7 +156,12 @@ for (const scenario of scenarios) {
     expect(await historyRootHidden(page)).toBe(false)
     const beforeHistory = await probeSamples(page)
     history.resolve()
-    await expect(page.locator('[data-timeline-part-id^="prt_history_root_"]')).toHaveCount(14)
+    // Web groups prior narration into process disclosures. Their previews prove
+    // every historical response arrived while the final answer stays visible.
+    await expect(page.locator(".assistant-process-step-preview")).toHaveText(
+      Array.from({ length: 13 }, (_, index) => `Assistant response ${index}`),
+    )
+    await expect(page.locator(`[data-timeline-part-id="${lastPartID}"]`)).toContainText("Assistant response 13")
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible()
     await waitForProbeSamples(page, beforeHistory)
     expect(pages[0]).toEqual({ before: undefined, limit: 2 })

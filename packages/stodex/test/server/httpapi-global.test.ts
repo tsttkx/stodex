@@ -1,3 +1,7 @@
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { Database } from "@stodex-ai/core/database/database"
+import { EventV2 } from "@stodex-ai/core/event"
+import { SessionV2 } from "@stodex-ai/core/session"
 import { NodeHttpServer } from "@effect/platform-node"
 import { describe, expect } from "bun:test"
 import { Context, Effect, Layer, Option } from "effect"
@@ -13,6 +17,7 @@ import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/glo
 import { controlHandlers } from "../../src/server/routes/instance/httpapi/handlers/control"
 import { controlPlaneHandlers } from "../../src/server/routes/instance/httpapi/handlers/control-plane"
 import { globalHandlers } from "../../src/server/routes/instance/httpapi/handlers/global"
+import { webConnectionHandlers } from "../../src/server/routes/instance/httpapi/handlers/web-connection"
 import { nativeHandlers } from "../../src/server/routes/instance/httpapi/handlers/native"
 import { NativeDirectoryPicker } from "../../src/server/native-directory-picker"
 import { authorizationLayer } from "../../src/server/routes/instance/httpapi/middleware/authorization"
@@ -21,8 +26,20 @@ import { testEffect } from "../lib/effect"
 
 const apiLayer = HttpRouter.serve(
   HttpApiBuilder.layer(RootHttpApi).pipe(
-    Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, nativeHandlers]),
+    Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, nativeHandlers, webConnectionHandlers]),
     Layer.provide(NativeDirectoryPicker.layer),
+    // These control-plane fixtures do not submit Web prompts.
+    Layer.provide(AppNodeBuilder.build(Database.node)),
+    Layer.provide(Layer.mock(EventV2.Service)({})),
+    Layer.provide(
+      Layer.mock(SessionV2.Service)({
+        revert: {
+          stage: () => Effect.die("Session revert is not used by this route fixture"),
+          clear: () => Effect.die("Session revert is not used by this route fixture"),
+          commit: () => Effect.die("Session revert is not used by this route fixture"),
+        },
+      }),
+    ),
     Layer.provide([authorizationLayer, schemaErrorLayer]),
     // Raw HttpApi routes expose an opaque handler context at the request boundary.
     // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion

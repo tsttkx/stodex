@@ -10,7 +10,7 @@ import { useSessionLayout } from "./session-layout"
 import { createSessionOwnership } from "./session-ownership"
 
 // Both saved sessions and drafts have the composer context; management does not create a session.
-export function useWebManagementCommands() {
+export function useWebManagementCommands(options?: { onOpenWorkflows?: () => void }) {
   const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
@@ -100,7 +100,9 @@ export function useWebManagementCommands() {
             onSelect: () => {
               const sessionID = params.id
               const directory = sdk().directory
+              const owner = ownership.capture()
               const capabilityScope = {
+                current: owner.current,
                 directory,
                 client: serverSDK().createClient({ directory, throwOnError: true }),
                 sync: serverSync(),
@@ -121,11 +123,15 @@ export function useWebManagementCommands() {
             category: language.t("command.category.session"),
             slash,
             onSelect: () => {
+              const owner = ownership.capture()
               const currentSDK = sdk()
               const currentServer = serverSDK()
               void openDialog(
                 () => import("@/components/dialog-web-permissions"),
-                (mod) => dialog.show(() => <mod.DialogWebPermissions sdk={currentSDK} server={currentServer} />),
+                (mod) =>
+                  dialog.show(() => (
+                    <mod.DialogWebPermissions sdk={currentSDK} server={currentServer} current={owner.current} />
+                  )),
               )
             },
           })),
@@ -136,6 +142,7 @@ export function useWebManagementCommands() {
             category: language.t("command.category.session"),
             slash,
             onSelect: () => {
+              const owner = ownership.capture()
               const currentSDK = sdk()
               const currentSync = serverSync()
               void openDialog(
@@ -144,6 +151,7 @@ export function useWebManagementCommands() {
                   dialog.show(() => (
                     <mod.DialogWebPlugins
                       sdk={currentSDK}
+                      current={owner.current}
                       sync={currentSync}
                       initialTab={slash === "marketplace" ? "marketplaces" : "discover"}
                     />
@@ -158,6 +166,8 @@ export function useWebManagementCommands() {
             category: language.t("command.category.session"),
             slash: "workflow",
             onSelect: () => {
+              if (params.id && options?.onOpenWorkflows) return options.onOpenWorkflows()
+              const owner = ownership.capture()
               const currentSDK = sdk()
               const currentSync = serverSync()
               const sessionID = params.id
@@ -165,7 +175,12 @@ export function useWebManagementCommands() {
                 () => import("@/components/dialog-web-workflows"),
                 (mod) =>
                   dialog.show(() => (
-                    <mod.DialogWebWorkflows sdk={currentSDK} sync={currentSync} sessionID={sessionID} />
+                    <mod.DialogWebWorkflows
+                      sdk={currentSDK}
+                      sync={currentSync}
+                      sessionID={sessionID}
+                      current={owner.current}
+                    />
                   )),
               )
             },
@@ -177,6 +192,7 @@ export function useWebManagementCommands() {
             category: language.t("command.category.session"),
             slash: "status",
             onSelect: () => {
+              const owner = ownership.capture()
               const currentSDK = sdk()
               const sessionID = params.id
               const model = local.model.current()
@@ -185,7 +201,12 @@ export function useWebManagementCommands() {
                 () => import("@/components/dialog-web-status"),
                 (mod) =>
                   dialog.show(() => (
-                    <mod.DialogWebStatus sdk={currentSDK} sessionID={sessionID} selectedModel={selectedModel} />
+                    <mod.DialogWebStatus
+                      sdk={currentSDK}
+                      sessionID={sessionID}
+                      selectedModel={selectedModel}
+                      current={owner.current}
+                    />
                   )),
               )
             },

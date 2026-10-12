@@ -1,4 +1,5 @@
-import { Component, createSignal, Show, startTransition } from "solid-js"
+import { Component, createEffect, createSignal, Show, startTransition } from "solid-js"
+import { useDialogContext } from "@kobalte/core/dialog"
 import { Dialog } from "@stodex-ai/ui/v2/dialog-v2"
 import { TabsV2 } from "@stodex-ai/ui/v2/tabs-v2"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -28,9 +29,14 @@ export const DialogSettings: Component<{
   const version = () =>
     platform.platform === "web" ? global.servers.health[ServerConnection.key(sdk().server)]?.version : platform.version
   const dialog = useDialog()
+  const modal = useDialogContext()
+  createEffect(() => {
+    if (props.capabilityScope?.current?.() === false && modal.isOpen()) modal.close()
+  })
   const [tab, setTab] = createSignal(props.defaultValue ?? "general")
 
   const showProviders = () => {
+    if (props.capabilityScope?.current?.() === false || !modal.isOpen()) return
     void dialog.show(() => (
       <DialogSettings sessionID={props.sessionID} defaultValue="providers" capabilityScope={props.capabilityScope} />
     ))

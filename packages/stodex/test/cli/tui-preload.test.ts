@@ -154,6 +154,8 @@ test.each(["valid", "stale", "missing", "broken"] as const)(
         cwd: path.resolve(import.meta.dir, "../.."),
         env: {
           ...process.env,
+          NODE_ENV: "production",
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: path.join(temp.path, "transpiler"),
           STODEX_TEST_HOME: temp.path,
           XDG_CONFIG_HOME: path.join(temp.path, "xdg-config"),
           XDG_DATA_HOME: path.join(temp.path, "xdg-data"),

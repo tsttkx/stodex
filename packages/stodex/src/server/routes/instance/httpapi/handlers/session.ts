@@ -199,7 +199,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
-      return yield* shareSvc.create(ctx.payload)
+      const owner = process.env.STODEX_HOST_SESSION_ID
+      const payload = ctx.payload
+      const shared = payload?.metadata?.webSession === true && owner && !payload.parentID &&
+        payload.metadata.staticWorkflow === undefined && payload.metadata.dynamicWorkflow === undefined
+      if (shared) {
+        const { SessionHost } = yield* Effect.promise(() => import("@/cli/session-host"))
+        yield* Effect.promise(() => SessionHost.share(SessionV2.ID.make(owner)))
+      }
+      return yield* shareSvc.create(
+        shared
+          ? { ...payload, metadata: { ...payload.metadata, webHostSessionID: owner } }
+          : payload,
+      )
     })
 
     const createRaw = Effect.fn("SessionHttpApi.createRaw")(function* (ctx: {

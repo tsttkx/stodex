@@ -48,24 +48,22 @@ test.describe("session timeline projection", () => {
     ]
     await setupTimeline(page, { messages: [userMessage(), assistantMessage(parts)] })
 
-    await expect(
-      page.locator('[data-timeline-part-ids="prt_01_read,prt_02_glob,prt_03_grep,prt_04_list"]'),
-    ).toBeVisible()
-    for (const id of [
-      "prt_webfetch",
-      "prt_websearch",
-      "prt_task",
-      "prt_bash",
-      "prt_edit",
-      "prt_write",
-      "prt_patch",
-      "prt_question",
-      "prt_skill",
-      "prt_custom",
-    ]) {
+    await page.locator(".assistant-process-header").click()
+    const context = page.locator(".web-context-group")
+    await expect(context).toHaveCount(1)
+    await context.locator(":scope > .web-tool-row").click()
+    await expect(context.locator("[data-timeline-part-id]")).toHaveCount(4)
+    for (const id of ["prt_01_read", "prt_02_glob", "prt_03_grep", "prt_04_list"]) {
+      await expect(context.locator(`[data-timeline-part-id="${id}"]`), id).toBeVisible()
+    }
+    for (const id of ["prt_webfetch", "prt_websearch", "prt_question"]) {
       await expect(page.locator(`[data-timeline-part-id="${id}"]`).first(), id).toBeVisible()
     }
+    for (const id of ["prt_task", "prt_bash", "prt_edit", "prt_write", "prt_patch", "prt_skill", "prt_custom"]) {
+      await expect(page.locator(`[data-tool-part-id="${id}"] > .web-tool-row`), id).toBeVisible()
+    }
     await expect(page.locator('[data-timeline-part-id="prt_todo"]')).toHaveCount(0)
+    await expect(page.locator('[data-tool-part-id="prt_todo"]')).toHaveCount(0)
   })
 
   test("projects gaps, dividers, assistant parts, and errors together", async ({ page }) => {
@@ -175,10 +173,16 @@ test.describe("session timeline projection", () => {
     await setupTimeline(page, { messages: [user, before, after] })
 
     await expect(page.getByText("Interrupted", { exact: true })).toBeVisible()
+    await page.locator(".assistant-process-header").click()
+    await page.locator(".assistant-process-step-label").click()
+    await expect(
+      page.locator('[data-timeline-part-id="prt_before"]').getByText("Before", { exact: true }),
+    ).toBeVisible()
+    await expect(page.locator('[data-timeline-part-id="prt_after"]')).toContainText("After")
     const rows = await page
-      .locator('[data-timeline-row="AssistantPart"], [data-timeline-row="TurnDivider"]')
+      .locator('[data-timeline-row="Process"], [data-timeline-row="AssistantPart"], [data-timeline-row="TurnDivider"]')
       .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-timeline-row")))
-    expect(rows).toEqual(["AssistantPart", "TurnDivider", "AssistantPart"])
+    expect(rows).toEqual(["Process", "TurnDivider", "AssistantPart"])
   })
 
   test("renders user image, file attachment, file reference, and agent reference", async ({ page }) => {

@@ -84,9 +84,14 @@ export const SessionListQuery = Schema.Struct({
   roots: Schema.optional(QueryBoolean),
   start: Schema.optional(Schema.NumberFromString),
   cursor: Schema.optional(Schema.NumberFromString),
+  cursorID: Schema.optional(SessionID),
   search: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
   archived: Schema.optional(QueryBoolean),
+  hasConversation: Schema.optional(QueryBoolean).annotate({
+    description:
+      "Only include sessions with durable conversation history or pending admitted input. Excludes empty sessions and model/agent selection-only records.",
+  }),
 })
 
 export const ExperimentalPaths = {
@@ -198,7 +203,8 @@ export const ExperimentalApi = HttpApi.make("experimental")
           OpenApi.annotations({
             identifier: "worktree.status",
             summary: "Check worktree changes",
-            description: "Check uncommitted files and commits not merged into the default branch before removing or resetting a worktree.",
+            description:
+              "Check uncommitted files and commits not merged into the default branch before removing or resetting a worktree.",
           }),
         ),
         HttpApiEndpoint.post("worktreeCreate", ExperimentalPaths.worktree, {

@@ -1,4 +1,6 @@
-import { Show, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js"
+import { webDirectoryStatus } from "@/utils/web-directory-status"
+import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
+import { Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useSearchParams } from "@solidjs/router"
@@ -55,7 +57,17 @@ export default function NewSessionPage() {
   const route = useSessionKey()
   const [searchParams, setSearchParams] = useSearchParams<{ draftId?: string; prompt?: string }>()
 
-  useComposerCommands()
+  const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
+  const directoryReady = () => platform.platform !== "web" || directoryStatus() === "available"
+  createEffect(on([() => sdk().scope, () => sdk().directory, directoryStatus], ([, directory, status]) => {
+    if (platform.platform !== "web" || status !== "available") return
+    // Prepare the shared tool catalog while the user composes the first prompt.
+    void serverSync().mcp.preload(directory).catch(() => undefined)
+  }))
+  const DirectoryCommands = () => {
+    useComposerCommands()
+    return null
+  }
 
   let inputRef: HTMLDivElement | undefined
 
@@ -71,6 +83,13 @@ export default function NewSessionPage() {
   })
 
   const [store, setStore] = createStore<{ worktree?: string }>({})
+  createEffect(
+    on(
+      () => sdk().directory,
+      () => setStore("worktree", undefined),
+      { defer: true },
+    ),
+  )
   const rightMount = useTitlebarRightMount()
 
   const showWorkspaceBar = createMemo(() => workspaceBarEnabled && sync().project?.vcs === "git")
@@ -111,10 +130,23 @@ export default function NewSessionPage() {
 
   return (
     <div class="relative size-full overflow-hidden flex flex-col">
+      <Show when={directoryReady()}>
+        <DirectoryCommands />
+      </Show>
+      <Show when={platform.platform === "web" && directoryStatus() && directoryStatus() !== "available"}>
+        <WebDirectoryUnavailable directory={sdk().directory} status={directoryStatus()} />
+      </Show>
+      <Show when={platform.platform === "web" && sync().data.bootstrapError}>
+        <WebDirectoryUnavailable
+          directory={sdk().directory}
+          error={sync().data.bootstrapError}
+          onRetry={() => void serverSync().retryDirectory(sdk().directory)}
+        />
+      </Show>
       <Show when={rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
-            <Show when={settings.visibility.status()}>
+            <Show when={directoryReady() && settings.visibility.status()}>
               <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
                 <StatusPopoverV2 />
               </Tooltip>
@@ -166,7 +198,9 @@ export default function NewSessionPage() {
                       >
                         <PromptProjectSelector
                           controller={projectController}
-                          placement={showWorkspaceBar() ? "bottom" : "bottom-start"}
+                          placement={
+                            platform.platform === "web" ? "top-start" : showWorkspaceBar() ? "bottom" : "bottom-start"
+                          }
                         />
                         <Show when={showWorkspaceBar()}>
                           <PromptWorkspaceSelector

@@ -12,6 +12,7 @@ import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
+import { WebConnection } from "@/server/web-connection"
 
 function eventData(data: unknown): Sse.Event {
   return {
@@ -32,12 +33,22 @@ function parseBody(body: string) {
 
 function eventResponse() {
   return Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
     yield* Effect.logInfo("global event connected")
     const events = Stream.callback<GlobalBusEvent>((queue) => {
       const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
       return Effect.acquireRelease(
-        Effect.sync(() => GlobalBus.on("event", handler)),
-        () => Effect.sync(() => GlobalBus.off("event", handler)),
+        Effect.gen(function* () {
+          const release = request.headers["x-stodex-client"] === "web"
+            ? yield* Effect.promise(() => WebConnection.attach(request.headers.host ?? "", request.source))
+            : undefined
+          GlobalBus.on("event", handler)
+          return release
+        }),
+        (release) => Effect.promise(async () => {
+          GlobalBus.off("event", handler)
+          await release?.()
+        }),
       )
     })
     const heartbeat = Stream.tick("10 seconds").pipe(

@@ -21,6 +21,8 @@ import type {
 import FileTreeV2 from "@/components/file-tree-v2"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
+import { usePlatform } from "@/context/platform"
+import { WebReviewPanel } from "./web-review-panel"
 import {
   filterRenderableDiff,
   filterReviewFiles,
@@ -34,6 +36,12 @@ import { applyFileListKeyDown, SessionFileListV2 } from "@/pages/session/v2/sess
 type ReviewDiff = SnapshotFileDiff | VcsFileDiff
 
 export type ReviewPanelV2Props = {
+  webScope?: { mode: "unstaged" | "staged" | "commit" | undefined; commit: string }
+  onWebScopeChange?: (mode: "unstaged" | "staged" | "commit" | undefined, commit: string) => void
+  mode?: "git" | "branch" | "turn"
+  onModeChange?: (mode: "git" | "branch" | "turn") => void
+  onRefresh?: () => void | Promise<unknown>
+  onOpenTree?: () => void
   title?: JSX.Element
   empty?: JSX.Element
   diffs: () => ReviewDiff[]
@@ -42,6 +50,7 @@ export type ReviewPanelV2Props = {
   loadDiff?: (path: string, version?: number) => Promise<RenderDiff | undefined>
   activeFile?: string
   onSelectFile: (path: string) => void
+  onViewFile?: (path: string) => void
   diffStyle: SessionReviewDiffStyle
   onDiffStyleChange?: (style: SessionReviewDiffStyle) => void
   state: ReviewPanelV2State
@@ -55,6 +64,8 @@ export type ReviewPanelV2Props = {
 }
 
 export function ReviewPanelV2(props: ReviewPanelV2Props) {
+  const platform = usePlatform()
+  if (platform.platform === "web") return <WebReviewPanel {...props} />
   const sdk = useSDK()
 
   const diffs = createMemo(() => props.diffs().filter(filterRenderableDiff))

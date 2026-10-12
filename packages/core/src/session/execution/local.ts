@@ -20,6 +20,7 @@ import { SessionRevert } from "../revert"
 import { Revert } from "@stodex-ai/schema/revert"
 import { Snapshot } from "../../snapshot"
 import { Location } from "../../location"
+import { WebSessionHost } from "../web-host"
 
 /** Current-process routing for implicit-local Locations. Future remote placement belongs here. */
 const layer = Layer.effect(
@@ -139,7 +140,7 @@ const layer = Layer.effect(
                   return yield* new SessionRunner.TaskExecutionError({ message: "Session parent is unavailable" })
                 ancestry.push(parent)
               }
-              if (ancestry.at(-1)?.id !== hostSessionID)
+              if (WebSessionHost.owner(ancestry.at(-1)!) !== hostSessionID)
                 return yield* new SessionRunner.TaskExecutionError({
                   message: "This session belongs to another local host",
                 })

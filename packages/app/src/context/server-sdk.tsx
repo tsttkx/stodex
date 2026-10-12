@@ -10,6 +10,7 @@ import { ServerConnection, useServer } from "./server"
 import { createRefCountMap } from "@/utils/refcount"
 import { useGlobal } from "./global"
 import { ServerScope } from "@/utils/server-scope"
+import { createStore } from "solid-js/store"
 
 const isAbortError = (error: unknown) =>
   error !== null && typeof error === "object" && "name" in error && error.name === "AbortError"
@@ -79,6 +80,14 @@ export function resumeStreamAfterPageShow(event: PageTransitionEvent, start: () 
 function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerScope) {
   const platform = usePlatform()
   const abort = new AbortController()
+  const [connection, setConnection] = createStore({
+    status: "connecting" as "connecting" | "connected" | "disconnected",
+    epoch: 0,
+  })
+  const disconnected = () => {
+    if (connection.status !== "disconnected") setConnection("epoch", (value) => value + 1)
+    setConnection("status", "disconnected")
+  }
 
   const eventFetch = (() => {
     if (!platform.fetch || !server) return
@@ -95,6 +104,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     signal: abort.signal,
     fetch: eventFetch,
     server: server.http,
+    headers: platform.platform === "web" ? { "x-stodex-client": "web" } : undefined,
   })
   const emitter = createGlobalEmitter<{
     [key: string]: Event
@@ -177,6 +187,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
           const events = await eventSdk.global.event({
             signal: attempt.signal,
             onSseError: (error) => {
+              disconnected()
               if (isStreamClosed(error, attempt?.signal)) return
               if (streamErrorLogged) return
               streamErrorLogged = true
@@ -190,6 +201,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
           let yielded = Date.now()
           resetHeartbeat()
           for await (const event of events.stream) {
+            setConnection("status", "connected")
             resetHeartbeat()
             streamErrorLogged = false
             if (event.payload.type !== "sync") {
@@ -212,6 +224,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
             })
           }
         } finally {
+          disconnected()
           abort.signal.removeEventListener("abort", onAbort)
           attempt = undefined
           clearHeartbeat()
@@ -230,6 +243,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
   }
 
   const stop = () => {
+    disconnected()
     started = false
     generation++
     attempt?.abort()
@@ -264,6 +278,8 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     scope,
     url: server.http.url,
     client: sdk,
+    connection: () => connection.status,
+    connectionEpoch: () => connection.epoch,
     event: {
       on: emitter.on.bind(emitter),
       listen: emitter.listen.bind(emitter),

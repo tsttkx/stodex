@@ -13,10 +13,11 @@ import {
   Show,
   startTransition,
   Switch,
+  untrack,
 } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createStore, produce } from "solid-js/store"
-import { useQuery } from "@tanstack/solid-query"
+import { useInfiniteQuery, useQueryClient } from "@tanstack/solid-query"
 import { Button } from "@stodex-ai/ui/button"
 import { Logo } from "@stodex-ai/ui/logo"
 import { Spinner } from "@stodex-ai/ui/spinner"
@@ -40,7 +41,7 @@ import { DialogSelectServer, useServerManagementController } from "@/components/
 import { DialogServerV2 } from "@/components/settings-v2/dialog-server-v2"
 import { ServerConnection, serverName, useServer } from "@/context/server"
 import { sessionHasOpenTab, useTabs } from "@/context/tabs"
-import { useServerSync, type ServerSync } from "@/context/server-sync"
+import { useServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { useNotification } from "@/context/notification"
 import {
@@ -50,12 +51,14 @@ import {
   getProjectAvatarSource,
   homeProjectDirectories,
   projectForSession,
-  sortedRootSessions,
   toggleHomeProjectSelection,
 } from "@/pages/layout/helpers"
 import { SessionTabAvatar } from "@/pages/layout/session-tab-avatar"
 import { sessionTitle } from "@/utils/session-title"
+import { isDefaultSessionTitle } from "@/utils/web-session-title"
 import { pathKey } from "@/utils/path-key"
+import { createSessionOwnership } from "@/pages/session/session-ownership"
+import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { useGlobal } from "@/context/global"
 import { useCommand } from "@/context/command"
 import { Binary } from "@stodex-ai/core/util/binary"
@@ -89,6 +92,10 @@ type HomeSessionRecord = {
   projectName: string
 }
 
+type HomeSessionCursor = { cursor: number; cursorID?: string }
+type HomeSessionStream = { directory?: string; position?: HomeSessionCursor }
+type HomeSessionPage = { sessions: Session[]; next: HomeSessionStream[] | undefined }
+
 type HomeSessionGroup = {
   id: "today" | "yesterday" | "older"
   title: string
@@ -106,17 +113,13 @@ const HOME_SEARCH_RESULT_META =
 let pendingHomeNavigation: { server: ServerConnection.Key; href: string } | undefined
 
 function buildHomeSessionRecords(input: {
-  sync: Pick<ServerSync, "child">
-  projectDirectories: () => string[]
   projects: () => LocalProject[]
   projectByID: () => Map<string, LocalProject>
+  sessions: () => Session[]
 }) {
   return [
     ...new Map(
-      input
-        .projectDirectories()
-        .flatMap((directory) => sortedRootSessions(input.sync.child(directory, { bootstrap: false })[0], Date.now()))
-        .map((session) => [`${pathKey(session.directory)}:${session.id}`, session] as const),
+      input.sessions().map((session) => [`${pathKey(session.directory)}:${session.id}`, session] as const),
     ).values(),
   ]
     .sort((a, b) => (b.time.updated ?? b.time.created) - (a.time.updated ?? a.time.created))
@@ -268,6 +271,11 @@ export function NewHome() {
   const command = useCommand()
   const notification = useNotification()
   const marked = useMarked()
+  const queryClient = useQueryClient()
+  const lifetime = { active: true }
+  onCleanup(() => {
+    lifetime.active = false
+  })
   const openSettings = useSettingsDialog()
   let focusSessionSearch: (() => void) | undefined
   const [state, setState] = createStore({
@@ -275,6 +283,9 @@ export function NewHome() {
     searchFocused: false,
   })
   const selection = layout.home.selection
+  const directoryPickerOwnership = createSessionOwnership(() =>
+    JSON.stringify([selection().server, selection().directory]),
+  )
 
   const focusedServer = createMemo(
     () => global.servers.list().find((conn) => ServerConnection.key(conn) === selection().server) ?? server.current,
@@ -290,7 +301,13 @@ export function NewHome() {
     () => focusedServerCtx()?.projects.recentlyClosed() ?? layout.projects.recentlyClosed(),
   )
   const homedir = createMemo(() => focusedSync().data.path.home ?? "")
-  const selectedProject = createMemo(() => projects().find((project) => project.worktree === selection().directory))
+  const selectedProject = createMemo(() => {
+    const directory = selection().directory
+    if (!directory) return
+    return projects().find((project) =>
+      [project.worktree, ...(project.sandboxes ?? [])].some((value) => pathKey(value) === pathKey(directory)),
+    )
+  })
   const newSessionProject = createMemo(
     () =>
       selectedProject() ??
@@ -298,10 +315,11 @@ export function NewHome() {
       projects()[0],
   )
   const directories = (project: LocalProject) => [project.worktree, ...(project.sandboxes ?? [])]
-  const projectDirectories = createMemo(() => {
+  const selectedDirectories = createMemo(() => {
     const project = selectedProject()
-    if (!project) return projects().flatMap(directories)
-    return directories(project)
+    if (project) return directories(project)
+    const directory = selection().directory
+    return directory ? [directory] : []
   })
   const search = createMemo(() => state.search.trim())
   const searchPlaceholder = createMemo(() => {
@@ -317,30 +335,170 @@ export function NewHome() {
     }
     return language.t("home.sessions.search.placeholder")
   })
-  const sessionLoad = useQuery(() => ({
-    queryKey: ["home", "sessions", selection().server, ...projectDirectories()] as const,
-    queryFn: async () => {
-      await Promise.all(
-        projectDirectories().map((directory) =>
-          focusedSync().project.loadSessions(directory, { limit: HOME_SESSION_LIMIT }),
-        ),
-      )
-      return null
-    },
-  }))
+  const sessionLoad = useInfiniteQuery(() => {
+    const ctx = focusedServerCtx()
+    const scope = selectedDirectories()
+    const query = search()
+    return {
+      queryKey: ["home", "sessions", ctx?.sdk.scope, scope, query, { hasConversation: true }] as const,
+      enabled: !!ctx,
+      initialPageParam: undefined as HomeSessionStream[] | undefined,
+      queryFn: async ({
+        pageParam,
+        signal,
+      }: {
+        pageParam: HomeSessionStream[] | undefined
+        signal: AbortSignal
+      }): Promise<HomeSessionPage> => {
+        if (!ctx) return { sessions: [], next: undefined }
+        // Only a selected project's worktrees get separate streams. The all-
+        // projects view uses one global request, never one runtime per project.
+        const streams = pageParam ?? (scope.length ? scope.map((directory) => ({ directory })) : [{}])
+        const pages = await Promise.all(
+          streams.map(async (stream: HomeSessionStream) => {
+            const response = await ctx.sdk.client.experimental.session.list(
+              {
+                roots: true,
+                hasConversation: "true",
+                limit: HOME_SESSION_LIMIT,
+                directory: stream.directory,
+                search: query || undefined,
+                ...stream.position,
+              },
+              { signal, throwOnError: true },
+            )
+            const cursor = response.response.headers.get("x-next-cursor")
+            const next = cursor === null ? undefined : Number(cursor)
+            const cursorID = response.response.headers.get("x-next-cursor-id") || undefined
+            const position = stream.position
+            return {
+              sessions: (response.data ?? []).filter((session) => !session.parentID && !session.time.archived),
+              next:
+                next !== undefined &&
+                Number.isFinite(next) &&
+                (position === undefined ||
+                  next < position.cursor ||
+                  (next === position.cursor && !!cursorID && !!position.cursorID && cursorID < position.cursorID))
+                  ? { directory: stream.directory, position: { cursor: next, cursorID } }
+                  : undefined,
+            }
+          }),
+        )
+        const next = pages.flatMap((page) => (page.next ? [page.next] : []))
+        return { sessions: pages.flatMap((page) => page.sessions), next: next.length ? next : undefined }
+      },
+      getNextPageParam: (page: HomeSessionPage) => page.next,
+      retry: false,
+    }
+  })
+  createEffect(() => {
+    const ctx = focusedServerCtx()
+    if (!ctx) return
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const queryKey = ["home", "sessions", ctx.sdk.scope] as const
+    const refresh = () => {
+      if (!alive || timer !== undefined) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void queryClient.invalidateQueries({ queryKey, refetchType: "active" })
+      }, 150)
+    }
+    const unsubscribe = ctx.sdk.event.listen((entry) => {
+      const event = entry.details
+      const reconnect =
+        entry.name === "global" && (event.type === "server.connected" || event.type === "global.disposed")
+      if (event.type === "session.deleted") {
+        const sessionID = event.properties.info.id
+        // Remove the row from inactive searches too. Cancel their outstanding
+        // snapshots first so a response captured before deletion cannot restore it.
+        void queryClient.cancelQueries({ queryKey }, { revert: false }).then(() => {
+          queryClient.setQueriesData<{ pages: HomeSessionPage[]; pageParams: unknown[] }>({ queryKey }, (data) =>
+            data
+              ? {
+                  ...data,
+                  pages: data.pages.map((page) => ({
+                    ...page,
+                    sessions: page.sessions.filter((session) => session.id !== sessionID),
+                  })),
+                }
+              : data,
+          )
+          refresh()
+        })
+        return
+      }
+      if (!reconnect) {
+        if (event.type !== "session.created" && event.type !== "session.updated") return
+        const info = event.properties.info
+        if (info.parentID) return
+        const scope = selectedDirectories()
+        if (scope.length && !scope.some((directory) => pathKey(directory) === pathKey(info.directory))) return
+        if (event.type === "session.updated") {
+          const known = sessionLoad.data?.pages.some((page) => page.sessions.some((session) => session.id === info.id))
+          // Existing rows already observe the shared session metadata store.
+          if (known) return
+        }
+      }
+      refresh()
+    })
+    onCleanup(() => {
+      alive = false
+      unsubscribe()
+      if (timer !== undefined) clearTimeout(timer)
+    })
+  })
+  createEffect(() => {
+    const ctx = focusedServerCtx()
+    const pages = sessionLoad.data?.pages
+    if (!ctx || !ctx.sync.ready || !pages) return
+    const candidates = [
+      ...ctx.sync.data.project.filter((project) => project.id !== "global").map((project) => project.worktree),
+      ...pages.flatMap((page) => page.sessions.map((session) => session.directory)),
+    ]
+    // Discovery is server-scoped UI state. Never bootstrap every saved directory
+    // just to list history, and never reopen a project the user already closed.
+    untrack(() => ctx.projects.discover(candidates))
+  })
 
   const projectByID = createMemo(
     () => new Map(projects().flatMap((project) => (project.id ? [[project.id, project] as const] : []))),
   )
   const allRecords = createMemo(() =>
     buildHomeSessionRecords({
-      sync: focusedSync(),
-      projectDirectories,
       projects,
       projectByID,
+      sessions: () => {
+        const scope = selectedDirectories().map(pathKey)
+        const loaded = search()
+          ? queryClient
+              .getQueriesData<{
+                pages: HomeSessionPage[]
+              }>({ queryKey: ["home", "sessions", focusedServerCtx()?.sdk.scope] })
+              .flatMap(([, data]) => data?.pages.flatMap((page) => page.sessions) ?? [])
+          : []
+        return [...loaded, ...(sessionLoad.data?.pages.flatMap((page) => page.sessions) ?? [])]
+          .map((session) => {
+            const live = focusedSync().session.data.info[session.id]
+            if (!live) return session
+            return isDefaultSessionTitle(live.title, live.metadata?.manualTitle) &&
+              !isDefaultSessionTitle(session.title)
+              ? { ...live, title: session.title }
+              : live
+          })
+          .filter(
+            (session) =>
+              !session.parentID &&
+              !session.time.archived &&
+              (!scope.length || scope.includes(pathKey(session.directory))),
+          )
+      },
     }),
   )
-  const records = createMemo(() => allRecords().slice(0, HOME_SESSION_LIMIT))
+  const records = createMemo(() => {
+    const query = search().toLowerCase()
+    return query ? allRecords().filter((record) => matchesHomeSessionSearch(record, query)) : allRecords()
+  })
   const searchResults = createMemo(() => {
     const query = search().toLowerCase()
     if (!query) return []
@@ -459,6 +617,23 @@ export function NewHome() {
 
   function openProjectNewSession(conn: ServerConnection.Any, directory: string) {
     const ctx = global.ensureServerCtx(conn)
+    const cached = ctx.sync.cachedPath(directory)
+    const status = cached && webDirectoryStatus(cached, directory)
+    if (platform.platform === "web" && status && status !== "available") {
+      const owner = directoryPickerOwnership.capture()
+      pickDirectory({
+        server: conn,
+        title: language.t("command.project.open"),
+        onSelect: (result) => {
+          const selected = Array.isArray(result) ? result[0] : result
+          if (!selected || !owner.current()) return
+          ctx.projects.open(selected)
+          ctx.projects.touch(selected)
+          tabs.newDraft({ server: ServerConnection.key(conn), directory: selected })
+        },
+      })
+      return
+    }
     ctx.projects.open(directory)
     ctx.projects.touch(directory)
     tabs.newDraft({ server: ServerConnection.key(conn), directory })
@@ -509,13 +684,15 @@ export function NewHome() {
       server: ServerConnection.key(conn),
       session,
       update: (value) => ctx.sdk.client.session.update(value),
-      remove: () =>
+      remove: () => {
         setStore(
           produce((draft) => {
             const match = Binary.search(draft.session, session.id, (s) => s.id)
             if (match.found) draft.session.splice(match.index, 1)
           }),
-        ),
+        )
+        if (focusedServerCtx() === ctx) void sessionLoad.refetch()
+      },
       onError: (error) =>
         showToast({
           title: language.t("common.requestFailed"),
@@ -619,7 +796,11 @@ export function NewHome() {
             >
               <Show
                 when={groups().length > 0}
-                fallback={<HomeSessionsEmpty onNewSession={newSessionProject() ? openNewSession : undefined} />}
+                fallback={
+                  <Show when={!sessionLoad.isError}>
+                    <HomeSessionsEmpty onNewSession={newSessionProject() ? openNewSession : undefined} />
+                  </Show>
+                }
               >
                 <div ref={sessionHeaderOpacity.setContentRef} class="flex flex-col pt-3 pr-3 pb-16">
                   <For each={groups()}>
@@ -649,6 +830,33 @@ export function NewHome() {
                       </>
                     )}
                   </For>
+                </div>
+              </Show>
+              <Show when={sessionLoad.isError}>
+                <div role="alert" data-component="home-history-error" class="px-3 py-4 text-13-regular text-text-weak">
+                  <p>
+                    {language.t("common.requestFailed")}:{" "}
+                    {errorMessage(sessionLoad.error, language.t("common.requestFailed"))}
+                  </p>
+                  <ButtonV2
+                    data-action="home-history-retry"
+                    variant="ghost-muted"
+                    onClick={() => void sessionLoad.refetch()}
+                  >
+                    {language.t("web.settings.retry")}
+                  </ButtonV2>
+                </div>
+              </Show>
+              <Show when={sessionLoad.hasNextPage}>
+                <div class="px-3 pb-6">
+                  <ButtonV2
+                    data-action="home-history-more"
+                    variant="ghost-muted"
+                    disabled={sessionLoad.isFetchingNextPage}
+                    onClick={() => void sessionLoad.fetchNextPage()}
+                  >
+                    {language.t(sessionLoad.isFetchingNextPage ? "common.loading" : "common.loadMore")}
+                  </ButtonV2>
                 </div>
               </Show>
             </Show>

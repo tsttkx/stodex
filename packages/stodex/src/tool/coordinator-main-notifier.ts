@@ -1,4 +1,5 @@
-import { Cause, Context, DateTime, Effect, Layer, Semaphore } from "effect"
+import { Cause, Context, DateTime, Effect, Layer, Schema, Semaphore } from "effect"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
 import { Session } from "@/session/session"
@@ -17,6 +18,8 @@ import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { Database } from "@stodex-ai/core/database/database"
 import { SessionInput } from "@stodex-ai/core/session/input"
 import { Prompt } from "@stodex-ai/core/session/prompt"
+import { SessionMessageTable } from "@stodex-ai/core/session/sql"
+import { EventTable } from "@stodex-ai/core/event/sql"
 
 export interface Notification {
   readonly notification_id: string
@@ -76,10 +79,111 @@ export const layer = Layer.effect(
     // Admission is durable; the process-global execution listener wakes Main asynchronously.
     // Never await a provider turn here: the Reactor must remain free to dispatch workers.
     const deliveries = KeyedMutex.makeUnsafe<string>()
+    const interactions = KeyedMutex.makeUnsafe<string>()
+    const interactionKey = (notification: Notification) =>
+      JSON.stringify([
+        notification.session_id,
+        notification.interaction?.sourceSessionID,
+        notification.interaction?.executionID,
+        notification.interaction?.kind,
+        notification.interaction?.requestID,
+      ])
+    const interactionRecords = (notification: Notification, states: WorkflowInteraction["event"][]) =>
+      database.db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, SessionID.make(notification.session_id)),
+            eq(SessionMessageTable.type, "synthetic"),
+            sql`${SessionMessageTable.id} like 'msg_workflow_interaction_%'`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.modelVisible') = 0`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.sourceSessionID') = ${notification.interaction!.sourceSessionID}`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.kind') = ${notification.interaction!.kind}`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.requestID') = ${notification.interaction!.requestID}`,
+            sql`coalesce(json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.executionID'), '') = ${notification.interaction!.executionID ?? ""}`,
+            inArray(sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.event')`, states),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+    const superseded = (notification: Notification) =>
+      notification.interaction?.event === "requested"
+        ? interactionRecords(notification, ["answered", "rejected", "cancelled"]).pipe(
+            Effect.map((records) => records.length > 0),
+          )
+        : Effect.succeed(false)
+    const cancelSuperseded = Effect.fn("CoordinatorMainNotifier.cancelSuperseded")(function* (
+      notification: Notification,
+    ) {
+      const sessionID = SessionID.make(notification.session_id)
+      for (const record of yield* interactionRecords(notification, ["requested"])) {
+        const id = SessionMessage.ID.make(record.id.replace("msg_workflow_interaction_", "msg_workflow_notification_"))
+        // Recheck inside publication's transaction. A reminder already promoted
+        // into history is retained, and unrelated/user inputs are never cancelled.
+        yield* events.publishComputed(
+          SessionEvent.PromptDecided,
+          Effect.gen(function* () {
+            const input = yield* SessionInput.find(database.db, id)
+            if (
+              !input ||
+              input.sessionID !== sessionID ||
+              input.promotedSeq !== undefined ||
+              input.cancelledSeq !== undefined ||
+              input.delivery !== "queue" ||
+              input.agentTaskID ||
+              input.held
+            )
+              return
+            const admission = yield* database.db
+              .select({ data: EventTable.data })
+              .from(EventTable)
+              .where(
+                and(
+                  eq(EventTable.aggregate_id, sessionID),
+                  eq(EventTable.seq, input.admittedSeq),
+                  eq(
+                    EventTable.type,
+                    `${SessionEvent.PromptAdmitted.type}.${SessionEvent.PromptAdmitted.durable?.version}`,
+                  ),
+                ),
+              )
+              .get()
+              .pipe(Effect.orDie)
+            const metadata = admission?.data.metadata
+            if (
+              admission?.data.messageID !== id ||
+              !Schema.is(Schema.Record(Schema.String, Schema.Unknown))(metadata) ||
+              metadata.taskNotification !== true ||
+              metadata.workflowNotification !== true ||
+              metadata.workflowInteractionNotification !== true ||
+              !Schema.is(Schema.Record(Schema.String, Schema.Unknown))(metadata.origin) ||
+              metadata.origin.kind !== "task-notification"
+            )
+              return
+            return {
+              sessionID,
+              messageID: id,
+              timestamp: yield* DateTime.now,
+              decision: "cancel" as const,
+              reason: "The original background interaction has already been resolved",
+            }
+          }),
+        )
+      }
+    })
     const deliver = Effect.fn("CoordinatorMainNotifier.deliver")(function* (notification: Notification) {
       const sessionID = SessionID.make(notification.session_id)
       const id = SessionMessage.ID.make(`msg_workflow_notification_${notification.message_id}`)
-      if (yield* SessionInput.find(database.db, id)) return
+      if (yield* SessionInput.find(database.db, id)) {
+        // Recover a retry after the terminal record committed but cancellation
+        // did not finish (including reminders admitted by an older process).
+        if (yield* superseded(notification)) {
+          yield* cancelSuperseded(notification).pipe(interactions.withLock(interactionKey(notification)))
+        }
+        return
+      }
+      if (yield* superseded(notification)) return
       const session = yield* sessions.get(sessionID)
       // Preserve already delivered pre-inbox notifications without replaying history on upgrade.
       if (yield* current.message(SessionMessage.ID.make(notification.message_id))) return
@@ -107,48 +211,86 @@ export const layer = Layer.effect(
       )
       // Notification hooks add context, never authorization. A stalled plugin
       // must not hold interaction records or durable admission for other hosts.
-      const hook = yield* (notification.interaction ? notificationHook.pipe(
-        Effect.timeout("2 seconds"),
-        Effect.catchCauseIf((cause) => !Cause.hasInterrupts(cause), () => Effect.succeed({
-          executions: [], blockingErrors: [], preventContinuation: false, additionalContexts: [],
-        })),
-      ) : notificationHook)
-      yield* SessionInput.admit(database.db, events, {
-        id,
-        sessionID,
-        prompt: Prompt.make({
-          text: [notification.text, ...hook.additionalContexts.map((context) => `<system-reminder>\n${context}\n</system-reminder>`)].join("\n"),
-          system: [
-            "This is a background Workflow event, not a request to resume work. Respond in the conversation's language.",
-            notification.status === "completed" || notification.status === "failed"
-              ? "Write a delivery report, not just a status acknowledgment: describe what was completed, the actual project deliverables and how to use them when provided, the supplied verification results, and remaining limitations or failures. Clearly identify missing verification details instead of inventing them."
-              : "Briefly report this event, including the concrete question or blocker when user input is required.",
-            "Report only supplied evidence; do not claim new verification. Do not poll, dispatch, retry, pause, or modify the workflow. After reporting, return to idle and let the background coordinator continue independently.",
-            ...(notification.interaction ? ["This is an interaction snapshot from when the event occurred. The user may already have answered or dismissed it. Briefly report the supplied workflow progress and interaction record; never answer on the user's behalf, reissue a question or permission request, or ask for the same confirmation again."] : []),
-          ].join("\n"),
-        }),
-        delivery: "queue",
-        metadata: { origin: { kind: "task-notification" }, taskNotification: true, workflowNotification: true,
-          ...(notification.interaction ? { workflowInteractionNotification: true } : {}) },
-        provenance: { origin: { kind: "task-notification" }, taskNotification: true, workflowNotification: true,
-          ...(notification.interaction ? { workflowInteractionNotification: true } : {}) },
+      const hook = yield* notification.interaction
+        ? notificationHook.pipe(
+            Effect.timeout("2 seconds"),
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterrupts(cause),
+              () =>
+                Effect.succeed({
+                  executions: [],
+                  blockingErrors: [],
+                  preventContinuation: false,
+                  additionalContexts: [],
+                }),
+            ),
+          )
+        : notificationHook
+      const admit = Effect.gen(function* () {
+        if (yield* superseded(notification)) return
+        yield* SessionInput.admit(database.db, events, {
+          id,
+          sessionID,
+          prompt: Prompt.make({
+            text: [
+              notification.text,
+              ...hook.additionalContexts.map((context) => `<system-reminder>\n${context}\n</system-reminder>`),
+            ].join("\n"),
+            system: [
+              "This is a background Workflow event, not a request to resume work. Respond in the conversation's language.",
+              notification.status === "completed" || notification.status === "failed"
+                ? "Write a delivery report, not just a status acknowledgment: describe what was completed, the actual project deliverables and how to use them when provided, the supplied verification results, and remaining limitations or failures. Clearly identify missing verification details instead of inventing them."
+                : "Briefly report this event, including the concrete question or blocker when user input is required.",
+              "Report only supplied evidence; do not claim new verification. Do not poll, dispatch, retry, pause, or modify the workflow. After reporting, return to idle and let the background coordinator continue independently.",
+              ...(notification.interaction
+                ? [
+                    "This is an interaction snapshot from when the event occurred. The user may already have answered or dismissed it. Briefly report the supplied workflow progress and interaction record; never answer on the user's behalf, reissue a question or permission request, or ask for the same confirmation again.",
+                  ]
+                : []),
+            ].join("\n"),
+          }),
+          delivery: "queue",
+          metadata: {
+            origin: { kind: "task-notification" },
+            taskNotification: true,
+            workflowNotification: true,
+            ...(notification.interaction ? { workflowInteractionNotification: true } : {}),
+          },
+          provenance: {
+            origin: { kind: "task-notification" },
+            taskNotification: true,
+            workflowNotification: true,
+            ...(notification.interaction ? { workflowInteractionNotification: true } : {}),
+          },
+        })
       })
+      // Hooks execute outside this short request lock so answering a permission
+      // never waits for a plugin; durable terminal records also guard late retries.
+      yield* notification.interaction ? admit.pipe(interactions.withLock(interactionKey(notification))) : admit
     })
 
     const notify = Effect.fn("CoordinatorMainNotifier.notify")(function* (notification: Notification) {
       if (notification.notification_id.endsWith(":planning:started")) return
       const interaction = notification.interaction
-      if (interaction) yield* Effect.gen(function* () {
-        const recordID = SessionMessage.ID.make(`msg_workflow_interaction_${notification.message_id}`)
-        if (yield* current.message(recordID)) return
-        yield* events.publish(SessionEvent.Synthetic, {
-          sessionID: SessionID.make(notification.session_id),
-          messageID: recordID,
-          timestamp: DateTime.makeUnsafe(Date.now()),
-          text: interaction.text,
-          metadata: { modelVisible: false, displayRole: "assistant", workflowInteraction: interaction },
-        }, { id: EventV2.ID.make(`evt_static_interaction_${recordID}`) })
-      }).pipe(withProjection)
+      if (interaction)
+        yield* Effect.gen(function* () {
+          const recordID = SessionMessage.ID.make(`msg_workflow_interaction_${notification.message_id}`)
+          if (yield* current.message(recordID)) return
+          yield* events.publish(
+            SessionEvent.Synthetic,
+            {
+              sessionID: SessionID.make(notification.session_id),
+              messageID: recordID,
+              timestamp: DateTime.makeUnsafe(Date.now()),
+              text: interaction.text,
+              metadata: { modelVisible: false, displayRole: "assistant", workflowInteraction: interaction },
+            },
+            { id: EventV2.ID.make(`evt_static_interaction_${recordID}`) },
+          )
+        }).pipe(withProjection)
+      if (interaction && ["answered", "rejected", "cancelled"].includes(interaction.event)) {
+        yield* cancelSuperseded(notification).pipe(interactions.withLock(interactionKey(notification)))
+      }
       if (notification.recordOnly) return
       // Serialize retries of this notification only. Hooks must never hold the
       // record publication lock or block a different notification's admission.
