@@ -1425,6 +1425,7 @@ export function MessageTimeline(props: {
           <TimelineRowFrame row={processRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
               <WebProcessGroup
+                directory={sdk().directory}
                 groups={processRow().groups}
                 part={getMsgPart}
                 busy={

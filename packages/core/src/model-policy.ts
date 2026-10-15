@@ -32,7 +32,9 @@ export function applyModelPolicy(model: ModelV2Info, provider: ProviderV2Info, c
     },
   })
   if (catalogDefaults) model.name = built.name
-  model.compat = built.compat && { ...built.compat }
+  // OMP includes absent optional keys as undefined; the HTTP JSON codec rejects
+  // those values instead of silently dropping them like JSON.stringify does.
+  model.compat = built.compat && JSON.parse(JSON.stringify(built.compat))
   model.thinking = built.thinking && structuredClone({ ...built.thinking, efforts: [...built.thinking.efforts] })
   if (catalogDefaults) {
     model.limit.context = built.contextWindow ?? 0

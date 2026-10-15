@@ -1,4 +1,6 @@
 import path from "node:path"
+import { ToolResultValue } from "@stodex-ai/llm"
+import { estimateToolResultTokens, IMAGE_TOKEN_ALLOWANCE } from "./request-token-estimate"
 import { contextBudget } from "@stodex-ai/schema/context-budget"
 import type { Schema } from "effect"
 import type { SessionV1 } from "@stodex-ai/schema/v1/session"
@@ -439,14 +441,14 @@ function analyzeRequestMessages(messages: SessionContextRequest["messages"]): Co
         return
       }
       if (part.type === "tool-result") {
-        const tokens = estimateTokens(
-          typeof part.result === "string" ? part.result : (JSON.stringify(part.result) ?? String(part.result)),
-        )
+        const tokens = part.resultType === "content"
+          ? estimateToolResultTokens(ToolResultValue.make(part.result, "content"))
+          : estimateTokens(typeof part.result === "string" ? part.result : (JSON.stringify(part.result) ?? String(part.result)))
         totals.toolResultTokens += tokens
         toolResultsByType.set(part.name, (toolResultsByType.get(part.name) ?? 0) + tokens)
         return
       }
-      const tokens = Math.round(part.dataLength / 4)
+      const tokens = part.mediaType.startsWith("image/") ? IMAGE_TOKEN_ALLOWANCE : Math.round(part.dataLength / 4)
       totals.attachmentTokens += tokens
       attachmentsByType.set(part.mediaType, (attachmentsByType.get(part.mediaType) ?? 0) + tokens)
     })
@@ -506,7 +508,7 @@ function analyzeMessages(messages: MessageBundle[]) {
         toolResultsByType.set(part.tool, (toolResultsByType.get(part.tool) ?? 0) + resultTokens)
         if (part.state.status !== "completed" || part.state.time.compacted) return
         part.state.attachments?.forEach((attachment) => {
-          const tokens = estimateTokens(JSON.stringify(attachment))
+          const tokens = attachment.mime.startsWith("image/") ? IMAGE_TOKEN_ALLOWANCE : estimateTokens(JSON.stringify(attachment))
           totals.attachmentTokens += tokens
           attachmentsByType.set(attachment.mime, (attachmentsByType.get(attachment.mime) ?? 0) + tokens)
         })

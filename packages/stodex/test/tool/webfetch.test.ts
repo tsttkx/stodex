@@ -44,6 +44,26 @@ const exec = Effect.fn("WebFetchToolTest.exec")(function* (args: Tool.InferParam
 })
 
 describe("tool.webfetch", () => {
+  it.instance("decodes Chinese pages and removes navigation through the shared extractor", () =>
+    withFetch(
+      () => new Response(Buffer.concat([
+        Buffer.from('<meta charset="gb2312"><nav>menu</nav><article><img src="/exam.png"><p>'),
+        Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4]),
+        Buffer.from('</p></article><footer>site footer</footer>'),
+      ]), { headers: { "content-type": "text/html" } }),
+      (url) => Effect.gen(function* () {
+        const result = yield* exec({ url: url.href, format: "markdown" })
+        expect(result.output).toContain("中文")
+        expect(result.output).toContain(new URL("/exam.png", url).href)
+        expect(result.output).not.toContain("menu")
+        expect(result.output).not.toContain("site footer")
+        const raw = yield* exec({ url: url.href, format: "html" })
+        expect(raw.output).toContain("<nav>menu</nav>")
+        expect(raw.output).toContain("<p>中文</p>")
+      }),
+    ),
+  )
+
   for (const format of ["text", "markdown"] as const) {
     it.instance(`normalizes HTML media type casing for ${format}`, () =>
       withFetch(

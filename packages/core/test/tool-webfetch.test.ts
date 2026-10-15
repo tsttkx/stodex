@@ -78,6 +78,25 @@ describe("WebFetchTool helpers", () => {
 })
 
 describe("WebFetchTool registration", () => {
+  it.effect("decodes legacy Chinese HTML before cleaning model output and preserves raw HTML", () =>
+    Effect.gen(function* () {
+      reset()
+      const body = Buffer.concat([
+        Buffer.from('<meta charset="gb2312"><nav>menu</nav><article><img src="/exam.png"><p>'),
+        Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4]),
+        Buffer.from('</p></article><footer>site footer</footer>'),
+      ])
+      respond = () => Effect.succeed(new Response(body, { headers: { "content-type": "text/html" } }))
+      const registry = yield* ToolRegistry.Service
+      const result = yield* settleTool(registry, call({ url: "https://example.com/exam", format: "markdown" }))
+      expect(result.result).toEqual({ type: "text", value: "![](https://example.com/exam.png)\n\n中文" })
+      expect(result.output?.structured).toMatchObject({ bytes: body.length, contentType: "text/html" })
+      const raw = yield* executeTool(registry, call({ url: "https://example.com/exam", format: "html" }))
+      expect(raw).toEqual({ type: "text", value: expect.stringContaining("<nav>menu</nav>") })
+      expect(raw).toEqual({ type: "text", value: expect.stringContaining("<p>中文</p>") })
+    }),
+  )
+
   it.effect("upgrades HTTP to HTTPS and retains the original permission request", () =>
     Effect.gen(function* () {
       reset()

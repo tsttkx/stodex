@@ -36,8 +36,7 @@ export async function loadSessionV2Page(
   // the existing Web turn projection never invents a parent from another turn.
   while (
     next &&
-    (messages.length < limit ||
-      messages.findLast((item) => item.type === "user" || item.type === "assistant")?.type === "assistant")
+    (messages.length < limit || needsPromptParent(messages))
   ) {
     signal?.throwIfAborted()
     if (seen.has(next)) throw new Error("Session history cursor did not advance.")
@@ -74,6 +73,19 @@ export async function loadSessionV2Page(
   if (legacyCursor) cursor.set("legacy", legacyCursor)
   if (next) cursor.set("projected", next)
   return { items, projectedIDs: ids, cursor: cursor.size ? cursor.toString() : undefined }
+}
+
+function needsPromptParent(messages: SessionMessage[]) {
+  // Compaction and synthetic messages also project into assistant turns. A
+  // partial refresh must load their preceding prompt before replacing parents.
+  const oldest = messages.findLast((item) =>
+    ["user", "assistant", "compaction", "synthetic", "shell"].includes(item.type),
+  )
+  return (
+    oldest?.type === "assistant" ||
+    oldest?.type === "compaction" ||
+    (oldest?.type === "synthetic" && oldest.metadata?.displayRole !== "user")
+  )
 }
 
 async function projectedPage(

@@ -131,6 +131,7 @@ export const dict = {
   "web.review.copyAll": "Copy all diffs",
   "web.review.copyFailed": "Could not load the complete diff. Refresh and try again.",
   "web.review.copyPath": "Copy path",
+  "web.tool.plainText": "Plain text",
   "web.tool.noOutput": "No output",
   "web.tool.readOffset": "Offset {{offset}}",
   "web.tool.readTruncated": "More content available",
@@ -463,8 +464,10 @@ export const dict = {
   "prompt.toast.promptSendFailed.title": "Failed to send prompt",
   "prompt.toast.promptSaved.title": "Message saved",
   "prompt.toast.promptUnconfirmed.title": "Sending status unconfirmed",
-  "prompt.toast.promptUnconfirmed.description": "The connection was interrupted. Reopen this session to check the message before sending it again.",
-  "prompt.toast.promptSaved.description": "Connecting to the session failed. Reopen the session to continue; your message does not need to be sent again.",
+  "prompt.toast.promptUnconfirmed.description":
+    "The connection was interrupted. Reopen this session to check the message before sending it again.",
+  "prompt.toast.promptSaved.description":
+    "Connecting to the session failed. Reopen the session to continue; your message does not need to be sent again.",
   "prompt.toast.promptSendFailed.description": "Unable to retrieve session",
 
   "dialog.mcp.title": "MCPs",

@@ -2405,11 +2405,16 @@ export default function Page() {
                 <MessageTimeline
                   actions={actions}
                   onOpenReview={(path) => {
+                    if (path) {
+                      if (!isDesktop()) setStore("mobileTab", "changes")
+                      openReviewPanel()
+                      openReviewFile(path)
+                      return
+                    }
                     if (!isDesktop()) setStore("mobileTab", "changes")
-                    view().review.setMode(path ? "git" : "turn")
+                    view().review.setMode("turn")
                     tabs().setActive("review")
                     openReviewPanel()
-                    if (path) focusReviewDiff(file.normalize(path))
                   }}
                   scroll={ui.scroll}
                   onResumeScroll={resumeScroll}

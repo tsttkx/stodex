@@ -2,9 +2,11 @@ import { createEffect, createMemo, createUniqueId, For, on, onCleanup, Show, typ
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import { useFileComponent } from "@stodex-ai/ui/context/file"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { resolveFileDiff } from "@stodex-ai/session-ui/session-diff"
 import type { Part, ToolPart } from "@stodex-ai/sdk/v2"
-import { getToolInfo, type PartGroup } from "@stodex-ai/session-ui/message-part"
+import { getToolInfo, ToolRegistry, type PartGroup } from "@stodex-ai/session-ui/message-part"
 import { useLanguage } from "@/context/language"
 import { useI18n } from "@stodex-ai/ui/context/i18n"
 import { Icon } from "@stodex-ai/ui/icon"
@@ -15,11 +17,13 @@ import { Markdown } from "@stodex-ai/session-ui/markdown"
 import { showToast } from "@/utils/toast"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
-import { webToolFiles } from "./web-tool-files"
+import { webToolFiles, webToolFileKey, webToolAttachments } from "./web-tool-files"
+import { webSearchResults } from "./web-search-results"
 export { webToolFiles } from "./web-tool-files"
 
 // Compact activity summaries keep tool detail separate from visible narration.
 export function WebProcessGroup(props: {
+  directory: string
   groups: PartGroup[]
   part: (messageID: string, partID: string) => Part | undefined
   render: (group: PartGroup) => JSX.Element
@@ -49,9 +53,11 @@ export function WebProcessGroup(props: {
     ),
   )
   const tools = createMemo(() => parts().filter((part): part is ToolPart => part.type === "tool"))
-  const activeTool = createMemo(() => props.busy
-    ? tools().findLast((part) => part.state.status === "running" || part.state.status === "pending")
-    : undefined)
+  const activeTool = createMemo(() =>
+    props.busy
+      ? tools().findLast((part) => part.state.status === "running" || part.state.status === "pending")
+      : undefined,
+  )
   const summary = createMemo(() => {
     const categories = new Map<string, number>()
     const edited = new Set<string>()
@@ -65,7 +71,7 @@ export function WebProcessGroup(props: {
               ? "edits"
               : part.tool
       if (category === "edits") {
-        webToolFiles(part).forEach((file) => edited.add(file.file))
+        webToolFiles(part).forEach((file) => edited.add(webToolFileKey(file.file, props.directory)))
         categories.set(category, edited.size)
         return
       }
@@ -120,7 +126,9 @@ export function WebProcessGroup(props: {
         </Show>
         <span class="assistant-process-title">
           <Show when={props.busy} fallback={summary() || language.t("web.thinking.done")}>
-            <TextShimmer text={activeTool() ? toolSummary(activeTool()!, language) : language.t("web.thinking.active")} />
+            <TextShimmer
+              text={activeTool() ? toolSummary(activeTool()!, language) : language.t("web.thinking.active")}
+            />
           </Show>
         </span>
         <Show when={!tools().length && seconds() > 0}>
@@ -186,6 +194,7 @@ export function WebContextGroup(props: {
   onPartOpenChange: (part: ToolPart, value: boolean) => void
 }) {
   const language = useLanguage()
+  const dialog = useDialog()
   const id = createUniqueId()
   const groups = createMemo(() =>
     [...new Set(props.parts.map((part) => part.tool))]
@@ -229,6 +238,20 @@ export function WebContextGroup(props: {
                 )
               }
               const title = () => toolSummary(part, language)
+              const image = () => {
+                if (part.tool !== "read" || part.state.status !== "completed" || part.state.metadata.type !== "image")
+                  return
+                const file = part.state.metadata.file
+                if (!file || typeof file !== "object") return
+                const data = file as Record<string, unknown>
+                if (
+                  typeof data.base64 !== "string" ||
+                  typeof data.type !== "string" ||
+                  !/^image\/(png|jpeg|gif|webp)$/.test(data.type)
+                )
+                  return
+                return `data:${data.type};base64,${data.base64}`
+              }
               return (
                 <div class="web-tool-step" data-timeline-part-id={part.id}>
                   <button
@@ -245,12 +268,40 @@ export function WebContextGroup(props: {
                   </button>
                   <Show when={props.partOpen(part)}>
                     <div id={outputID} class="web-tool-output">
-                      <WebToolActions input={part.state.input} output={output()} />
-                      <pre data-scrollable tabIndex={0}>
-                        {part.state.status === "completed"
-                          ? output()
-                          : output() || JSON.stringify(part.state.input, null, 2)}
-                      </pre>
+                      <Show when={image()}>
+                        <WebToolActions input={part.state.input} output={output()} />
+                      </Show>
+                      <Show
+                        when={image()}
+                        fallback={
+                          <WebTextOutput
+                            input={part.state.input}
+                            title={
+                              part.tool === "read"
+                                ? String(part.state.input.filePath ?? part.state.input.path ?? "")
+                                    .split(/[\\/]/)
+                                    .pop()
+                                : undefined
+                            }
+                            output={
+                              part.state.status === "completed"
+                                ? output() || language.t("web.tool.noOutput")
+                                : output() || JSON.stringify(part.state.input, null, 2)
+                            }
+                          />
+                        }
+                      >
+                        {(src) => (
+                          <button
+                            type="button"
+                            class="web-tool-image"
+                            aria-label={title()}
+                            onClick={() => dialog.show(() => <ImagePreview src={src()} alt={title()} />)}
+                          >
+                            <img src={src()} alt={title()} />
+                          </button>
+                        )}
+                      </Show>
                       <Show when={part.state.status === "completed" && part.state.metadata.type === "text-page"}>
                         <div class="web-read-pagination" data-component="tool-output-metadata">
                           <Show
@@ -297,6 +348,7 @@ export function WebToolStep(props: {
   children: JSX.Element
 }) {
   const language = useLanguage()
+  const dialog = useDialog()
   const id = createUniqueId()
   const [state, setState] = createStore({ mounted: false, files: {} as Record<string, boolean> })
   let header: HTMLButtonElement | undefined
@@ -309,14 +361,25 @@ export function WebToolStep(props: {
     if (content?.contains(document.activeElement)) header?.focus({ preventScroll: true })
   })
   const files = createMemo(() => webToolFiles(props.part))
+  const attachments = createMemo(() => webToolAttachments(props.part))
+  const searchResults = createMemo(() => webSearchResults(props.part))
   const title = () => toolSummary(props.part, language)
   const rawOutput = createMemo(() => {
     const state = props.part.state
+    if (state.status === "completed" && !state.output && attachments().length) return undefined
+    if (state.status === "completed" && !state.output && !["bash", "task"].includes(props.part.tool))
+      return language.t("web.tool.noOutput")
+    if (!ToolRegistry.render(props.part.tool)) {
+      if (state.status === "completed") return state.output || language.t("web.tool.noOutput")
+      if (state.status === "error") return state.error
+    }
     // These legacy renderers omit the fetched body or reduce search results to URLs.
     if (["webfetch", "websearch"].includes(props.part.tool) && state.status === "completed")
       return state.output || language.t("web.tool.noOutput")
-    if ((state.status === "pending" || state.status === "running") &&
-      !["bash", "task", "skill", "write", "edit", "apply_patch"].includes(props.part.tool))
+    if (
+      (state.status === "pending" || state.status === "running") &&
+      !["bash", "task", "skill", "write", "edit", "apply_patch"].includes(props.part.tool)
+    )
       return state.status === "running" && typeof state.metadata?.output === "string" && state.metadata.output
         ? state.metadata.output
         : JSON.stringify(state.input, null, 2)
@@ -354,7 +417,7 @@ export function WebToolStep(props: {
               <Show when={props.part.tool === "bash"}>
                 <div class="web-shell-title">Shell</div>
               </Show>
-              <Show when={props.part.tool !== "bash"}>
+              <Show when={props.part.tool !== "bash" && !rawOutput()}>
                 <WebToolActions
                   input={props.part.state.input}
                   output={
@@ -369,13 +432,51 @@ export function WebToolStep(props: {
               <Show when={rawOutput()} fallback={props.children}>
                 {(output) => (
                   <div class="web-tool-output" data-component="tool-output">
-                    <Show when={props.part.tool === "webfetch" && typeof props.part.state.input.url === "string" && /^https?:\/\//i.test(props.part.state.input.url)}>
-                      <a class="web-tool-source-link" href={String(props.part.state.input.url)} target="_blank" rel="noopener noreferrer">
+                    <Show
+                      when={
+                        props.part.tool === "webfetch" &&
+                        typeof props.part.state.input.url === "string" &&
+                        /^https?:\/\//i.test(props.part.state.input.url)
+                      }
+                    >
+                      <a
+                        class="web-tool-source-link"
+                        href={String(props.part.state.input.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
                         {String(props.part.state.input.url)}
                       </a>
                     </Show>
-                    <Show when={props.part.tool === "websearch" && props.part.state.status === "completed"} fallback={<pre data-scrollable tabIndex={0}>{output()}</pre>}>
-                      <div class="web-search-result" data-scrollable tabIndex={0}><Markdown text={output()} /></div>
+                    <Show
+                      when={props.part.tool === "websearch" && props.part.state.status === "completed"}
+                      fallback={<WebTextOutput input={props.part.state.input} output={output()} />}
+                    >
+                      <div class="web-output-box">
+                        <div class="web-output-title">
+                          <span>{getToolInfo("websearch").title}</span>
+                          <WebToolActions input={props.part.state.input} output={output()} />
+                        </div>
+                        <div class="web-search-result" data-scrollable tabIndex={0}>
+                          <Show when={searchResults()} fallback={<Markdown text={output()} />}>
+                            {(results) => (
+                              <Show when={results().length} fallback={<p>{language.t("web.tool.noOutput")}</p>}>
+                                <ul>
+                                  <For each={results()}>
+                                    {(result) => (
+                                      <li>
+                                        <a href={result.url} target="_blank" rel="noopener noreferrer">
+                                          {result.title}
+                                        </a>
+                                      </li>
+                                    )}
+                                  </For>
+                                </ul>
+                              </Show>
+                            )}
+                          </Show>
+                        </div>
+                      </div>
                     </Show>
                   </div>
                 )}
@@ -406,6 +507,31 @@ export function WebToolStep(props: {
                   </div>
                 </Show>
               </Show>
+              <Show when={attachments().length}>
+                <div class="web-tool-output">
+                  <For each={attachments()}>
+                    {(file) => (
+                      <Show
+                        when={file.image}
+                        fallback={
+                          <a href={file.url} target="_blank" rel="noopener noreferrer">
+                            {file.name}
+                          </a>
+                        }
+                      >
+                        <button
+                          type="button"
+                          class="web-tool-image"
+                          aria-label={file.name}
+                          onClick={() => dialog.show(() => <ImagePreview src={file.url} alt={file.name} />)}
+                        >
+                          <img src={file.url} alt={file.name} />
+                        </button>
+                      </Show>
+                    )}
+                  </For>
+                </div>
+              </Show>
               <Show
                 when={props.part.tool === "task" && props.part.state.status === "completed" && props.part.state.output}
               >
@@ -426,7 +552,8 @@ export function WebToolStep(props: {
             <WebEditFile
               file={file}
               created={
-                props.part.tool === "write" && props.part.state.status === "completed" &&
+                props.part.tool === "write" &&
+                props.part.state.status === "completed" &&
                 (props.part.state.metadata.type === "create" || props.part.state.metadata.originalFile === null)
               }
               open={files().length === 1 ? props.open : state.files[file.file] === true}
@@ -456,10 +583,15 @@ function WebEditFile(props: {
   const id = createUniqueId()
   const diff = createMemo(() => (props.open ? resolveFileDiff(props.file) : undefined))
   const changes = createMemo(() =>
-    props.file.counted ? props.file : diff()?.hunks.reduce(
-      (total, hunk) => ({ additions: total.additions + hunk.additionCount, deletions: total.deletions + hunk.deletionCount }),
-      { additions: 0, deletions: 0 },
-    ),
+    props.file.counted
+      ? props.file
+      : diff()?.hunks.reduce(
+          (total, hunk) => ({
+            additions: total.additions + hunk.additionCount,
+            deletions: total.deletions + hunk.deletionCount,
+          }),
+          { additions: 0, deletions: 0 },
+        ),
   )
   return (
     <div data-component="web-tool-step" data-edit="true" data-edit-file={props.file.file}>
@@ -478,17 +610,17 @@ function WebEditFile(props: {
         </button>
         <Show when={!props.open}>
           <span class="web-activity-change">
-          <button
-            type="button"
-            class="web-activity-file"
-            title={props.file.file}
-            onClick={() => props.onOpenFile?.(props.file.file)}
-          >
-            {props.file.file.split(/[\\/]/).at(-1)}
-          </button>
-          <Show when={props.file.counted}>
-            <DiffChanges changes={props.file} />
-          </Show>
+            <button
+              type="button"
+              class="web-activity-file"
+              title={props.file.file}
+              onClick={() => props.onOpenFile?.(props.file.file)}
+            >
+              {props.file.file.split(/[\\/]/).at(-1)}
+            </button>
+            <Show when={props.file.counted}>
+              <DiffChanges changes={props.file} />
+            </Show>
           </span>
         </Show>
       </div>
@@ -496,9 +628,7 @@ function WebEditFile(props: {
         <div id={id} class="web-tool-detail web-edit-detail">
           <div class="web-edit-file-title">
             <span title={props.file.file}>{props.file.file}</span>
-            <Show when={changes()}>
-              {(changes) => <DiffChanges changes={changes()} />}
-            </Show>
+            <Show when={changes()}>{(changes) => <DiffChanges changes={changes()} />}</Show>
             <WebToolActions resultOnly input={{}} output={props.file.patch ?? props.file.after ?? ""} />
           </div>
           <div class="web-edit-diff-scroll" data-scrollable tabIndex={0}>
@@ -571,6 +701,21 @@ function DisclosureChevron() {
     <span class="web-disclosure-chevron" aria-hidden="true">
       <Icon name="chevron-right" size="small" />
     </span>
+  )
+}
+
+function WebTextOutput(props: { input: Record<string, unknown>; output: string; title?: string }) {
+  const language = useLanguage()
+  return (
+    <div class="web-output-box">
+      <div class="web-output-title">
+        <span>{props.title || language.t("web.tool.plainText")}</span>
+        <WebToolActions input={props.input} output={props.output} />
+      </div>
+      <pre data-scrollable tabIndex={0}>
+        {props.output}
+      </pre>
+    </div>
   )
 }
 

@@ -66,6 +66,21 @@ async function openSettings(page: Page) {
   await expect(page.locator(".web-runtime-settings")).toBeVisible()
 }
 
+test("general switches have accessible names and preserve local choices after reload", async ({ page }) => {
+  await setup(page)
+  await openSettings(page)
+  for (const control of await page.getByRole("dialog").getByRole("switch").all())
+    await expect(control).toHaveAccessibleName(/\S/)
+  const toggle = page.locator('[data-action="settings-feed-reasoning-summaries"]').getByRole("switch")
+  const before = await toggle.isChecked()
+  await toggle.press("Space")
+  await page.reload()
+  await openSettings(page)
+  await expect(page.locator('[data-action="settings-feed-reasoning-summaries"]').getByRole("switch")).toBeChecked({
+    checked: !before,
+  })
+})
+
 test("Web settings save real configuration patches and restore after reload without replacing unrelated configuration", async ({
   page,
 }) => {

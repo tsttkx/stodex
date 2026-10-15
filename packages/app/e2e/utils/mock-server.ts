@@ -71,6 +71,9 @@ export async function mockStodexServer(page: Page, config: MockServerConfig) {
     }
     if (path === "/global/event" || path === "/event") return sse(route, config.events?.(), config.eventRetry)
     if (/^\/web\/session\/[^/]+\/connect$/.test(path)) return json(route, { connection: null })
+    // This fixture implements the legacy prompt routes. Exercise the explicit
+    // compatibility fallback instead of falsely acknowledging durable admission.
+    if (/^\/web\/session\/[^/]+\/submit$/.test(path)) return json(route, { error: "Not Found" }, undefined, 404)
     if (path === "/global/health") return json(route, { healthy: true })
     if (path === "/native/directory-picker" && route.request().method() === "GET")
       return json(route, { available: false })

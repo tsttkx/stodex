@@ -501,7 +501,12 @@ const lowerOptions = Effect.fn("OpenAIResponses.lowerOptions")(function* (reques
   })
   if (resolvedEffort === "max" && !rawMaxEffort && !normalized)
     return yield* invalid("OpenAI Responses does not support reasoning effort max")
-  const effort = resolvedEffort === "max" && !normalized ? undefined : resolvedEffort
+  // DeepSeek Responses accepts `none` to disable thinking. Clamping this
+  // explicit mode to the catalog's lowest thinking effort breaks named tool
+  // choice, including the permission classifier, with HTTP 400.
+  const effort = usesReasoningText(request.model) && request.thinking?.type === "disabled"
+    ? "none"
+    : resolvedEffort === "max" && !normalized ? undefined : resolvedEffort
   if (effort !== undefined && !OpenAIOptions.isReasoningEffort(effort))
     return yield* invalid(`OpenAI Responses does not support reasoning effort ${effort}`)
   const summary = OpenAIOptions.reasoningSummary(request)

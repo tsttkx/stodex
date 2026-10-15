@@ -1,8 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
-import { Parser } from "htmlparser2"
+import { WebContent } from "@stodex-ai/core/tool/web-content"
 import * as Tool from "./tool"
-import TurndownService from "turndown"
 import DESCRIPTION from "./webfetch.txt"
 import { isImageAttachment } from "@/util/media"
 
@@ -135,7 +134,7 @@ export const WebFetchTool = Tool.define(
             }
           }
 
-          const content = new TextDecoder().decode(fetched.body)
+          const content = WebContent.decode(fetched.body, contentType)
           const boundOutput = (output: string) =>
             output.length <= MAX_OUTPUT_CHARACTERS
               ? output
@@ -144,8 +143,8 @@ export const WebFetchTool = Tool.define(
           // Handle content based on requested format and actual content type
           switch (params.format) {
             case "markdown":
-              if (mime === "text/html") {
-                const markdown = boundOutput(convertHTMLToMarkdown(content))
+              if (mime === "text/html" || mime === "application/xhtml+xml") {
+                const markdown = boundOutput(WebContent.markdown(content, fetched.response.request.url))
                 return {
                   output: markdown,
                   title,
@@ -155,8 +154,8 @@ export const WebFetchTool = Tool.define(
               return { output: boundOutput(content), title, metadata: {} }
 
             case "text":
-              if (mime === "text/html") {
-                return { output: boundOutput(extractTextFromHTML(content)), title, metadata: {} }
+              if (mime === "text/html" || mime === "application/xhtml+xml") {
+                return { output: boundOutput(WebContent.text(content, fetched.response.request.url)), title, metadata: {} }
               }
               return { output: boundOutput(content), title, metadata: {} }
 
@@ -170,39 +169,3 @@ export const WebFetchTool = Tool.define(
     }
   }),
 )
-
-function extractTextFromHTML(html: string) {
-  let text = ""
-  let skipDepth = 0
-
-  const parser = new Parser({
-    onopentag(name) {
-      if (skipDepth > 0 || ["script", "style", "noscript", "iframe", "object", "embed"].includes(name)) {
-        skipDepth++
-      }
-    },
-    ontext(input) {
-      if (skipDepth === 0) text += input
-    },
-    onclosetag() {
-      if (skipDepth > 0) skipDepth--
-    },
-  })
-
-  parser.write(html)
-  parser.end()
-
-  return text.trim()
-}
-
-function convertHTMLToMarkdown(html: string): string {
-  const turndownService = new TurndownService({
-    headingStyle: "atx",
-    hr: "---",
-    bulletListMarker: "-",
-    codeBlockStyle: "fenced",
-    emDelimiter: "*",
-  })
-  turndownService.remove(["script", "style", "meta", "link"])
-  return turndownService.turndown(html)
-}

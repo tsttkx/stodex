@@ -44,7 +44,7 @@ test("discards unsent input when the terminal is unmounted before connecting", a
   await expect.poll(() => fixture.requests).toBe(1)
   await page.locator('textarea[aria-label="Terminal input"]').focus()
   await page.keyboard.type("discarded")
-  await page.keyboard.press("Control+Backquote")
+  await page.getByRole("button", { name: "Close tab", exact: true }).click()
   await expect(page.locator('[data-component="terminal"]')).toHaveCount(0)
   fixture.ticket.resolve()
   await page.keyboard.press("Control+Backquote")

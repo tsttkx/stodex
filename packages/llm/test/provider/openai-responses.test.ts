@@ -40,6 +40,23 @@ const expectToolOutput = (body: OpenAIResponses.OpenAIResponsesBody): OpenAITool
 }
 
 describe("OpenAI Responses route", () => {
+  it.effect("DeepSeek explicit disabled thinking stays off for named tool choice without altering normal effort", () =>
+    Effect.gen(function* () {
+      const selected = OpenAIResponses.route.with({ provider: "deepseek", endpoint: { baseURL: "https://api.deepseek.com" } }).model({
+        id: "deepseek-flash",
+        compatibility: { reasoning: true, thinking: { mode: "effort", efforts: ["minimal", "low", "medium", "high"] } },
+      })
+      const disabled = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(LLM.request({
+        model: selected, prompt: "Classify only", thinking: { type: "disabled" }, effort: "none",
+        tools: [{ name: "classify_result", description: "Classify", inputSchema: { type: "object" } }],
+        toolChoice: { type: "tool", name: "classify_result" },
+      }))
+      expect(disabled.body.reasoning?.effort).toBe("none")
+      expect(disabled.body.tool_choice).toEqual({ type: "function", name: "classify_result" })
+      const normal = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(LLM.request({ model: selected, prompt: "Continue", effort: "high" }))
+      expect(normal.body.reasoning?.effort).toBe("high")
+    }),
+  )
   for (const provider of ["deepseek", "custom-deepseek"]) {
     it.effect(`replays plain reasoning through the ${provider} Responses endpoint`, () =>
       Effect.gen(function* () {

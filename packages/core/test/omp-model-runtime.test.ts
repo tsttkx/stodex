@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { LLM } from "@stodex-ai/llm"
 import { LLMClient } from "@stodex-ai/llm/route"
 import { ModelV2 } from "../src/model"
@@ -39,6 +39,18 @@ async function prepare(model: ModelV2.MutableInfo, variant?: string) {
     }),
   )
 }
+
+test("catalog models are encodable by the HTTP JSON codec", () => {
+  for (const [id, provider, npm, url] of [
+    ["gpt-5.4", "openai", "@ai-sdk/openai", "https://api.openai.com/v1"],
+    ["deepseek-chat", "deepseek", "@ai-sdk/openai-compatible", "https://api.deepseek.com/v1"],
+    ["claude-sonnet-4-5", "anthropic", "@ai-sdk/anthropic", "https://api.anthropic.com/v1"],
+  ]) {
+    const model = catalog(id, provider, npm, url)
+    const encoded = Schema.encodeSync(Schema.toCodecJson(ModelV2.Info))(model)
+    expect(encoded).toEqual(JSON.parse(JSON.stringify(model)))
+  }
+})
 
 test("OMP adaptive effort, budget thinking and off reach the actual Anthropic request", async () => {
   const adaptive = catalog("claude-opus-4-6", "anthropic", "@ai-sdk/anthropic", "https://api.anthropic.com/v1")

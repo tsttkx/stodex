@@ -546,7 +546,7 @@ test("post-compact file restoration preserves read media without serializing bas
             { type: "text" as const, text: "Image read successfully" },
             {
               type: "file" as const,
-              uri: "data:image/png;base64,aGVsbG8=",
+              uri: `data:image/png;base64,${"A".repeat(800_000)}`,
               mime: "image/png",
               name: "image.png",
             },

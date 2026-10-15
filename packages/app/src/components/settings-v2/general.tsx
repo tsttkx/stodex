@@ -259,7 +259,9 @@ export const SettingsGeneralV2: Component<{
                 description={language.t("toast.permissions.autoaccept.on.description")}
               >
                 <div data-action="settings-auto-accept-permissions">
-                  <Switch checked={accepting()} disabled={!dir()} onChange={toggleAccept} />
+                  <Switch hideLabel checked={accepting()} disabled={!dir()} onChange={toggleAccept}>
+                    {language.t("command.permissions.autoaccept.enable")}
+                  </Switch>
                 </div>
               </SettingsRowV2>
             </>
@@ -322,9 +324,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-feed-reasoning-summaries">
             <Switch
+              hideLabel
               checked={settings.general.showReasoningSummaries()}
               onChange={(checked) => settings.general.setShowReasoningSummaries(checked)}
-            />
+            >
+              {language.t("settings.general.row.reasoningSummaries.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -334,9 +339,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-feed-shell-tool-parts-expanded">
             <Switch
+              hideLabel
               checked={settings.general.shellToolPartsExpanded()}
               onChange={(checked) => settings.general.setShellToolPartsExpanded(checked)}
-            />
+            >
+              {language.t("settings.general.row.shellToolPartsExpanded.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -346,9 +354,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-feed-edit-tool-parts-expanded">
             <Switch
+              hideLabel
               checked={settings.general.editToolPartsExpanded()}
               onChange={(checked) => settings.general.setEditToolPartsExpanded(checked)}
-            />
+            >
+              {language.t("settings.general.row.editToolPartsExpanded.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -358,6 +369,7 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-new-layout-designs">
             <Switch
+              hideLabel
               checked={settings.general.newLayoutDesigns()}
               onChange={(checked) => {
                 settings.general.setNewLayoutDesigns(checked)
@@ -366,7 +378,9 @@ export const SettingsGeneralV2: Component<{
                   dialog.show(() => <module.DialogSettings />)
                 })
               }}
-            />
+            >
+              {language.t("settings.general.row.newLayoutDesigns.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -377,9 +391,12 @@ export const SettingsGeneralV2: Component<{
           >
             <div data-action="settings-mobile-titlebar-bottom">
               <Switch
+                hideLabel
                 checked={settings.general.mobileTitlebarPosition() === "bottom"}
                 onChange={(checked) => settings.general.setMobileTitlebarPosition(checked ? "bottom" : "top")}
-              />
+              >
+                {language.t("settings.general.row.mobileTitlebarBottom.title")}
+              </Switch>
             </div>
           </SettingsRowV2>
         </Show>
@@ -398,9 +415,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-show-file-tree">
             <Switch
+              hideLabel
               checked={settings.general.showFileTree()}
               onChange={(checked) => settings.general.setShowFileTree(checked)}
-            />
+            >
+              {language.t("settings.general.row.showFileTree.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -410,9 +430,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-show-search">
             <Switch
+              hideLabel
               checked={settings.general.showSearch()}
               onChange={(checked) => settings.general.setShowSearch(checked)}
-            />
+            >
+              {language.t("settings.general.row.showSearch.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -422,9 +445,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-show-status">
             <Switch
+              hideLabel
               checked={settings.general.showStatus()}
               onChange={(checked) => settings.general.setShowStatus(checked)}
-            />
+            >
+              {language.t("settings.general.row.showStatus.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -434,9 +460,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-show-custom-agents">
             <Switch
+              hideLabel
               checked={settings.general.showCustomAgents()}
               onChange={(checked) => settings.general.setShowCustomAgents(checked)}
-            />
+            >
+              {language.t("settings.general.row.showCustomAgents.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
       </SettingsListV2>
@@ -575,9 +604,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-notifications-agent">
             <Switch
+              hideLabel
               checked={settings.notifications.agent()}
               onChange={(checked) => settings.notifications.setAgent(checked)}
-            />
+            >
+              {language.t("settings.general.notifications.agent.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -587,9 +619,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-notifications-permissions">
             <Switch
+              hideLabel
               checked={settings.notifications.permissions()}
               onChange={(checked) => settings.notifications.setPermissions(checked)}
-            />
+            >
+              {language.t("settings.general.notifications.permissions.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -599,9 +634,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-notifications-errors">
             <Switch
+              hideLabel
               checked={settings.notifications.errors()}
               onChange={(checked) => settings.notifications.setErrors(checked)}
-            />
+            >
+              {language.t("settings.general.notifications.errors.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
       </SettingsListV2>
@@ -681,9 +719,12 @@ export const SettingsGeneralV2: Component<{
         >
           <div data-action="settings-release-notes">
             <Switch
+              hideLabel
               checked={settings.general.releaseNotes()}
               onChange={(checked) => settings.general.setReleaseNotes(checked)}
-            />
+            >
+              {language.t("settings.general.row.releaseNotes.title")}
+            </Switch>
           </div>
         </SettingsRowV2>
 
@@ -711,7 +752,9 @@ export const SettingsGeneralV2: Component<{
             description={language.t("settings.general.row.pinchZoom.description")}
           >
             <div data-action="settings-pinch-zoom">
-              <Switch checked={pinchZoom.latest} onChange={onPinchZoomChange} />
+              <Switch hideLabel checked={pinchZoom.latest} onChange={onPinchZoomChange}>
+                {language.t("settings.general.row.pinchZoom.title")}
+              </Switch>
             </div>
           </SettingsRowV2>
         </SettingsListV2>

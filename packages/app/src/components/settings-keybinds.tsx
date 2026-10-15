@@ -27,6 +27,7 @@ type KeybindGroup = "General" | "Session" | "Navigation" | "Model and agent" | "
 type KeybindMeta = {
   title: string
   group: KeybindGroup
+  slash?: string
 }
 
 type KeybindMap = Record<string, string | undefined>
@@ -130,13 +131,13 @@ function listFor(command: CommandContext, map: KeybindMap, palette: string) {
   for (const opt of command.catalog) {
     if (opt.id.startsWith("suggested.")) continue
     if (opt.hidden) continue
-    out.set(opt.id, { title: opt.title, group: groupFor(opt.id) })
+    out.set(opt.id, { title: opt.title, group: groupFor(opt.id), slash: opt.slash })
   }
 
   for (const opt of command.options) {
     if (opt.id.startsWith("suggested.")) continue
     if (opt.hidden) continue
-    out.set(opt.id, { title: opt.title, group: groupFor(opt.id) })
+    out.set(opt.id, { title: opt.title, group: groupFor(opt.id), slash: opt.slash })
   }
 
   for (const [id, value] of Object.entries(map)) {
@@ -442,10 +443,14 @@ export const SettingsKeybinds: Component<{ v2?: boolean }> = (props) => {
                         }}
                       >
                         {title(id)}
+                        <Show when={list().get(id)?.slash}>
+                          {(slash) => <code class="ml-2 text-12-regular text-text-weak">/{slash()}</code>}
+                        </Show>
                       </span>
                       <button
                         type="button"
                         data-keybind-id={id}
+                        aria-label={`${title(id)}${list().get(id)?.slash ? ` /${list().get(id)!.slash}` : ""}`}
                         classList={{
                           "settings-v2-keybind-button": props.v2,
                           "settings-v2-keybind-button--active": props.v2 && store.active === id,

@@ -133,6 +133,7 @@ export const dict = {
   "web.review.copyAll": "复制全部差异",
   "web.review.copyFailed": "无法加载完整差异，请刷新后重试。",
   "web.review.copyPath": "复制路径",
+  "web.tool.plainText": "纯文本",
   "web.tool.noOutput": "无输出",
   "web.tool.readOffset": "起始位置 {{offset}}",
   "web.tool.readTruncated": "还有更多内容",

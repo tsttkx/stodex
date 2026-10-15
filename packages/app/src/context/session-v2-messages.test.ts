@@ -27,6 +27,127 @@ const message: SessionMessage = {
 }
 
 describe("V2 durable tool output", () => {
+  test("MCP image content survives snapshot and live success without base64 in text output", () => {
+    const content = [{ type: "file" as const, mime: "image/png", uri: "data:image/png;base64,eA==", name: "page.png" }]
+    const structured = { content: [{ type: "image", data: "eA==", mimeType: "image/png" }] }
+    const native: SessionMessage = {
+      ...message,
+      content: [{ ...pagedReadTool, name: "pdf_render", state: { ...pagedReadTool.state, structured, content } }],
+    }
+    const before = structuredClone(native)
+    const bundle = adaptSessionMessages([native], session)[0]
+    const tool = bundle.parts[0]
+    if (tool.type !== "tool" || tool.state.status !== "completed") throw new Error("Expected tool")
+    expect(tool.state.output).toBe("")
+    expect(tool.state.metadata.contentFiles).toEqual([{ mime: "image/png", url: content[0].uri, filename: "page.png" }])
+    const parts: Part[] = [
+      {
+        ...tool,
+        state: { status: "running", input: tool.state.input, metadata: {}, time: { start: tool.state.time.start } },
+      },
+    ]
+    const apply = createSessionV2Events({
+      session: () => session,
+      messages: () => [bundle.info],
+      parts: () => parts,
+      apply: (event) => {
+        parts[0] = (event.properties as { part: Part }).part
+      },
+      refresh: () => {},
+    })
+    apply({
+      type: "session.next.tool.success",
+      properties: {
+        sessionID: session.id,
+        assistantMessageID: native.id,
+        callID: tool.id,
+        timestamp: tool.state.time.end,
+        structured,
+        content,
+        provider: { executed: false },
+      },
+    })
+    expect(parts[0]).toEqual(tool)
+    expect(native).toEqual(before)
+    expect(tool.state.metadata.content).toBe(structured.content)
+  })
+  test("MCP text and image results retain readable text and all image attachments", () => {
+    const image = { type: "image", data: "eA==", mimeType: "image/png" }
+    const structured = { content: [{ type: "text", text: "Rendered page 1" }, image] }
+    const result = adaptSessionToolResult("pdf_render", {
+      structured,
+      content: [
+        { type: "text", text: "Rendered page 1" },
+        { type: "file", mime: image.mimeType, uri: `data:${image.mimeType};base64,${image.data}`, name: "page.png" },
+      ],
+    })
+    expect(result.output).toBe("Rendered page 1")
+    expect(result.metadata.content).toBe(structured.content)
+    expect(result.metadata.contentFiles).toEqual([
+      { mime: "image/png", url: "data:image/png;base64,eA==", filename: "page.png" },
+    ])
+  })
+  test("MCP image display preserves other structured fields and unmatched JSON content", () => {
+    const image = { type: "image", data: "eA==", mimeType: "image/png" }
+    const content = [{ type: "file", mime: image.mimeType, uri: `data:${image.mimeType};base64,${image.data}` }]
+    const structured = {
+      content: [image, { type: "resource_link", uri: "https://example.com/page", name: "Page source" }],
+      structuredContent: { pages: 1, title: "Document" },
+      isError: false,
+    }
+    const before = structuredClone(structured)
+    expect(JSON.parse(adaptSessionToolResult("pdf_render", { structured, content }).output)).toEqual({
+      ...structured,
+      content: [structured.content[1]],
+    })
+    expect(structured).toEqual(before)
+    expect(JSON.parse(adaptSessionToolResult("json_tool", { structured, content: [] }).output)).toEqual(structured)
+    expect(
+      JSON.parse(
+        adaptSessionToolResult("json_tool", {
+          structured: { content: [{ ...image, data: "unrelated-json-value" }] },
+          content,
+        }).output,
+      ),
+    ).toEqual({ content: [{ ...image, data: "unrelated-json-value" }] })
+  })
+  test("MCP image resources omit only displayed blob bytes and retain resource metadata", () => {
+    const resource = { uri: "resource://render/page.png", mimeType: "image/png", blob: "eA==", text: "Page 1" }
+    const content = [{ type: "file", mime: "image/png", uri: "data:image/png;base64,eA==", name: resource.uri }]
+    expect(
+      JSON.parse(
+        adaptSessionToolResult("pdf_render", {
+          structured: { content: [{ type: "resource", resource: { ...resource, text: undefined } }] },
+          content,
+        }).output,
+      ),
+    ).toEqual({ content: [{ type: "resource", resource: { uri: resource.uri, mimeType: resource.mimeType } }] })
+    const structured = {
+      content: [
+        { type: "resource", resource, annotations: { audience: ["user"] } },
+        { type: "resource", resource: { uri: "resource://document.pdf", mimeType: "application/pdf", blob: "cGRm" } },
+      ],
+      structuredContent: { pages: 1 },
+    }
+    const before = structuredClone(structured)
+    const result = adaptSessionToolResult("pdf_render", {
+      structured,
+      content,
+    })
+    expect(JSON.parse(result.output)).toEqual({
+      ...structured,
+      content: [
+        { ...structured.content[0], resource: { uri: resource.uri, mimeType: resource.mimeType, text: resource.text } },
+        structured.content[1],
+      ],
+    })
+    expect(result.metadata.content).toBe(structured.content)
+    expect(result.metadata.contentFiles).toEqual([
+      { mime: "image/png", url: "data:image/png;base64,eA==", filename: resource.uri },
+    ])
+    expect(structured).toEqual(before)
+    expect(JSON.parse(adaptSessionToolResult("json_tool", { structured, content: [] }).output)).toEqual(structured)
+  })
   test("resumed Static Task envelope preserves its existing child for snapshot and live success", () => {
     const output = '<task id="ses_existing_coordinator" state="running">Resumed in background</task>'
     const structured = {

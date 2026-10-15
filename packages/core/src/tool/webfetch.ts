@@ -3,8 +3,7 @@ export * as WebFetchTool from "./webfetch"
 import { Duration, Effect, Layer, Schema } from "effect"
 import { LRUCache } from "lru-cache"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
-import { Parser } from "htmlparser2"
-import TurndownService from "turndown"
+import { WebContent } from "./web-content"
 import { makeLocationNode } from "../effect/app-node"
 import { LayerNodePlatform } from "../effect/app-node-platform"
 import { PermissionV2 } from "../permission"
@@ -140,10 +139,10 @@ const isTextualMime = (mime: string) =>
   mime.endsWith("+xml") ||
   mime === "application/javascript" ||
   mime === "application/x-javascript"
-const convert = (content: string, contentType: string, format: Format) => {
-  if (!contentType.includes("text/html")) return content
-  if (format === "markdown") return convertHTMLToMarkdown(content)
-  if (format === "text") return extractTextFromHTML(content)
+const convert = (content: string, contentType: string, format: Format, url: string) => {
+  if (contentType !== "text/html" && contentType !== "application/xhtml+xml") return content
+  if (format === "markdown") return WebContent.markdown(content, url)
+  if (format === "text") return WebContent.text(content, url)
   return content
 }
 
@@ -216,7 +215,7 @@ const layer = Layer.effectDiscard(
                   return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
                 const body = yield* collectBody(response)
                 const output = yield* Effect.try({
-                  try: () => convert(new TextDecoder().decode(body), mime, input.format),
+                  try: () => convert(WebContent.decode(body, contentType), mime, input.format, response.request.url),
                   catch: (error) => error,
                 })
                 return { output: boundOutput(output), bytes: body.byteLength, contentType, code: response.status }
@@ -243,32 +242,9 @@ export const node = makeLocationNode({
 })
 
 export function extractTextFromHTML(html: string) {
-  let text = ""
-  let skipDepth = 0
-  const parser = new Parser({
-    onopentag(name) {
-      if (skipDepth > 0 || ["script", "style", "noscript", "iframe", "object", "embed"].includes(name)) skipDepth++
-    },
-    ontext(input) {
-      if (skipDepth === 0) text += input
-    },
-    onclosetag() {
-      if (skipDepth > 0) skipDepth--
-    },
-  })
-  parser.write(html)
-  parser.end()
-  return text.trim()
+  return WebContent.text(html)
 }
 
 export function convertHTMLToMarkdown(html: string) {
-  const turndown = new TurndownService({
-    headingStyle: "atx",
-    hr: "---",
-    bulletListMarker: "-",
-    codeBlockStyle: "fenced",
-    emDelimiter: "*",
-  })
-  turndown.remove(["script", "style", "meta", "link"])
-  return turndown.turndown(html)
+  return WebContent.markdown(html)
 }

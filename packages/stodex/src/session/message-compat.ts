@@ -17,7 +17,10 @@ export function messages(
   session: SessionV2.Info,
   options?: { display?: boolean },
 ): DisplayMessage[] {
-  let parentID = ""
+  // A context epoch can begin at a compaction boundary with its original user
+  // message outside the slice. Anchor the legacy envelope to that boundary
+  // until a user message appears; never emit an invalid empty Message ID.
+  let parentID = String(input[0]?.id ?? "")
   return input.flatMap((value): DisplayMessage[] => {
     const message = Schema.encodeSync(SessionMessage.Message)(value)
     if (

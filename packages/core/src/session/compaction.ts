@@ -33,6 +33,7 @@ import { SessionRunnerModel } from "./runner/model"
 import { DeferredTools } from "./runner/deferred-tools"
 import { SessionSchema } from "./schema"
 import { Token } from "../util/token"
+import { estimateRequestTokens, estimateToolResultTokens } from "./request-token-estimate"
 import { CompactionPrompt } from "./compaction-prompt"
 import { PairToolResults } from "./runner/pair-tool-results"
 import { PlanModePrompt } from "./plan-mode-prompt"
@@ -148,7 +149,7 @@ type BlockingLimitInput = Pick<Input, "model" | "request"> & {
   readonly auto: boolean
 }
 
-const estimate = (value: unknown) => Token.estimate(JSON.stringify(value))
+const estimate = estimateRequestTokens
 
 function estimateCompaction(
   input: Input,
@@ -537,7 +538,9 @@ export const createPostCompactFileAttachments = Effect.fn("SessionCompaction.cre
           : [
               `<system-reminder>\nNote: ${file.filename} was read before the last conversation was summarized, but the contents are too large to include. Use read tool if you need to access it.\n</system-reminder>`,
             ]
-      const tokens = Token.estimate(JSON.stringify({ attachment, texts }))
+      const tokens = attachment.type === "file" && hasFileContent(attachment.result)
+        ? Token.estimate(JSON.stringify({ filename: attachment.filename, texts })) + estimateToolResultTokens(attachment.result)
+        : Token.estimate(JSON.stringify({ attachment, texts }))
       if (usedTokens + tokens > POST_COMPACT_TOKEN_BUDGET) return []
       usedTokens += tokens
       return [
@@ -621,7 +624,9 @@ const serializeLLM = (message: Message) => {
               part.result.type === "error"
                 ? `[Tool error]: ${truncate(String(part.result.value))}`
                 : `[Tool result]: ${truncate(
-                    part.result.type === "text" ? String(part.result.value) : JSON.stringify(part.result.value),
+                    part.result.type === "text" ? String(part.result.value)
+                      : part.result.type === "content" ? serializeToolContent(part.result.value)
+                      : JSON.stringify(part.result.value),
                   )}`,
             ]
           : [],

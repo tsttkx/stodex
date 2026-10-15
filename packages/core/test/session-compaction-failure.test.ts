@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { asc, eq } from "drizzle-orm"
 import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Stream } from "effect"
-import { LLM, LLMError, LLMEvent, Model, ProviderInternalReason } from "@stodex-ai/llm"
+import { LLM, LLMError, LLMEvent, Message, Model, ProviderInternalReason } from "@stodex-ai/llm"
 import { route } from "@stodex-ai/llm/protocols/openai-chat"
 import { Project } from "@stodex-ai/schema/project"
 import { Database } from "../src/database/database"
@@ -191,6 +191,28 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
               ),
           },
         })
+        if (mode === "model-cleanup") {
+          const compacted = yield* compaction.compactIfNeeded({
+            sessionID,
+            model,
+            entries: before.map((message, seq) => ({ message, seq })),
+            request: LLM.request({
+              model,
+              messages: [Message.make({
+                role: "tool",
+                content: [{
+                  type: "tool-result", id: "pdf-pages", name: "pdf_render_pages",
+                  result: { type: "content", value: Array.from({ length: 4 }, () => ({
+                    type: "file", mime: "image/png", uri: `data:image/png;base64,${"A".repeat(500_000)}`,
+                  })) },
+                }],
+              })],
+            }),
+          })
+          expect(compacted).toBe(false)
+          expect(calls).toEqual([])
+          expect(yield* sessions.context(sessionID)).toEqual(before)
+        }
         const operation = compaction
           .compactNow({
             sessionID,

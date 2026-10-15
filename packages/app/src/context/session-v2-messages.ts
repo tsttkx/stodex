@@ -100,11 +100,18 @@ export function adaptSessionToolResult(
   tool: string,
   state: {
     structured: Record<string, unknown>
-    content: ReadonlyArray<{ type: string; text?: string }>
+    content: ReadonlyArray<{ type: string; text?: string; mime?: string; uri?: string; name?: string }>
     result?: unknown
   },
 ) {
-  const metadata = adaptToolMetadata(tool, state.structured)
+  const files = state.content.flatMap((item) =>
+    item.type === "file" && typeof item.mime === "string" && typeof item.uri === "string"
+      ? [{ mime: item.mime, url: item.uri, filename: item.name }]
+      : [],
+  )
+  const metadata = files.length
+    ? { ...adaptToolMetadata(tool, state.structured), contentFiles: files }
+    : adaptToolMetadata(tool, state.structured)
   const content = state.content
     .flatMap((item) => (item.type === "text" && typeof item.text === "string" ? [item.text] : []))
     .join("\n")
@@ -119,12 +126,41 @@ export function adaptSessionToolResult(
     typeof metadata.content === "string"
   )
     return { metadata, output: metadata.content }
+  const structured = { ...state.structured }
+  if (files.length && Array.isArray(structured.content)) {
+    // MCP keeps the original image blocks in structured output as well as file
+    // content. Render those bytes as attachments, without duplicating them in text.
+    const displayedImage = (data: unknown, mime: unknown) =>
+      typeof data === "string" &&
+      typeof mime === "string" &&
+      /^image\/(png|jpeg|gif|webp)$/.test(mime) &&
+      files.some((file) => file.mime === mime && file.url === `data:${mime};base64,${data}`)
+    const remaining = structured.content.flatMap((item) => {
+      if (!isRecord(item)) return [item]
+      if (item.type === "image" && displayedImage(item.data, item.mimeType)) return []
+      if (
+        item.type !== "resource" ||
+        !isRecord(item.resource) ||
+        !displayedImage(item.resource.blob, item.resource.mimeType)
+      )
+        return [item]
+      const resource = { ...item.resource }
+      delete resource.blob
+      return [{ ...item, resource }]
+    })
+    if (!remaining.length && structured.content.length) delete structured.content
+    if (remaining.length) structured.content = remaining
+  }
   return {
     metadata,
-    output: Object.keys(state.structured).length
-      ? JSON.stringify(state.structured, null, 2)
-      : state.content.length
-        ? JSON.stringify(state.content, null, 2)
+    output: Object.keys(structured).length
+      ? JSON.stringify(structured, null, 2)
+      : state.content.some((item) => item.type !== "file")
+        ? JSON.stringify(
+            state.content.filter((item) => item.type !== "file"),
+            null,
+            2,
+          )
         : "",
   }
 }

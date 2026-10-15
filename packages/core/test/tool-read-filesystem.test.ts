@@ -16,6 +16,15 @@ const fixture = Effect.gen(function* () {
 })
 
 describe("ReadToolFileSystem", () => {
+  it.effect("explains the document boundary instead of inviting repeated binary reads", () =>
+    Effect.sync(() => {
+      for (const resource of ["奥数.pdf", "大纲.doc", "report.DOCX"]) {
+        const error = new ReadToolFileSystem.BinaryFileError({ resource })
+        expect(error.message).toContain("ToolSearch")
+        expect(error.message).toContain("do not retry this file with Read")
+      }
+    }),
+  )
   it.effect("fails with a typed filesystem error when a resolved file disappears", () =>
     Effect.gen(function* () {
       const { fs, directory } = yield* fixture

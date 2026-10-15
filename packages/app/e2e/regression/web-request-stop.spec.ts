@@ -65,6 +65,7 @@ async function setup(page: Page, kind: "permission" | "question", child = false)
     if (request.method() !== "POST") return
     const url = new URL(request.url())
     if (url.pathname.endsWith("/runtime/open")) return
+    if (/^\/web\/session\/[^/]+\/connect$/.test(url.pathname)) return
     state.writes.push({
       path: url.pathname,
       origin: url.origin,

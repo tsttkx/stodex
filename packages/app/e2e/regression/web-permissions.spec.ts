@@ -75,6 +75,7 @@ async function setup(page: Page, fail = false) {
       }),
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
+  await expect(page.locator('[data-component="prompt-input"]')).toHaveAttribute("contenteditable", "true")
   return state
 }
 

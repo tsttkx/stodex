@@ -16,6 +16,21 @@ const session = Schema.decodeUnknownSync(SessionV2.Info)({
   time: { created: 1, updated: 1 },
 })
 
+test("compacted context slices have a valid boundary anchor before the next user message", () => {
+  const input = [
+    { id: "msg_boundary", type: "compaction", reason: "auto", summary: "Keep auditing", recent: "Read PDF pages", time: { created: 1 } },
+    { id: "msg_restored", sessionID: session.id, type: "synthetic", text: "Restored PDF tools", metadata: { modelVisible: true }, time: { created: 2 } },
+    { id: "msg_next", type: "user", text: "Continue", time: { created: 3 } },
+    { id: "msg_result", sessionID: session.id, type: "synthetic", text: "Continuing", time: { created: 4 } },
+  ].map((message) => Schema.decodeUnknownSync(SessionMessage.Message)(message))
+  const result = SessionMessageCompat.messages(input, session, { display: true })
+  expect(result.map((message) => String(message.info.id))).toEqual(input.map((message) => String(message.id)))
+  expect(result[0]?.info).toMatchObject({ parentID: "msg_boundary" })
+  expect(result[1]?.info).toMatchObject({ parentID: "msg_boundary" })
+  expect(result[3]?.info).toMatchObject({ parentID: "msg_next" })
+  expect(SessionMessageCompat.messages([], session, { display: true })).toEqual([])
+})
+
 test("command envelopes preserve parent IDs, tool results, usage and attachments", () => {
   const input = [
     { id: "msg_user", type: "user", text: "audit", time: { created: 1 } },

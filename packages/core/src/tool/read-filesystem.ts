@@ -18,6 +18,8 @@ export class BinaryFileError extends Schema.TaggedErrorClass<BinaryFileError>()(
   resource: Schema.String,
 }) {
   override get message() {
+    if (/\.(pdf|docx?)$/i.test(this.resource))
+      return `Cannot read binary file: ${this.resource}. Read supports text and images, not PDF/Word extraction. Use an available document/PDF tool (discover with ToolSearch if needed), or an authorized converter; do not retry this file with Read.`
     return `Cannot read binary file: ${this.resource}`
   }
 }

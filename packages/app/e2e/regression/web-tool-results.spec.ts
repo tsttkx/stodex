@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { readFile } from "node:fs/promises"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
@@ -13,6 +14,114 @@ import {
   toolPart,
   userMessage,
 } from "../performance/timeline-stability/fixture"
+
+for (const format of ["legacy", "native", "resource"] as const)
+  test(`${format} MCP image output opens a preview by mouse and keyboard after collapse and reload`, async ({
+    page,
+  }) => {
+    const data = (
+      await readFile(new URL("../../../ui/src/assets/favicon/favicon-96x96.png", import.meta.url))
+    ).toString("base64")
+    const uri = `data:image/png;base64,${data}`
+    const name = format === "native" ? "image/png" : format === "resource" ? "resource://pdf/page-1.png" : "page.png"
+    await mockStodexServer(page, {
+      sessions: [session()],
+      directory: session().directory,
+      project: fixture.project,
+      provider: fixture.provider,
+      pageMessages: () => ({
+        items:
+          format !== "legacy"
+            ? []
+            : [
+                userMessage(),
+                assistantMessage([
+                  toolPart(
+                    "prt_image",
+                    "pdf_render",
+                    "completed",
+                    {},
+                    {
+                      output: "Rendered one page",
+                      metadata: { contentFiles: [{ mime: "image/png", url: uri, filename: "page.png" }] },
+                    },
+                  ),
+                  textPart("prt_answer", "Page ready."),
+                ]),
+              ],
+      }),
+    })
+    if (format !== "legacy")
+      await page.route(
+        (url) => url.pathname === `/api/session/${sessionID}/message`,
+        (route) =>
+          route.fulfill({
+            json: {
+              data: [
+                {
+                  type: "assistant",
+                  id: "msg_native_image_reply",
+                  agent: "general",
+                  model: { providerID: "stodex", id: "claude-opus-4-6" },
+                  time: { created: 2, completed: 3 },
+                  content: [
+                    {
+                      type: "tool",
+                      id: "prt_image",
+                      name: "pdf_render",
+                      time: { created: 2, completed: 3 },
+                      state: {
+                        status: "completed",
+                        input: {},
+                        content: [{ type: "file", mime: "image/png", uri, ...(format === "resource" ? { name } : {}) }],
+                        structured: {
+                          content: [
+                            format === "resource"
+                              ? { type: "resource", resource: { uri: name, blob: data, mimeType: "image/png" } }
+                              : { type: "image", data, mimeType: "image/png" },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+                { type: "user", id: "msg_native_image_prompt", text: "Render the page", time: { created: 1 } },
+              ],
+              cursor: {},
+            },
+          }),
+      )
+    const started = performance.now()
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+    for (const method of ["mouse", "keyboard"] as const) {
+      await page.locator(".assistant-process-header").click()
+      const row = page.locator('[data-tool-part-id="prt_image"]')
+      const opened = performance.now()
+      await row.locator(".web-tool-row").click()
+      const image = row.getByRole("button", { name, exact: true })
+      await expect(image.getByRole("img")).toBeVisible()
+      console.log(
+        "MCP_IMAGE_METRICS",
+        JSON.stringify({
+          format,
+          method,
+          readyMs: performance.now() - started,
+          expandMs: performance.now() - opened,
+          textCharacters: (await row.innerText()).length,
+        }),
+      )
+      await expect(row).not.toContainText("base64")
+      await expect(row).not.toContainText(data)
+      if (method === "mouse") await image.click()
+      if (method === "keyboard") await image.press("Enter")
+      await expect(page.getByRole("dialog").getByRole("img", { name })).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+      await row.locator(".web-tool-row").click()
+      await expect(image).toBeHidden()
+      await page.reload()
+    }
+  })
 
 test("Web MCP and skill expansion shows persisted results and keeps copy actions", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
@@ -131,8 +240,6 @@ test("V2 read success exposes actual text-page code before refresh and keeps pag
       const process = page.locator(".assistant-process-header").first()
       await expect(process).toBeVisible()
       if ((await process.getAttribute("aria-expanded")) !== "true") await process.click()
-      const group = page.locator(".web-context-group > .web-tool-row").first()
-      if ((await group.getAttribute("aria-expanded")) !== "true") await group.click()
       const row = page.locator(`.web-context-steps [data-timeline-part-id="${pagedReadTool.id}"]`)
       const button = row.locator(".web-tool-row")
       if ((await button.getAttribute("aria-expanded")) !== "true") await button.click()
@@ -157,9 +264,9 @@ test("V2 read success exposes actual text-page code before refresh and keeps pag
       },
     })
     await expect(row.locator("pre[data-scrollable]")).toHaveText(pagedReadTool.state.structured.content)
-    await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText('"offset": 510')
-    await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText('"truncated": true')
-    await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText('"next": 570')
+    await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText("Offset 510")
+    await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText("More content available")
+    await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText("Next offset 570")
     await row.getByRole("button", { name: "Copy result", exact: true }).click()
     await expect
       .poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n"))
@@ -170,7 +277,7 @@ test("V2 read success exposes actual text-page code before refresh and keeps pag
     await page.reload()
     const reloaded = await expand()
     await expect(reloaded.locator("pre[data-scrollable]")).toHaveText(pagedReadTool.state.structured.content)
-    await expect(reloaded.locator('[data-component="tool-output-metadata"]')).toContainText('"next": 570')
+    await expect(reloaded.locator('[data-component="tool-output-metadata"]')).toContainText("Next offset 570")
     await reloaded.locator(".web-tool-row").click()
     await expect(reloaded.locator("pre[data-scrollable]")).toHaveCount(0)
     await reloaded.locator(".web-tool-row").click()
@@ -229,13 +336,12 @@ test("V2 directory reads show entries and the real continuation fields", async (
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   await page.locator(".assistant-process-header").click()
-  await page.locator(".web-context-group > .web-tool-row").click()
   const row = page.locator('.web-context-steps [data-timeline-part-id="call_directory_read"]')
   await row.locator(".web-tool-row").click()
   await expect(row.locator("pre[data-scrollable]")).toHaveText(JSON.stringify(directory, null, 2))
 })
 
-test("Native async Task expansion retains result, live child status and navigation across SSE and refresh", async ({
+test("Native async Task stays in the subagent panel with live status and child transcript after refresh", async ({
   page,
   context,
 }) => {
@@ -325,22 +431,42 @@ test("Native async Task expansion retains result, live child status and navigati
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
   )
   const hostHref = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
-  const childHref = `/server/${base64Encode(fixture.serverKey)}/session/${childID}`
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/agent-tasks`,
+    (route) =>
+      route.fulfill({
+        json: {
+          data: [
+            {
+              taskID: asyncTaskTool.state.structured.taskID,
+              childID,
+              parentID: sessionID,
+              name: "Review",
+              description: asyncTaskTool.state.input.description,
+              agent: "general",
+              state: state.complete ? "settled" : "running",
+              timeCreated: asyncTaskTool.time.created,
+              timeUpdated: asyncTaskTool.time.completed,
+              ...(state.complete
+                ? { outcome: { status: "completed", reason: "result", resultMessageID: "msg_review_result" } }
+                : {}),
+            },
+          ],
+        },
+      }),
+  )
   const expand = async () => {
-    const process = page.locator(".assistant-process-header").first()
-    await expect(process).toBeVisible()
-    if ((await process.getAttribute("aria-expanded")) !== "true") await process.click()
-    const row = page.locator(`[data-tool-part-id="${asyncTaskTool.id}"]`)
+    await page.locator('[data-action="subagents-menu"]').click()
+    await page.locator('[data-action="subagents-toggle"]').click()
+    const row = page.locator(`[data-subagent-session-id="${childID}"]`)
     await expect(row).toBeVisible()
-    const button = row.locator(".web-tool-row")
-    if ((await button.getAttribute("aria-expanded")) !== "true") await button.click()
     return row
   }
   try {
     await page.goto(hostHref)
     await transport.waitForConnection()
     const row = await expand()
-    await expect(row.locator('[data-component="task-tool-spinner"]')).toBeVisible()
+    await expect(row).toHaveAttribute("data-subagent-status", "running")
     state.hold = true
     await transport.send({
       directory: session().directory,
@@ -358,15 +484,10 @@ test("Native async Task expansion retains result, live child status and navigati
         },
       },
     })
-    await expect(row.locator('[data-component="tool-output"]')).toHaveText(asyncTaskTool.state.content[0].text)
-    const link = row.locator(`a[href="${childHref}"]`)
-    await expect(link).toBeVisible()
-    await expect(link).toContainText("(background)")
-    await expect(link.locator('[data-component="task-tool-spinner"]')).toBeVisible()
-    await row.getByRole("button", { name: "Copy result", exact: true }).click()
-    await expect
-      .poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n"))
-      .toBe(asyncTaskTool.state.content[0].text)
+    await expect(page.locator(`[data-tool-part-id="${asyncTaskTool.id}"]`)).toHaveCount(0)
+    await row.click()
+    await expect(page.locator('[data-component="web-subagent-detail"]')).toContainText("Actual child review transcript")
+    await page.locator('[data-action="subagent-back"]').click()
     childStatus.type = "idle"
     await transport.send({
       directory: session().directory,
@@ -376,27 +497,21 @@ test("Native async Task expansion retains result, live child status and navigati
         properties: { sessionID: childID, status: { type: "idle" } },
       },
     })
-    await expect(link.locator('[data-component="task-tool-spinner"]')).toHaveCount(0)
+    // An idle child runtime does not settle the durable task by itself.
+    await expect(row).toHaveAttribute("data-subagent-status", "running")
     await expect(page).toHaveURL(new RegExp(`${sessionID}$`))
     state.complete = true
     state.hold = false
     gate.resolve()
+    await expect(row).toHaveAttribute("data-subagent-status", "completed")
     await page.reload()
     const restored = await expand()
-    await expect(restored.locator('[data-component="tool-output"]')).toHaveText(asyncTaskTool.state.content[0].text)
-    await expect(restored.locator(`a[href="${childHref}"]`)).toBeVisible()
-    await expect(restored.locator('[data-component="task-tool-spinner"]')).toHaveCount(0)
-    await restored.locator(".web-tool-row").click()
-    await expect(restored.locator(".web-tool-row")).toHaveAttribute("aria-expanded", "false")
-    await expect(restored.locator(".web-tool-detail")).toHaveAttribute("inert", "")
-    await expect(restored.locator('[data-component="task-tool-card"]')).toBeHidden()
-    await restored.locator(".web-tool-row").click()
-    await restored.locator(`a[href="${childHref}"]`).click()
-    await expect(page).toHaveURL(new RegExp(`${childID}$`))
-    await expect(page.getByText("Actual child review transcript", { exact: true })).toBeVisible()
-    await page.goBack()
+    await expect(restored).toHaveAttribute("data-subagent-status", "completed")
+    await restored.click()
+    await expect(page.locator('[data-component="web-subagent-detail"]')).toContainText("Actual child review transcript")
     await expect(page).toHaveURL(new RegExp(`${sessionID}$`))
-    await expect((await expand()).locator(`a[href="${childHref}"]`)).toBeVisible()
+    await page.locator('[data-action="subagent-back"]').click()
+    await expect(restored).toBeVisible()
   } finally {
     gate.resolve()
     await page.unrouteAll({ behavior: "wait" })

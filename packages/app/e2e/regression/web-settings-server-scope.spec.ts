@@ -55,6 +55,7 @@ async function setup(page: Page, draft = false, delayed = false) {
       (header ? decodeURIComponent(header) : null)
     if (scope && scope !== directory) return route.fulfill({ status: 400, json: { message: `Wrong ${tag} directory` } })
     // Opening a visible session adopts its existing runtime; it is not a Settings write.
+    if (/^\/web\/session\/[^/]+\/connect$/.test(url.pathname)) return json({ connection: null })
     if (url.pathname === `/api/session/${sessionID}/runtime/open`) {
       expect(request.method()).toBe("POST")
       expect(url.origin).toBe(serverB)
@@ -260,8 +261,8 @@ test("Permission mode updates the target server's session with the same ID only 
   const mode = page.locator('[data-action="settings-permission-mode"]').getByRole("button")
   await expect(mode).toBeEnabled()
   await mode.click()
-  await page.getByRole("option", { name: "Plan mode", exact: true }).click()
-  await expect(mode).toContainText("Plan mode")
+  await page.getByRole("option", { name: "plan mode on", exact: true }).click()
+  await expect(mode).toContainText("plan mode on")
   await expect.poll(() => sessions[serverB].metadata.permissionMode).toBe("plan")
   expect(sessions[serverA].metadata.permissionMode).toBe("default")
   const updates = writes.filter((write) => write.path === `/session/${sessionID}`)
@@ -309,7 +310,7 @@ test("A delayed Settings module cannot open for a session that was left during i
   const gate = Promise.withResolvers<void>()
   const loading = { url: "" }
   try {
-    await page.route("**/assets/*.js", async (route) => {
+    await page.route("**/assets/index-*.js", async (route) => {
       const response = await route.fetch()
       const body = await response.text()
       if (body.includes("settings-v2-dialog")) {
@@ -336,6 +337,7 @@ test("A delayed Settings module cannot open for a session that was left during i
     expect(writes).toEqual([])
   } finally {
     gate.resolve()
+    await page.unrouteAll({ behavior: "wait" })
   }
 })
 

@@ -114,6 +114,7 @@ async function setup(page: Page) {
       localStorage.setItem(
         "stodex.global.dat:server",
         JSON.stringify({
+          list: [server],
           projects: { local: [{ worktree: directory, expanded: true }] },
           lastProject: { local: directory },
         }),

@@ -1018,6 +1018,51 @@ describe("shared V2 session projection", () => {
     })
   })
 
+  test("SSE new-turn refresh preserves an older compact notice at the history page boundary", async () => {
+    const history: SessionMessage[] = [
+      user,
+      assistant,
+      { id: "msg_3", type: "compaction", reason: "manual", summary: "Remember marker 372", recent: "", time: { created: 4 } },
+      { ...user, id: "msg_4", time: { created: 5 } },
+      { ...assistant, id: "msg_5", time: { created: 6, completed: 7 } },
+    ]
+    const fixture = await setup((request) => {
+      const url = new URL(request.url)
+      if (url.pathname !== "/api/session/session/message") return
+      const offset = Number(url.searchParams.get("cursor") ?? 0)
+      const limit = Number(url.searchParams.get("limit"))
+      const messages = history.toReversed().slice(offset, offset + limit)
+      return Response.json({
+        data: messages,
+        cursor: offset + messages.length < history.length ? { next: String(offset + messages.length) } : {},
+      })
+    })
+    await fixture.session.sync("session", { messageLimit: 5 })
+    expect(fixture.session.data.message.session.find((message) => message.id === "msg_3")).toMatchObject({ parentID: "msg_1" })
+    history.push(
+      { ...user, id: "msg_6", time: { created: 8 } },
+      { ...assistant, id: "msg_7", time: { created: 9, completed: 10 } },
+    )
+    fixture.session.apply({
+      type: "session.next.prompted",
+      properties: { sessionID: "session", messageID: "msg_6", timestamp: 8, prompt: { text: "Next question" } },
+    })
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (
+        fixture.session.data.message.session.some((message) => message.id === "msg_7") &&
+        !fixture.session.history.loading("session")
+      )
+        break
+      await Bun.sleep(5)
+    }
+    expect(fixture.session.data.message.session.find((message) => message.id === "msg_3")).toMatchObject({ parentID: "msg_1" })
+    expect(fixture.session.parts("msg_3")).toEqual([
+      { id: "msg_3:compaction", type: "compaction", sessionID: "session", messageID: "msg_3", auto: false },
+    ])
+    expect(fixture.session.data.message.session.find((message) => message.id === "msg_7")).toMatchObject({ parentID: "msg_6" })
+    expect(fixture.session.data.message.session).toHaveLength(7)
+  })
+
   test("caps each V2 HTTP page at 200 while restoring a larger loaded window", async () => {
     const limits: number[] = []
     const fixture = await setup((request) => {
