@@ -752,14 +752,14 @@ test.each([false, true])(
             metadata: {},
             output: "",
             error: "interrupted",
-            usage: { outputTokens: 7, tokenCount: 10, toolCount: 1 },
+            usage: { outputTokens: 7, tokenCount: 10, toolCount: 1, sessionId: `ses_cancelled_${attempt}`, model: "test/cancelled" },
           }
         }
         return {
           title: "",
           metadata: {},
           output: "resumed answer",
-          usage: { outputTokens: 4, tokenCount: 6, toolCount: 2 },
+          usage: { outputTokens: 4, tokenCount: 6, toolCount: 2, sessionId: "ses_resumed", model: "test/resumed" },
         }
       })
     const script = 'return agent("work", { maxTokens: 1000000 })'
@@ -770,15 +770,19 @@ test.each([false, true])(
       await withTimeout(started[1]!.promise)
     }
     expect(runtime.control({ action: "kill", runId }).ok).toBe(true)
-    expect((await withTimeout(finished[0]!.promise)).status).toBe("killed")
+    const stopped = await withTimeout(finished[0]!.promise)
+    expect(stopped.status).toBe("killed")
+    expect(stopped.agents[0]).toMatchObject({ sessionId: `ses_cancelled_${Number(restart)}`, model: "test/cancelled" })
     const journal = createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path))
     const spent = restart ? 14 : 7
     expect(await journal.readOutputTokens(runId)).toBe(spent)
-    expect((await journal.read(runId))[0]?.result).toMatchObject({ kind: "dead", reason: "runagent-threw" })
+    expect((await journal.read(runId))[0]?.result).toMatchObject({ kind: "dead", reason: "runagent-threw", sessionId: `ses_cancelled_${Number(restart)}`, model: "test/cancelled" })
 
     taskHost.notifyFinished = (run) => finished[1]!.resolve(run)
     await runtime.launch(await runtime.prepare({ script, resumeFromRunId: runId }), taskHost)
-    expect((await withTimeout(finished[1]!.promise)).returnValue).toBe("resumed answer")
+    const resumed = await withTimeout(finished[1]!.promise)
+    expect(resumed.returnValue).toBe("resumed answer")
+    expect(resumed.agents[0]).toMatchObject({ sessionId: "ses_resumed", model: "test/resumed" })
     expect(limits).toEqual(restart ? [1000000, 999993, 999986] : [1000000, 999993])
     expect(await journal.readOutputTokens(runId)).toBe(spent + 4)
   },
@@ -825,7 +829,7 @@ test("a paused replacement remains individually stoppable without starting anoth
         metadata: {},
         output: "",
         error: "interrupted",
-        usage: { outputTokens: 7, tokenCount: 10, toolCount: 1 },
+        usage: { outputTokens: 7, tokenCount: 10, toolCount: 1, sessionId: "ses_paused", model: "test/paused" },
       }
     })
   const { runId } = await runtime.launch(await runtime.prepare({ script: 'return agent("pause and stop")' }), taskHost)
@@ -843,7 +847,9 @@ test("a paused replacement remains individually stoppable without starting anoth
   await runWhere(runtime, runId, (run) => run.agents[0]?.resultKind === "stopped")
   expect(calls).toBe(1)
   expect(runtime.control({ action: "resume", runId }).ok).toBe(true)
-  expect((await withTimeout(finished.promise)).returnValue).toBeNull()
+  const stopped = await withTimeout(finished.promise)
+  expect(stopped.returnValue).toBeNull()
+  expect(stopped.agents[0]).toMatchObject({ sessionId: "ses_paused", model: "test/paused", tokenCount: 10, toolCount: 1 })
   release.resolve()
 })
 
@@ -880,6 +886,180 @@ test("stopping one direct agent returns null without retrying it or stopping its
   expect(result.agents[0]?.resultKind).toBe("stopped")
   expect(calls).toEqual(["stop", "later"])
   release.resolve()
+})
+
+test.each([false, true])("schema processing retains usage across retry and resume (non-JSON first=%s)", async (nonJsonFirst) => {
+  await using tmp = await tmpdir()
+  const runtime = getDynamicWorkflowRuntime(tmp.path)
+  const limits: unknown[] = []
+  const finished = [Promise.withResolvers<DynamicWorkflowRunProgress>(), Promise.withResolvers<DynamicWorkflowRunProgress>()]
+  const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished[0]!)
+  taskHost.task.execute = (_params, context) => {
+    limits.push(context.extra?.dynamicWorkflowMaxTokens)
+    return Effect.succeed({
+      title: "schema-agent", metadata: {},
+      output: nonJsonFirst && limits.length === 1 ? "no JSON" : "{}",
+      usage: { outputTokens: 3, tokenCount: 8, toolCount: 1, sessionId: `ses_schema_${limits.length}`, model: `test/model-${limits.length}` },
+    })
+  }
+  const script = 'return agent("work", { maxTokens: 1000000, schema: { type: "invalid-type" } })'
+  const launched = await runtime.launch(await runtime.prepare({ script }), taskHost)
+  expect((await withTimeout(finished[0]!.promise)).status).toBe("failed")
+  const journal = createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path))
+  expect(limits).toEqual([1000000, 999997])
+  expect(await journal.readOutputTokens(launched.runId)).toBe(6)
+  expect((await journal.read(launched.runId))[0]?.result).toMatchObject({
+    kind: "dead", reason: "runagent-threw", sessionId: "ses_schema_2", model: "test/model-2",
+  })
+
+  taskHost.notifyFinished = (run) => finished[1]!.resolve(run)
+  await runtime.launch(await runtime.prepare({ script, resumeFromRunId: launched.runId }), taskHost)
+  expect((await withTimeout(finished[1]!.promise)).status).toBe("failed")
+  expect(limits).toEqual([1000000, 999997, 999994, 999991])
+  expect(await journal.readOutputTokens(launched.runId)).toBe(12)
+  expect((await journal.read(launched.runId))[0]?.result).toMatchObject({ sessionId: "ses_schema_4", model: "test/model-4" })
+})
+
+test("schema processing does not retry after consuming its entire allowance", async () => {
+  await using tmp = await tmpdir()
+  const runtime = getDynamicWorkflowRuntime(tmp.path)
+  const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+  const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished)
+  const limits: unknown[] = []
+  taskHost.task.execute = (_params, context) => {
+    limits.push(context.extra?.dynamicWorkflowMaxTokens)
+    return Effect.succeed({ title: "schema-agent", metadata: {}, output: "{}", usage: { outputTokens: 3, tokenCount: 8, toolCount: 1, sessionId: "ses_exhausted" } })
+  }
+  const launched = await runtime.launch(await runtime.prepare({ script: 'return agent("work", { maxTokens: 3, schema: { type: "invalid-type" } })' }), taskHost)
+  expect((await withTimeout(finished.promise)).status).toBe("failed")
+  expect(limits).toEqual([3])
+  expect(await createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path)).readOutputTokens(launched.runId)).toBe(3)
+})
+
+test.each([
+  { failure: "provider", output: "", error: "provider failed" },
+  { failure: "empty", output: "" },
+  { failure: "non-JSON", output: "not JSON" },
+  { failure: "schema mismatch", output: '{"ok":"wrong type"}' },
+])("failed child identity survives retries and persisted history: $failure", async ({ output, ...scenario }) => {
+  await using tmp = await tmpdir()
+  const runtime = getDynamicWorkflowRuntime(tmp.path)
+  const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+  const taskHost = host(new AbortController().signal, Promise.withResolvers<void>(), Promise.withResolvers<void>(), finished)
+  const children: string[] = []
+  taskHost.task.execute = () => {
+    const sessionId = `ses_failed_${children.length + 1}`
+    children.push(sessionId)
+    return Effect.succeed({
+      title: "failed-agent", metadata: { sessionId }, output,
+      ...("error" in scenario ? { error: scenario.error } : {}),
+      usage: { outputTokens: 3, tokenCount: 8, toolCount: 1, sessionId, model: `test/model-${children.length}` },
+    })
+  }
+  const launched = await runtime.launch(await runtime.prepare({
+    script: 'return agent("work", { schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } })',
+  }), taskHost)
+  const run = await withTimeout(finished.promise)
+  expect(run.status).toBe("failed")
+  expect(children).toEqual(["ses_failed_1", "ses_failed_2"])
+  expect(run.agents[0]).toMatchObject({ resultKind: "dead", sessionId: "ses_failed_2", model: "test/model-2", tokenCount: 8, toolCount: 1 })
+  const saved = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
+    const record = await readDynamicWorkflowRun(tmp.path, launched.runId)
+    return record?.status === "failed" ? record : undefined
+  }), "failed Workflow was not persisted"))
+  expect(saved.agents[0]).toMatchObject({ sessionId: "ses_failed_2", model: "test/model-2", tokenCount: 8, toolCount: 1 })
+  expect((await createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path)).read(launched.runId))[0]?.result).toMatchObject({ sessionId: "ses_failed_2", usage: { outputTokens: 6 } })
+})
+
+test("replays an individually stopped child with its saved identity and usage", async () => {
+  await using tmp = await tmpdir()
+  const runtime = getDynamicWorkflowRuntime(tmp.path)
+  const started = Promise.withResolvers<void>()
+  const finished = [Promise.withResolvers<DynamicWorkflowRunProgress>(), Promise.withResolvers<DynamicWorkflowRunProgress>()]
+  const taskHost = host(new AbortController().signal, started, Promise.withResolvers<void>(), finished[0]!)
+  const calls: string[] = []
+  taskHost.task.execute = (_params, context) => Effect.promise(async () => {
+    calls.push("ses_stopped")
+    started.resolve()
+    await new Promise<void>((resolve) => context.abort.addEventListener("abort", () => resolve(), { once: true }))
+    return { title: "stopped-agent", metadata: {}, output: "", error: "stopped", usage: { outputTokens: 3, tokenCount: 8, toolCount: 1, sessionId: "ses_stopped", model: "test/stopped" } }
+  })
+  const script = 'return agent("work")'
+  const launched = await runtime.launch(await runtime.prepare({ script }), taskHost)
+  await withTimeout(started.promise)
+  expect(runtime.control({ action: "kill_agent", runId: launched.runId, agentId: 0 }).ok).toBe(true)
+  expect((await withTimeout(finished[0]!.promise)).agents[0]).toMatchObject({ resultKind: "stopped", sessionId: "ses_stopped", model: "test/stopped" })
+  taskHost.notifyFinished = (run) => finished[1]!.resolve(run)
+  await runtime.launch(await runtime.prepare({ script, resumeFromRunId: launched.runId }), taskHost)
+  const resumed = await withTimeout(finished[1]!.promise)
+  expect(resumed.returnValue).toBeNull()
+  expect(resumed.agents[0]).toMatchObject({ resultKind: "stopped", sessionId: "ses_stopped", model: "test/stopped" })
+  expect(calls).toEqual(["ses_stopped"])
+  expect(await createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path)).readOutputTokens(launched.runId)).toBe(3)
+})
+
+test.each([false, true])("replacement throws retain prior restart spend and identity (final failure=%s)", async (failure) => {
+  await using tmp = await tmpdir()
+  const runtime = getDynamicWorkflowRuntime(tmp.path)
+  const started = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+  const taskHost = host(new AbortController().signal, started, Promise.withResolvers<void>(), finished)
+  const limits: unknown[] = []
+  taskHost.task.execute = (_params, context) => {
+    limits.push(context.extra?.dynamicWorkflowMaxTokens)
+    if (limits.length === 1) return Effect.promise(async () => {
+      started.resolve()
+      await new Promise<void>((resolve) => context.abort.addEventListener("abort", () => resolve(), { once: true }))
+      return { title: "first-agent", metadata: {}, output: "", error: "interrupted", usage: { outputTokens: 3, tokenCount: 8, toolCount: 1, sessionId: "ses_before_throw", model: "test/first" } }
+    })
+    if (limits.length === 2 || failure) throw new Error("replacement failed before creating a child")
+    return Effect.succeed({ title: "retry-agent", metadata: {}, output: "done", usage: { outputTokens: 2, tokenCount: 5, toolCount: 1, sessionId: "ses_recovered", model: "test/recovered" } })
+  }
+  const launched = await runtime.launch(await runtime.prepare({ script: 'return agent("work", { maxTokens: 10 })' }), taskHost)
+  await withTimeout(started.promise)
+  expect(runtime.control({ action: "restart_agent", runId: launched.runId, agentId: 0 }).ok).toBe(true)
+  const run = await withTimeout(finished.promise)
+  const journal = createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path))
+  expect(limits).toEqual([10, 7, 7])
+  expect(run.status).toBe(failure ? "failed" : "completed")
+  expect(await journal.readOutputTokens(launched.runId)).toBe(failure ? 3 : 5)
+  expect((await journal.read(launched.runId))[0]?.result).toMatchObject({
+    sessionId: failure ? "ses_before_throw" : "ses_recovered",
+    model: failure ? "test/first" : "test/recovered",
+  })
+})
+
+test("whole-run stop preserves the last child while its replacement is paused", async () => {
+  await using tmp = await tmpdir()
+  const runtime = getDynamicWorkflowRuntime(tmp.path)
+  const started = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<DynamicWorkflowRunProgress>()
+  const taskHost = host(new AbortController().signal, started, Promise.withResolvers<void>(), finished)
+  taskHost.task.execute = (_params, context) => Effect.promise(async () => {
+    started.resolve()
+    await new Promise<void>((resolve) => context.abort.addEventListener("abort", () => resolve(), { once: true }))
+    return {
+      title: "last-child", metadata: {}, output: "", error: "interrupted",
+      usage: { outputTokens: 3, tokenCount: 8, toolCount: 1, sessionId: "ses_before_pause", model: "test/before-pause" },
+    }
+  })
+  const launched = await runtime.launch(await runtime.prepare({ script: 'return agent("work")' }), taskHost)
+  await withTimeout(started.promise)
+  expect(runtime.control({ action: "pause", runId: launched.runId }).ok).toBe(true)
+  expect(runtime.control({ action: "restart_agent", runId: launched.runId, agentId: 0 }).ok).toBe(true)
+  await runWhere(runtime, launched.runId, (run) => run.agents[0]?.tokenCount === 8 && run.agents[0]?.sessionId === undefined)
+  expect(runtime.control({ action: "kill", runId: launched.runId }).ok).toBe(true)
+  const stopped = await withTimeout(finished.promise)
+  expect(stopped.status).toBe("killed")
+  expect(stopped.agents[0]).toMatchObject({ resultKind: "stopped", sessionId: "ses_before_pause", model: "test/before-pause", tokenCount: 8, toolCount: 1 })
+  const journal = createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path))
+  expect(await journal.readOutputTokens(launched.runId)).toBe(3)
+  expect((await journal.read(launched.runId))[0]?.result).toMatchObject({ kind: "dead", reason: "runagent-threw", sessionId: "ses_before_pause" })
+  const saved = await Effect.runPromise(pollWithTimeout(Effect.promise(async () => {
+    const record = await readDynamicWorkflowRun(tmp.path, launched.runId)
+    return record?.status === "killed" ? record : undefined
+  }), "killed Workflow was not persisted"))
+  expect(saved.agents[0]).toMatchObject({ sessionId: "ses_before_pause", model: "test/before-pause" })
 })
 
 async function runWhere(

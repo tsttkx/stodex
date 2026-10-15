@@ -115,6 +115,97 @@ test('script metadata name takes precedence over the outer workflow title', asyn
   })
 })
 
+for (const operation of ['read', 'truncate', 'readOutputTokens'] as const) {
+  test(`startup ${operation} failure emits one started attempt before its terminal event`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wf-startup-'))
+    try {
+      const { ports, events } = portsWithEvents(dir, new Map())
+      let calls = 0
+      ports.agentRunner.runAgentToResult = async () => {
+        calls++
+        return { kind: 'dead' }
+      }
+      ports.journalStore = {
+        ...ports.journalStore,
+        [operation]: async () => {
+          throw new Error(`${operation} unavailable`)
+        },
+      }
+      const result = await runWorkflow({
+        script: `export const meta = { name: 'recover-work', description: 'Original', phases: [{ title: 'Scan' }] }; return agent('must not run')`,
+        workflowName: 'Outer title',
+        description: '本次恢复。',
+        runId: 'run-startup',
+        ports,
+        host: createHostHandle(null),
+        signal: new AbortController().signal,
+        cwd: dir,
+        budgetTotal: 100,
+        resume: true,
+        scriptChanged: operation === 'truncate',
+      })
+      expect(result).toEqual({ status: 'failed', error: `${operation} unavailable` })
+      expect(events).toEqual([
+        {
+          type: 'run_started',
+          runId: 'run-startup',
+          workflowName: 'recover-work',
+          meta: { name: 'recover-work', description: '本次恢复。', phases: [{ title: 'Scan' }] },
+        },
+        { type: 'run_done', runId: 'run-startup', ...result },
+      ])
+      expect(calls).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+for (const script of ['return ((', "export const meta = { name: 'missing-description' }; return 1"]) {
+  test(`startup parse failure still emits one named attempt: ${script}`, async () => {
+    const { ports, events } = portsWithEvents(tmpdir(), new Map())
+    const result = await runWorkflow({
+      script,
+      workflowName: 'saved-workflow',
+      description: '恢复已有工作流。',
+      runId: 'run-invalid-startup',
+      ports,
+      host: createHostHandle(null),
+      signal: new AbortController().signal,
+      cwd: tmpdir(),
+      budgetTotal: 100,
+    })
+    expect(result.status).toBe('failed')
+    expect(result.error).toBeTruthy()
+    expect(events).toEqual([
+      {
+        type: 'run_started',
+        runId: 'run-invalid-startup',
+        workflowName: 'saved-workflow',
+        meta: { name: 'saved-workflow', description: '恢复已有工作流。' },
+      },
+      { type: 'run_done', runId: 'run-invalid-startup', ...result },
+    ])
+  })
+}
+
+test('startup parse failure uses the default name when no valid metadata or outer name exists', async () => {
+  const { ports, events } = portsWithEvents(tmpdir(), new Map())
+  await runWorkflow({
+    script: 'return ((',
+    runId: 'run-default-startup',
+    ports,
+    host: createHostHandle(null),
+    signal: new AbortController().signal,
+    cwd: tmpdir(),
+    budgetTotal: 100,
+  })
+  expect(events[0]).toEqual({
+    type: 'run_started', runId: 'run-default-startup', workflowName: 'workflow', meta: null,
+  })
+  expect(events.map(event => event.type)).toEqual(['run_started', 'run_done'])
+})
+
 test('end-to-end: direct terminal agent failure marks the workflow failed', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
   try {
@@ -577,6 +668,8 @@ test('emits run_started (with workflowName) and run_done events', async () => {
     expect(
       events.some(e => e.type === 'run_done' && e.status === 'completed'),
     ).toBe(true)
+    expect(events.filter(event => event.type === 'run_started')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'run_done')).toHaveLength(1)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -35,12 +35,32 @@ export async function runWorkflow(
 ): Promise<WorkflowRunResult> {
   const { ports } = opts
 
-  let parsed: ParsedScript
+  let parsed: ParsedScript | undefined
+  let ctx: ReturnType<typeof createEngineContext>
+  let started = false
+  const controller = new AbortController()
+  const emitStarted = () => {
+    const meta = parsed?.meta ?? null
+    const workflowName = meta?.name ?? opts.workflowName ?? 'workflow'
+    started = true
+    ports.progressEmitter.emit({
+      type: 'run_started',
+      runId: opts.runId,
+      workflowName,
+      meta:
+        opts.description === undefined
+          ? meta
+          : { ...meta, name: workflowName, description: opts.description },
+    })
+    return workflowName
+  }
   let journal: JournalEntry[] = []
   let journalInvalidated = false
   let spentOutputTokens = 0
   try {
     parsed = parseScript(opts.script)
+    // Starting an attempt resets prior progress even when loading its journal fails.
+    const workflowName = emitStarted()
     if (opts.resume && !opts.scriptChanged) {
       journal = await ports.journalStore.read(opts.runId)
     } else if (opts.scriptChanged) {
@@ -48,7 +68,21 @@ export async function runWorkflow(
       journalInvalidated = true
     }
     if (opts.resume || opts.scriptChanged) spentOutputTokens = await ports.journalStore.readOutputTokens(opts.runId)
+    ctx = createEngineContext({
+      ports,
+      host: opts.host,
+      signal: AbortSignal.any([opts.signal, controller.signal]),
+      runId: opts.runId,
+      workflowName,
+      cwd: opts.cwd,
+      budgetTotal: opts.budgetTotal,
+      maxConcurrency: opts.maxConcurrency,
+      journal,
+      spentOutputTokens,
+    })
+    if (journalInvalidated) ctx.journalInvalidated = true
   } catch (e) {
+    if (!started) emitStarted()
     const error = (e as Error).message
     ports.progressEmitter.emit({
       type: 'run_done',
@@ -58,33 +92,6 @@ export async function runWorkflow(
     })
     return { status: 'failed', error }
   }
-
-  const workflowName = parsed.meta?.name ?? opts.workflowName ?? 'workflow'
-
-  const controller = new AbortController()
-  const ctx = createEngineContext({
-    ports,
-    host: opts.host,
-    signal: AbortSignal.any([opts.signal, controller.signal]),
-    runId: opts.runId,
-    workflowName,
-    cwd: opts.cwd,
-    budgetTotal: opts.budgetTotal,
-    maxConcurrency: opts.maxConcurrency,
-    journal,
-    spentOutputTokens,
-  })
-  if (journalInvalidated) ctx.journalInvalidated = true
-
-  ports.progressEmitter.emit({
-    type: 'run_started',
-    runId: opts.runId,
-    workflowName,
-    meta:
-      opts.description === undefined
-        ? parsed.meta
-        : { ...parsed.meta, name: workflowName, description: opts.description },
-  })
 
   // Sub-workflows share resources, while nesting depth remains local to each concurrent call chain.
   const runSubWorkflow: SubWorkflowRunner = async (sub, depth) => {

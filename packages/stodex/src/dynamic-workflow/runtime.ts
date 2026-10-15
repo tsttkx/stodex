@@ -16,6 +16,7 @@ import {
   type AgentAdapter,
   type AgentRunParams,
   type AgentRunResult,
+  type AgentRunMetadata,
   type WorkflowInput,
   type WorkflowPorts,
   type WorkflowRunResult,
@@ -415,6 +416,7 @@ function controlledAdapter(
     async run(params, context) {
       const binding = bindings.get(context.runId)
       const usage = { outputTokens: 0, tokenCount: 0, toolCount: 0 }
+      const metadata: AgentRunMetadata = {}
       while (true) {
         // A restarted Agent can be waiting behind pause with no provider call. Keep it individually stoppable.
         const waiting = new AbortController()
@@ -426,7 +428,16 @@ function controlledAdapter(
           await binding?.controls.wait(waiting.signal)
           if (waiting.signal.aborted) throw new WorkflowAbortedError()
         } catch (error) {
-          if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens)
+          if (context.signal.aborted) {
+            // Restart clears the visible child before its replacement exists; cancellation retains the last actual child.
+            if (Object.keys(metadata).length > 0)
+              context.onProgress?.({
+                ...metadata,
+                tokenCount: metadata.tokenCount ?? usage.tokenCount,
+                toolCount: metadata.toolCount ?? usage.toolCount,
+              })
+            throw new WorkflowAbortedError(usage.outputTokens, metadata)
+          }
           const action = binding?.controls.actions.get(context.agentId)
           binding?.controls.actions.delete(context.agentId)
           if (action === "restart") continue
@@ -436,13 +447,14 @@ function controlledAdapter(
               reason: "stopped",
               detail: "Stopped by user",
               usage: { outputTokens: usage.outputTokens },
+              ...metadata,
             }
           throw error
         } finally {
           context.signal.removeEventListener("abort", abortWait)
           context.unregisterAgentAbort?.(context.agentId)
         }
-        if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens)
+        if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens, metadata)
         const remaining = params.maxTokens === undefined ? undefined : params.maxTokens - usage.outputTokens
         if (remaining !== undefined && remaining <= 0) {
           return {
@@ -450,6 +462,7 @@ function controlledAdapter(
             reason: "runagent-threw",
             detail: "Agent restart exhausted its token allowance",
             usage: { outputTokens: usage.outputTokens },
+            ...metadata,
           }
         }
         const latest = { tokenCount: 0, toolCount: 0 }
@@ -462,25 +475,41 @@ function controlledAdapter(
               onProgress: (progress) => {
                 latest.tokenCount = progress.tokenCount
                 latest.toolCount = progress.toolCount
-                context.onProgress?.({
+                const update = {
                   ...progress,
                   tokenCount: usage.tokenCount + progress.tokenCount,
                   toolCount: usage.toolCount + progress.toolCount,
-                })
+                }
+                Object.assign(metadata, agentMetadata(update))
+                context.onProgress?.(update)
               },
             },
           )
         } catch (error) {
           if (error instanceof WorkflowAbortedError)
-            throw new WorkflowAbortedError(usage.outputTokens + error.outputTokens)
-          throw error
+            throw new WorkflowAbortedError(usage.outputTokens + error.outputTokens, {
+              ...metadata,
+              ...agentMetadata(error.metadata ?? {}),
+            })
+          // A replacement can fail before returning a result; prior settled attempts still belong to this invocation.
+          result = {
+            kind: "dead",
+            reason: "runagent-threw",
+            detail: error instanceof Error ? error.message : String(error),
+          }
         }
         usage.outputTokens += result.kind === "skipped" ? 0 : (result.usage?.outputTokens ?? 0)
         usage.tokenCount += latest.tokenCount
         usage.toolCount += latest.toolCount
+        if (result.kind !== "skipped")
+          Object.assign(metadata, agentMetadata({
+            ...result,
+            tokenCount: usage.tokenCount || result.tokenCount,
+            toolCount: usage.toolCount || result.toolCount,
+          }))
         const action = binding?.controls.actions.get(context.agentId)
         binding?.controls.actions.delete(context.agentId)
-        if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens)
+        if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens, metadata)
         if (action === "restart") {
           // The old adapter invocation has settled and unregistered its controller before replacement.
           bus.emit({
@@ -499,15 +528,14 @@ function controlledAdapter(
             reason: "stopped",
             detail: "Stopped by user",
             usage: { outputTokens: usage.outputTokens },
+            ...metadata,
           }
         return result.kind === "skipped"
           ? result
           : {
               ...result,
+              ...metadata,
               usage: { outputTokens: usage.outputTokens },
-              ...(result.kind === "ok"
-                ? { tokenCount: usage.tokenCount || result.tokenCount, toolCount: usage.toolCount || result.toolCount }
-                : {}),
             }
       }
     },
@@ -573,6 +601,7 @@ function makeStodexAdapter(): AgentAdapter {
                   reason: taskResult.errorReason ?? "runagent-threw" as const,
                   detail: taskResult.error,
                   usage: { outputTokens: taskResult.usage.outputTokens },
+                  ...agentMetadata(taskResult.usage),
                 }
               return agentResult(params, taskText(taskResult.output), taskResult.usage)
             }
@@ -601,7 +630,7 @@ function makeStodexAdapter(): AgentAdapter {
                 last.info.tokens.cache.read + last.info.tokens.cache.write
               : 0
             const model = last?.info.role === "assistant" ? `${last.info.providerID}/${last.info.modelID}` : undefined
-            context.onProgress?.({ tokenCount, toolCount: tools.length })
+            context.onProgress?.({ tokenCount, toolCount: tools.length, model, sessionId })
             return agentResult(params, taskText(taskResult.output), {
               outputTokens,
               tokenCount,
@@ -635,23 +664,20 @@ function agentResult(
   text: string,
   usage: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string },
 ): AgentRunResult {
+  const metadata = { usage: { outputTokens: usage.outputTokens }, ...agentMetadata(usage) }
   if (text.trim().length === 0) {
     return {
       kind: "dead",
       reason: "no-structured-output",
       detail: "Agent completed without output",
-      usage: { outputTokens: usage.outputTokens },
+      ...metadata,
     }
   }
   if (!params.schema) {
     return {
       kind: "ok",
       output: text,
-      usage: { outputTokens: usage.outputTokens },
-      tokenCount: usage.tokenCount,
-      toolCount: usage.toolCount,
-      model: usage.model,
-      sessionId: usage.sessionId,
+      ...metadata,
     }
   }
   const output = findJsonObject(text)
@@ -660,26 +686,37 @@ function agentResult(
       kind: "dead",
       reason: "no-structured-output",
       detail: text.slice(0, 200),
-      usage: { outputTokens: usage.outputTokens },
+      ...metadata,
     }
   }
-  const validation = validateAgainstSchema(output, params.schema)
-  if (!validation.valid) {
+  try {
+    const validation = validateAgainstSchema(output, params.schema)
+    if (!validation.valid) {
+      return {
+        kind: "dead",
+        reason: "no-structured-output",
+        detail: validation.errors.join(", ").slice(0, 200),
+        ...metadata,
+      }
+    }
+    return { kind: "ok", output, ...metadata }
+  } catch (error) {
+    // Schema compilation happens after provider work; its failure must retain known spend and child identity.
     return {
       kind: "dead",
-      reason: "no-structured-output",
-      detail: validation.errors.join(", ").slice(0, 200),
-      usage: { outputTokens: usage.outputTokens },
+      reason: "runagent-threw",
+      detail: error instanceof Error ? error.message : String(error),
+      ...metadata,
     }
   }
+}
+
+function agentMetadata(value: AgentRunMetadata): AgentRunMetadata {
   return {
-    kind: "ok",
-    output,
-    usage: { outputTokens: usage.outputTokens },
-    tokenCount: usage.tokenCount,
-    toolCount: usage.toolCount,
-    model: usage.model,
-    sessionId: usage.sessionId,
+    ...(value.model === undefined ? {} : { model: value.model }),
+    ...(value.sessionId === undefined ? {} : { sessionId: value.sessionId }),
+    ...(value.tokenCount === undefined ? {} : { tokenCount: value.tokenCount }),
+    ...(value.toolCount === undefined ? {} : { toolCount: value.toolCount }),
   }
 }
 

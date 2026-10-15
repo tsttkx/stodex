@@ -33,35 +33,39 @@ export type AgentRunParams = {
   phase?: string
 }
 
+/** Known child identity and display usage, independent of its success or failure. */
+export type AgentRunMetadata = {
+  /** The actually-resolved model id (display-only). */
+  model?: string
+  /** Number of tool calls during the agent run. */
+  toolCount?: number
+  /** Total context tokens at completion (display-only; same basis as agent_progress). */
+  tokenCount?: number
+  /** Real host child-session identity used to open the Agent detail view. */
+  sessionId?: string
+}
+
 /** Progress snapshot while the agent is running (onProgress callback payload; backend loop accumulates tokens/tools). */
-export type AgentProgressUpdate = {
+export type AgentProgressUpdate = AgentRunMetadata & {
   tokenCount: number
   toolCount: number
 }
 
 /**
- * Returned by AgentRunner. The ok variant carries model/toolCount for panel display (optional; standalone backends may leave them blank).
+ * Returned by AgentRunner. Successes and failures carry known child metadata for the panel (optional for standalone backends).
  *
  * dead carries optional reason/detail: the journal history only records `{kind:"dead"}` with no info,
  * so during debugging you cannot distinguish "agent finished but produced no StructuredOutput" from "runAgent threw".
  * reason lets the hooks retry log, the panel, and post-hoc auditing see the cause of death immediately.
  */
 export type AgentRunResult =
-  | {
+  | (AgentRunMetadata & {
       kind: 'ok'
       output: string | object
       usage: { outputTokens: number }
-      /** The actually-resolved model id (display-only). */
-      model?: string
-      /** Number of tool calls during the agent run. */
-      toolCount?: number
-      /** Total context tokens at completion (display-only; same basis as the real-time agent_progress). */
-      tokenCount?: number
-      /** Host child-session identity used to open the Agent detail view. */
-      sessionId?: string
-    }
+    })
   | { kind: 'skipped' }
-  | {
+  | (AgentRunMetadata & {
       kind: 'dead'
       /** Known provider output consumed before the attempt failed. */
       usage?: { outputTokens: number }
@@ -80,7 +84,7 @@ export type AgentRunResult =
         | 'stopped'
       /** Detail (error message / text preview) for logs; not shown to end users. */
       detail?: string
-    }
+    })
 
 /** A journal record. A later record with the same seq replaces the result and includes prior attempts' usage. */
 export type JournalEntry = {
@@ -118,16 +122,14 @@ export type ProgressEvent =
       agentType?: string
       result: AgentRunResult
     }
-  | {
+  | (AgentProgressUpdate & {
       type: 'agent_progress'
       runId: string
       agentId: number
       label?: string
       phase?: string
       agentType?: string
-      tokenCount: number
-      toolCount: number
-    }
+    })
   | { type: 'log'; runId: string; message: string }
   | {
       type: 'run_done'

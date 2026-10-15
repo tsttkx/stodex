@@ -1,6 +1,7 @@
 import { MAX_ITEMS_PER_CALL, MAX_TOTAL_AGENTS } from '../constants.js'
 import type {
   AgentProgressUpdate,
+  AgentRunMetadata,
   AgentRunParams,
   AgentRunResult,
   JournalEntry,
@@ -40,6 +41,8 @@ type HookProgressInit =
       agentType?: string
       tokenCount: number
       toolCount: number
+      sessionId?: string
+      model?: string
     }
   | { type: 'log'; message: string }
 
@@ -108,6 +111,14 @@ export function makeHooks(
     let reservation: BudgetReservation | undefined
     let consumedOutputTokens = 0
     let committed = false
+    const metadata: AgentRunMetadata = {}
+    const rememberMetadata = (update: AgentRunMetadata) => {
+      if (update.sessionId !== undefined) metadata.sessionId = update.sessionId
+      if (update.model !== undefined) metadata.model = update.model
+      if (update.tokenCount !== undefined) metadata.tokenCount = update.tokenCount
+      if (update.toolCount !== undefined) metadata.toolCount = update.toolCount
+    }
+    if (cached && cached.result.kind !== 'skipped') rememberMetadata(cached.result)
     const recordResult = async (result: AgentRunResult) => {
       const entry: JournalEntry = { key, seq: agentId, result }
       const index = ctx.journal.findIndex(entry => entry.seq === agentId)
@@ -143,6 +154,7 @@ export function makeHooks(
       const registry = ctx.ports.agentAdapterRegistry
       // onProgress closure: the backend loop accumulates token/tool counts -> emits an agent_progress event (carrying agentId for association)
       const onProgress = (update: AgentProgressUpdate): void => {
+        rememberMetadata(update)
         emit({ type: 'agent_progress', agentId, label, phase, agentType, ...update })
       }
       // Inject agent-level AbortController register/unregister: the backend creates the controller then calls
@@ -191,11 +203,23 @@ export function makeHooks(
           ? params.maxTokens
           : Math.max(1, reservation!.maxTokens - consumedOutputTokens)
         const backendParams = maxTokens === undefined ? params : { ...params, maxTokens }
-        const result = adapter
-          ? await adapter.run(backendParams, adapterCtx!)
-          : await ctx.ports.agentRunner.runAgentToResult(backendParams, ctx.host)
+        let result: AgentRunResult
+        try {
+          result = adapter
+            ? await adapter.run(backendParams, adapterCtx!)
+            : await ctx.ports.agentRunner.runAgentToResult(backendParams, ctx.host)
+        } catch (error) {
+          if (error instanceof WorkflowAbortedError) throw error
+          result = {
+            kind: 'dead',
+            reason: 'runagent-threw',
+            detail: error instanceof Error ? error.message : String(error),
+          }
+        }
         consumedOutputTokens += resultOutputTokens(result)
-        return result
+        if (result.kind === 'skipped') return result
+        rememberMetadata(result)
+        return { ...result, ...metadata }
       }
 
       // Auto-retry once on failure: dead (terminal API error after retries) or a non-abort throw
@@ -207,58 +231,43 @@ export function makeHooks(
       // is a high-frequency cause of death; logging detail lets you immediately see what the agent last said.
       // detail is wrapped with String() defensively: old journals or third-party adapters may write non-strings (corrupted data),
       // and calling .slice directly would throw a TypeError that pierces the logging path.
-      let result: AgentRunResult
-      try {
-        result = await invokeBackend()
-        if (
-          result.kind === 'dead' &&
-          result.reason !== 'stopped' &&
-          (reservation.maxTokens === undefined || consumedOutputTokens < reservation.maxTokens)
-        ) {
-          const detailStr =
-            typeof result.detail === 'string' ? result.detail : ''
-          ctx.ports.logger.warn?.(
-            `agent "${label ?? `#${agentId}`}" returned dead` +
-              (result.reason ? ` (${result.reason})` : '') +
-              (detailStr ? `: ${detailStr.slice(0, 150)}` : '') +
-              '; retrying once',
-          )
-          result = await invokeBackend()
-        }
-      } catch (e) {
-        if (e instanceof WorkflowAbortedError) throw e
-        const eMsg = e instanceof Error ? e.message : String(e)
+      let result = await invokeBackend()
+      if (
+        result.kind === 'dead' &&
+        result.reason !== 'stopped' &&
+        (reservation.maxTokens === undefined || consumedOutputTokens < reservation.maxTokens)
+      ) {
+        const detailStr = typeof result.detail === 'string' ? result.detail : ''
         ctx.ports.logger.warn?.(
-          `agent "${label ?? `#${agentId}`}" threw (${eMsg}); retrying once`,
+          `agent "${label ?? `#${agentId}`}" returned dead` +
+            (result.reason ? ` (${result.reason})` : '') +
+            (detailStr ? `: ${detailStr.slice(0, 150)}` : '') +
+            '; retrying once',
         )
-        try {
-          result = await invokeBackend()
-        } catch (e2) {
-          if (e2 instanceof WorkflowAbortedError) throw e2
-          // Retry still threw: normalize to dead so result handling is consistent with adapter failures.
-          result = {
-            kind: 'dead',
-            reason: 'runagent-threw',
-            detail: e2 instanceof Error ? e2.message : String(e2),
-          }
-        }
+        result = await invokeBackend()
       }
       result = withCumulativeUsage(result, consumedOutputTokens + (cached ? resultOutputTokens(cached.result) : 0))
-      if (consumedOutputTokens > 0 || result.kind === 'ok') reservation.settle(consumedOutputTokens)
-      emit({ type: 'agent_done', agentId, label, phase, agentType, result })
-
-      await recordResult(result)
+      try {
+        if (consumedOutputTokens > 0 || result.kind === 'ok') reservation.settle(consumedOutputTokens)
+        emit({ type: 'agent_done', agentId, label, phase, agentType, result })
+      } finally {
+        // Settlement must charge memory synchronously, while overruns must still reach the durable journal.
+        await recordResult(result)
+      }
       await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
       return resultToOutput(result, label ?? `#${agentId}`)
     } catch (error) {
       if (error instanceof WorkflowAbortedError && reservation && !committed) {
         consumedOutputTokens += Math.max(0, error.outputTokens)
+        if (error.metadata) rememberMetadata(error.metadata)
         // Whole-run cancellation is retryable on explicit resume, unlike an individually stopped agent.
-        // Persist before settling so even an exceeded allowance cannot erase known provider spend.
-        await recordResult(withCumulativeUsage({
-          kind: 'dead', reason: 'runagent-threw', detail: error.message,
-        }, consumedOutputTokens + (cached ? resultOutputTokens(cached.result) : 0)))
-        reservation.settle(consumedOutputTokens)
+        try {
+          reservation.settle(consumedOutputTokens)
+        } finally {
+          await recordResult(withCumulativeUsage({
+            kind: 'dead', reason: 'runagent-threw', detail: error.message, ...metadata,
+          }, consumedOutputTokens + (cached ? resultOutputTokens(cached.result) : 0)))
+        }
       }
       throw error
     } finally {

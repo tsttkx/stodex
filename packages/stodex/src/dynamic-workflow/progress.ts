@@ -138,6 +138,7 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
         existing.agentType = resolveDynamicWorkflowAgent(event.agentType)
         existing.resultKind = undefined
         existing.sessionId = undefined
+        existing.model = undefined
       }
       if (!existing) {
         run.agents.push({
@@ -155,21 +156,27 @@ export function createDynamicWorkflowProgressStore(bus: DynamicWorkflowProgressB
       if (agent) {
         agent.tokenCount = event.tokenCount
         agent.toolCount = event.toolCount
+        if (event.sessionId !== undefined) agent.sessionId = event.sessionId
+        if (event.model !== undefined) agent.model = event.model
       }
     }
     if (event.type === "agent_done") {
       const existing = run.agents.find((agent) => agent.id === event.agentId)
       const result =
-        event.result.kind === "ok"
+        event.result.kind !== "skipped"
           ? {
-              outputShape:
-                typeof event.result.output === "object" && event.result.output !== null
-                  ? ("object" as const)
-                  : ("text" as const),
-              tokenCount: event.result.tokenCount,
-              toolCount: event.result.toolCount,
-              model: event.result.model,
-              sessionId: event.result.sessionId,
+              ...(event.result.kind === "ok"
+                ? {
+                    outputShape:
+                      typeof event.result.output === "object" && event.result.output !== null
+                        ? ("object" as const)
+                        : ("text" as const),
+                  }
+                : {}),
+              ...(event.result.tokenCount === undefined ? {} : { tokenCount: event.result.tokenCount }),
+              ...(event.result.toolCount === undefined ? {} : { toolCount: event.result.toolCount }),
+              ...(event.result.model === undefined ? {} : { model: event.result.model }),
+              ...(event.result.sessionId === undefined ? {} : { sessionId: event.result.sessionId }),
             }
           : {}
       const resultKind =

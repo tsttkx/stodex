@@ -67,7 +67,7 @@ export class Budget {
         if (!active) return
         release()
         const spent = Math.max(0, Math.floor(outputTokens))
-        this.spentTokens += Math.min(spent, reserved)
+        this.spentTokens += spent
         if (spent > reserved) throw new BudgetExhaustedError()
       },
       release,

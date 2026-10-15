@@ -311,6 +311,68 @@ test('agent throw WorkflowAbortedError → no retry, rethrow directly (kill does
   expect(calls).toBe(1)
 })
 
+test.each(['throw', 'abort'] as const)('failed attempt followed by %s retains usage and child identity without a third call', async (failure) => {
+  const limits: number[] = []
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 10,
+    maxConcurrency: 1,
+    runner: async (params) => {
+      limits.push(params.maxTokens!)
+      if (limits.length === 1) return {
+        kind: 'dead', reason: 'no-structured-output', usage: { outputTokens: 3 },
+        sessionId: 'child-first', model: 'test-model', tokenCount: 5, toolCount: 1,
+      }
+      if (failure === 'abort') throw new WorkflowAbortedError()
+      throw new Error('retry transport failure')
+    },
+  })
+  await expect(hooks.agent('work')).rejects.toThrow()
+  expect(limits).toEqual([10, 7])
+  expect(ctx.resources.budget.spent()).toBe(3)
+  expect(ctx.journal[0]?.result).toMatchObject({
+    kind: 'dead', reason: 'runagent-threw', usage: { outputTokens: 3 },
+    sessionId: 'child-first', model: 'test-model', tokenCount: 5, toolCount: 1,
+  })
+})
+
+test.each(['ok', 'abort'] as const)('journal failure cannot refund known %s usage or dispatch another backend', async (kind) => {
+  let calls = 0
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 5,
+    maxConcurrency: 1,
+    runner: async () => {
+      calls++
+      if (kind === 'abort') throw new WorkflowAbortedError(5)
+      return { kind: 'ok', output: 'saved', usage: { outputTokens: 5 } }
+    },
+  })
+  ctx.ports.journalStore.append = async () => { throw new Error('disk full') }
+  await expect(hooks.agent('work')).rejects.toThrow('disk full')
+  expect(ctx.resources.budget.spent()).toBe(5)
+  await expect(hooks.agent('next')).rejects.toBeInstanceOf(BudgetExhaustedError)
+  expect(calls).toBe(1)
+})
+
+test('parallel overrun accounts actual usage alongside an already reserved sibling', async () => {
+  const limits: number[] = []
+  const ready = Promise.withResolvers<void>()
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 10,
+    maxConcurrency: 2,
+    runner: async (params) => {
+      limits.push(params.maxTokens!)
+      if (limits.length === 2) ready.resolve()
+      await ready.promise
+      return { kind: 'ok', output: params.prompt, usage: { outputTokens: params.prompt === 'over' ? 8 : 5 } }
+    },
+  })
+  expect(await hooks.parallel([() => hooks.agent('over'), () => hooks.agent('normal')])).toEqual([null, 'normal'])
+  expect(ctx.resources.budget.spent()).toBe(13)
+  expect(ctx.journal).toHaveLength(2)
+  await expect(hooks.agent('next')).rejects.toBeInstanceOf(BudgetExhaustedError)
+  expect(limits).toEqual([5, 5])
+})
+
 test.each([false, true])('interrupted cached retries retain old spend and every new attempt (retry=%s)', async (retry) => {
   const limits: number[] = []
   const { hooks, ctx } = buildCtx({
@@ -349,6 +411,7 @@ test('interrupted overspend is recorded before settlement fails closed', async (
     runner: async () => { throw new WorkflowAbortedError(8) },
   })
   await expect(hooks.agent('work')).rejects.toBeInstanceOf(BudgetExhaustedError)
+  expect(ctx.resources.budget.spent()).toBe(8)
   expect(ctx.journal[0]?.result).toMatchObject({ kind: 'dead', usage: { outputTokens: 8 } })
   const resumed = buildCtx({ budgetTotal: 5, journal: ctx.journal })
   await expect(resumed.hooks.agent('work')).rejects.toBeInstanceOf(BudgetExhaustedError)

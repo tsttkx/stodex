@@ -785,6 +785,77 @@ test("Dynamic Workflow shows provider retry events and clears the wait when stre
   } finally { harness.cleanup() }
 }, 30000)
 
+test("failed Dynamic Workflow cold history loads its latest child transcript without switching the host", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const { join, resolve } = await import("node:path")
+  const { createDynamicWorkflowProgressBus, createDynamicWorkflowProgressStore } = await import("../../stodex/src/dynamic-workflow/progress")
+  const { writeDynamicWorkflowRun, readDynamicWorkflowRun } = await import("../../stodex/src/dynamic-workflow/persistence")
+  const directory = await mkdtemp(join(tmpdir(), "workflow-cold-history-"))
+  try {
+    const fixture = appFixture()
+    const bus = createDynamicWorkflowProgressBus()
+    const store = createDynamicWorkflowProgressStore(bus)
+    const runId = "cold-failure"
+    bus.emit({ type: "run_started", runId, workflowName: "First run", meta: {
+      name: "First run", description: "Verify the failed child transcript", phases: [{ title: "Verify", detail: "" }],
+    } })
+    bus.emit({ type: "phase_started", runId, phase: "Verify" })
+    for (const sessionId of ["First run-child-1", "First run-child-2"]) {
+      bus.emit({ type: "agent_started", runId, agentId: 1, label: "Failed checker", phase: "Verify", agentType: "general" })
+      bus.emit({ type: "agent_done", runId, agentId: 1, label: "Failed checker", phase: "Verify", agentType: "general",
+        result: { kind: "dead", reason: "runagent-threw", usage: { outputTokens: 2 }, sessionId },
+      })
+    }
+    bus.emit({ type: "phase_done", runId, phase: "Verify" })
+    bus.emit({ type: "run_done", runId, status: "failed", error: "Provider failed" })
+    await writeDynamicWorkflowRun(directory, { ...store.get(runId)!, hostSessionID: fixture.root.id })
+    const saved = await readDynamicWorkflowRun(directory, runId)
+    expect(saved?.agents[0]?.sessionId).toBe("First run-child-2")
+    Object.assign(fixture.run, saved)
+
+    const viewedSessions = new Set<string>()
+    function ObserveHost() {
+      const sessionID = useAppState((state) => state.sessionID)
+      React.useEffect(() => { if (sessionID) viewedSessions.add(sessionID) }, [sessionID])
+      return null
+    }
+    // The cold session list contains only the host; neither failed attempt can be matched by session metadata.
+    const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+      <ObserveHost />
+      <TuiApp input={fixture.input} onExit={() => {}} />
+    </AppStateProvider></ClaudeAppStateProvider>, 120, 28)
+    try {
+      await waitFor(harness, (text) => text.includes("Message Stodex"))
+      expect(fixture.requests.some((request) => request.includes("First run-child"))).toBe(false)
+      await press(harness, "/workflow")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("h history"))
+      await press(harness, "h")
+      await waitFor(harness, (text) => text.includes("Workflow history") && text.includes("First run"))
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("Failed checker"))
+      await press(harness, "\r")
+      await press(harness, "\r")
+      await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
+      expect(fixture.requests).toContain("/session/First run-child-2/message")
+      expect(fixture.requests.some((request) => request.includes("First run-child-1"))).toBe(false)
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("f filter") && !text.includes("Prompt ·"))
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("Phases") && text.includes("Failed checker"))
+      await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("Workflow history") && !text.includes("Phases"))
+      expect([...viewedSessions]).toEqual([fixture.root.id])
+    } finally {
+      harness.cleanup()
+    }
+  } finally {
+    if (!resolve(directory).startsWith(resolve(tmpdir(), "workflow-cold-history-"))) throw new Error("Unexpected fixture directory")
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 30000)
+
 test("Workflow retry countdown updates while the agent is quiet and timing stays aligned", async () => {
   const run = workflow("retry-timing")
   const now = Date.now()
