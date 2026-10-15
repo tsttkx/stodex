@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { Effect } from "effect"
+import { createFileJournalStore } from "@stodex-ai/workflow-engine"
 import { mkdir, rmdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { resolveDynamicWorkflowAgent } from "../../src/dynamic-workflow/agent"
@@ -726,6 +727,62 @@ test("restart settles the previous agent before replacement and charges both att
   const journal = await Bun.file(path.join(tmp.path, ".stodex/workflow-runs", runId, "journal.jsonl")).text()
   expect(journal).toContain('"outputTokens":11')
 })
+
+test.each([false, true])(
+  "whole-run stop retains spend and retries interrupted work on resume (restart=%s)",
+  async (restart) => {
+    await using tmp = await tmpdir()
+    const runtime = getDynamicWorkflowRuntime(tmp.path)
+    const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const finished = [
+      Promise.withResolvers<DynamicWorkflowRunProgress>(),
+      Promise.withResolvers<DynamicWorkflowRunProgress>(),
+    ]
+    const limits: unknown[] = []
+    const taskHost = host(new AbortController().signal, started[0]!, Promise.withResolvers<void>(), finished[0]!)
+    taskHost.task.execute = (_params, context) =>
+      Effect.promise(async () => {
+        const attempt = limits.length
+        limits.push(context.extra?.dynamicWorkflowMaxTokens)
+        if (attempt <= Number(restart)) {
+          started[attempt]!.resolve()
+          await new Promise<void>((resolve) => context.abort.addEventListener("abort", () => resolve(), { once: true }))
+          return {
+            title: "",
+            metadata: {},
+            output: "",
+            error: "interrupted",
+            usage: { outputTokens: 7, tokenCount: 10, toolCount: 1 },
+          }
+        }
+        return {
+          title: "",
+          metadata: {},
+          output: "resumed answer",
+          usage: { outputTokens: 4, tokenCount: 6, toolCount: 2 },
+        }
+      })
+    const script = 'return agent("work", { maxTokens: 1000000 })'
+    const { runId } = await runtime.launch(await runtime.prepare({ script }), taskHost)
+    await withTimeout(started[0]!.promise)
+    if (restart) {
+      expect(runtime.control({ action: "restart_agent", runId, agentId: 0 }).ok).toBe(true)
+      await withTimeout(started[1]!.promise)
+    }
+    expect(runtime.control({ action: "kill", runId }).ok).toBe(true)
+    expect((await withTimeout(finished[0]!.promise)).status).toBe("killed")
+    const journal = createFileJournalStore(dynamicWorkflowRunsDirectory(tmp.path))
+    const spent = restart ? 14 : 7
+    expect(await journal.readOutputTokens(runId)).toBe(spent)
+    expect((await journal.read(runId))[0]?.result).toMatchObject({ kind: "dead", reason: "runagent-threw" })
+
+    taskHost.notifyFinished = (run) => finished[1]!.resolve(run)
+    await runtime.launch(await runtime.prepare({ script, resumeFromRunId: runId }), taskHost)
+    expect((await withTimeout(finished[1]!.promise)).returnValue).toBe("resumed answer")
+    expect(limits).toEqual(restart ? [1000000, 999993, 999986] : [1000000, 999993])
+    expect(await journal.readOutputTokens(runId)).toBe(spent + 4)
+  },
+)
 
 test("a pause requested during resumed launch stays visible when the run starts", async () => {
   await using tmp = await tmpdir()

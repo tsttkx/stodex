@@ -426,7 +426,7 @@ function controlledAdapter(
           await binding?.controls.wait(waiting.signal)
           if (waiting.signal.aborted) throw new WorkflowAbortedError()
         } catch (error) {
-          if (context.signal.aborted) throw new WorkflowAbortedError()
+          if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens)
           const action = binding?.controls.actions.get(context.agentId)
           binding?.controls.actions.delete(context.agentId)
           if (action === "restart") continue
@@ -442,7 +442,7 @@ function controlledAdapter(
           context.signal.removeEventListener("abort", abortWait)
           context.unregisterAgentAbort?.(context.agentId)
         }
-        if (context.signal.aborted) throw new WorkflowAbortedError()
+        if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens)
         const remaining = params.maxTokens === undefined ? undefined : params.maxTokens - usage.outputTokens
         if (remaining !== undefined && remaining <= 0) {
           return {
@@ -453,27 +453,34 @@ function controlledAdapter(
           }
         }
         const latest = { tokenCount: 0, toolCount: 0 }
-        const result = await adapter.run(
-          { ...params, maxTokens: remaining },
-          {
-            ...context,
-            onProgress: (progress) => {
-              latest.tokenCount = progress.tokenCount
-              latest.toolCount = progress.toolCount
-              context.onProgress?.({
-                ...progress,
-                tokenCount: usage.tokenCount + progress.tokenCount,
-                toolCount: usage.toolCount + progress.toolCount,
-              })
+        let result: AgentRunResult
+        try {
+          result = await adapter.run(
+            { ...params, maxTokens: remaining },
+            {
+              ...context,
+              onProgress: (progress) => {
+                latest.tokenCount = progress.tokenCount
+                latest.toolCount = progress.toolCount
+                context.onProgress?.({
+                  ...progress,
+                  tokenCount: usage.tokenCount + progress.tokenCount,
+                  toolCount: usage.toolCount + progress.toolCount,
+                })
+              },
             },
-          },
-        )
+          )
+        } catch (error) {
+          if (error instanceof WorkflowAbortedError)
+            throw new WorkflowAbortedError(usage.outputTokens + error.outputTokens)
+          throw error
+        }
         usage.outputTokens += result.kind === "skipped" ? 0 : (result.usage?.outputTokens ?? 0)
         usage.tokenCount += latest.tokenCount
         usage.toolCount += latest.toolCount
         const action = binding?.controls.actions.get(context.agentId)
         binding?.controls.actions.delete(context.agentId)
-        if (context.signal.aborted) throw new WorkflowAbortedError()
+        if (context.signal.aborted) throw new WorkflowAbortedError(usage.outputTokens)
         if (action === "restart") {
           // The old adapter invocation has settled and unregistered its controller before replacement.
           bus.emit({

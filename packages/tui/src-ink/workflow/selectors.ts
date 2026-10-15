@@ -15,8 +15,9 @@ function derivePhaseStatus(
   agents: DynamicWorkflowAgent[],
 ): PhaseStatus {
   if (actual?.status === "done") return "done"
+  if (actual?.status === "running") return "running"
   if (agents.length > 0) return agents.every((agent) => agent.status === "done") ? "done" : "running"
-  return actual?.status === "running" ? "running" : "pending"
+  return "pending"
 }
 
 export function mergePhases(run: Pick<DynamicWorkflowRun, "declaredPhases" | "phases" | "agents">): MergedPhase[] {

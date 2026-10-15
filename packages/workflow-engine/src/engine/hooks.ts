@@ -75,11 +75,10 @@ export function makeHooks(
       (opts.phase as string | undefined) ?? ctx.currentPhase ?? undefined
     const agentType = params.agentType
 
-    const journalIndex = ctx.journalIndex
-    const previous = ctx.journalInvalidated ? undefined : ctx.journal[journalIndex]
+    // A killed parallel call can leave a hole before completed siblings. Array positions are not call identities.
+    const previous = ctx.journalInvalidated ? undefined : ctx.journal.find(entry => entry.seq === agentId)
     const cached = previous?.key === key ? previous : undefined
     if (cached) {
-      ctx.journalIndex++
       // Explicit resume retries failures, but preserves successful work and intentional stops.
       if (cached.result.kind !== 'dead' || cached.result.reason === 'stopped') {
         // Replayed agents still belong to this run; resume must not grant another full cap.
@@ -98,7 +97,7 @@ export function makeHooks(
     if (previous && !cached) {
       // Divergence: discard subsequent journal entries; everything from here on runs live
       ctx.journalInvalidated = true
-      ctx.journal = ctx.journal.slice(0, ctx.journalIndex)
+      ctx.journal = ctx.journal.filter(entry => entry.seq < agentId)
       ctx.journalRewrite = ctx.ports.journalStore.truncate(ctx.runId, ctx.journal)
     }
 
@@ -107,6 +106,18 @@ export function makeHooks(
 
     let release: () => void
     let reservation: BudgetReservation | undefined
+    let consumedOutputTokens = 0
+    let committed = false
+    const recordResult = async (result: AgentRunResult) => {
+      const entry: JournalEntry = { key, seq: agentId, result }
+      const index = ctx.journal.findIndex(entry => entry.seq === agentId)
+      if (index < 0) ctx.journal.push(entry)
+      if (index >= 0) ctx.journal[index] = entry
+      // A later call can diverge while this cached failure is being retried.
+      await ctx.journalRewrite
+      await ctx.ports.journalStore.append(ctx.runId, entry)
+      committed = true
+    }
     try {
       release = await ctx.resources.semaphore.acquire(ctx.signal)
     } catch {
@@ -174,7 +185,6 @@ export function makeHooks(
       // resolve is outside the try: configuration errors (e.g. AdapterNotFoundError) propagate directly without retry —
       // this is a workflow configuration problem, not a transient backend failure; retrying is meaningless and would mask the bug.
       const adapter = registry ? registry.resolve(params) : null
-      let consumedOutputTokens = 0
       const invokeBackend = async (): Promise<AgentRunResult> => {
         await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
         const maxTokens = reservation!.maxTokens === undefined
@@ -237,19 +247,20 @@ export function makeHooks(
       if (consumedOutputTokens > 0 || result.kind === 'ok') reservation.settle(consumedOutputTokens)
       emit({ type: 'agent_done', agentId, label, phase, agentType, result })
 
-      const entry: JournalEntry = { key, seq: agentId, result }
-      // Key point: push order = completion order (not call order); read() already re-sorts by seq,
-      // so during resume the call order aligns with the journal order and the key index stays stable.
-      if (cached) ctx.journal[journalIndex] = entry
-      if (!cached) {
-        ctx.journal.push(entry)
-        ctx.journalIndex++
-      }
-      // A later call can diverge while this cached failure is being retried.
-      await ctx.journalRewrite
-      await ctx.ports.journalStore.append(ctx.runId, entry)
+      await recordResult(result)
       await ctx.ports.taskRegistrar.waitUntilResumed?.(ctx.runId, ctx.signal)
       return resultToOutput(result, label ?? `#${agentId}`)
+    } catch (error) {
+      if (error instanceof WorkflowAbortedError && reservation && !committed) {
+        consumedOutputTokens += Math.max(0, error.outputTokens)
+        // Whole-run cancellation is retryable on explicit resume, unlike an individually stopped agent.
+        // Persist before settling so even an exceeded allowance cannot erase known provider spend.
+        await recordResult(withCumulativeUsage({
+          kind: 'dead', reason: 'runagent-threw', detail: error.message,
+        }, consumedOutputTokens + (cached ? resultOutputTokens(cached.result) : 0)))
+        reservation.settle(consumedOutputTokens)
+      }
+      throw error
     } finally {
       reservation?.release()
       release()

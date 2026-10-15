@@ -27,7 +27,6 @@ export type EngineContext = {
   cwd: string
   resources: SharedResources
   journal: JournalEntry[]
-  journalIndex: number
   journalInvalidated: boolean
   /** Live calls wait for divergent journal history to be replaced before appending results. */
   journalRewrite?: Promise<void>
@@ -75,7 +74,6 @@ export function createEngineContext(opts: {
     cwd: opts.cwd,
     resources,
     journal: opts.journal ? [...opts.journal] : [],
-    journalIndex: 0,
     journalInvalidated: false,
     currentPhase: null,
   }

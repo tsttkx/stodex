@@ -269,6 +269,83 @@ test('abort → killed', async () => {
   }
 })
 
+test.each([
+  { sequences: [1], prompts: ['A', 'B', 'C'] },
+  { sequences: [2, 0], prompts: ['A', 'B', 'C'] },
+  { sequences: [1], prompts: ['same', 'same', 'same'] },
+])('resume preserves sparse completed calls %j across completion order', async ({ sequences, prompts }) => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-sparse-resume-'))
+  try {
+    const calls: string[] = []
+    const ports = portsWith(dir, new Map())
+    ports.agentRunner.runAgentToResult = async (params) => {
+      calls.push(params.prompt)
+      return { kind: 'ok', output: `new ${params.prompt}`, usage: { outputTokens: 1 } }
+    }
+    for (const seq of sequences) {
+      await ports.journalStore.append('run-sparse', {
+        seq, key: agentCallKey(prompts[seq]!, { prompt: prompts[seq]! }),
+        result: { kind: 'ok', output: `saved ${prompts[seq]}`, usage: { outputTokens: 5 } },
+      })
+    }
+    const options = {
+      script: 'return parallel(args.map(prompt => () => agent(prompt)))', args: prompts,
+      runId: 'run-sparse', ports, host: createHostHandle(null), signal: new AbortController().signal,
+      cwd: dir, budgetTotal: 100, resume: true,
+    }
+    const expected = prompts.map((prompt, seq) => `${sequences.some(saved => saved === seq) ? 'saved' : 'new'} ${prompt}`)
+    expect(await runWorkflow(options)).toEqual({ status: 'completed', returnValue: expected })
+    expect(calls).toEqual(prompts.filter((_prompt, seq) => !sequences.some(saved => saved === seq)))
+    expect(await ports.journalStore.readOutputTokens(options.runId)).toBe(sequences.length * 5 + 3 - sequences.length)
+    calls.length = 0
+    expect(await runWorkflow(options)).toEqual({ status: 'completed', returnValue: expected })
+    expect(calls).toEqual([])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('resume truncates a genuine divergence while an earlier failed call is still retrying', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wf-divergent-resume-'))
+  try {
+    const calls: string[] = []
+    const release = Promise.withResolvers<void>()
+    const ports = portsWith(dir, new Map())
+    ports.agentRunner.runAgentToResult = async (params) => {
+      calls.push(params.prompt)
+      if (params.prompt === 'A') await release.promise
+      if (params.prompt === 'new B') release.resolve()
+      return { kind: 'ok', output: params.prompt, usage: { outputTokens: 1 } }
+    }
+    await ports.journalStore.append('run-divergent', {
+      seq: 0, key: agentCallKey('A', { prompt: 'A' }), result: { kind: 'dead', usage: { outputTokens: 2 } },
+    })
+    for (const [seq, prompt] of [[1, 'old B'], [2, 'C']] as const) {
+      await ports.journalStore.append('run-divergent', {
+        seq, key: agentCallKey(prompt, { prompt }), result: { kind: 'ok', output: prompt, usage: { outputTokens: 5 } },
+      })
+    }
+    const options = {
+      script: 'return parallel(["A", "new B", "C"].map(prompt => () => agent(prompt)))',
+      runId: 'run-divergent', ports, host: createHostHandle(null), signal: new AbortController().signal,
+      cwd: dir, budgetTotal: 100, resume: true,
+    }
+    expect(await runWorkflow(options)).toEqual({ status: 'completed', returnValue: ['A', 'new B', 'C'] })
+    expect(calls).toEqual(['A', 'new B', 'C'])
+    expect(await ports.journalStore.readOutputTokens(options.runId)).toBe(15)
+    expect(await ports.journalStore.read(options.runId)).toMatchObject([
+      { seq: 0, result: { usage: { outputTokens: 3 } } },
+      { seq: 1, result: { usage: { outputTokens: 1 } } },
+      { seq: 2, result: { usage: { outputTokens: 1 } } },
+    ])
+    calls.length = 0
+    expect(await runWorkflow(options)).toEqual({ status: 'completed', returnValue: ['A', 'new B', 'C'] })
+    expect(calls).toEqual([])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('workflow() nesting (one level) shares counts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-run-'))
   try {

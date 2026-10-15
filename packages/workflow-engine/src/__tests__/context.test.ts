@@ -123,7 +123,6 @@ test('createEngineContext copies journal and resets cursor', () => {
     journal,
   })
   expect(ctx.journal).toHaveLength(1)
-  expect(ctx.journalIndex).toBe(0)
   expect(ctx.journalInvalidated).toBe(false)
 })
 

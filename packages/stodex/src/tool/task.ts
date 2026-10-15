@@ -331,6 +331,50 @@ export const TaskTool = Tool.define(
 
       const launch = Effect.gen(function* () {
         if (ctx.abort.aborted) return yield* Effect.interrupt
+        if (
+          params.task_id &&
+          !pipelineController &&
+          !programmatic &&
+          ctx.extra?.dynamicWorkflow !== true &&
+          ["intake", "architect", "scheduler", "worker", "reviewer"].includes(next.name)
+        ) {
+          if (!session?.parentID || path.relative(instance.directory, session.directory) !== "") {
+            return yield* Effect.fail(new Error(`Unknown Static Workflow task: ${params.task_id}`))
+          }
+          const scoped = coordinatorSessionScope(instance.directory, session.id)
+          const workflow = session.metadata?.staticWorkflow
+          const role =
+            scoped?.role ??
+            (workflow && typeof workflow === "object" && "role" in workflow ? workflow.role : session.agent)
+          const identities = [
+            resolveCoordinatorExecution(instance.directory, session.id)?.id,
+            scoped?.execution_id,
+            staticWorkflowExecutionID(session.metadata),
+          ]
+          if (
+            !inheritedExecution ||
+            !identities.some((id) => id === inheritedExecution.id) ||
+            identities.some((id) => id !== undefined && id !== inheritedExecution.id) ||
+            role !== next.name
+          ) {
+            return yield* Effect.fail(
+              new Error(`task_id ${params.task_id} is not a ${next.name} bound to this execution`),
+            )
+          }
+          // An existing task ID does not authorize adopting another conversation's session.
+          // Execution controllers retain access to their run after an explicit history restore.
+          const visited = new Set<string>()
+          let parentID: SessionID | undefined = session.parentID
+          while (parentID && parentID !== ctx.sessionID && !visited.has(parentID)) {
+            visited.add(parentID)
+            parentID = (yield* sessions.get(parentID).pipe(Effect.catch(() => Effect.succeed(undefined))))?.parentID
+          }
+          if (parentID !== ctx.sessionID && !coordinatorSessionCanControl(inheritedExecution, ctx.sessionID)) {
+            return yield* Effect.fail(
+              new Error(`Session ${ctx.sessionID} cannot resume Static Workflow task ${params.task_id}`),
+            )
+          }
+        }
         if (pipelinePlanning && inheritedExecution) {
           const current = getCoordinatorExecution(instance.directory, inheritedExecution.id)
           if (

@@ -8,7 +8,8 @@ export class WorkflowError extends Error {
 
 /** workflow was aborted (killed). */
 export class WorkflowAbortedError extends Error {
-  constructor() {
+  /** Output consumed by the cancelled adapter before its work settled. */
+  constructor(readonly outputTokens = 0) {
     super('workflow has been aborted')
     this.name = 'WorkflowAbortedError'
   }

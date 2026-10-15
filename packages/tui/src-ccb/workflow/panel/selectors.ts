@@ -15,19 +15,10 @@ export type MergedPhase = {
 /**
  * Derive a phase's sidebar status from the actual record + the agents grouped under it.
  *
- * The actual record comes from `phase_started`/`phase_done` events. Scripts that follow the
- * ultracode canonical pipeline pattern pass `opts.phase` directly to `agent()` inside
- * `pipeline()`/`parallel()` stages and never call `phase()` for those phases — so no
- * `phase_started` ever fires and `run.phases` lacks them. Worse, because `phase_done` only
- * emits when the *next* `phase()` runs, the previous phase stays "running" in `run.phases`
- * even after all its agents finish.
- *
- * Rules (checked in order):
- * 1. `phase_done` already fired → done is authoritative, respect it.
- * 2. Agents exist under this phase → derive from their states
- *    (all done → done; otherwise → running). This is what the user actually sees.
- * 3. No agents yet → fall back to the actual record
- *    (`running` if `phase()` was called and is still active, else pending).
+ * An explicit phase remains in progress until `phase_done`: its next agent may
+ * still be waiting for resume or a concurrency slot and have no progress row yet.
+ * Preserve paused agents while that phase is active. Scripts using only
+ * `opts.phase` emit no phase events, so those phases still derive from agents.
  */
 function derivePhaseStatus(
   actual: { status: 'running' | 'done' } | undefined,
@@ -37,6 +28,7 @@ function derivePhaseStatus(
   if (inPhase.length > 0) {
     if (inPhase.some(a => a.status === 'running')) return 'running'
     if (inPhase.some(a => a.status === 'paused')) return 'paused'
+    if (actual?.status === 'running') return 'running'
     return inPhase.every(a => a.status === 'done') ? 'done' : 'running'
   }
   return actual?.status === 'running' ? 'running' : 'pending'

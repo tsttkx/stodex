@@ -120,6 +120,80 @@ describe("Web CCB Workflow data boundary", () => {
     ])
   })
 
+  test.each([
+    ["running", "completed", "running"],
+    ["running", "running", "running"],
+    ["running", "permission", "running"],
+    ["running", "paused", "paused"],
+    ["running", "failed", "failed"],
+    ["running", "stopped", "stopped"],
+    ["done", "completed", "completed"],
+    ["done", "failed", "failed"],
+    ["done", "stopped", "stopped"],
+    [undefined, "completed", "completed"],
+    [undefined, "running", "running"],
+    [undefined, "paused", "paused"],
+    [undefined, "failed", "failed"],
+    [undefined, "stopped", "stopped"],
+  ] as const)("Dynamic phase %s with Agent %s stays %s", (actual, status, expected) => {
+    const item = workflowItems(
+      undefined,
+      workflowRuns([
+        {
+          ...dynamic,
+          phases: actual ? [{ title: "review", status: actual }] : [],
+        },
+      ]),
+      new Set(),
+      new Set(),
+      [child],
+      {},
+      {},
+    )[0]
+    item.agents[0].status = status
+    expect(workflowPhases(item)).toEqual([
+      {
+        id: "review",
+        name: "review",
+        status: expected,
+        done: status === "completed" ? 1 : 0,
+        total: 1,
+      },
+    ])
+  })
+
+  test.each([
+    ["running", "running"],
+    ["done", "completed"],
+    [undefined, "pending"],
+  ] as const)("empty Dynamic phase %s stays %s", (actual, expected) => {
+    const item = workflowItems(
+      undefined,
+      workflowRuns([
+        {
+          ...dynamic,
+          agents: [],
+          agentCount: 0,
+          phases: actual ? [{ title: "review", status: actual }] : [],
+        },
+      ]),
+      new Set(),
+      new Set(),
+      [],
+      {},
+      {},
+    )[0]
+    expect(workflowPhases(item)).toEqual([
+      {
+        id: "review",
+        name: "review",
+        status: expected,
+        done: 0,
+        total: 0,
+      },
+    ])
+  })
+
   test("idle planning metadata does not turn a paused execution into a running or completed run", () => {
     const coordinator: CoordinatorState = {
       executions: [],

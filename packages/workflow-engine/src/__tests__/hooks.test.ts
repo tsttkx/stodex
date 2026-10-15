@@ -5,6 +5,7 @@ import { maxConcurrency, Semaphore } from '../engine/concurrency.js'
 import { agentCallKey } from '../engine/journal.js'
 import { makeHooks, type SubWorkflowRunner } from '../engine/hooks.js'
 import { WorkflowError, WorkflowAbortedError } from '../engine/errors.js'
+import { BudgetExhaustedError } from '../engine/budget.js'
 import { createBufferingEmitter } from '../progress/events.js'
 import { createHostHandle, type WorkflowPorts } from '../ports.js'
 import type {
@@ -308,6 +309,76 @@ test('agent throw WorkflowAbortedError → no retry, rethrow directly (kill does
   })
   await expect(hooks.agent('p')).rejects.toBeInstanceOf(WorkflowAbortedError)
   expect(calls).toBe(1)
+})
+
+test.each([false, true])('interrupted cached retries retain old spend and every new attempt (retry=%s)', async (retry) => {
+  const limits: number[] = []
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 20,
+    maxConcurrency: 1,
+    journal: [{
+      key: agentCallKey('work', { prompt: 'work' }), seq: 0,
+      result: { kind: 'dead', usage: { outputTokens: 4 } },
+    }],
+    runner: async (params) => {
+      limits.push(params.maxTokens!)
+      if (retry && limits.length === 1) return { kind: 'dead', usage: { outputTokens: 2 } }
+      throw new WorkflowAbortedError(3)
+    },
+  })
+  await expect(hooks.agent('work')).rejects.toBeInstanceOf(WorkflowAbortedError)
+  expect(limits).toEqual(retry ? [16, 14] : [16])
+  const spent = retry ? 9 : 7
+  expect(ctx.resources.budget.spent()).toBe(spent)
+  expect(ctx.journal).toMatchObject([{ seq: 0, result: { kind: 'dead', reason: 'runagent-threw', usage: { outputTokens: spent } } }])
+  const resumed = buildCtx({
+    budgetTotal: 20, maxConcurrency: 1, journal: ctx.journal,
+    runner: async (params) => {
+      expect(params.maxTokens).toBe(20 - spent)
+      return { kind: 'ok', output: 'recovered', usage: { outputTokens: 1 } }
+    },
+  })
+  expect(await resumed.hooks.agent('work')).toBe('recovered')
+  expect(resumed.ctx.resources.budget.spent()).toBe(spent + 1)
+  expect(resumed.ctx.journal[0]?.result).toMatchObject({ kind: 'ok', usage: { outputTokens: spent + 1 } })
+})
+
+test('interrupted overspend is recorded before settlement fails closed', async () => {
+  const { hooks, ctx } = buildCtx({
+    budgetTotal: 5, maxConcurrency: 1,
+    runner: async () => { throw new WorkflowAbortedError(8) },
+  })
+  await expect(hooks.agent('work')).rejects.toBeInstanceOf(BudgetExhaustedError)
+  expect(ctx.journal[0]?.result).toMatchObject({ kind: 'dead', usage: { outputTokens: 8 } })
+  const resumed = buildCtx({ budgetTotal: 5, journal: ctx.journal })
+  await expect(resumed.hooks.agent('work')).rejects.toBeInstanceOf(BudgetExhaustedError)
+  expect(resumed.ctx.resources.budget.spent()).toBe(8)
+})
+
+test('whole-run cancellation after a committed success preserves its replay result', async () => {
+  const { hooks, ctx } = buildCtx({
+    runner: async () => ({ kind: 'ok', output: 'saved', usage: { outputTokens: 3 } }),
+  })
+  ctx.ports.taskRegistrar.waitUntilResumed = async () => {
+    if (ctx.journal.some(entry => entry.result.kind === 'ok')) throw new WorkflowAbortedError()
+  }
+  await expect(hooks.agent('work')).rejects.toBeInstanceOf(WorkflowAbortedError)
+  expect(ctx.journal[0]?.result).toMatchObject({ kind: 'ok', output: 'saved', usage: { outputTokens: 3 } })
+  expect(ctx.resources.budget.spent()).toBe(3)
+  const resumed = buildCtx({ journal: ctx.journal })
+  expect(await resumed.hooks.agent('work')).toBe('saved')
+})
+
+test('explicitly stopped agents remain skipped during resume and retain their spend', async () => {
+  const { hooks, ctx } = buildCtx({
+    journal: [{
+      key: agentCallKey('work', { prompt: 'work' }), seq: 0,
+      result: { kind: 'dead', reason: 'stopped', usage: { outputTokens: 7 } },
+    }],
+  })
+  expect(await hooks.agent('work')).toBeNull()
+  expect(ctx.resources.budget.spent()).toBe(7)
+  expect(ctx.journal[0]?.result).toMatchObject({ kind: 'dead', reason: 'stopped' })
 })
 
 test('agent ok → no retry (calls=1, saves a backend round-trip)', async () => {

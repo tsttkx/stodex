@@ -26,7 +26,7 @@ const run: RunProgress = {
 describe("CCB workflow panel logic", () => {
   test("merges declared, actual, and agent-only phases in display order", () => {
     expect(mergePhases(run)).toEqual([
-      { title: "Scan", status: "done", done: 1, total: 1 },
+      { title: "Scan", status: "running", done: 1, total: 1 },
       { title: "Verify", status: "running", done: 0, total: 1 },
       { title: "Report", status: "done", done: 1, total: 1 },
     ])

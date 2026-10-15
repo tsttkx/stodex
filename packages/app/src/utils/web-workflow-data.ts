@@ -347,10 +347,10 @@ export function workflowPhases(selected: WorkflowItem) {
             ? "failed"
             : agents.some((item) => item.status === "stopped")
               ? "stopped"
-              : actual?.status === "done" || agents.length
-                ? "completed"
-                : actual?.status === "running"
-                  ? "running"
+              : actual?.status === "running"
+                ? "running"
+                : actual?.status === "done" || agents.length
+                  ? "completed"
                   : "pending",
     }
   })
