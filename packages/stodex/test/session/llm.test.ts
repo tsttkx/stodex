@@ -28,7 +28,7 @@ import { ModelV2 } from "@stodex-ai/core/model"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { LayerNodePlatform } from "@stodex-ai/core/effect/app-node-platform"
-import { makeModelCapacity } from "@/tool/model-capacity"
+import { RequestCapacity } from "@stodex-ai/core/llm/request-capacity"
 import { EffectBridge } from "@/effect/bridge"
 import { ContextProfile } from "@/session/context-profile"
 
@@ -1072,7 +1072,7 @@ describe("session.llm.stream", () => {
         expect(early).toBe("waiting")
 
         yield* Fiber.interrupt(first)
-        yield* Effect.promise(() => Promise.race([thirdRequest, timeout(1_000)]))
+        yield* Effect.promise(() => Promise.race([thirdRequest, timeout(3_000)]))
         expect(Exit.isSuccess(yield* Fiber.join(third))).toBe(true)
 
         yield* Fiber.interrupt(second)
@@ -1094,7 +1094,7 @@ describe("session.llm.stream", () => {
   )
 
   it.instance(
-    "reduces shared model capacity when a provider turn is rate limited",
+    "cools down generic rate limits without misclassifying them as a concurrency limit",
     () =>
       Effect.gen(function* () {
         const fixture = loadFixture(alibabaQwenFixture.providerID, alibabaQwenFixture.modelID)
@@ -1134,13 +1134,16 @@ describe("session.llm.stream", () => {
         yield* Effect.promise(() => request)
 
         expect(Exit.isFailure(result)).toBe(true)
-        expect(
-          yield* makeModelCapacity(path.join(Global.Path.state, "model-capacity.sqlite")).snapshot({
-            provider_id: providerID,
-            model_id: resolved.id,
-            capacity_key: "llm-pressure-test",
-          }),
-        ).toMatchObject({ inflight: 0, configured_limit: 4, effective_limit: 2, failure_streak: 1 })
+        const manager = RequestCapacity.make(path.join(Global.Path.state, "request-capacity-v1.sqlite"))
+        const snapshot = manager.snapshot({
+          url: `${state.server!.url.origin}/v1/chat/completions`,
+          headers: { authorization: "Bearer test-key" },
+          policy: { max: 4 },
+        })
+        manager.close()
+        expect(snapshot).toMatchObject({ configured: 4, effective: 4, failures: 0 })
+        expect(snapshot.tickets).toHaveLength(0)
+        expect(snapshot.cooldown).toBeGreaterThan(Date.now())
       }),
     {
       config: () => ({

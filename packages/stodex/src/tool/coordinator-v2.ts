@@ -3,10 +3,13 @@ import { AgentV2 } from "@stodex-ai/core/agent"
 import { TaskTool } from "@stodex-ai/core/tool/task"
 import { TaskOutputTool } from "@stodex-ai/core/tool/task-output"
 import { TaskStopTool } from "@stodex-ai/core/tool/task-stop"
+import { SendMessageTool } from "@stodex-ai/core/tool/send-message"
+import { ListAgentsTool } from "@stodex-ai/core/tool/list-agents"
 import { BackgroundJob } from "@stodex-ai/core/background-job"
 import { Database } from "@stodex-ai/core/database/database"
 import { ToolOutputStore } from "@stodex-ai/core/tool-output-store"
 import { SessionStore } from "@stodex-ai/core/session/store"
+import { CrossSession } from "@stodex-ai/core/session/cross-session"
 import { TeamStore } from "@stodex-ai/core/team-store"
 import { PermissionV2 } from "@stodex-ai/core/permission"
 import { Location } from "@stodex-ai/core/location"
@@ -25,6 +28,8 @@ import { CoordinatorControlTool } from "./coordinator-control"
 import { Truncate } from "./truncate"
 import { Parameters, type TaskPromptOps } from "./task"
 import { StaticTaskObserver } from "./static-task-observer"
+import { StaticWorkflowMessages } from "./static-workflow-messages"
+import { Session } from "@/session/session"
 
 export type StaticWorkflow = {
   readonly task: () => Effect.Effect<LegacyTool.Def<typeof Parameters>>
@@ -85,12 +90,18 @@ const layer = (input: AdapterInput) =>
         location,
         project: projectService,
       })
+      const messaging = yield* StaticWorkflowMessages.make({
+        background: input.background,
+        location,
+        task: makeStaticTask(input.staticWorkflow, ordinaryTask, location, projectService, permission, sessions, true),
+      })
 
       yield* tools
         .register({
           Task: task,
           task,
           ...observers,
+          ...messaging,
           coordinator_execution: makeCoordinatorTool(execution, location, projectService, permission),
           coordinator_graph: makeCoordinatorTool(graph, location, projectService, permission),
           coordinator_status: makeCoordinatorTool(status, location, projectService, permission),
@@ -107,6 +118,7 @@ export function makeStaticTask(
   projectService: Project.Interface,
   permission: PermissionV2.Interface,
   sessions: SessionStore.Interface,
+  steering = false,
 ) {
   const advertised = Schema.Struct({
     ...TaskTool.Input.fields,
@@ -192,10 +204,11 @@ export function makeStaticTask(
                 promptOps: workflow.prompts,
                 coordinatorModel: { providerID: model.providerID, modelID: model.id },
                 coordinatorVariant: model.variant,
+                ...(steering ? { coordinatorSteering: true } : {}),
               },
               metadata: (progress) => context.onProgress?.({ structured: progress, content: [] }) ?? Effect.void,
               ask: (request) =>
-                permission
+                (context.permissionSource ?? permission)
                   .assert({
                     sessionID: context.sessionID,
                     agent: context.agent,
@@ -312,6 +325,10 @@ export const node = (input: AdapterInput) =>
       TaskTool.node,
       TaskOutputTool.node,
       TaskStopTool.node,
+      SendMessageTool.locationNode,
+      ListAgentsTool.node,
+      CrossSession.node,
+      Session.node,
       SessionStore.node,
       TeamStore.node,
       BackgroundJob.node,

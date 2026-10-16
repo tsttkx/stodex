@@ -64,12 +64,18 @@ test('agentVisual: dead → ✗ error', () => {
   expect(agentVisual(a)).toEqual({ mark: '✗', color: 'error' })
 })
 
-test('formatTokenCount: <1000 original value, ≥1000 keeps 1 decimal + k', () => {
+test('formatTokenCount uses shared compact units including the rounding boundary', () => {
   expect(formatTokenCount(undefined)).toBe('0')
   expect(formatTokenCount(0)).toBe('0')
   expect(formatTokenCount(42)).toBe('42')
   expect(formatTokenCount(1000)).toBe('1.0k')
   expect(formatTokenCount(22900)).toBe('22.9k')
+  expect(formatTokenCount(999)).toBe('999')
+  expect(formatTokenCount(999949)).toBe('999.9k')
+  expect(formatTokenCount(999950)).toBe('1.0m')
+  expect(formatTokenCount(1000000)).toBe('1.0m')
+  expect(formatTokenCount(1810600)).toBe('1.8m')
+  expect(formatTokenCount(1000000000)).toBe('1.0b')
 })
 
 test('agentMetaText: model · Nk tok · N tool', () => {

@@ -706,6 +706,32 @@ test.each([40, 60, 180])("Workflow footer keeps a long name on one line at %s co
   }
 })
 
+test.each(["static", "dynamic"] as const)("%s Workflow footer and Agent detail display million tokens", async (kind) => {
+  const task: LocalWorkflowTask = {
+    type: "local_workflow", id: "million-tokens", workflowKind: kind, workflowName: "million-tokens",
+    summary: "46/50 agents", status: "running", startTime: 0, endTime: 6_883_000,
+    tokenCount: 1_810_600, agentCount: 50,
+  }
+  const footer = mount(<WorkflowStatusRows tasks={[task]} onOpen={() => {}} />, 110, 8)
+  try {
+    await waitFor(footer, (text) => text.includes("46/50 agents done · 1h 54m 43s · ↓ 1.8m tokens"))
+    expect(footer.frame()).not.toContain("1810.6k")
+    expect(footer.frame().split("\n").filter((line) => line.trim())).toHaveLength(1)
+  } finally { footer.cleanup() }
+
+  const run = workflow("Million tokens")
+  run.kind = kind
+  run.agents = [{ ...run.agents[0]!, tokenCount: 1_810_600 }]
+  const panel = mount(<WorkflowsPanel onDone={() => {}} adapter={{ runs: [run] }} />, 120, 24)
+  try {
+    await waitFor(panel, (text) => text.includes("Phases"))
+    await press(panel, "\r")
+    await press(panel, "\r")
+    await waitFor(panel, (text) => text.includes("1.8m tok"))
+    expect(panel.frame()).not.toContain("1810.6k")
+  } finally { panel.cleanup() }
+})
+
 test("Workflow shows declared pending stages while its prerequisite agent is still running", async () => {
   const fixture = appFixture()
   fixture.run.declaredPhases = ["Select", "Research", "Synthesize"]

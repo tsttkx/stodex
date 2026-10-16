@@ -421,8 +421,10 @@ describe("coordinator context capsule", () => {
     expect(capsule.files[1]!.content).toContain("actual-upstream")
     expect(capsule.truncated).toBe(false)
     expect(capsule.task_contract_path).toBeUndefined()
-    // Reviewer keeps its own output scope; it does not inherit upstream production context.
-    expect(buildTaskContextCapsule({ ...input, role: "reviewer" }).files).toEqual([])
+    const reviewer = buildTaskContextCapsule({ ...input, role: "reviewer" })
+    expect(reviewer.allowed_paths).toEqual(["app/src/schema.ts"])
+    expect(reviewer.files[0]?.content).toContain("actual-upstream")
+    expect(reviewer.allowed_paths).not.toContain("app/package.json")
   })
 
   test("missing outputs do not consume the file budget and broad directories remain bounded", async () => {

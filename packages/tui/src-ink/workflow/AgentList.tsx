@@ -1,6 +1,6 @@
 import { Box, stringWidth, Text } from "@anthropic/ink"
 import React from "react"
-import { workflowAgentVisual } from "./status"
+import { formatTokenCount, workflowAgentVisual } from "./status"
 import type { WorkflowStatus } from "./status"
 
 const LABEL_MAX = 18
@@ -93,9 +93,4 @@ function agentMetaText(agent: WorkflowAgentRow) {
   return [agent.model, `${formatTokenCount(agent.tokenCount)} tok`, `${agent.toolCount ?? 0} tool`]
     .filter((part): part is string => Boolean(part))
     .join(" · ")
-}
-
-function formatTokenCount(value: number | undefined) {
-  if (!value) return "0"
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
 }

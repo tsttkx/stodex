@@ -4,18 +4,18 @@ import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import { Provider } from "@/provider/provider"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { serviceUse } from "@stodex-ai/core/effect/service-use"
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { Context, Effect, Layer } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type LanguageModelMiddleware, type ModelMessage, type Tool } from "ai"
-import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import { streamText, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
+import type { LanguageModelV3 } from "@ai-sdk/provider"
 import type { LLMEvent } from "@stodex-ai/llm"
-import { LLMClient } from "@stodex-ai/llm/route"
+import { LLMClient, RequestAdmission } from "@stodex-ai/llm/route"
+import { RequestCapacity } from "@stodex-ai/core/llm/request-capacity"
 import type { LLMClientService } from "@stodex-ai/llm/route"
 import { GitLabWorkflowLanguageModel, type GitLabWorkflowContext } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider/transform"
 import { Config } from "@/config/config"
 import type { Agent } from "@/agent/agent"
-import { MessageV2 } from "./message-v2"
 import { Plugin } from "@/plugin"
 import { Permission } from "@/permission"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -30,11 +30,8 @@ import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { LLMAISDK } from "./llm/ai-sdk"
 import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
-import { ModelCapacity } from "@/tool/model-capacity"
-import { SessionRetry } from "./retry"
+import { LLMAdmission } from "./llm/admission"
 import { ContextProfile } from "./context-profile"
-import { InstanceRef } from "@/effect/instance-ref"
-import { ulid } from "ulid"
 
 export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
 
@@ -42,6 +39,7 @@ export type StreamInput = {
   user: SessionV1.User
   sessionID: string
   parentSessionID?: string
+  priority?: "foreground" | "background"
   model: Provider.Model
   agent: Agent.Info
   permission?: PermissionV1.Ruleset
@@ -78,7 +76,7 @@ const live: Layer.Layer<
   | EventV2Bridge.Service
   | LLMClientService
   | RuntimeFlags.Service
-  | ModelCapacity.Service
+  | RequestAdmission.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -90,7 +88,7 @@ const live: Layer.Layer<
     const events = yield* EventV2Bridge.Service
     const llmClient = yield* LLMClient.Service
     const flags = yield* RuntimeFlags.Service
-    const capacity = yield* ModelCapacity.Service
+    const admission = yield* RequestAdmission.Service
 
     const run = Effect.fn("LLM.run")(function* (input: StreamRequest) {
       yield* Effect.logInfo("stream", {
@@ -124,184 +122,29 @@ const live: Layer.Layer<
 
       const bridge = yield* EffectBridge.make()
       const scope = yield* Effect.scope
-      const configured =
+      const configured = input.model.options["concurrency"] ?? item.options?.["concurrency"]
+      const legacyMax =
         input.model.options["coordinatorConcurrency"] ??
         item.options?.["coordinatorConcurrency"] ??
         process.env.STODEX_COORDINATOR_MODEL_CONCURRENCY
-      const parsed = typeof configured === "number" ? configured : Number.parseInt(String(configured ?? "4"), 10)
-      const instance = yield* InstanceRef
-      const acquireCapacity = Effect.fn("LLM.acquireCapacity")(function* () {
-        const request = {
-          provider_id: input.model.providerID,
-          model_id: input.model.id,
-          capacity_key: String(
-            input.model.options["coordinatorCapacityKey"] ?? item.options?.["coordinatorCapacityKey"] ?? "default",
-          ),
-          configured_limit: Number.isFinite(parsed) ? Math.max(1, Math.min(64, parsed)) : 4,
-          project_directory: instance?.directory ?? "",
-          execution_id: input.parentSessionID ?? input.sessionID,
-          dispatch_key: `turn_${ulid().toLowerCase()}`,
-        }
-        let waiting = false
-        while (true) {
-          if (input.abort.aborted) {
-            return yield* Effect.fail(input.abort.reason ?? new DOMException("The operation was aborted", "AbortError"))
-          }
-          const result = yield* capacity.acquire(request)
-          if (result.acquired) {
-            if (waiting) {
-              yield* Effect.logInfo("llm acquired model capacity", {
-                providerID: input.model.providerID,
-                modelID: input.model.id,
-                "session.id": input.sessionID,
-              })
-            }
-            return result
-          }
-          if (!waiting) {
-            waiting = true
-            yield* Effect.logInfo("llm waiting for model capacity", {
-              providerID: input.model.providerID,
-              modelID: input.model.id,
-              "session.id": input.sessionID,
-              effectiveLimit: result.effective_limit,
-            })
-          }
-          yield* Effect.sleep(Math.max(25, Math.min(250, result.retry_at - Date.now())))
-        }
+      const maximum = typeof legacyMax === "number" ? legacyMax : Number(legacyMax)
+      const policy: RequestAdmission.Policy | undefined =
+        configured && typeof configured === "object"
+          ? configured
+          : Number.isInteger(maximum) && maximum > 0
+            ? { max: maximum }
+            : undefined
+      const priority = input.priority ?? (yield* RequestAdmission.Priority)
+      const capacityMiddleware = LLMAdmission.middleware({
+        admission,
+        bridge,
+        scope,
+        abort: input.abort,
+        policy,
+        priority,
+        // This provider executes tools inside doStream; replay is unsafe there.
+        preemptible: !isWorkflow,
       })
-      const capacityPressure = (lease: ModelCapacity.Lease, error: unknown) => {
-        const retry = SessionRetry.retryable(
-          MessageV2.fromError(error, { providerID: input.model.providerID, aborted: input.abort.aborted }),
-          input.model.providerID,
-        )
-        if (!retry) return Effect.void
-        const message = retry.message.toLowerCase()
-        if (
-          !message.includes("rate limit") &&
-          !message.includes("too many requests") &&
-          !message.includes("overloaded") &&
-          !message.includes("concurrency")
-        )
-          return Effect.void
-        return capacity.pressure(lease)
-      }
-      const heartbeatCapacity = (lease: ModelCapacity.Lease) =>
-        Effect.gen(function* () {
-          yield* Effect.sleep(2_000)
-          while (yield* capacity.heartbeat(lease)) yield* Effect.sleep(2_000)
-          yield* Effect.logWarning("llm model capacity lease expired during a live provider turn", {
-            providerID: input.model.providerID,
-            modelID: input.model.id,
-            "session.id": input.sessionID,
-          })
-        })
-      const gateNativeProviderStream = (source: Stream.Stream<LLMEvent, unknown>) =>
-        Stream.scoped(
-          Stream.unwrap(
-            Effect.uninterruptibleMask((restore) =>
-              Effect.gen(function* () {
-                const acquired = yield* restore(acquireCapacity())
-                yield* Effect.addFinalizer((exit) =>
-                  capacity.release(acquired.lease, Exit.isSuccess(exit) ? "success" : "failure"),
-                )
-                yield* heartbeatCapacity(acquired.lease).pipe(Effect.forkScoped)
-                return source.pipe(Stream.tapError((error) => capacityPressure(acquired.lease, error)))
-              }),
-            ),
-          ),
-        )
-      const capacityMiddleware = {
-        specificationVersion: "v3",
-        async wrapStream({ doStream }) {
-          const reservation = await bridge.promise(Scope.fork(scope))
-          const aborted = Promise.withResolvers<never>()
-          const abort = () =>
-            aborted.reject(input.abort.reason ?? new DOMException("The operation was aborted", "AbortError"))
-          let outcome: "success" | "failure" = "failure"
-          let providerFailure: { readonly error: unknown } | undefined
-          // Provider setup may never settle after cancellation. The owning stream must
-          // still release its reservation and stop renewing it when its scope closes.
-          await bridge.promise(
-            Effect.uninterruptibleMask((restore) =>
-              Effect.gen(function* () {
-                const result = yield* restore(acquireCapacity())
-                // An error frame can close the host scope before provider EOF.
-                // Record pressure while its lease still exists on every cleanup path.
-                yield* Scope.addFinalizer(
-                  reservation,
-                  Effect.suspend(() =>
-                    providerFailure ? capacityPressure(result.lease, providerFailure.error) : Effect.void,
-                  ).pipe(Effect.ensuring(Effect.suspend(() => capacity.release(result.lease, outcome)))),
-                )
-                yield* heartbeatCapacity(result.lease).pipe(Effect.forkIn(reservation))
-                yield* Scope.addFinalizer(reservation, Effect.sync(() => input.abort.removeEventListener("abort", abort)))
-                return result
-              }),
-            ),
-          )
-          let finalization: Promise<void> | undefined
-          const finalize = (result: "success" | "failure", failure?: { readonly error: unknown }) => {
-            if (finalization) return finalization
-            outcome = result
-            providerFailure ??= failure
-            finalization = bridge.promise(Scope.close(reservation, Exit.void).pipe(Effect.uninterruptible))
-            return finalization
-          }
-          input.abort.addEventListener("abort", abort, { once: true })
-          if (input.abort.aborted) abort()
-          const pending = Promise.resolve()
-            .then(() => {
-              input.abort.throwIfAborted()
-              return doStream()
-            })
-            .then((result) => {
-              if (input.abort.aborted) {
-                // A provider may ignore cancellation and return later. Dispose its
-                // late response without waiting for an uncooperative cancel hook.
-                void result.stream.cancel(input.abort.reason).catch(() => undefined)
-                input.abort.throwIfAborted()
-              }
-              return result
-            })
-          return Promise.race([pending, aborted.promise])
-            .then((result) => {
-              const reader = result.stream.getReader()
-              return {
-                ...result,
-                stream: new ReadableStream<LanguageModelV3StreamPart>({
-                  async pull(controller) {
-                    await Promise.race([reader.read(), aborted.promise]).then(
-                      async (part) => {
-                        if (part.done) {
-                          await finalize(providerFailure ? "failure" : "success", providerFailure)
-                          controller.close()
-                          return
-                        }
-                        if (part.value.type === "error" && !providerFailure) {
-                          providerFailure = { error: part.value.error }
-                        }
-                        controller.enqueue(part.value)
-                      },
-                      async (error) => {
-                        if (input.abort.aborted) void reader.cancel(error).catch(() => undefined)
-                        await finalize("failure", { error })
-                        controller.error(error)
-                      },
-                    )
-                  },
-                  async cancel(reason) {
-                    await Promise.all([reader.cancel(reason), finalize("failure", providerFailure)])
-                  },
-                }),
-              }
-            })
-            .catch(async (error) => {
-              await finalize("failure", { error })
-              throw error
-            })
-        },
-      } satisfies LanguageModelMiddleware
 
       // Keep request callbacks off the cached SDK model; its workflow/token state
       // remains shared while each provider call receives its own host context.
@@ -432,7 +275,8 @@ const live: Layer.Layer<
           providerOptions: prepared.params.options,
           headers: prepared.headers,
           abort: input.abort,
-          wrapProviderStream: gateNativeProviderStream,
+          concurrency: policy,
+          wrapProviderStream: (stream) => stream.pipe(Stream.provideService(RequestAdmission.Priority, priority)),
         })
         if (native.type === "supported") {
           ContextProfile.prepared(input.sessionID, prepared.tools)
@@ -611,7 +455,7 @@ export const node = LayerNode.make({
     EventV2Bridge.node,
     llmClient,
     RuntimeFlags.node,
-    ModelCapacity.node,
+    RequestCapacity.node,
   ],
 })
 

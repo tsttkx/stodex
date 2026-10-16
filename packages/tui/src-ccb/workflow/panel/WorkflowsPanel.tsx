@@ -24,6 +24,7 @@ import { SaveWorkflowDialog, type WorkflowSaveAdapter, type WorkflowSaveDraft } 
 import type { CliHighlight } from "../../utils/cliHighlight.js"
 import { safeParseJSON } from "../../utils/json.js"
 import { useSettings } from "../../../src-claude/stodex/ui-settings.js"
+import { formatTokens } from "../../../src-claude/utils/format.js"
 
 export type WorkflowPanelAdapter = {
   runs: RunProgress[]
@@ -777,7 +778,7 @@ function duration(ms: number) {
       : `${Math.floor(seconds / 3600)}h${Math.floor(seconds / 60) % 60}m`
 }
 function tokens(value = 0) {
-  return value >= 1000 ? `${(value / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(value)
+  return formatTokens(value)
 }
 function agentLabel(agent: AgentProgress) {
   const label = agent.label ?? `Agent ${agent.id}`

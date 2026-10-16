@@ -307,6 +307,62 @@ test("learning survives a new manager and expires conservatively; database conta
   expect(readFileSync(filename + "-wal").includes(Buffer.from("test-secret"))).toBe(false)
 })
 
+test("alternating automatic and explicit callers preserve learned concurrency reductions until expiry", async () => {
+  const clock = { value: Date.now() }
+  const { manager, filename } = setup({ now: () => clock.value })
+  await Effect.runPromise(run(manager, target(4), Effect.void, { type: "error", error: concurrency }))
+  const learned = manager.snapshot(target())
+  expect(learned.effective).toBe(1)
+  expect(learned.failures).toBe(1)
+  clock.value += 2_001
+  const second = RequestCapacity.make(filename, { now: () => clock.value })
+  managers.push(second)
+  for (const max of [undefined, 4, undefined, 64, 1, undefined, 128]) {
+    await Effect.runPromise(run(second, target(max), Effect.void))
+    expect(second.snapshot(target())).toMatchObject({
+      effective: 1,
+      verified: learned.verified,
+      failures: learned.failures,
+      epoch: learned.epoch,
+      probe_at: learned.probe_at,
+      cooldown: learned.cooldown,
+    })
+  }
+  clock.value += 25 * 60 * 60 * 1000
+  await Effect.runPromise(run(second, target(64), Effect.void))
+  expect(second.snapshot(target())).toMatchObject({ effective: 64, failures: 0, probe_at: 0 })
+})
+
+test("explicit configuration still raises and lowers an unpressured pool including large capacities", async () => {
+  const { manager } = setup()
+  for (const max of [128, undefined, 2, undefined, 512, 1, 64]) {
+    const previous = manager.snapshot(target())?.effective
+    await Effect.runPromise(run(manager, target(max), Effect.void))
+    expect(manager.snapshot(target())).toMatchObject({ effective: max ?? previous, failures: 0 })
+  }
+  expect(manager.snapshot(target()).tickets).toHaveLength(0)
+})
+
+test("a smaller explicit cap tightens a learned pool without allowing later callers to reset it", async () => {
+  const clock = { value: Date.now() }
+  const { manager } = setup({ now: () => clock.value })
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const permits = yield* Effect.forEach([0, 1, 2, 3], () => manager.service.acquire(target(4)))
+        yield* permits[0]!.finish({ type: "error", error: concurrency })
+        yield* Effect.forEach(permits.slice(1), (permit) => permit.finish({ type: "success" }))
+      }),
+    ),
+  )
+  expect(manager.snapshot(target()).effective).toBe(3)
+  clock.value += 2_001
+  for (const max of [2, undefined, 128]) {
+    await Effect.runPromise(run(manager, target(max), Effect.void))
+    expect(manager.snapshot(target())).toMatchObject({ effective: 2, failures: 1 })
+  }
+})
+
 test("a late failure from a pre-probe request still rejects the higher allowance", async () => {
   const { manager } = setup()
   await Effect.runPromise(run(manager, target(4), Effect.void))

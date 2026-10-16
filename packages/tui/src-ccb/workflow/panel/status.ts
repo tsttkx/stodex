@@ -1,4 +1,5 @@
 import type { AgentProgress, RunProgress } from '../progress/store.js'
+import { formatNumber } from '../../../src-claude/utils/format.js'
 
 /** run status -> dot character (used by top tab). */
 export const STATUS_DOT: Record<RunProgress['status'], string> = {
@@ -63,10 +64,9 @@ export function agentVisual(a: AgentProgress): AgentVisual {
   return { mark: '✓', color: 'success' }
 }
 
-/** token count -> display string (<1000 keeps the raw value; otherwise keeps 1 decimal + k). */
+/** Token counts use the shared compact k/m/b notation. */
 export function formatTokenCount(n: number | undefined): string {
-  if (!n) return '0'
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+  return formatNumber(n ?? 0)
 }
 
 /**

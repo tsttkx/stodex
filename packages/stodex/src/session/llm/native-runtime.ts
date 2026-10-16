@@ -9,6 +9,8 @@ import * as Stream from "effect/Stream"
 import { FetchHttpClient } from "effect/unstable/http"
 import {
   LLMRequest,
+  HttpOptions,
+  mergeHttpOptions,
   Tool as NativeTool,
   ToolFailure,
   ToolRuntime,
@@ -16,7 +18,7 @@ import {
   type JsonSchema,
   type LLMEvent,
 } from "@stodex-ai/llm"
-import type { LLMClientShape } from "@stodex-ai/llm/route"
+import type { RequestAdmission, LLMClientShape } from "@stodex-ai/llm/route"
 import { LLMNative } from "./native-request"
 
 export type RuntimeStatus =
@@ -40,6 +42,7 @@ type StreamInput = {
   readonly maxOutputTokens?: number
   readonly providerOptions?: Record<string, any>
   readonly headers: Record<string, string>
+  readonly concurrency?: RequestAdmission.Policy
   readonly abort: AbortSignal
   readonly wrapProviderStream?: (stream: Stream.Stream<LLMEvent, unknown>) => Stream.Stream<LLMEvent, unknown>
 }
@@ -109,6 +112,9 @@ export function stream(input: StreamInput): StreamResult {
         const rawProvider = input.llmClient.stream(
           LLMRequest.update(request, {
             tools: [...request.tools, ...toDefinitions(tools)],
+            http: input.concurrency
+              ? mergeHttpOptions(request.http, new HttpOptions({ concurrency: input.concurrency }))
+              : request.http,
           }),
         )
         const provider = (input.wrapProviderStream?.(rawProvider) ?? rawProvider).pipe(

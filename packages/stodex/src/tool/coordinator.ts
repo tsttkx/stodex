@@ -961,6 +961,44 @@ function handoffExcerpt(text: string, limit = 800, omitted = "…（已截断，
   return body.split("\n").map((line) => `    > ${line}`)
 }
 
+function milestoneReport(execution: CoordinatorExecution, phaseID: number, report: string, limit: number) {
+  const sha256 = createHash("sha256").update(report).digest("hex")
+  const file = path.join(execution.directory, "plan", `milestone-review-phase-${phaseID}-${sha256}.md`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, report, "utf-8")
+  const lines = report.split("\n")
+  const readable = lines.some((line) => line.length > 1500)
+    ? path.join(execution.directory, "plan", `milestone-review-phase-${phaseID}-${sha256}-readable.md`)
+    : undefined
+  if (readable) {
+    // Read truncates individual lines at 2000 characters. Preserve the original
+    // and insert only newlines in a copy, without splitting Unicode code points.
+    fs.writeFileSync(
+      readable,
+      lines
+        .flatMap((line) => {
+          if (line.length <= 1500) return [line]
+          const characters = Array.from(line)
+          return Array.from({ length: Math.ceil(characters.length / 750) }, (_, index) =>
+            characters.slice(index * 750, (index + 1) * 750).join(""),
+          )
+        })
+        .join("\n"),
+      "utf-8",
+    )
+  }
+  return [
+    `完整顾问报告：${file}`,
+    ...(readable ? [`阅读副本（仅为超长行增加换行，未删改正文）：${readable}`] : []),
+    ...(report.length > limit
+      ? [
+          `以下仅为报告摘录；汇报具体问题前，必须用 read 按页读完上述${readable ? "阅读副本" : "完整报告"}。省略的风险不能视为已解决。`,
+          ...handoffExcerpt(report, limit, "…（剩余顾问意见保存在上述完整报告中）"),
+        ]
+      : ["顾问报告全文：", ...handoffExcerpt(report, limit)]),
+  ]
+}
+
 function buildWorkerPrompt(
   task: ScheduledTask,
   worktree: string,
@@ -991,8 +1029,8 @@ function buildWorkerPrompt(
         : "直接完成任务。大型或多文件产物必须按可独立恢复、可独立验证的小批次落盘；每批写入完成并验证后再继续，禁止把整份交付物塞进一次超长 apply_patch。",
       SHELL_WORKDIR_CONTRACT,
       capsule.artifact_delivery === "on-demand"
-        ? "Follow the requirements in TaskContextCapsule. Artifact contents are loaded on demand: allowed_paths is a file index, not source content or verification evidence. Batch needed text files or line ranges with coordinator_context_fetch; continue reading when results are incomplete. Inspect binary artifacts with an appropriate file tool."
-        : "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用一次 coordinator_context_fetch 批量获取。",
+        ? "Follow the requirements in TaskContextCapsule. Artifact contents are loaded on demand: allowed_paths is a bounded file index, not source content or verification evidence. context_scope preserves the complete allowed declarations when the index is truncated. Batch needed text files or line ranges with coordinator_context_fetch; continue reading when results are incomplete. Inspect binary artifacts with an appropriate file tool."
+        : "优先使用下面的 TaskContextCapsule；只有缺少完成任务所必需的细节时，才调用 coordinator_context_fetch 批量获取。allowed_paths 仅为有界索引，context_scope 保存完整的允许读取声明。",
       capsule.task_contract_path
         ? `任务规格因上下文预算只显示摘要。开始执行前必须用 read 读取完整任务契约：${capsule.task_contract_path}。不得把摘要当作全部要求。`
         : "",
@@ -1143,8 +1181,8 @@ function buildReviewPrompt(
       tier === "light"
         ? "这是轻审查。优先只根据 TaskContextCapsule 核对；证据不足时提交 insufficient_context，系统会无损升级 full。"
         : capsule.artifact_delivery === "on-demand"
-          ? "This is a full review. Follow the capsule requirements. allowed_paths is a file index, not source content or verification evidence. Batch the text files or line ranges needed for review with coordinator_context_fetch; continue reading when results are incomplete. Inspect binary artifacts with an appropriate file tool. Read the actual artifacts and run independent verification; never pass based only on the index or the Worker's summary."
-          : "这是 full 审查。先使用 capsule；确需更多细节时用一次 coordinator_context_fetch 批量读取，并独立运行验证。",
+          ? "This is a full review. Follow the capsule requirements. allowed_paths is a bounded file index, not source content or verification evidence. context_scope preserves the complete current-task and direct-upstream output declarations when the index is truncated. Batch the text files or line ranges needed for review with coordinator_context_fetch; continue reading when results are incomplete. Inspect binary artifacts with an appropriate file tool. Read the actual artifacts and run independent verification; never pass based only on the index or the Worker's summary."
+          : "这是 full 审查。先使用 capsule；确需更多细节时用 coordinator_context_fetch 批量读取，并独立运行验证。allowed_paths 仅为有界索引，context_scope 保存完整的当前任务和直接上游产物声明。",
       SHELL_WORKDIR_CONTRACT,
       "只按当前任务 outputs 和直接上游契约验收；需要下游产物才能判断时提交 invalid_spec。",
       "human_judgment 任务仍由 reviewer 按当前规格与产物判定 pass 或 fail。",
@@ -2912,7 +2950,7 @@ export function runCoordinatorTick(
                   title: `阶段 ${phase.id} 里程碑审查发现问题（顾问意见，不阻塞后续阶段）`,
                   detail: [
                     `阶段 ${phase.id} 的里程碑审查判定 FAIL。**后续阶段不会被自动挡住**——这是顾问意见，由你决定怎么处理。`,
-                    `审查报告摘录：${report.slice(0, 800)}`,
+                    ...milestoneReport(execution, phase.id, report, 8_000),
                     "如需处理：(a) 让 architect 增量发布修复任务；(b) coordinator_control 重试相关任务；" +
                       '(c) 若要暂停后续，先 coordinator_control({action:"pause"}) 再改蓝图。',
                   ].join("\n"),
@@ -3199,7 +3237,7 @@ export function runCoordinatorTick(
             `<coordinator-event execution="${execution.id}" status="warning">`,
             `本轮有 ${advisories.length} 条非阻塞里程碑顾问意见，调度继续推进。`,
             ...advisories.map(
-              (item) => `- ${item.task_id} ${item.title}: ${item.detail.slice(0, 300).replace(/\n/g, " ")}`,
+              (item) => `- ${item.task_id} ${item.title}:\n${item.detail}`,
             ),
             "请报告本次顾问意见及其非阻塞性质，等待用户决定是否暂停或修订任务图；不要自主查询状态、暂停或派发任务。",
             "</coordinator-event>",
@@ -3305,11 +3343,7 @@ export function runCoordinatorTick(
                         : "未提供明确通过结论；该审查为非阻塞顾问意见，不能将阶段状态视为审查通过。"
                   }`,
                   ...(verdict !== "PASS" && report
-                    ? handoffExcerpt(
-                        report,
-                        Math.min(800, excerptBudget),
-                        "…（顾问报告已截断；未展示的遗留事项不得推断已解决）",
-                      )
+                    ? milestoneReport(execution, phase.id, report, Math.min(8_000, excerptBudget))
                     : verdict !== "PASS"
                       ? ["  具体顾问报告：未提供。"]
                       : []),

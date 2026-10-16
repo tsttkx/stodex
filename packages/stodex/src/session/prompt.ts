@@ -2173,6 +2173,8 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               permission: session.permission,
               sessionID,
               parentSessionID: session.parentID,
+              priority:
+                session.metadata?.staticWorkflow || session.metadata?.memoryInternal ? "background" : undefined,
               system,
               messages: modelMsgs,
               tools,

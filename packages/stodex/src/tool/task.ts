@@ -753,6 +753,41 @@ export const TaskTool = Tool.define(
               })
             : undefined
 
+        // Admit corrections before extending the job: its active controller may
+        // still be waiting for a planning child. Queuing the prompt itself behind
+        // that whole job would let the old plan run before seeing the correction.
+        const steering = pipelineController && params.task_id && ctx.extra?.coordinatorSteering === true
+          ? yield* Effect.gen(function* () {
+              if (!ctx.callID) return yield* Effect.fail(new Error("Workflow steering requires a tool call identity"))
+              const receipt = { sessionID: ctx.sessionID, messageID: ctx.messageID, callID: ctx.callID }
+              const existing = (yield* sessions.messages({ sessionID: nextSession.id })).flatMap((message) =>
+                message.info.role === "user" ? message.parts.flatMap((part) => {
+                  if (part.type !== "text") return []
+                  const source = part.metadata?.coordinatorSteering
+                  return source && typeof source === "object" &&
+                    "sessionID" in source && source.sessionID === receipt.sessionID &&
+                    "messageID" in source && source.messageID === receipt.messageID &&
+                    "callID" in source && source.callID === receipt.callID
+                    ? [{ info: message.info, part }] : []
+                }) : [],
+              )[0]
+              if (existing && existing.part.text !== params.prompt)
+                return yield* Effect.fail(new Error("Workflow steering tool call was reused with different content"))
+              const admitted: SessionPrompt.PromptInput = {
+                sessionID: nextSession.id,
+                messageID: existing?.info.id ?? MessageID.ascending(),
+                model,
+                variant: next.model ? undefined : variant,
+                agent: next.name,
+                parts: [{
+                  id: existing?.part.id ?? PartID.ascending(), type: "text", text: params.prompt,
+                  metadata: { coordinatorSteering: receipt },
+                }],
+              }
+              if (!existing) yield* ops.prompt({ ...admitted, noReply: true })
+              return admitted
+            })
+          : undefined
         const runTask = Effect.fn("TaskTool.runTask")(function* () {
           // An extended child can finish before extend() returns to its caller.
           // Publish this invocation's delivery identity before its work can settle.
@@ -775,7 +810,7 @@ export const TaskTool = Tool.define(
                 params.prompt,
               ].join("\n")
             : params.prompt
-          const parts = yield* ops.resolvePromptParts(prompt)
+          const parts = steering?.parts ?? (yield* ops.resolvePromptParts(prompt))
           if (execution && (pipelinePlanning || pipelineController)) {
             const current = getCoordinatorExecution(instance.directory, execution.id)
             if (
@@ -787,7 +822,7 @@ export const TaskTool = Tool.define(
             }
           }
           if (dispatchKey && execution) ContextProfile.enable(nextSession.id)
-          const input = {
+          const input = steering ?? {
             messageID: MessageID.ascending(),
             sessionID: nextSession.id,
             model: {
@@ -1118,6 +1153,7 @@ export const TaskTool = Tool.define(
             title: params.description,
             metadata: {
               ...metadata,
+              ...(steering ? { coordinatorSteeringMessageID: steering.messageID } : {}),
               background: true,
               jobId: nextSession.id,
             },
@@ -1203,6 +1239,7 @@ export const TaskTool = Tool.define(
             title: params.description,
             metadata: {
               ...metadata,
+              ...(steering ? { coordinatorSteeringMessageID: steering.messageID } : {}),
               background: true,
               jobId: info.id,
             },

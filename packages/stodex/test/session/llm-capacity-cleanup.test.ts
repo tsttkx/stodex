@@ -1,7 +1,10 @@
-import { expect, spyOn } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn } from "bun:test"
 import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { MockLanguageModelV3 } from "ai/test"
-import { Effect, Exit, Fiber, Stream } from "effect"
+import path from "node:path"
+import { Effect, Exit, Fiber, Layer, Stream } from "effect"
+import { RequestAdmission } from "@stodex-ai/llm/route"
+import { RequestCapacity } from "@stodex-ai/core/llm/request-capacity"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { ModelV2 } from "@stodex-ai/core/model"
@@ -10,12 +13,36 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Provider } from "@/provider/provider"
 import { LLM } from "@/session/llm"
 import { MessageID, SessionID } from "@/session/schema"
-import { ModelCapacity } from "@/tool/model-capacity"
+import { ProviderAdmission } from "@/provider/request-admission"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
+import { tmpdir } from "../fixture/fixture"
+
+let manager: ReturnType<typeof RequestCapacity.make>
+let directory: Awaited<ReturnType<typeof tmpdir>>
+beforeEach(async () => {
+  directory = await tmpdir()
+  manager = RequestCapacity.make(path.join(directory.path, "capacity.sqlite"))
+})
+afterEach(async () => {
+  manager?.close()
+  await directory?.[Symbol.asyncDispose]()
+})
+const target = {
+  url: "https://example.invalid/v1/chat/completions",
+  headers: { authorization: "Bearer test-key" },
+  policy: { max: 1 },
+}
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([LLM.node, Provider.node, ModelCapacity.node]), [
+  AppNodeBuilder.build(LayerNode.group([LLM.node, Provider.node]), [
     [RuntimeFlags.node, RuntimeFlags.layer({ experimentalNativeLlm: false })],
+    [
+      RequestCapacity.node,
+      Layer.effect(
+        RequestAdmission.Service,
+        Effect.sync(() => manager.service),
+      ),
+    ],
   ]),
 )
 const options = {
@@ -28,33 +55,35 @@ const options = {
 const fixture = (name: string, doStream: LanguageModelV3["doStream"]) =>
   Effect.gen(function* () {
     const provider = yield* Provider.Service
-    const capacity = yield* ModelCapacity.Service
     const llm = yield* LLM.Service
-    const language = new MockLanguageModelV3({ doStream })
+    const transportCalls: number[] = []
+    const outcomes: RequestAdmission.Outcome[] = []
+    const language = new MockLanguageModelV3({
+      doStream: async (params) => {
+        await ProviderAdmission.beforeFetch(target.url, { headers: target.headers })
+        transportCalls.push(transportCalls.length + 1)
+        return doStream(params)
+      },
+    })
     yield* Effect.acquireRelease(
       Effect.sync(() => spyOn(provider, "getLanguage").mockImplementation(() => Effect.succeed(language))),
       (spy) => Effect.sync(() => spy.mockRestore()),
     )
-    // Observe real SQLite reservations so even a failing baseline leaves no active leases.
-    const leases: ModelCapacity.Lease[] = []
-    const acquire = capacity.acquire
+    // Keep real SQLite acquisition and observe finalized outcomes without replacing admission.
+    const acquire = manager.service.acquire
     yield* Effect.acquireRelease(
       Effect.sync(() =>
-        spyOn(capacity, "acquire").mockImplementation((request) =>
+        spyOn(manager.service, "acquire").mockImplementation((request) =>
           acquire(request).pipe(
-            Effect.tap((result) =>
-              Effect.sync(() => {
-                if (result.acquired) leases.push(result.lease)
-              }),
-            ),
+            Effect.map((permit) => ({
+              ...permit,
+              finish: (outcome: RequestAdmission.Outcome) =>
+                Effect.sync(() => outcomes.push(outcome)).pipe(Effect.andThen(permit.finish(outcome))),
+            })),
           ),
         ),
       ),
-      (spy) =>
-        Effect.gen(function* () {
-          yield* Effect.forEach(leases, (lease) => capacity.release(lease, "failure"))
-          spy.mockRestore()
-        }),
+      (spy) => Effect.sync(() => spy.mockRestore()),
     )
     const model = yield* provider.getModel(ProviderV2.ID.make("alibaba"), ModelV2.ID.make("qwen-plus"))
     const sessionID = SessionID.make(`session-capacity-cleanup-${name}`)
@@ -68,7 +97,7 @@ const fixture = (name: string, doStream: LanguageModelV3["doStream"]) =>
         agent: "test",
         model: { providerID: model.providerID, modelID: model.id },
       },
-      model: { ...model, options: { ...model.options, coordinatorConcurrency: 1, coordinatorCapacityKey: name } },
+      model: { ...model, options: { ...model.options, concurrency: { max: 1 } } },
       agent: { name: "test", mode: "primary", options: {}, permission: [] },
       system: [],
       messages: [{ role: "user", content: "hello" }],
@@ -77,9 +106,10 @@ const fixture = (name: string, doStream: LanguageModelV3["doStream"]) =>
     }
     return {
       language,
-      capacity,
+      transportCalls,
+      outcomes,
       run: (abort?: AbortSignal) => llm.stream({ ...input, abort }).pipe(Stream.runDrain),
-      snapshot: capacity.snapshot({ provider_id: model.providerID, model_id: model.id, capacity_key: name }),
+      snapshot: Effect.sync(() => manager.snapshot(target)),
     }
   })
 
@@ -114,7 +144,7 @@ it.instance(
       const test = yield* fixture("locked-stream", async () => ({ stream }))
       const result = yield* test.run().pipe(Effect.exit)
       expect(Exit.isFailure(result)).toBe(true)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0, failure_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -137,9 +167,9 @@ it.instance(
         Effect.promise(() => entered.promise),
         "provider was never called",
       )
-      expect(yield* test.snapshot).toMatchObject({ inflight: 1 })
+      expect((yield* test.snapshot).tickets.filter((ticket) => ticket.status === 1)).toHaveLength(1)
       yield* awaitWithTimeout(Fiber.interrupt(fiber), "interruption did not complete")
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -152,7 +182,7 @@ it.instance(
         throw new Error("provider setup failed")
       })
       expect(Exit.isFailure(yield* test.run().pipe(Effect.exit))).toBe(true)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -165,7 +195,7 @@ it.instance(
         stream: new ReadableStream({ pull: (controller) => controller.error(new Error("provider read failed")) }),
       }))
       expect(Exit.isFailure(yield* test.run().pipe(Effect.exit))).toBe(true)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -176,7 +206,8 @@ it.instance(
     Effect.gen(function* () {
       const test = yield* fixture("completed", async () => completed())
       expect(Exit.isSuccess(yield* test.run().pipe(Effect.exit))).toBe(true)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 1, failure_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
+      expect(test.outcomes.map((outcome) => outcome.type)).toEqual(["success"])
       expect(test.language.doStreamCalls).toHaveLength(1)
     }),
   options,
@@ -196,10 +227,6 @@ it.instance(
         return response.promise
       })
       yield* Effect.addFinalizer(() => Effect.sync(() => response.resolve(completed())))
-      const heartbeat = yield* Effect.acquireRelease(
-        Effect.sync(() => spyOn(test.capacity, "heartbeat")),
-        (spy) => Effect.sync(() => spy.mockRestore()),
-      )
       const fiber = yield* test.run().pipe(Effect.exit, Effect.forkScoped)
       yield* awaitWithTimeout(
         Effect.promise(() => entered.promise),
@@ -210,10 +237,8 @@ it.instance(
         Exit.isSuccess(yield* awaitWithTimeout(test.run(), "next request remained blocked").pipe(Effect.exit)),
       ).toBe(true)
       expect(test.language.doStreamCalls).toHaveLength(2)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 1 })
-      // Cross the real heartbeat interval: canceled work must not renew a released reservation.
-      yield* Effect.sleep(2_100)
-      expect(heartbeat).not.toHaveBeenCalled()
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
+      expect(test.outcomes.map((outcome) => outcome.type)).toEqual(["cancelled", "success"])
     }),
   options,
 )
@@ -227,7 +252,7 @@ it.instance(
       abort.abort()
       yield* test.run(abort.signal).pipe(Effect.exit)
       expect(test.language.doStreamCalls).toHaveLength(0)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -251,12 +276,12 @@ it.instance(
       )
       abort.abort()
       yield* pollWithTimeout(
-        test.snapshot.pipe(Effect.map((state) => (state.inflight === 0 ? state : undefined))),
+        test.snapshot.pipe(Effect.map((state) => (state.tickets.length === 0 ? state : undefined))),
         "aborted request retained its reservation",
         "1 second",
       )
       yield* awaitWithTimeout(Fiber.await(fiber), "aborted stream remained pending")
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -293,7 +318,7 @@ it.instance(
         "provider body was not canceled",
       )
       yield* awaitWithTimeout(Fiber.await(fiber), "aborted stream remained pending")
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 0, failure_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
     }),
   options,
 )
@@ -325,7 +350,8 @@ it.instance(
         Effect.promise(() => canceled.promise),
         "late provider stream was not canceled",
       )
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 1, failure_streak: 0 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
+      expect(test.outcomes.map((outcome) => outcome.type)).toEqual(["cancelled", "success"])
       expect(test.language.doStreamCalls).toHaveLength(2)
     }),
   options,
@@ -347,24 +373,23 @@ it.instance(
         Effect.promise(() => entered.promise),
         "provider was never called",
       )
-      const acquire = yield* Effect.acquireRelease(
-        Effect.sync(() => spyOn(test.capacity, "acquire")),
-        (spy) => Effect.sync(() => spy.mockRestore()),
-      )
-      const before = acquire.mock.calls.length
       const abort = new AbortController()
       const waiting = yield* test.run(abort.signal).pipe(Effect.exit, Effect.forkScoped)
       yield* pollWithTimeout(
-        Effect.sync(() => (acquire.mock.calls.length > before ? true : undefined)),
+        test.snapshot.pipe(
+          Effect.map((state) => (state.tickets.some((ticket) => ticket.status === 0) ? true : undefined)),
+        ),
         "second request never waited for capacity",
       )
       abort.abort()
       yield* awaitWithTimeout(Fiber.await(waiting), "waiting request did not abort")
-      expect(test.language.doStreamCalls).toHaveLength(1)
-      expect(yield* test.snapshot).toMatchObject({ inflight: 1 })
+      expect(test.transportCalls).toHaveLength(1)
+      expect((yield* test.snapshot).tickets).toHaveLength(1)
+      expect((yield* test.snapshot).tickets[0]?.status).toBe(1)
       response.resolve(completed())
       yield* awaitWithTimeout(Fiber.join(active), "active request did not complete")
-      expect(yield* test.snapshot).toMatchObject({ inflight: 0, success_streak: 1 })
+      expect((yield* test.snapshot).tickets).toHaveLength(0)
+      expect(test.outcomes.map((outcome) => outcome.type)).toEqual(["success"])
     }),
   options,
 )

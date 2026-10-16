@@ -198,7 +198,18 @@ export function make(filename: string, options: { readonly now?: () => number } 
         })
       }
       if (max !== null && current.configured !== max && count === 0) {
-        Object.assign(current, { effective: max, verified: 1, successes: 0, epoch: current.epoch + 1, configured: max })
+        // Automatic and explicitly capped callers share the same credential pool.
+        // Switching caller policy cannot erase an observed upstream rejection.
+        Object.assign(
+          current,
+          current.failures > 0
+            ? {
+                effective: Math.min(current.effective, max),
+                verified: Math.min(current.verified, max),
+                configured: max,
+              }
+            : { effective: max, verified: 1, successes: 0, epoch: current.epoch + 1, configured: max },
+        )
       }
       if (max === null && count === 0) current.configured = null
       current.updated = time

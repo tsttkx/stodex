@@ -1,6 +1,6 @@
 import { Box, Text, useAnimationFrame, useTerminalSize } from "@anthropic/ink"
 import type { LocalWorkflowTask } from "../tasks/types"
-import { formatDuration } from "../../src-claude/utils/format"
+import { formatDuration, formatNumber } from "../../src-claude/utils/format"
 import { useSelectionWindow } from "../../src-ccb/workflow/panel/useSelectionWindow"
 import { STATUS_DOT } from "../../src-ccb/workflow/panel/status"
 
@@ -51,9 +51,7 @@ export function WorkflowStatusRows({
           <Box flexShrink={1} minWidth={0}>
             <Text dimColor wrap="truncate-end">
               {task.summary} done · {formatDuration(Math.max(0, (task.endTime ?? Date.now()) - task.startTime))}
-              {task.tokenCount
-                ? ` · ↓ ${task.tokenCount >= 1000 ? `${(task.tokenCount / 1000).toFixed(1)}k` : task.tokenCount} tokens`
-                : ""}
+              {task.tokenCount ? ` · ↓ ${formatNumber(task.tokenCount)} tokens` : ""}
               {selectedID === task.id && ["running", "paused", "permission"].includes(task.status)
                 ? " · x to stop"
                 : ""}

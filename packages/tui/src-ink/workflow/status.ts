@@ -1,5 +1,6 @@
 import type { Theme } from "@anthropic/ink"
 import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun } from "../state"
+import { formatNumber } from "../../src-claude/utils/format"
 
 export type WorkflowStatus = "running" | "completed" | "paused" | "failed" | "stopped" | "permission"
 
@@ -110,8 +111,7 @@ export function agentVisual(agent: DynamicWorkflowAgent): { mark: string; color:
 }
 
 export function formatTokenCount(value: number | undefined) {
-  if (!value) return "0"
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
+  return formatNumber(value ?? 0)
 }
 
 export function agentMetaText(agent: DynamicWorkflowAgent) {

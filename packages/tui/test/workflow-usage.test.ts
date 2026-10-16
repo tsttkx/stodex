@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { MessageBundle } from "../src-ink/state"
 import { agentProgressTokens, workflowContextTokens } from "../src-ink/workflow/usage"
+import { formatTokenCount } from "../src-ink/workflow/status"
 
 function assistant(
   id: string,
@@ -51,4 +52,18 @@ test("a known zero response remains the final completed usage snapshot", () => {
 
   expect(agentProgressTokens(messages)).toBe(20)
   expect(workflowContextTokens(messages)).toBe(0)
+})
+
+test.each([
+  [undefined, "0"],
+  [0, "0"],
+  [999, "999"],
+  [1_000, "1.0k"],
+  [999_949, "999.9k"],
+  [999_950, "1.0m"],
+  [1_000_000, "1.0m"],
+  [1_810_600, "1.8m"],
+  [1_000_000_000, "1.0b"],
+] as const)("Workflow token count %s displays as %s", (value, expected) => {
+  expect(formatTokenCount(value)).toBe(expected)
 })

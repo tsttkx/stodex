@@ -1912,6 +1912,23 @@ export function finishCoordinatorJob(
 ) {
   const finished = withDatabase(execution.project_directory, (database) =>
     transaction(database, () => {
+      // Milestone advisories need their tail risks and verdict intact. The tick
+      // persists this dispatch-bound report as a readable artifact; ordinary job
+      // summaries and all errors retain their existing 60k character budget.
+      const fullMilestoneReport =
+        status === "completed" &&
+        detail !== undefined &&
+        detail.length > 60_000 &&
+        database
+          .statement(
+            "SELECT 1 AS found FROM coordinator_job j " +
+              "JOIN coordinator_dispatch d ON d.key = j.dispatch_key AND d.execution_id = j.execution_id " +
+              "JOIN coordinator_dispatch_action a ON a.dispatch_key = d.key " +
+              "WHERE j.id = ? AND j.execution_id = ? AND j.role = 'architect' AND d.role = 'architect' " +
+              "AND d.subject_id = j.task_id AND d.job_id = j.id " +
+              "AND a.action = 'milestone_review' AND a.subagent_type = 'architect'",
+          )
+          .get<{ found: number }>(id, execution.id)?.found === 1
       const result = database
         .statement(
           `UPDATE coordinator_job SET status = ?, heartbeat_at = ?, finished_at = ?, ${
@@ -1923,7 +1940,7 @@ export function finishCoordinatorJob(
           status,
           Date.now(),
           Date.now(),
-          detail?.slice(0, 60_000) ?? null,
+          (fullMilestoneReport ? detail : detail?.slice(0, 60_000)) ?? null,
           id,
           execution.id,
           coordinatorProcessID,

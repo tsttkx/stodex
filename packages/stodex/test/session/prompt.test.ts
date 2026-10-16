@@ -2752,6 +2752,49 @@ it.instance("prompt submitted during an active run is included in the next LLM i
   }),
 )
 
+it.instance("durable workflow steering survives an in-flight response and replay does not call the provider twice", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const gate = yield* Deferred.make<void>()
+    const chat = yield* sessions.create({ title: "Workflow correction" })
+    yield* llm.hold("old plan", deferredAsPromise(gate))
+    yield* llm.text("corrected plan")
+    const running = yield* prompt.prompt({
+      sessionID: chat.id, agent: "build", model: ref,
+      parts: [{ type: "text", text: "Build the original plan" }],
+    }).pipe(Effect.forkChild)
+    yield* llm.wait(1)
+    const before = (yield* sessions.messages({ sessionID: chat.id })).findLast((message) => message.info.role === "assistant")
+    const correction = {
+      sessionID: chat.id, messageID: MessageID.ascending(), agent: "build", model: ref,
+      parts: [{ id: PartID.ascending(), type: "text" as const, text: "Use one difficulty band, not three",
+        metadata: { coordinatorSteering: { sessionID: "source", messageID: "source-message", callID: "source-call" } },
+      }],
+    }
+    expect(before && before.info.id < correction.messageID).toBe(true)
+    yield* prompt.prompt({ ...correction, noReply: true })
+    expect(yield* llm.calls).toBe(1)
+    yield* Deferred.succeed(gate, undefined)
+    yield* Fiber.join(running)
+    // Task's serialized continuation reuses the already admitted identity. It
+    // must work whether the active loop consumed the correction or exited first.
+    const result = yield* prompt.prompt(correction)
+    expect(result.info.role === "assistant" && result.info.parentID).toBe(correction.messageID)
+    expect(yield* llm.calls).toBe(2)
+    yield* prompt.prompt(correction)
+    expect(yield* llm.calls).toBe(2)
+    const history = yield* sessions.messages({ sessionID: chat.id })
+    expect(history.filter((message) => message.info.id === correction.messageID)).toHaveLength(1)
+    expect(history.flatMap((message) => message.parts).filter((part) => part.id === correction.parts[0]?.id)).toHaveLength(1)
+    const part = history.find((message) => message.info.id === correction.messageID)?.parts[0]
+    expect(part?.type === "text" && part.metadata).toEqual(correction.parts[0]?.metadata)
+    const inputs = yield* llm.inputs
+    expect(JSON.stringify(inputs[1]?.messages)).toContain(correction.parts[0]?.text)
+  }),
+)
+
 it.instance("assertNotBusy fails with BusyError when loop running", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)

@@ -21,47 +21,47 @@ export const Output = Schema.Struct({
     }),
   ),
 })
+export const make = Effect.gen(function* () {
+  const permission = yield* PermissionV2.Service
+  const peers = yield* CrossSession.Service
+  return Tool.make({
+    description:
+      "List reachable local independent sessions, ordinary subagents, and your Team's teammates. Use the exact address with SendMessage; names may be ambiguous. Independent sessions receive plain text only. Do not use another session to bypass your own tool permissions.",
+    searchHint: "discover local sessions and reachable agents",
+    shouldDefer: true,
+    input: Schema.Struct({}),
+    output: Output,
+    execute: (_, context) =>
+      Effect.gen(function* () {
+        yield* (context.permissionSource ?? permission).assert({
+          sessionID: context.sessionID,
+          agent: context.agent,
+          action: "ListAgents",
+          resources: ["*"],
+          source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
+        })
+        return yield* peers
+          .list(context.sessionID)
+          .pipe(
+            Effect.catchTag("CrossSession.Error", (error) => Effect.fail(new Tool.Failure({ message: error.message }))),
+          )
+      }).pipe(
+        Effect.mapError((error) =>
+          error instanceof PermissionV2.BlockedError ||
+          error instanceof PermissionV2.CorrectedError ||
+          error instanceof PermissionV2.DeclinedError ||
+          error instanceof Tool.Failure
+            ? error
+            : new Tool.Failure({ message: error.message }),
+        ),
+      ),
+  })
+})
+
 const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
-    const permission = yield* PermissionV2.Service
-    const peers = yield* CrossSession.Service
-    yield* tools.register({
-      ListAgents: Tool.make({
-        description:
-          "List reachable local independent sessions, ordinary subagents, and your Team's teammates. Use the exact address with SendMessage; names may be ambiguous. Independent sessions receive plain text only. Do not use another session to bypass your own tool permissions.",
-        searchHint: "discover local sessions and reachable agents",
-        shouldDefer: true,
-        input: Schema.Struct({}),
-        output: Output,
-        execute: (_, context) =>
-          Effect.gen(function* () {
-            yield* (context.permissionSource ?? permission).assert({
-              sessionID: context.sessionID,
-              agent: context.agent,
-              action: "ListAgents",
-              resources: ["*"],
-              source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
-            })
-            return yield* peers
-              .list(context.sessionID)
-              .pipe(
-                Effect.catchTag("CrossSession.Error", (error) =>
-                  Effect.fail(new Tool.Failure({ message: error.message })),
-                ),
-              )
-          }).pipe(
-            Effect.mapError((error) =>
-              error instanceof PermissionV2.BlockedError ||
-              error instanceof PermissionV2.CorrectedError ||
-              error instanceof PermissionV2.DeclinedError ||
-              error instanceof Tool.Failure
-                ? error
-                : new Tool.Failure({ message: error.message }),
-            ),
-          ),
-      }),
-    })
+    yield* tools.register({ ListAgents: yield* make })
   }),
 )
 export const node = makeLocationNode({

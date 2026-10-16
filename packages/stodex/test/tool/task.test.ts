@@ -15,9 +15,12 @@ import { SessionEvent } from "@stodex-ai/core/session/event"
 import { SubagentPolicy } from "@stodex-ai/core/session/subagent-policy"
 import { Tool } from "@stodex-ai/core/tool/tool"
 import { AbsolutePath } from "@stodex-ai/core/schema"
+import { Location } from "@stodex-ai/core/location"
 import { InstanceRef } from "@/effect/instance-ref"
 import { Project } from "@/project/project"
 import { CoordinatorV2Tools } from "@/tool/coordinator-v2"
+import { StaticWorkflowMessages } from "@/tool/static-workflow-messages"
+import { CrossSession } from "@stodex-ai/core/session/cross-session"
 import { Agent } from "../../src/agent/agent"
 import { BackgroundJob } from "@/background/job"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -110,7 +113,7 @@ import { TestInstance } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { ModelV2 } from "@stodex-ai/core/model"
-import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
+import { LocationServiceMap, buildLocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
 import fs from "fs"
 import path from "path"
 import { createHash } from "crypto"
@@ -395,7 +398,13 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
     requests,
     authorizations,
     directory: instance.directory,
-    tool: (prompts: TaskPromptOps, deny = false) =>
+    permission,
+    context: { sessionID, assistantMessageID: messageID, agent: AgentV2.ID.make("build"), toolCallID: "v2-static-message" },
+    location: {
+      directory: AbsolutePath.make(instance.directory),
+      project: { id: instance.project.id, directory: AbsolutePath.make(instance.worktree) },
+    },
+    tool: (prompts: TaskPromptOps, deny = false, steering = false) =>
       CoordinatorV2Tools.makeStaticTask(
         { task: () => registry.named().pipe(Effect.map((tools) => tools.task)), prompts },
         ordinary,
@@ -416,6 +425,7 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
             }
           : permission,
         store,
+        steering,
       ),
     call: (
       tool: Tool.AnyTool,
@@ -446,6 +456,34 @@ const v2StaticTask = Effect.fn("TaskToolTest.v2StaticTask")(function* () {
         },
       ),
   }
+})
+
+const workflowMessaging = Effect.fn("TaskToolTest.workflowMessaging")(function* (
+  fixture: Effect.Success<ReturnType<typeof v2StaticTask>>,
+  prompts: TaskPromptOps,
+) {
+  const jobs = yield* BackgroundJob.Service
+  return yield* StaticWorkflowMessages.make({
+    location: fixture.location,
+    background: jobs,
+    task: fixture.tool(prompts, false, true),
+  }).pipe(
+    Effect.provideService(PermissionV2.Service, fixture.permission),
+    Effect.provide(Layer.mock(CrossSession.Service, {
+      list: (sessionID) => Effect.succeed({ current: { sessionID, name: "main" }, agents: [] }),
+    })),
+  )
+})
+
+const admitTestPrompt = Effect.fn("TaskToolTest.admitTestPrompt")(function* (sessions: Session.Interface, input: SessionPrompt.PromptInput) {
+  const info = yield* sessions.updateMessage({
+    id: input.messageID ?? MessageID.ascending(), role: "user", sessionID: input.sessionID,
+    agent: input.agent ?? "coordinator", model: { ...ref, variant: input.variant }, time: { created: Date.now() },
+  })
+  const parts = yield* Effect.forEach(input.parts, (part) => sessions.updatePart({
+    ...part, id: part.id ?? PartID.ascending(), sessionID: input.sessionID, messageID: info.id,
+  } as SessionV1.Part))
+  return { info, parts }
 })
 
 function reply(input: SessionPrompt.PromptInput, text: string): SessionV1.WithParts {
@@ -1934,6 +1972,195 @@ describe("tool.task", () => {
         expect(Tool.definition("Task", tool).inputSchema.properties).toHaveProperty("task_id")
       }),
     30_000,
+  )
+
+  it.instance("Static Workflow SendMessage durably admits corrections while the controller is running and reconciles retries", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const sessions = yield* Session.Service
+      const jobs = yield* BackgroundJob.Service
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const calls: SessionPrompt.PromptInput[] = []
+      const ops: TaskPromptOps = {
+        ...stubOps(),
+        prompt: (input) => Effect.gen(function* () {
+          calls.push(input)
+          if (input.noReply) return yield* admitTestPrompt(sessions, input)
+          if (calls.length === 1) {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(release)
+          }
+          return reply(input, "coordinator response")
+        }),
+      }
+      const launched = yield* fixture.call(fixture.tool(ops), { execution_id: fixture.execution.id })
+      const childID = (launched.structured as { metadata: { sessionId: SessionID } }).metadata.sessionId
+      yield* Deferred.await(started)
+      const messaging = yield* workflowMessaging(fixture, ops)
+      const call = { type: "tool-call" as const, id: fixture.context.toolCallID, name: "SendMessage",
+        input: { to: childID, message: "统一为普及/提高-，不要分成三档", summary: "Correct difficulty" } }
+      const sent = yield* Tool.settle(messaging.SendMessage, call, fixture.context)
+      expect(sent.structured).toMatchObject({ success: true, target: childID })
+      expect(JSON.stringify(sent.structured)).toContain("not yet been confirmed")
+      expect((yield* jobs.get(childID))?.status).toBe("running")
+      expect(calls.filter((input) => !input.noReply)).toHaveLength(1)
+      const admitted = (yield* sessions.messages({ sessionID: childID })).filter((message) =>
+        message.parts.some((part) => part.type === "text" && part.text === call.input.message))
+      expect(admitted).toHaveLength(1)
+      const listed = yield* Tool.settle(messaging.ListAgents,
+        { type: "tool-call", id: "list-static", name: "ListAgents", input: {} }, fixture.context)
+      expect(listed.structured).toMatchObject({ agents: [], static_workflows: [{ address: childID, executionID: fixture.execution.id }] })
+      yield* Tool.settle(messaging.SendMessage, call, fixture.context)
+      expect(calls.filter((input) => input.noReply)).toHaveLength(1)
+      const conflict = yield* Tool.settle(messaging.SendMessage,
+        { ...call, input: { ...call.input, message: "A different correction" } }, fixture.context).pipe(Effect.exit)
+      expect(Exit.isFailure(conflict)).toBe(true)
+      if (Exit.isFailure(conflict)) expect(Cause.pretty(conflict.cause)).toContain("reused with different content")
+      yield* Deferred.succeed(release, undefined)
+      expect((yield* jobs.wait({ id: childID, timeout: 2_000 })).info?.status).toBe("completed")
+      expect(calls.slice(1).every((input) => input.messageID === admitted[0]?.info.id)).toBe(true)
+      expect(new Set(calls.slice(1).flatMap((input) => input.parts.map((part) => part.id))).size).toBe(1)
+      expect(yield* sessions.children(fixture.chat.id)).toHaveLength(1)
+      expect(fixture.requests.some((request) => request.action === "SendMessage")).toBe(true)
+      expect(fixture.requests.some((request) => request.action === "task" && request.resources.includes("coordinator"))).toBe(true)
+    }), 30_000,
+  )
+
+  it.instance("production Location registration advertises Static Workflow messaging adapters", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const background = yield* BackgroundJob.Service
+      const project = yield* Project.Service
+      const registry = yield* ToolRegistry.Service
+      const location = buildLocationServiceMap([], [CoordinatorV2Tools.node({
+        project, background,
+        staticWorkflow: {
+          task: () => registry.named().pipe(Effect.map((tools) => tools.task)),
+          prompts: stubOps(),
+        },
+      })])
+      yield* Effect.gen(function* () {
+        const locations = yield* LocationServiceMap.Service
+        yield* Effect.gen(function* () {
+          const { ToolRegistry } = yield* Effect.promise(() => import("@stodex-ai/core/tool/registry"))
+          const tools = yield* ToolRegistry.Service
+          const materialized = yield* tools.materialize()
+          const send = materialized.definitions.filter((tool) => tool.name === "SendMessage")
+          const list = materialized.definitions.filter((tool) => tool.name === "ListAgents")
+          expect(send).toHaveLength(1)
+          expect(list).toHaveLength(1)
+          expect(send[0]?.description).toContain("Static Workflow")
+          expect(list[0]?.description).toContain("static_workflows")
+          expect(materialized.definitions.some((tool) => tool.name === "Task")).toBe(true)
+        }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: fixture.location.directory }))))
+      }).pipe(Effect.provide(location))
+    }), 30_000,
+  )
+
+  it.instance("Static Workflow correction is visible before continuation from a running planning child", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const sessions = yield* Session.Service
+      const jobs = yield* BackgroundJob.Service
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const observed: string[] = []
+      const turns: SessionPrompt.PromptInput[] = []
+      const ops: TaskPromptOps = {
+        ...stubOps(),
+        prompt: (input) => Effect.gen(function* () {
+          if (input.noReply) return yield* admitTestPrompt(sessions, input)
+          turns.push(input)
+          if (turns.length === 1) {
+            const planning = yield* sessions.create({ parentID: input.sessionID, agent: "architect" })
+            yield* jobs.start({
+              id: planning.id, type: "task", title: "Original planning",
+              metadata: {
+                parentSessionId: input.sessionID, coordinator_execution: fixture.execution.id,
+                coordinator_notification_owner: input.sessionID, coordinator_notification_key: "planning-result",
+              },
+              run: Deferred.await(release).pipe(Effect.as({ output: "old plan" })),
+            })
+            yield* Deferred.succeed(started, undefined)
+            return reply(input, "Waiting for architect")
+          }
+          const history = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
+          observed.push(history.flatMap((message) => message.parts)
+            .filter((part) => part.type === "text").map((part) => part.text).join("\n"))
+          return reply(input, "Use correction before accepting the plan")
+        }),
+      }
+      const launched = yield* fixture.call(fixture.tool(ops), { execution_id: fixture.execution.id })
+      const childID = (launched.structured as { metadata: { sessionId: SessionID } }).metadata.sessionId
+      yield* Deferred.await(started)
+      const messaging = yield* workflowMessaging(fixture, ops)
+      const correction = "Keep all five questions in the same requested difficulty band"
+      yield* Tool.settle(messaging.SendMessage, {
+        type: "tool-call", id: fixture.context.toolCallID, name: "SendMessage", input: { to: childID, message: correction },
+      }, fixture.context)
+      expect(turns).toHaveLength(1)
+      yield* Deferred.succeed(release, undefined)
+      expect((yield* jobs.wait({ id: childID, timeout: 2_000 })).info?.status).toBe("completed")
+      expect(observed[0]).toContain(correction)
+      expect(JSON.stringify(turns[1]?.parts)).toContain("old plan")
+      expect(yield* sessions.children(fixture.chat.id)).toHaveLength(1)
+    }), 30_000,
+  )
+
+  it.instance("Static Workflow SendMessage resumes an idle controller and rejects foreign owners, roles, stopped jobs, and permissions", () =>
+    Effect.gen(function* () {
+      const fixture = yield* v2StaticTask()
+      const sessions = yield* Session.Service
+      const jobs = yield* BackgroundJob.Service
+      const calls: SessionPrompt.PromptInput[] = []
+      const ops: TaskPromptOps = {
+        ...stubOps(),
+        prompt: (input) => Effect.gen(function* () {
+          calls.push(input)
+          if (input.noReply) return yield* admitTestPrompt(sessions, input)
+          return reply(input, "done")
+        }),
+      }
+      const launched = yield* fixture.call(fixture.tool(ops), { execution_id: fixture.execution.id })
+      const childID = (launched.structured as { metadata: { sessionId: SessionID } }).metadata.sessionId
+      yield* jobs.wait({ id: childID })
+      const messaging = yield* workflowMessaging(fixture, ops)
+      const call = { type: "tool-call" as const, id: fixture.context.toolCallID, name: "SendMessage",
+        input: { to: childID, message: "Use the corrected requirements" } }
+      yield* Tool.settle(messaging.SendMessage, call, fixture.context)
+      expect((yield* jobs.wait({ id: childID, timeout: 2_000 })).info?.status).toBe("completed")
+      expect(calls.filter((input) => !input.noReply)).toHaveLength(2)
+      const count = (yield* sessions.messages({ sessionID: childID })).length
+      const foreign = yield* sessions.create({ title: "Unrelated conversation" })
+      const unauthorized = yield* Tool.settle(messaging.SendMessage, call,
+        { ...fixture.context, sessionID: SessionSchema.ID.make(foreign.id) }).pipe(Effect.exit)
+      expect(Exit.isFailure(unauthorized)).toBe(true)
+      const denied = yield* Tool.settle(messaging.SendMessage, call, {
+        ...fixture.context,
+        permissionSource: { ...fixture.permission, assert: () => Effect.fail(new PermissionV2.BlockedError({
+          rules: [{ action: "SendMessage", resource: "*", effect: "deny" }],
+        })) },
+      }).pipe(Effect.exit)
+      expect(Exit.isFailure(denied)).toBe(true)
+      const worker = yield* sessions.create({ parentID: fixture.chat.id, agent: "worker", metadata: {
+        staticWorkflow: { executionID: fixture.execution.id, role: "worker" },
+      } })
+      bindCoordinatorSession(fixture.execution, worker.id)
+      setCoordinatorSessionScope({ execution: fixture.execution, session_id: worker.id, role: "worker" })
+      const role = yield* Tool.settle(messaging.SendMessage, { ...call, input: { ...call.input, to: worker.id } }, fixture.context).pipe(Effect.exit)
+      expect(Exit.isFailure(role)).toBe(true)
+      const foreignList = yield* Tool.settle(messaging.ListAgents,
+        { type: "tool-call", id: "list-foreign", name: "ListAgents", input: {} },
+        { ...fixture.context, sessionID: SessionSchema.ID.make(foreign.id) })
+      expect(foreignList.structured).toMatchObject({ static_workflows: [] })
+      yield* jobs.start({ id: childID, type: "task", run: Effect.never })
+      yield* jobs.cancel(childID)
+      const stopped = yield* Tool.settle(messaging.SendMessage, call, fixture.context).pipe(Effect.exit)
+      expect(Exit.isFailure(stopped)).toBe(true)
+      if (Exit.isFailure(stopped)) expect(Cause.pretty(stopped.cause)).toContain("does not restart")
+      expect((yield* sessions.messages({ sessionID: childID })).length).toBe(count)
+    }), 30_000,
   )
 
   it.instance("V2 Static Workflow preserves execution binding, terminal-state, and permission guards", () =>

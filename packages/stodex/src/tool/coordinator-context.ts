@@ -62,6 +62,7 @@ export interface TaskContextCapsule {
     content: string
   }>
   allowed_paths: string[]
+  context_scope?: { path: string; sha256: string }
   upstream_contracts: Array<{ task_id: string; title: string; outputs: string[]; handoff?: string }>
   downstream_contracts: Array<{ task_id: string; title: string; outputs: string[] }>
   verification: Array<
@@ -228,8 +229,24 @@ export function buildTaskContextCapsule(input: {
   ]
   const declarations = [
     ...(input.task.outputs ?? []),
-    ...(input.role === "worker" ? dependencies.flatMap((task) => task.outputs ?? []) : []),
+    ...dependencies.flatMap((task) => task.outputs ?? []),
   ]
+  const scope = JSON.stringify({
+    execution_id: input.execution.id,
+    task_id: input.task.id,
+    role: input.role,
+    spec_hash: input.spec_hash,
+    declarations: [
+      ...declarations,
+      ...(input.role === "worker"
+        ? anchors.map((file) => path.posix.join(task.workdir.replaceAll("\\", "/"), file))
+        : []),
+    ],
+  })
+  const scopeHash = createHash("sha256").update(scope).digest("hex")
+  const scopePath = path.join(input.execution.directory, "artifacts", input.task.id, `context-scope-${scopeHash}.json`)
+  fs.mkdirSync(path.dirname(scopePath), { recursive: true })
+  fs.writeFileSync(scopePath, scope, "utf-8")
   // Configuration belongs to the task's cwd, not necessarily the execution root.
   // Keep it ahead of broad directory outputs so generated files cannot crowd it out.
   const candidates = [
@@ -324,7 +341,8 @@ export function buildTaskContextCapsule(input: {
     (input.task.outputs?.length ?? 0) > 32 ||
     (input.task.constraints?.verifiers?.length ?? 0) > 8
   // Keep source text out of the dispatch history when testing on-demand delivery.
-  // allowed_paths still drives the existing fetch boundary; this is not evidence.
+  // The bounded index is a preview. The immutable declarations keep fetch access
+  // independent of presentation budgets without scanning entire output directories.
   truncated ||= Boolean(input.referenceArtifacts && allowed.length)
   const files = (input.referenceArtifacts ? [] : allowed).flatMap((relative) => {
     const remaining = Math.max(0, CAPSULE_TOKEN_BUDGET - used - 200)
@@ -379,6 +397,7 @@ export function buildTaskContextCapsule(input: {
     ...(input.referenceArtifacts ? { artifact_delivery: "on-demand" as const } : {}),
     files,
     allowed_paths: allowed,
+    context_scope: { path: scopePath, sha256: scopeHash },
     upstream_contracts: upstream,
     downstream_contracts: downstream,
     verification,
