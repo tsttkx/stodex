@@ -7,7 +7,7 @@ import { mockStodexServer } from "../utils/mock-server"
 const session = fixture.sessions.find((item) => item.id === fixture.sourceID)!
 const href = `/server/${base64Encode(fixture.serverKey)}/session/${session.id}`
 const otherDirectory = "C:/Stodex/UnrelatedProject"
-const create = (page: Page) => page.locator(".web-rail").getByRole("button", { name: "New session", exact: true })
+const create = (page: Page) => page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true })
 const drafts = (page: Page) =>
   page.evaluate(() => {
     const tabs: { type: string; server: string; directory?: string }[] = JSON.parse(

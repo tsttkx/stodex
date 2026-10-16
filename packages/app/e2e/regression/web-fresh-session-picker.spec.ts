@@ -35,7 +35,7 @@ async function setup(page: Page, paths: string[] | null) {
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
   })
   await page.goto("/")
-  await expect(page.locator(".web-rail").getByRole("button", { name: "New session", exact: true })).toBeVisible()
+  await expect(page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true })).toBeVisible()
   expect(await tabs(page)).toEqual([])
   await expect(page.locator('.web-session-sidebar a[data-action="history-session-select"]')).toHaveCount(0)
   return { calls, creates }
@@ -48,7 +48,7 @@ async function tabs(page: Page) {
 test("fresh Web New session selects a native folder and creates only its local draft", async ({ page }) => {
   const directory = "D:\\中文 空项目"
   const state = await setup(page, [directory])
-  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   await expect
@@ -73,7 +73,7 @@ test("fresh Web New session cancellation stays home without creating a draft or 
     (response) =>
       new URL(response.url()).pathname === "/native/directory-picker" && response.request().method() === "POST",
   )
-  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   await response
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await expect(page).toHaveURL("/")

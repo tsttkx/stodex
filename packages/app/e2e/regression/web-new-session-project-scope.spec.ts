@@ -82,7 +82,7 @@ for (const multiple of [false, true]) {
         return { projects: stored.projects, recentlyClosed: stored.recentlyClosed }
       })
     const closedProjects = await catalog()
-    await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+    await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
     await expect(page).toHaveURL(/\/new-session\?draftId=/)
 
     const currentDraft = () =>

@@ -1,8 +1,11 @@
+import { configureAgentViewShortcut, openAgentView } from "../utils/agent-view"
 import { realServerHeaders } from "../utils/real-server-auth"
 import { expect, test, type Page } from "@playwright/test"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { assertUnchangedSessionHistory } from "../utils/session-history-invariant"
+
+test.beforeEach(async ({ page }) => configureAgentViewShortcut(page))
 
 const directory = process.env.STODEX_CAPABILITIES_DIRECTORY ?? ""
 const server = process.env.STODEX_CAPABILITIES_SERVER ?? "http://127.0.0.1:4096"
@@ -201,7 +204,7 @@ test.describe("Real Web compact, foreground branch and background fork", () => {
           memoryDirectory: process.env.STODEX_CAPABILITIES_MEMORY_DIRECTORY,
           forbiddenText: answer,
         })
-        await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+        await openAgentView(page)
         const row = page.locator(`[data-agent-job-id="${child.sessionID}"]`)
         await expect(row).toBeVisible()
         await row.click()
@@ -215,7 +218,7 @@ test.describe("Real Web compact, foreground branch and background fork", () => {
         await page.reload()
         await expect(page.locator('[data-component="session-timeline"]')).toContainText(task ? answer : source.marker)
         expect(conversation(await history(child.sessionID))).toEqual(conversation(copied))
-        await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+        await openAgentView(page)
         await page.getByRole("button", { name: "Main conversation", exact: true }).click()
         await expect(page).toHaveURL(new RegExp(`/session/${source.session.id}$`))
         assertUnchangedSessionHistory(source.messages, await history(source.session.id), {

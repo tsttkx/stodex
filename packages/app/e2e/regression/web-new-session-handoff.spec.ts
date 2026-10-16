@@ -97,7 +97,7 @@ for (const failure of ["none", "connection", "prompt"] as const) {
     await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${previous.id}`)
     await stream.waitForConnection()
     await page.locator('[data-component="prompt-input"]').waitFor()
-    await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+    await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
     await expect(page).toHaveURL(/\/new-session\?draftId=/)
     const text = "FIRST_DRAFT_MESSAGE_MUST_SURVIVE"
     const editor = page.locator('[data-component="prompt-input"]')
@@ -224,7 +224,7 @@ for (const failure of ["none", "connection", "prompt"] as const) {
       return route.fulfill({ json: { data: true } })
     })
     const sidebar = await page.locator(".web-rail").elementHandle()
-    await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+    await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
     await editor.fill(nextText)
     await editor.press("Enter")
     try {

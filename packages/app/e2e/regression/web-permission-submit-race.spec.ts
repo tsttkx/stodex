@@ -141,7 +141,7 @@ for (const destination of ["session", "draft"] as const) {
       await expect(page).toHaveURL(href(fixture.targetID))
     }
     if (destination === "draft") {
-      await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+      await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
       await expect(page).toHaveURL(/\/new-session\?draftId=/)
     }
     const url = page.url()

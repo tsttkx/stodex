@@ -164,6 +164,7 @@ async function setup(
     requests.filter(
       (request) =>
         !["GET", "OPTIONS"].includes(request.method) &&
+        !/^\/web\/session\/[^/]+\/connect$/.test(request.path) &&
         !request.path.endsWith("/runtime/open") &&
         !request.path.endsWith("/runtime/close"),
     )
@@ -376,10 +377,7 @@ test("draft copy/bg stays local and creates no empty session", async ({ page }) 
   await submit(page, "/copy")
   await expect(page.getByText("No assistant message to copy", { exact: true })).toBeVisible()
   await submit(page, "/bg")
-  await expect(page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  )
+  await expect(page.locator(".web-agents")).toBeVisible()
   await expect(page).toHaveURL(original)
   expect(data.mutations()).toEqual([])
 })
@@ -393,10 +391,7 @@ test("a background response after leaving its session does not open Agent View o
     await expect(page).toHaveURL(/\/$/)
     data.gate.resolve()
     await expect.poll(() => data.state.backgrounded).toBe(true)
-    await expect(page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    )
+    await expect(page.locator(".web-agents")).toBeHidden()
     expect(data.mutations()).toHaveLength(1)
   } finally {
     data.gate.resolve()

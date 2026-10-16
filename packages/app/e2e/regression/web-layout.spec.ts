@@ -74,6 +74,9 @@ test("web uses a vertical session list and collapsing it preserves the mounted c
   await expect(page).toHaveTitle(fixture.sessions.find((session) => session.id === fixture.sourceID)!.title)
   const sidebar = page.locator(".web-session-sidebar")
   await expect(sidebar.locator('[data-component="web-session-history"]')).toBeVisible()
+  await expect(page.locator(".web-rail button")).toHaveCount(2)
+  await expect(page.locator(".web-brand")).toBeVisible()
+  await expect(page.locator(".web-rail").getByRole("button", { name: "Settings", exact: true })).toBeVisible()
   await expect(
     sidebar.locator(`a[data-action="history-session-select"][href="${href(fixture.sourceID)}"]`),
   ).toBeVisible()
@@ -96,7 +99,7 @@ test("web uses a vertical session list and collapsing it preserves the mounted c
   expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
 })
 
-test("the new session rail action works after returning home without a registered project", async ({ page }) => {
+test("the sidebar new session action works after returning home without a registered project", async ({ page }) => {
   await setup(page)
   await expect(page.locator(".web-conversation-heading")).toContainText("Uncommitted changes inquiry")
   await page.route(
@@ -105,8 +108,8 @@ test("the new session rail action works after returning home without a registere
   )
   await page.locator(".web-rail").getByRole("button", { name: "Home", exact: true }).last().click()
   await expect(page).toHaveURL("/")
-  await expect(page).toHaveTitle("Stodex")
-  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+  await expect(page).toHaveTitle("Home")
+  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
 })
@@ -141,7 +144,7 @@ test("Web drafts stay out of the session list until the first message is sent", 
     (route) => route.fulfill({ json: {} }),
   )
   const links = page.locator('.web-session-sidebar a[data-action="history-session-select"]')
-  const create = page.locator(".web-rail").getByRole("button", { name: "New session", exact: true })
+  const create = page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true })
   await create.click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   const draft = page.url()

@@ -96,7 +96,7 @@ for (const entry of ["rail", "Home rail", "Home project"] as const) {
     await expect(page.locator('[data-component="web-directory-unavailable"]')).toBeVisible()
     if (entry !== "rail") await page.locator(".web-brand").click()
     if (entry !== "Home project")
-      await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+      await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
     if (entry === "Home project") {
       const project = page.locator('[data-component="home-project-row"]').filter({ hasText: "Removed project 历史" })
       await expect(project).toHaveCount(1)

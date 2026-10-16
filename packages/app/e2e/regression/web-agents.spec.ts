@@ -1,3 +1,4 @@
+import { configureAgentViewShortcut, openAgentView } from "../utils/agent-view"
 import { expect, test, type Page } from "@playwright/test"
 import type { AgentViewInfo } from "@stodex-ai/sdk/v2"
 import { base64Encode } from "@stodex-ai/core/util/encode"
@@ -73,8 +74,9 @@ async function setup(
       ),
     { server: fixture.serverKey, id: fixture.sourceID, secondMain: options.secondMain },
   )
+  await configureAgentViewShortcut(page)
   await page.goto(href(fixture.sourceID))
-  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await openAgentView(page)
   return { item, requests }
 }
 
@@ -174,7 +176,7 @@ test("Refreshing a background fork restores Main conversation from persisted pro
   await page.locator(`[data-agent-job-id="${fixture.targetID}"]`).click()
   await expect(page).toHaveURL(new RegExp(`${fixture.targetID}$`))
   await page.reload()
-  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await openAgentView(page)
   await page.getByRole("button", { name: "Main conversation", exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`${fixture.sourceID}$`))
 })
@@ -182,10 +184,10 @@ test("Refreshing a background fork restores Main conversation from persisted pro
 test("Switching main conversations on the same server updates the Agent return destination", async ({ page }) => {
   await setup(page, { secondMain: true })
   await expect(page.getByRole("button", { name: "Main conversation", exact: true })).toBeVisible()
-  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await page.locator(".web-brand").click()
   await page.locator(`.web-session-list a[href="${href("ses_agent_other_main")}"]`).click()
   await expect(page).toHaveURL(new RegExp("ses_agent_other_main$"))
-  await page.locator(".web-rail").getByRole("button", { name: "Agents", exact: true }).click()
+  await openAgentView(page)
   await page.getByRole("button", { name: "Main conversation", exact: true }).click()
   await expect(page).toHaveURL(new RegExp("ses_agent_other_main$"))
 })

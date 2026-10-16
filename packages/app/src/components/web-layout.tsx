@@ -238,54 +238,6 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
           <button class="web-brand" type="button" aria-label={language.t("home.title")} onClick={home}>
             <Mark class="w-5 h-6" />
           </button>
-          <IconButtonV2
-            icon={
-              <svg
-                viewBox="0 0 24 24"
-                width="20"
-                height="20"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M12 8V4H8" />
-                <rect width="16" height="12" x="4" y="8" rx="2" />
-                <path d="M2 14h2m16 0h2m-13-1v2m6-2v2" />
-              </svg>
-            }
-            size="large"
-            variant="ghost-muted"
-            aria-label={language.t("web.agents.title")}
-            aria-pressed={state.agents}
-            onClick={() => {
-              setState("agents", !state.agents)
-              setPreferences("collapsed", false)
-              if (compact()) setState("open", true)
-            }}
-          />
-          <IconButtonV2
-            icon={<Icon name="grid-plus" />}
-            size="large"
-            variant="ghost-muted"
-            aria-label={language.t("home.title")}
-            aria-current={location.pathname === "/" ? "page" : undefined}
-            onClick={home}
-          />
-          <IconButtonV2
-            icon={<Icon name="edit" />}
-            size="large"
-            variant="ghost-muted"
-            aria-label={language.t("command.session.new")}
-            onClick={() => {
-              setState("agents", false)
-              setState("mainHref", undefined)
-              command.trigger("tab.new")
-              close()
-            }}
-          />
-
           <div class="flex-1" />
           <IconButtonV2
             icon={<Icon name="settings-gear" />}

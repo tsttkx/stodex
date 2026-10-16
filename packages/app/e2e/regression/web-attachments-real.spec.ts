@@ -58,7 +58,7 @@ test.describe("Real Web attachment boundaries", () => {
       { baseURL, directory: root },
     )
     await page.goto("/")
-    await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+    await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
     await expect(page).toHaveURL(/\/new-session\?draftId=/)
     await expect(page.locator('[data-action="prompt-project"]')).toContainText(path.basename(root))
     await page.locator('[data-action="prompt-model"]').click()

@@ -38,7 +38,7 @@ for (const entry of ["Home rail", "Home project"] as const) {
           .filter({ hasText: new URL(url).host })
       await expect(project("Removed picker project").first()).toHaveAttribute("aria-current", "page")
       if (entry === "Home rail")
-        await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+        await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
       if (entry === "Home project") {
         await project("Removed picker project").first().hover()
         await project("Removed picker project")
@@ -91,7 +91,7 @@ test("session directory picker ignores a response after navigating away and back
   page,
 }) => {
   const state = await setup(page)
-  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   try {
     await state.reached.promise
     await expandHistorySession(page.locator(`[data-action="history-session-select"][href="${href(available.id)}"]`))

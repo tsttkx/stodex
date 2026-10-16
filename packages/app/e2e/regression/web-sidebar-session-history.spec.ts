@@ -269,7 +269,7 @@ test("history excludes empty and switch-only sessions while an unsent draft chan
   await expect(page.locator('[data-component="session-timeline"]')).toContainText(
     `Stored transcript for ${withConversation.id}`,
   )
-  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+  await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await page.locator('[data-action="prompt-model"]').click()
   await page
@@ -422,7 +422,7 @@ test("sidebar links support a real new tab and New session retains native direct
     await popup.close()
   }
   await page.bringToFront()
-  await page.locator('.web-rail button[aria-label="New session"]').click()
+  await page.locator('.web-sidebar-actions button').click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await page.locator('[data-action="prompt-project"]').click()
   await page.getByRole("menuitem", { name: "New project", exact: true }).click()

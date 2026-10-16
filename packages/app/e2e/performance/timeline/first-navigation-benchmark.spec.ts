@@ -45,9 +45,9 @@ benchmark.describe("performance: first navigation paint", () => {
       sourceSelector: messageSelector(fixture.expected.sourceMessageIDs.at(-1)!),
       destinationSelector: '[data-component="prompt-input"]',
       contentSelector,
-      clickSelector: '.web-rail button[aria-label="New session"]',
+      clickSelector: '.web-sidebar-actions button',
       navigate: async () => {
-        await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).click()
+        await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
         await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
       },
     })
