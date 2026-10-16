@@ -3,6 +3,8 @@ import path from "node:path"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Database } from "@stodex-ai/core/database/database"
+import { Global } from "@stodex-ai/core/global"
+import { SessionTranscript } from "@stodex-ai/core/session/transcript"
 import { SessionMessageTable, SessionTable } from "@stodex-ai/core/session/sql"
 import { SessionMessage } from "@stodex-ai/schema/session-message"
 import { eq } from "drizzle-orm"
@@ -15,7 +17,7 @@ import { testEffect } from "../lib/effect"
 import { httpApiLayer, requestInDirectory } from "./httpapi-layer"
 
 const it = testEffect(
-  Layer.mergeAll(AppNodeBuilder.build(LayerNode.group([Session.node, Database.node])), httpApiLayer),
+  Layer.mergeAll(AppNodeBuilder.build(LayerNode.group([Session.node, Database.node, Global.node])), httpApiLayer),
 )
 
 afterEach(async () => {
@@ -31,6 +33,7 @@ it.instance(
       const database = yield* Database.Service
       const sessions = yield* Session.Service
       const fs = yield* FileSystem.FileSystem
+      const globalPaths = yield* Global.Service
       const template = yield* sessions.create({ title: "Template" })
       const row = yield* database.db
         .select()
@@ -50,6 +53,18 @@ it.instance(
         { id: SessionID.make("ses_sibling_z"), directory: sibling, title: "shared other task" },
         { id: SessionID.make("ses_nested_z"), directory: nested, title: "shared nested task" },
       ]
+      const transcript = SessionTranscript.filePath(globalPaths.data, entries[0]!.id)
+      const missingTranscript = SessionTranscript.filePath(globalPaths.data, entries[1]!.id)
+      const directoryTranscript = SessionTranscript.filePath(globalPaths.data, entries[2]!.id)
+      const emptyTranscript = SessionTranscript.filePath(globalPaths.data, entries[3]!.id)
+      // The picker must stat existing files, including empty ones, without generating or replaying histories.
+      yield* fs.makeDirectory(path.dirname(transcript), { recursive: true })
+      yield* fs.writeFileString(transcript, "记录大小\n".repeat(1000))
+      yield* fs.makeDirectory(directoryTranscript)
+      yield* fs.writeFileString(emptyTranscript, "")
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach([transcript, directoryTranscript, emptyTranscript], (file) => fs.remove(file).pipe(Effect.ignore)),
+      )
       // All rows deliberately share one Git project; directory filtering must not widen to its root or a path prefix.
       yield* database.db
         .insert(SessionTable)
@@ -78,6 +93,7 @@ it.instance(
       expect(firstRows.map((item) => [item.id, item.title, item.directory])).toEqual([
         [entries[0]!.id, "shared Web task", directory],
       ])
+      expect(firstRows[0]!.fileSize).toBe(13_000)
       expect(first.headers["x-next-cursor"]).toBe("1000")
       expect(first.headers["x-next-cursor-id"]).toBe(entries[0]!.id)
       const next = yield* requestInDirectory(
@@ -89,14 +105,19 @@ it.instance(
         sibling,
       )
       expect(next.status).toBe(200)
-      expect(((yield* next.json) as Session.GlobalInfo[]).map((item) => item.id)).toEqual([entries[1]!.id])
+      const nextRows = (yield* next.json) as Session.GlobalInfo[]
+      expect(nextRows.map((item) => item.id)).toEqual([entries[1]!.id])
+      expect(nextRows[0]).not.toHaveProperty("fileSize")
+      expect(yield* fs.exists(missingTranscript)).toBe(false)
       expect(next.headers["x-next-cursor"]).toBeUndefined()
       const other = yield* requestInDirectory(
         `/experimental/session?${new URLSearchParams({ ...base, directory: sibling })}`,
         directory,
       )
       expect(other.status).toBe(200)
-      expect(((yield* other.json) as Session.GlobalInfo[]).map((item) => item.id)).toEqual([entries[2]!.id])
+      const otherRows = (yield* other.json) as Session.GlobalInfo[]
+      expect(otherRows.map((item) => item.id)).toEqual([entries[2]!.id])
+      expect(otherRows[0]).not.toHaveProperty("fileSize")
       const listing = yield* requestInDirectory(
         `/session?${new URLSearchParams({ directory: base.directory, roots: "true" })}`,
         sibling,
@@ -106,11 +127,16 @@ it.instance(
         entries[1]!.id,
         entries[0]!.id,
       ])
+      yield* fs.writeFileString(transcript, "x".repeat(1_468_006))
       const global = yield* requestInDirectory("/experimental/session?roots=true&search=shared&limit=100", directory)
       expect(global.status).toBe(200)
-      expect(((yield* global.json) as Session.GlobalInfo[]).map((item) => item.id).sort()).toEqual(
+      const globalRows = (yield* global.json) as Session.GlobalInfo[]
+      expect(globalRows.map((item) => item.id).sort()).toEqual(
         entries.map((item) => item.id).sort(),
       )
+      expect(globalRows.find((item) => item.id === entries[0]!.id)?.fileSize).toBe(1_468_006)
+      expect(globalRows.find((item) => item.id === entries[3]!.id)?.fileSize).toBe(0)
+      expect((yield* fs.readFileString(transcript)).length).toBe(1_468_006)
     }),
   { git: true, config: { formatter: false, lsp: false } },
 )

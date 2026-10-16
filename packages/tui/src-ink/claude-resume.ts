@@ -1,9 +1,10 @@
-import type { Session } from "@stodex-ai/sdk/v2"
+import type { GlobalSession, Session } from "@stodex-ai/sdk/v2"
 import { createStodexClient } from "@stodex-ai/sdk/v2"
 import type { TuiInput } from "./types"
 
 export type ResumeSessionQuery = { search?: string; cursor?: number; cursorID?: string }
-export type ResumeSessionPage = { sessions: Session[]; next?: { cursor: number; cursorID?: string } }
+export type ResumeSession = Session & Pick<GlobalSession, "fileSize">
+export type ResumeSessionPage = { sessions: ResumeSession[]; next?: { cursor: number; cursorID?: string } }
 
 export async function loadResumeSessions(
   input: Pick<TuiInput, "url" | "headers" | "fetch" | "directory">,

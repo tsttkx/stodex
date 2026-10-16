@@ -13,6 +13,10 @@ import { SessionSchema } from "./schema"
 
 const PAGE_SIZE = 256
 
+export function filePath(dataDirectory: string, sessionID: string) {
+  return path.join(dataDirectory, "session-transcripts", `${encodeURIComponent(sessionID)}.jsonl`)
+}
+
 type State = {
   readonly semaphore: Semaphore.Semaphore
   initialized: boolean
@@ -48,7 +52,7 @@ const layer = Layer.effect(
       return yield* state.semaphore.withPermit(
         Effect.gen(function* () {
           yield* Effect.tryPromise(() => mkdir(directory, { recursive: true, mode: 0o700 })).pipe(Effect.orDie)
-          const target = path.join(directory, `${encodeURIComponent(sessionID)}.jsonl`)
+          const target = filePath(global.data, sessionID)
           return yield* Effect.acquireUseRelease(
             Effect.tryPromise(() => open(target, state.initialized ? "a" : "w", 0o600)).pipe(Effect.orDie),
             (handle) =>

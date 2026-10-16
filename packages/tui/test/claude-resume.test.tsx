@@ -147,6 +147,39 @@ test("Claude resume panel keeps upstream search, rename, selection, and readable
   }
 })
 
+test.each([50, 100])("resume shows transcript sizes at %s columns without fetching history", async (columns) => {
+  const metadataRequests: Array<boolean | "title" | undefined> = []
+  const harness = renderResume({
+    columns,
+    sessions: [],
+    loadSessions: async () => ({ sessions: [
+      { ...session("ses_size_kb", "Small conversation"), fileSize: 39_322 },
+      { ...session("ses_size_mb", "Large conversation"), fileSize: 1_468_006 },
+      { ...session("ses_size_gb", "Very large conversation"), fileSize: 1_610_612_736 },
+      { ...session("ses_size_zero", "Empty transcript"), fileSize: 0 },
+      session("ses_size_missing", "Older conversation"),
+    ] }),
+    loadMetadata: async (_, cachedOnly) => {
+      metadataRequests.push(cachedOnly)
+      return {}
+    },
+  })
+  try {
+    const list = await waitForFrame(harness, (frame) => frame.includes("Olderconversation"))
+    expect(list).toContain("38.4KB")
+    expect(list).toContain("1.4MB")
+    expect(list).toContain("1.5GB")
+    expect(list.match(/0bytes/g)).toHaveLength(1)
+    expect(list).not.toContain("undefined")
+    expect(list).not.toContain("NaN")
+    await waitFor(() => metadataRequests.length === 5)
+    expect(metadataRequests).toEqual([true, true, true, true, true])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("resume rename reports a failed save and permits a retry", async () => {
   let calls = 0
   const harness = renderResume({

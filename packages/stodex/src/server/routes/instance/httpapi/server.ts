@@ -5,6 +5,7 @@ import * as Socket from "effect/unstable/socket/Socket"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { EffectFlock } from "@stodex-ai/core/util/effect-flock"
 import { Global } from "@stodex-ai/core/global"
+import { LayerNodeFileSystem } from "@stodex-ai/core/effect/app-node-filesystem"
 import * as Observability from "@stodex-ai/core/observability"
 import { Account } from "@/account/account"
 import { Agent } from "@/agent/agent"
@@ -185,7 +186,8 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     configHandlers,
     coordinatorHandlers,
     dynamicWorkflowHandlers,
-    experimentalHandlers,
+    // HttpServer.layerServices supplies a no-op filesystem; transcript metadata needs real file stats.
+    experimentalHandlers.pipe(Layer.provide(LayerNode.compile(LayerNodeFileSystem.filesystem))),
     fileHandlers,
     instanceHandlers,
     mcpHandlers,

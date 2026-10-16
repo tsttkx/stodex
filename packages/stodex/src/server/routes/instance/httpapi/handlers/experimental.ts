@@ -11,7 +11,9 @@ import type { SessionID } from "@/session/schema"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { ToolRegistry } from "@/tool/registry"
 import { Worktree } from "@/worktree"
-import { Effect, Option } from "effect"
+import { Global } from "@stodex-ai/core/global"
+import { SessionTranscript } from "@stodex-ai/core/session/transcript"
+import { Effect, FileSystem, Option } from "effect"
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
@@ -35,6 +37,8 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
     const sessions = yield* Session.Service
     const background = yield* BackgroundJob.Service
     const flags = yield* RuntimeFlags.Service
+    const global = yield* Global.Service
+    const fs = yield* FileSystem.FileSystem
 
     const capabilities = Effect.fn("ExperimentalHttpApi.capabilities")(function* () {
       return { backgroundSubagents: flags.experimentalBackgroundSubagents }
@@ -170,7 +174,17 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
         hasConversation: ctx.query.hasConversation,
       })
       const list = all.length > limit ? all.slice(0, limit) : all
-      return HttpServerResponse.jsonUnsafe(list, {
+      // Inspect only this page. Materializing transcripts here would replay full histories on every resume.
+      const entries = yield* Effect.forEach(
+        list,
+        (item) =>
+          fs.stat(SessionTranscript.filePath(global.data, item.id)).pipe(
+            Effect.map((info) => (info.type === "File" ? { ...item, fileSize: Number(info.size) } : item)),
+            Effect.catch(() => Effect.succeed(item)),
+          ),
+        { concurrency: 8 },
+      )
+      return HttpServerResponse.jsonUnsafe(entries, {
         headers:
           all.length > limit && list.length > 0
             ? {

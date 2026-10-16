@@ -54,6 +54,7 @@ test("resume scopes every metadata page and search to the current directory whil
           id: first ? "ses_z" : "ses_a",
           title: first ? "Fresh Web" : "Older Web",
           directory: "D:/CLI current",
+          fileSize: first ? 39_322 : 1_468_006,
           time: { created: 1, updated: 1000 },
         },
         { id: "ses_child", parentID: "ses_z", title: "Child", time: { created: 1, updated: 1000 } },
@@ -72,6 +73,7 @@ test("resume scopes every metadata page and search to the current directory whil
   try {
     const first = await loadResumeSessions(input, {}, new AbortController().signal)
     expect(first.sessions.map((session) => session.id)).toEqual(["ses_z"])
+    expect(first.sessions[0]?.fileSize).toBe(39_322)
     expect(first.next).toEqual({ cursor: 1000, cursorID: "ses_z" })
     const second = await loadResumeSessions(
       input,
@@ -79,6 +81,7 @@ test("resume scopes every metadata page and search to the current directory whil
       new AbortController().signal,
     )
     expect(second.sessions.map((session) => session.id)).toEqual(["ses_a"])
+    expect(second.sessions[0]?.fileSize).toBe(1_468_006)
     expect(second.next).toBeUndefined()
     expect(requests).toHaveLength(2)
     expect(requests.every((request) => request.directory === undefined && request.authenticated)).toBe(true)

@@ -3061,6 +3061,7 @@ export type GlobalSession = {
     files?: Array<FileDiff>
   }
   project: ProjectSummary | null
+  fileSize?: number
 }
 
 export type McpResource = {

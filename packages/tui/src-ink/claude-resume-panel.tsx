@@ -19,10 +19,11 @@ import { ClaudeSearchBox } from "./claude-search-box"
 import { ClaudeSpinner } from "./claude-spinner"
 import { ClaudeTagTabs } from "./claude-tag-tabs"
 import { claudeSessionDisplayTitle, isDefaultSessionTitle } from "./claude-resume"
-import type { ResumeSessionMetadata, ResumeSessionPage, ResumeSessionQuery } from "./claude-resume"
+import type { ResumeSession, ResumeSessionMetadata, ResumeSessionPage, ResumeSessionQuery } from "./claude-resume"
 import { sessionTag } from "./claude-tag"
 import { useModalOrTerminalSize } from "../src-claude/context/modalContext"
 import { isEnvTruthy } from "../src-claude/utils/envUtils"
+import { formatFileSize } from "../src-claude/utils/format"
 
 type ViewMode = "list" | "search" | "rename"
 
@@ -35,7 +36,7 @@ export function ClaudeResumePanel({
   onSelect,
   onDone,
 }: {
-  sessions: readonly Session[]
+  sessions: readonly ResumeSession[]
   currentSessionID?: string
   loadMetadata: (session: Session, cachedOnly?: boolean | "title", signal?: AbortSignal) => Promise<ResumeSessionMetadata>
   loadSessions?: (query: ResumeSessionQuery, signal: AbortSignal) => Promise<ResumeSessionPage>
@@ -410,7 +411,7 @@ export function ClaudeResumePanel({
             ...filtered.map((log) => ({
               value: log.session.id,
               label: truncateToWidth(log.title.replace(/\s+/g, " ").trim(), Math.max(30, columns - 4)),
-              description: `${relativeTime(log.session.time.updated)}${log.messageCount === undefined ? "" : ` · ${log.messageCount} messages`}${log.tag ? ` · #${log.tag}` : ""}`,
+              description: `${relativeTime(log.session.time.updated)}${log.session.fileSize === undefined ? "" : ` · ${formatFileSize(log.session.fileSize)}`}${log.messageCount === undefined ? "" : ` · ${log.messageCount} messages`}${log.tag ? ` · #${log.tag}` : ""}`,
               dimDescription: true,
             })),
             ...(loadSessions && (page.next || page.error)
