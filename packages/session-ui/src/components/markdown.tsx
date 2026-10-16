@@ -10,7 +10,9 @@ import {
   createResource,
   createSignal,
   createUniqueId,
+  getOwner,
   onCleanup,
+  runWithOwner,
   type Setter,
   splitProps,
 } from "solid-js"
@@ -31,6 +33,7 @@ import { markdownBlockKey, type MarkdownToken } from "./markdown-worker-protocol
 import { shouldResetCodeTokens, type RenderedCodeState } from "./markdown-code-state"
 import { getCachedMarkdown, sanitizeMarkdown, touchCachedMarkdown, type MarkdownCacheEntry } from "./markdown-cache"
 import { inlineCodeKind } from "./markdown-inline-code-kind"
+import { useFileLink } from "../context/file-link"
 
 type RenderedBlock =
   | (MarkdownCacheEntry & { key: string; mode: Exclude<Block["mode"], "code"> })
@@ -364,6 +367,9 @@ export function Markdown(
   const [local, others] = splitProps(props, ["text", "cacheKey", "streaming", "class", "classList"])
   const marked = useMarked()
   const i18n = useI18n()
+  const fileLink = useFileLink()
+  const solidOwner = getOwner()
+  const fileCards = new Map<HTMLElement, VoidFunction>()
   const [root, setRoot] = createSignal<HTMLDivElement>()
   const owner = createUniqueId()
   const activeCodeKeys = new Set<string>()
@@ -485,6 +491,23 @@ export function Markdown(
       disposeCopyButtons(child)
       child.remove()
     }
+    // Only explicit links are decorated. Code, plain paths and ordinary web links stay untouched.
+    if (fileLink) {
+      fileCards.forEach((dispose, node) => {
+        if (container.contains(node)) return
+        dispose()
+        fileCards.delete(node)
+      })
+      container.querySelectorAll<HTMLAnchorElement>("a[href], a[data-file-href]").forEach((link) => {
+        const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
+        if (!fileLink.matches(href)) return
+        const title = link.textContent ?? ""
+        const host = document.createElement("span")
+        host.dataset.markdownFileCard = ""
+        link.replaceWith(host)
+        fileCards.set(host, runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title }), host))!)
+      })
+    }
     container
       .querySelectorAll<HTMLElement>('[data-slot="markdown-copy-button"]')
       .forEach((button) => setCopyState(button, labels, button.dataset.copied === "true"))
@@ -497,6 +520,8 @@ export function Markdown(
 
   onCleanup(() => {
     if (copyCleanup) copyCleanup()
+    fileCards.forEach((dispose) => dispose())
+    fileCards.clear()
     activeCodeKeys.forEach(disposeCode)
     completedCode.clear()
   })

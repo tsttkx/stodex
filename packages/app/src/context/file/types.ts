@@ -15,6 +15,8 @@ export type SelectedLineRange = {
 }
 
 export type FileViewState = {
+  preview?: boolean
+  pdf?: { page: number; zoom: number }
   scrollTop?: number
   scrollLeft?: number
   selectedLines?: SelectedLineRange | null
@@ -26,6 +28,7 @@ export type FileState = {
   loaded?: boolean
   loading?: boolean
   error?: string
+  preview?: boolean
   content?: FileContent
   draft?: string
   baseContent?: string

@@ -20,6 +20,14 @@ const config = {
 }
 
 if (typeof window !== "undefined" && DOMPurify.isSupported) {
+  DOMPurify.addHook("beforeSanitizeAttributes", (node: Element) => {
+    if (!(node instanceof HTMLAnchorElement)) return
+    const href = node.getAttribute("href") ?? ""
+    // Preserve local file targets as inert data, never as navigable file:/drive URLs.
+    if (!/^(?:file:\/\/|[a-z]:[\\/])/i.test(href)) return
+    node.setAttribute("data-file-href", href)
+    node.removeAttribute("href")
+  })
   DOMPurify.addHook("afterSanitizeAttributes", (node: Element) => {
     if (!(node instanceof HTMLAnchorElement)) return
     if (node.target !== "_blank") return

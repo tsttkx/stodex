@@ -160,6 +160,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
           draft.loaded = true
           draft.loading = false
           draft.content = content
+          draft.error = undefined
         }),
       )
     }
@@ -197,8 +198,27 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
       setLoading(file)
 
-      const promise = sdk()
-        .client.file.read({ path: file })
+      const client = sdk().client
+      const promise = Promise.resolve()
+        .then(async () => {
+          // The legacy content endpoint returns empty text for a missing file. Preview must distinguish that from an empty document.
+          if (store.file[file]?.preview || view().preview(file)) {
+            const parent = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "."
+            const result = await client.file.list({ path: parent })
+            const windows = /^[a-z]:/i.test(directory)
+            if (
+              !result.data?.some(
+                (node) =>
+                  node.type === "file" &&
+                  (windows
+                    ? path.normalize(node.path).toLowerCase() === file.toLowerCase()
+                    : path.normalize(node.path) === file),
+              )
+            )
+              throw new Error(language.t("web.fileCard.unavailable"))
+          }
+          return client.file.read({ path: file })
+        })
         .then((x) => {
           if (scope() !== directory || inflight.get(key) !== promise) return
           const content = x.data
@@ -387,6 +407,19 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       },
       get,
       load,
+      async preview(input: string, content?: FileState["content"]) {
+        const key = path.normalize(input)
+        ensure(key)
+        setStore("file", key, "preview", true)
+        view().setPreview(key)
+        if (content) {
+          inflight.delete(`${scope()}\n${key}`)
+          setLoaded(key, content)
+          touchFileContent(key, approxBytes(content))
+          evictContent(new Set([key]))
+        }
+        return load(key)
+      },
       edit,
       save,
       discard(input: string) {
@@ -396,6 +429,10 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         return load(key, { force: true })
       },
       scrollTop,
+      isPreview: (input: string) =>
+        !!store.file[path.normalize(input)]?.preview || !!view().preview(path.normalize(input)),
+      pdf: (input: string) => view().pdf(path.normalize(input)),
+      setPdf: (input: string, pdf: NonNullable<FileViewState["pdf"]>) => view().setPdf(path.normalize(input), pdf),
       scrollLeft,
       setScrollTop,
       setScrollLeft,

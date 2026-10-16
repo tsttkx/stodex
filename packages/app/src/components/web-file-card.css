@@ -1,0 +1,95 @@
+.web-file-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  margin: 12px 0;
+  border: 1px solid #eeeeee;
+  border-radius: 12px;
+  background: #fff;
+  color: #303030;
+  font-family: var(--font-family-sans);
+  text-align: left;
+  line-height: 20px;
+}
+.web-file-card-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.web-file-card-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: #f7f7f6;
+  color: #28caff;
+}
+.web-file-card-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.web-file-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+}
+.web-file-card-type {
+  color: #8a8a8a;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+}
+.web-file-card-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid #ededed;
+  border-radius: 9px;
+  background: transparent;
+  color: #5d5d5d;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.web-file-card-open:hover {
+  background: #f7f7f7;
+}
+.web-file-card button:focus-visible {
+  outline: 2px solid #28caff;
+  outline-offset: 3px;
+}
+[data-markdown-file-card] {
+  display: block;
+}
+[data-slot="user-message-attachments"]:has(.web-file-card) {
+  width: 100%;
+}
+[data-theme="dark"] .web-file-card {
+  background: var(--background-base);
+  color: var(--text-base);
+  border-color: var(--border-weak-base);
+}
+[data-theme="dark"] .web-file-card-icon {
+  background: var(--background-weak);
+}

@@ -1,4 +1,6 @@
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
+import { WebFileLinksProvider } from "@/components/web-file-card"
+import { SessionFileView } from "@/pages/session/file-tabs"
 import { WebSessionLoading } from "@/components/web-session-loading"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebRequestStop } from "@/pages/session/composer/web-request-stop"
@@ -645,6 +647,11 @@ export default function Page() {
   })
   const activeTab = tabState.activeTab
   const activeFileTab = tabState.activeFileTab
+  const activePreviewPath = () => {
+    const tab = activeFileTab()
+    const path = tab ? file.pathFromTab(tab) : undefined
+    return path && file.isPreview(path) ? path : undefined
+  }
   const revertMessageID = createMemo(() => info()?.revert?.messageID)
   const timeline = createTimelineModel({ sessionID: () => params.id, revertMessageID, revert: () => info()?.revert })
   const historyLoading = timeline.history.loading
@@ -2357,9 +2364,10 @@ export default function Page() {
           classes={{ button: compact ? "w-full !py-2" : "w-full" }}
           onClick={() => setStore("mobileTab", "changes")}
         >
-          {hasReview()
-            ? language.plural("session.review.filesChanged", reviewCount())
-            : language.t("session.review.change.other")}
+          {activePreviewPath()?.split("/").at(-1) ??
+            (hasReview()
+              ? language.plural("session.review.filesChanged", reviewCount())
+              : language.t("session.review.change.other"))}
         </Tabs.Trigger>
       </Tabs.List>
     </Tabs>
@@ -2389,18 +2397,25 @@ export default function Page() {
         <Switch>
           <Match when={params.id && mobileChanges()}>
             <div class="relative h-full overflow-hidden">
-              {platform.platform === "web"
-                ? reviewPanelV2()
-                : reviewContent({
-                    diffStyle: "unified",
-                    classes: {
-                      root: "pb-8 [&_[data-slot=session-review-list]]:pb-0",
-                      header: "px-4 !h-16 !pb-4",
-                      container: "px-4",
-                    },
-                    loadingClass: "px-4 py-4 text-text-weak",
-                    emptyClass: "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
-                  })}
+              <Show
+                when={platform.platform === "web" && activePreviewPath() && activeFileTab()}
+                fallback={
+                  platform.platform === "web"
+                    ? reviewPanelV2()
+                    : reviewContent({
+                        diffStyle: "unified",
+                        classes: {
+                          root: "pb-8 [&_[data-slot=session-review-list]]:pb-0",
+                          header: "px-4 !h-16 !pb-4",
+                          container: "px-4",
+                        },
+                        loadingClass: "px-4 py-4 text-text-weak",
+                        emptyClass: "h-full pb-64 -mt-4 flex flex-col items-center justify-center text-center gap-6",
+                      })
+                }
+              >
+                {(tab) => <SessionFileView tab={tab()} />}
+              </Show>
             </div>
           </Match>
           <Match when={params.id}>
@@ -2495,227 +2510,239 @@ export default function Page() {
   )
 
   return (
-    <SessionRouteFrame>
-      <SessionHeader />
-      <Show when={platform.platform === "web"}>
-        <WebConnectionStatus />
-      </Show>
-      <Show when={webWorkbench()}>
-        <WebWorkbenchHeader
-          tabsRef={(element) => setUi("workbenchTabs", element)}
-          width={ui.workbenchWidth}
-          expanded={ui.workbenchExpanded}
-          expand={() => setUi("workbenchExpanded", (value) => !value)}
-          close={() => {
-            view().reviewPanel.close()
-            view().terminal.close()
-            layout.fileTree.close()
-          }}
-        />
-      </Show>
-      <Show when={directoryReady()}>
-        <DirectoryCommands />
-      </Show>
-      <div
-        ref={panelRow}
-        data-component="session-panel-row"
-        data-subagents-open={ui.subagentsOpen}
-        class="flex-1 min-h-0 flex flex-col md:flex-row"
-        classList={{
-          "gap-2 p-2": settings.general.newLayoutDesigns(),
-        }}
-      >
-        <Show when={!isDesktop() && !!params.id && !settings.general.newLayoutDesigns()}>{mobileTabs()}</Show>
-
+    <WebFileLinksProvider
+      enabled={platform.platform === "web"}
+      onOpen={(path) => {
+        setUi("subagentsOpen", false)
+        const tab = file.tab(path)
+        tabs().open(tab)
+        tabs().setActive(tab)
+        openReviewPanel()
+        if (!isDesktop()) setStore("mobileTab", "changes")
+      }}
+    >
+      <SessionRouteFrame>
+        <SessionHeader />
+        <Show when={platform.platform === "web"}>
+          <WebConnectionStatus />
+        </Show>
+        <Show when={webWorkbench()}>
+          <WebWorkbenchHeader
+            tabsRef={(element) => setUi("workbenchTabs", element)}
+            width={ui.workbenchWidth}
+            expanded={ui.workbenchExpanded}
+            expand={() => setUi("workbenchExpanded", (value) => !value)}
+            close={() => {
+              view().reviewPanel.close()
+              view().terminal.close()
+              layout.fileTree.close()
+            }}
+          />
+        </Show>
+        <Show when={directoryReady()}>
+          <DirectoryCommands />
+        </Show>
         <div
-          data-component={platform.platform === "web" ? "session-conversation" : undefined}
+          ref={panelRow}
+          data-component="session-panel-row"
+          data-subagents-open={ui.subagentsOpen}
+          class="flex-1 min-h-0 flex flex-col md:flex-row"
           classList={{
-            "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none transition-[width]": true,
-            "duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
-              platform.platform !== "web" && !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
-          }}
-          style={{
-            width: sessionPanelWidth(),
-            display: webWorkbench() && ui.workbenchExpanded ? "none" : undefined,
+            "gap-2 p-2": settings.general.newLayoutDesigns(),
           }}
         >
-          {settings.general.newLayoutDesigns() ? (
-            <Show when={platform.platform === "web" ? !!sessionPanelKey() : sessionPanelKey()} keyed>
-              {(_) => (
-                <SessionPanelFrame newLayout raised={!!params.id}>
-                  <ErrorBoundary fallback={sessionErrorFallback}>{sessionPanelContent()}</ErrorBoundary>
-                </SessionPanelFrame>
-              )}
-            </Show>
-          ) : (
-            <SessionPanelFrame newLayout={false} raised={!!params.id}>
-              {sessionPanelContent()}
-            </SessionPanelFrame>
-          )}
+          <Show when={!isDesktop() && !!params.id && !settings.general.newLayoutDesigns()}>{mobileTabs()}</Show>
 
-          <Show when={platform.platform === "web"}>
-            <div ref={(element) => setUi("cardElement", element)} data-component="session-card-slot" />
+          <div
+            data-component={platform.platform === "web" ? "session-conversation" : undefined}
+            classList={{
+              "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none transition-[width]": true,
+              "duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
+                platform.platform !== "web" && !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
+            }}
+            style={{
+              width: sessionPanelWidth(),
+              display: webWorkbench() && ui.workbenchExpanded ? "none" : undefined,
+            }}
+          >
+            {settings.general.newLayoutDesigns() ? (
+              <Show when={platform.platform === "web" ? !!sessionPanelKey() : sessionPanelKey()} keyed>
+                {(_) => (
+                  <SessionPanelFrame newLayout raised={!!params.id}>
+                    <ErrorBoundary fallback={sessionErrorFallback}>{sessionPanelContent()}</ErrorBoundary>
+                  </SessionPanelFrame>
+                )}
+              </Show>
+            ) : (
+              <SessionPanelFrame newLayout={false} raised={!!params.id}>
+                {sessionPanelContent()}
+              </SessionPanelFrame>
+            )}
+
+            <Show when={platform.platform === "web"}>
+              <div ref={(element) => setUi("cardElement", element)} data-component="session-card-slot" />
+            </Show>
+
+            <Show when={desktopSessionResizeOpen()}>
+              <Show
+                when={platform.platform === "web"}
+                fallback={
+                  <div onPointerDown={() => size.start()}>
+                    <ResizeHandle
+                      classList={{
+                        "-right-1": settings.general.newLayoutDesigns(),
+                      }}
+                      direction="horizontal"
+                      size={sessionPanelResizedWidth()}
+                      min={SESSION_PANEL_WIDTH_MIN}
+                      max={sessionPanelMax()}
+                      onResize={(width) => {
+                        size.touch()
+                        layout.session.resize(width)
+                      }}
+                    />
+                  </div>
+                }
+              >
+                <WebResizeHandle
+                  label={language.t("session.panel.reviewAndFiles")}
+                  size={sessionPanelResizedWidth()}
+                  min={sessionPanelMin()}
+                  max={sessionPanelMax()}
+                  onStart={() => size.start()}
+                  onResize={(width) => {
+                    size.touch()
+                    setUi("webResizeWidth", width)
+                  }}
+                  onEnd={() => {
+                    const width = ui.webResizeWidth
+                    if (width === undefined) return
+                    layout.session.resize(width)
+                    setUi("webResizeWidth", undefined)
+                  }}
+                />
+              </Show>
+            </Show>
+          </div>
+
+          <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
+            <SessionSidePanel
+              subagentsMount={platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined}
+              canReview={canReview}
+              diffs={reviewDiffs}
+              diffsReady={reviewReady}
+              empty={reviewEmptyText}
+              hasReview={hasReview}
+              reviewHasFocusableContent={hasReview}
+              reviewCount={reviewCount}
+              reviewPanel={reviewPanel}
+              activeDiff={activeReviewFile()}
+              focusReviewDiff={focusReviewDiff}
+              reviewSnap={ui.reviewSnap}
+              size={size}
+            />
           </Show>
-
-          <Show when={desktopSessionResizeOpen()}>
-            <Show
-              when={platform.platform === "web"}
-              fallback={
-                <div onPointerDown={() => size.start()}>
-                  <ResizeHandle
+          <Show when={newSessionDesign()}>
+            <Show when={isDesktop() ? desktopV2PanelLayout().visible : terminalOpen()}>
+              <div
+                ref={(element) => {
+                  setUi("workbenchElement", element)
+                  onCleanup(() => {
+                    if (ui.workbenchElement === element) setUi("workbenchElement", undefined)
+                  })
+                }}
+                data-component="session-workbench"
+                class="min-w-0 h-full flex flex-1 flex-col"
+              >
+                <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
+                  <div class="min-h-0 flex-1">
+                    <SessionSidePanel
+                      workbenchTerminals={webTerminalTabs()}
+                      tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
+                      subagentsMount={
+                        platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined
+                      }
+                      canReview={canReview}
+                      diffs={reviewDiffs}
+                      diffsReady={reviewReady}
+                      empty={reviewEmptyText}
+                      hasReview={hasReview}
+                      reviewHasFocusableContent={() => hasReview() || reviewV2State.sidebarOpened()}
+                      reviewCount={reviewCount}
+                      reviewPanel={reviewPanelV2}
+                      fileBrowserState={reviewV2State}
+                      activeDiff={activeReviewFile()}
+                      focusReviewDiff={focusReviewDiff}
+                      reviewSnap={ui.reviewSnap}
+                      size={size}
+                      stacked={desktopV2PanelLayout().stacked}
+                    />
+                  </div>
+                </Show>
+                <Show when={desktopV2PanelLayout().stacked}>
+                  <div class="relative h-2 shrink-0" onPointerDown={() => size.start()}>
+                    <ResizeHandle
+                      class="!relative !inset-auto !h-full !w-full !transform-none"
+                      direction="vertical"
+                      size={layout.terminal.height()}
+                      min={100}
+                      max={typeof window === "undefined" ? 600 : window.innerHeight * 0.6}
+                      collapseThreshold={50}
+                      onResize={(height) => {
+                        size.touch()
+                        layout.terminal.resize(height)
+                      }}
+                      onCollapse={() => view().terminal.close()}
+                    />
+                  </div>
+                </Show>
+                <Show when={terminalOpen() && !webTerminalTabs()}>
+                  <div
                     classList={{
-                      "-right-1": settings.general.newLayoutDesigns(),
+                      "min-h-0 shrink-0": desktopV2PanelLayout().stacked,
+                      "min-h-0 flex-1": !desktopV2PanelLayout().stacked,
                     }}
-                    direction="horizontal"
-                    size={sessionPanelResizedWidth()}
-                    min={SESSION_PANEL_WIDTH_MIN}
-                    max={sessionPanelMax()}
-                    onResize={(width) => {
-                      size.touch()
-                      layout.session.resize(width)
-                    }}
-                  />
-                </div>
-              }
-            >
-              <WebResizeHandle
-                label={language.t("session.panel.reviewAndFiles")}
-                size={sessionPanelResizedWidth()}
-                min={sessionPanelMin()}
-                max={sessionPanelMax()}
-                onStart={() => size.start()}
-                onResize={(width) => {
-                  size.touch()
-                  setUi("webResizeWidth", width)
-                }}
-                onEnd={() => {
-                  const width = ui.webResizeWidth
-                  if (width === undefined) return
-                  layout.session.resize(width)
-                  setUi("webResizeWidth", undefined)
-                }}
-              />
+                  >
+                    <TerminalPanelV2 stacked={desktopV2PanelLayout().stacked} />
+                  </div>
+                </Show>
+              </div>
             </Show>
+          </Show>
+          <Show when={platform.platform === "web" && directoryReady() && params.id}>
+            <WebSubagents
+              sdk={sdk()}
+              sync={serverSync()}
+              sessionID={params.id!}
+              opened={ui.subagentsOpen}
+              panelMount={ui.subagentsMount}
+              cardMount={ui.cardElement}
+              cardAutomatic={true}
+              cardFixed={
+                (desktopSessionResizeOpen()
+                  ? sessionPanelResizedWidth()
+                  : (sessionPanelAvailable() ?? 0) - (desktopFileTreeOpen() ? layout.fileTree.width() : 0)) >= 1140
+              }
+              onOpenChange={openSubagents}
+              onOpenFile={(path) => {
+                setUi("subagentsOpen", false)
+                openReviewFile(path)
+              }}
+              onOpenReview={() => {
+                setUi("subagentsOpen", false)
+                if (!isDesktop()) setStore("mobileTab", "changes")
+                view().review.setMode("turn")
+                tabs().setActive("review")
+                openReviewPanel()
+              }}
+            />
           </Show>
         </div>
 
-        <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
-          <SessionSidePanel
-            subagentsMount={platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined}
-            canReview={canReview}
-            diffs={reviewDiffs}
-            diffsReady={reviewReady}
-            empty={reviewEmptyText}
-            hasReview={hasReview}
-            reviewHasFocusableContent={hasReview}
-            reviewCount={reviewCount}
-            reviewPanel={reviewPanel}
-            activeDiff={activeReviewFile()}
-            focusReviewDiff={focusReviewDiff}
-            reviewSnap={ui.reviewSnap}
-            size={size}
-          />
+        <Show when={directoryReady() && !newSessionDesign()}>
+          <TerminalPanel />
         </Show>
-        <Show when={newSessionDesign()}>
-          <Show when={isDesktop() ? desktopV2PanelLayout().visible : terminalOpen()}>
-            <div
-              ref={(element) => {
-                setUi("workbenchElement", element)
-                onCleanup(() => {
-                  if (ui.workbenchElement === element) setUi("workbenchElement", undefined)
-                })
-              }}
-              data-component="session-workbench"
-              class="min-w-0 h-full flex flex-1 flex-col"
-            >
-              <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
-                <div class="min-h-0 flex-1">
-                  <SessionSidePanel
-                    workbenchTerminals={webTerminalTabs()}
-                    tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
-                    subagentsMount={
-                      platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined
-                    }
-                    canReview={canReview}
-                    diffs={reviewDiffs}
-                    diffsReady={reviewReady}
-                    empty={reviewEmptyText}
-                    hasReview={hasReview}
-                    reviewHasFocusableContent={() => hasReview() || reviewV2State.sidebarOpened()}
-                    reviewCount={reviewCount}
-                    reviewPanel={reviewPanelV2}
-                    fileBrowserState={reviewV2State}
-                    activeDiff={activeReviewFile()}
-                    focusReviewDiff={focusReviewDiff}
-                    reviewSnap={ui.reviewSnap}
-                    size={size}
-                    stacked={desktopV2PanelLayout().stacked}
-                  />
-                </div>
-              </Show>
-              <Show when={desktopV2PanelLayout().stacked}>
-                <div class="relative h-2 shrink-0" onPointerDown={() => size.start()}>
-                  <ResizeHandle
-                    class="!relative !inset-auto !h-full !w-full !transform-none"
-                    direction="vertical"
-                    size={layout.terminal.height()}
-                    min={100}
-                    max={typeof window === "undefined" ? 600 : window.innerHeight * 0.6}
-                    collapseThreshold={50}
-                    onResize={(height) => {
-                      size.touch()
-                      layout.terminal.resize(height)
-                    }}
-                    onCollapse={() => view().terminal.close()}
-                  />
-                </div>
-              </Show>
-              <Show when={terminalOpen() && !webTerminalTabs()}>
-                <div
-                  classList={{
-                    "min-h-0 shrink-0": desktopV2PanelLayout().stacked,
-                    "min-h-0 flex-1": !desktopV2PanelLayout().stacked,
-                  }}
-                >
-                  <TerminalPanelV2 stacked={desktopV2PanelLayout().stacked} />
-                </div>
-              </Show>
-            </div>
-          </Show>
-        </Show>
-        <Show when={platform.platform === "web" && directoryReady() && params.id}>
-          <WebSubagents
-            sdk={sdk()}
-            sync={serverSync()}
-            sessionID={params.id!}
-            opened={ui.subagentsOpen}
-            panelMount={ui.subagentsMount}
-            cardMount={ui.cardElement}
-            cardAutomatic={true}
-            cardFixed={
-              (desktopSessionResizeOpen()
-                ? sessionPanelResizedWidth()
-                : (sessionPanelAvailable() ?? 0) - (desktopFileTreeOpen() ? layout.fileTree.width() : 0)) >= 1140
-            }
-            onOpenChange={openSubagents}
-            onOpenFile={(path) => {
-              setUi("subagentsOpen", false)
-              openReviewFile(path)
-            }}
-            onOpenReview={() => {
-              setUi("subagentsOpen", false)
-              if (!isDesktop()) setStore("mobileTab", "changes")
-              view().review.setMode("turn")
-              tabs().setActive("review")
-              openReviewPanel()
-            }}
-          />
-        </Show>
-      </div>
-
-      <Show when={directoryReady() && !newSessionDesign()}>
-        <TerminalPanel />
-      </Show>
-    </SessionRouteFrame>
+      </SessionRouteFrame>
+    </WebFileLinksProvider>
   )
 }

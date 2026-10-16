@@ -45,6 +45,7 @@ import { ToolErrorCard } from "./tool-error-card"
 import { Checkbox } from "@stodex-ai/ui/checkbox"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { Markdown } from "./markdown"
+import { useFileLink } from "../context/file-link"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { getDirectory as _getDirectory, getFilename } from "@stodex-ai/core/util/path"
 import { checksum } from "@stodex-ai/core/util/encode"
@@ -1217,6 +1218,7 @@ export function UserMessageDisplay(props: {
   const files = createMemo(() => (props.parts?.filter((p) => p.type === "file") as FilePart[]) ?? [])
 
   const attachments = createMemo(() => files().filter(attached))
+  const fileLink = useFileLink()
 
   const inlineFiles = createMemo(() => files().filter(inline))
 
@@ -1280,6 +1282,7 @@ export function UserMessageDisplay(props: {
             {(file) => {
               const type = kind(file)
               const name = file.filename ?? i18n.t("ui.message.attachment.alt")
+              if (fileLink?.matches(file.url)) return fileLink.render({ href: file.url, title: name, id: file.id, mime: file.mime })
 
               return (
                 <div

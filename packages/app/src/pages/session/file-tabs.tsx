@@ -22,6 +22,7 @@ import { useSessionLayout } from "@/pages/session/session-layout"
 import { createSessionTabs } from "@/pages/session/helpers"
 
 const WebFileEditor = lazy(() => import("@/components/web-file-editor"))
+const WebFilePreview = lazy(() => import("@/components/web-file-preview"))
 
 function FileCommentMenu(props: {
   moreLabel: string
@@ -468,12 +469,25 @@ export function SessionFileView(props: { tab: string }) {
 
   return (
     <Show
-      when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
-      fallback={content()}
+      when={
+        platform.platform === "web" && ((path() && file.isPreview(path()!)) || path()?.toLowerCase().endsWith(".pdf"))
+      }
+      fallback={
+        <Show
+          when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
+          fallback={content()}
+        >
+          <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
+            <Show when={path()} keyed>
+              {(path) => <WebFileEditor path={path} active={activeFileTab() === props.tab} />}
+            </Show>
+          </Suspense>
+        </Show>
+      }
     >
       <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
         <Show when={path()} keyed>
-          {(path) => <WebFileEditor path={path} active={activeFileTab() === props.tab} />}
+          {(path) => <WebFilePreview path={path} />}
         </Show>
       </Suspense>
     </Show>

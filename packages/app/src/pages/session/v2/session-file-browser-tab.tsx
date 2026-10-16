@@ -39,6 +39,10 @@ export function SessionFileBrowserTab(props: {
   filterRef?: (element: HTMLInputElement) => void
 }) {
   const file = useFile()
+  const preview = createMemo(() => {
+    const path = file.pathFromTab(props.tab)
+    return !!path && file.isPreview(path)
+  })
   const language = useLanguage()
   const layout = useLayout()
   const sdk = useSDK()
@@ -95,7 +99,7 @@ export function SessionFileBrowserTab(props: {
   return (
     <Tabs.Content value={props.tab} class="h-full min-h-0 overflow-hidden">
       <SessionFilePanelV2
-        toolbar
+        toolbar={!preview()}
         toolbarStart={
           <>
             <SessionReviewV2SidebarToggle opened={props.state.sidebarOpened()} onToggle={props.state.toggleSidebar} />
@@ -106,7 +110,7 @@ export function SessionFileBrowserTab(props: {
         }
         sidebar={
           <SessionReviewV2Sidebar
-            open={props.state.sidebarOpened()}
+            open={!preview() && props.state.sidebarOpened()}
             title={<span class="truncate">{title()}</span>}
             filter={filter()}
             onFilterChange={setFilter}

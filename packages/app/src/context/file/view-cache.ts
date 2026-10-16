@@ -112,6 +112,26 @@ function createViewSession(scope: ServerScope, dir: string, id: string | undefin
 
   return {
     ready,
+    preview: (path: string) => storeEntry(view.file, path)?.preview,
+    setPreview(path: string) {
+      setView(
+        produce((draft) => {
+          const file = draft.file[path] ?? (draft.file[path] = {})
+          file.preview = true
+        }),
+      )
+      pruneView(path)
+    },
+    pdf: (path: string) => storeEntry(view.file, path)?.pdf,
+    setPdf(path: string, pdf: NonNullable<FileViewState["pdf"]>) {
+      setView(
+        produce((draft) => {
+          const file = draft.file[path] ?? (draft.file[path] = {})
+          file.pdf = pdf
+        }),
+      )
+      pruneView(path)
+    },
     scrollTop,
     scrollLeft,
     selectedLines,

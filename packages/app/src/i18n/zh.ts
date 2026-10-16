@@ -3,6 +3,20 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.fileCard.openWith": "打开方式",
+  "web.fileCard.sidebar": "在侧栏中打开",
+  "web.fileCard.newTab": "在新标签页中打开",
+  "web.fileCard.download": "下载文件",
+  "web.fileCard.pdf": "PDF 文档",
+  "web.fileCard.text": "文本文档",
+  "web.fileCard.file": "文件",
+  "web.fileCard.unavailable": "无法打开此文件",
+  "web.fileCard.unsupported": "暂不支持预览此格式，请从文件卡片下载后打开。",
+  "web.fileCard.previousPage": "上一页",
+  "web.fileCard.nextPage": "下一页",
+  "web.fileCard.zoomOut": "缩小",
+  "web.fileCard.zoomIn": "放大",
+  "web.fileCard.fitWidth": "适合宽度",
   "web.directory.unavailable.title": "工作目录不可用",
   "web.directory.missing": "工作目录已不存在。",
   "web.directory.notDirectory": "工作目录路径不是文件夹。",
