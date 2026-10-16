@@ -10,6 +10,8 @@ import { SessionProjector } from "@stodex-ai/core/session/projector"
 import { AccessToken, AccountID, OrgID, RefreshToken } from "../../src/account/schema"
 import { AccountRepo } from "../../src/account/repo"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
+import { InstanceRef } from "../../src/effect/instance-ref"
+import { AbsolutePath } from "@stodex-ai/core/schema"
 import { Session } from "@/session/session"
 import type { SessionID } from "../../src/session/schema"
 import { ShareNext } from "@/share/share-next"
@@ -83,6 +85,61 @@ beforeEach(async () => {
 })
 
 describe("ShareNext", () => {
+  for (const context of ["missing", "different"] as const) {
+    it.live(`share subscriptions use the subscribed directory when publisher context is ${context}`, () =>
+      provideTmpdirInstance(() => {
+        const seen: string[] = []
+        const client = HttpClient.make((req) => {
+          if (req.url.endsWith("/api/share"))
+            return Effect.succeed(
+              json(req, {
+                id: "shr_scoped",
+                secret: "test_secret",
+                url: "https://legacy-share.example.com/share/scoped",
+              }),
+            )
+          if (req.url.endsWith("/sync") && req.body._tag === "Uint8Array")
+            seen.push(new TextDecoder().decode(req.body.body))
+          return Effect.succeed(json(req, { ok: true }))
+        })
+        return Effect.gen(function* () {
+          const events = yield* EventV2Bridge.Service
+          const service = yield* ShareNext.Service
+          const sessions = yield* Session.Service
+          const instance = yield* InstanceRef
+          if (!instance) return yield* Effect.die("Missing fixture instance")
+          const session = yield* sessions.create({ title: "scoped share" })
+          yield* service.init()
+          yield* service.create(session.id)
+          const publish = events.publish(
+            Session.Event.Diff,
+            {
+              sessionID: session.id,
+              diff: [{ file: "scoped.txt", patch: "", additions: 1, deletions: 0, status: "added" }],
+            },
+            { location: { directory: AbsolutePath.make(instance.directory) } },
+          )
+          if (context === "missing") yield* publish.pipe(Effect.provideService(InstanceRef, undefined))
+          if (context === "different") yield* provideTmpdirInstance(() => publish)
+          const body = yield* pollWithTimeout(
+            Effect.sync(() => seen.find((body) => body.includes("scoped.txt"))),
+            "missing scoped share sync",
+            "3 seconds",
+          )
+          expect(JSON.parse(body)).toMatchObject({
+            secret: "test_secret",
+            data: expect.arrayContaining([
+              {
+                type: "session_diff",
+                data: [{ file: "scoped.txt", patch: "", additions: 1, deletions: 0, status: "added" }],
+              },
+            ]),
+          })
+        }).pipe(Effect.provide(integrationLayer(client)))
+      }),
+    )
+  }
+
   it.live("request uses legacy share API without active org account", () =>
     provideTmpdirInstance(
       () =>

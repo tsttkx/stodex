@@ -1589,6 +1589,11 @@ const layer = Layer.effect(
           part.state.status === "completed" &&
           Schema.is(Schema.Struct({ sessionResponseBoundary: Schema.Literal(true) }))(part.state.structured.metadata))
       const singleResponse = workflowNotification || workflowProgressResponse
+      const responseGuidance = workflowNotification
+        ? "This turn reports a trusted background workflow notification. Give one concise response summarizing only the supplied milestone, warning, blocker, or final result, then stop. If user input is needed, accurately relay the question. Do not poll, inspect status, launch or retry tasks, or resume execution; the workflow coordinator owns that work. Do not claim completion beyond the notification's evidence."
+        : workflowProgressResponse
+          ? "TaskOutput returned a snapshot of a background task or workflow. Answer the user's progress question now, in the conversation's language, then stop. Summarize the current phase, verified completed work, ongoing work, blockers and any unknowns using only this snapshot. Distinguish a finished child task from the overall workflow state. Do not poll again, wait, launch or retry tasks, or claim results that the snapshot does not establish. The workflow coordinator owns execution independently."
+          : undefined
       const subtask = lastUser?.type === "user" && !singleResponse ? lastUser.subtask : undefined
       const commandCallID = lastUser ? `command_${lastUser.id}` : undefined
       const pendingSubtask = subtask && !entries.slice(lastUserIndex + 1).some((entry) =>
@@ -1991,12 +1996,7 @@ const layer = Layer.effect(
               session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
               ? [SystemPart.make(TaskNotification.reportingGuidance)] : []),
             SystemPart.make(`You are powered by the model ${model.provider}/${model.id}.`),
-            ...(workflowNotification ? [SystemPart.make(
-              "This turn reports a trusted background workflow notification. Give one concise response summarizing only the supplied milestone, warning, blocker, or final result, then stop. If user input is needed, accurately relay the question. Do not poll, inspect status, launch or retry tasks, or resume execution; the workflow coordinator owns that work. Do not claim completion beyond the notification's evidence.",
-            )] : []),
-            ...(workflowProgressResponse ? [SystemPart.make(
-              "TaskOutput returned a snapshot of a background task or workflow. Answer the user's progress question now, in the conversation's language, then stop. Summarize the current phase, verified completed work, ongoing work, blockers and any unknowns using only this snapshot. Distinguish a finished child task from the overall workflow state. Do not poll again, wait, launch or retry tasks, or claim results that the snapshot does not establish. The workflow coordinator owns execution independently.",
-            )] : []),
+            ...(responseGuidance ? [SystemPart.make(responseGuidance)] : []),
           ],
           messages: todoReminder
             ? [...messagesWithMCPInstructions, Message.make({ role: "user", content: todoReminder })]
@@ -2120,7 +2120,9 @@ const layer = Layer.effect(
         })
       }
       latestCacheSafeParams.set(session.id, {
-        systemPrompt: request.system,
+        // A notification's single-response restrictions belong to that turn,
+        // not to the maintenance forks that update memory after it finishes.
+        systemPrompt: request.system.filter(part => part.text !== responseGuidance),
         userContext: cacheSafeParams.userContext,
         systemContext: {},
         additionalDirectoryContext: cacheSafeParams.additionalDirectoryContext,
@@ -2128,7 +2130,7 @@ const layer = Layer.effect(
           ...cacheSafeParams.toolUseContext,
           agent: agent.id,
           model,
-          toolMaterialization: baseToolMaterialization,
+          toolMaterialization: singleResponse ? cacheSafeParams.toolUseContext.toolMaterialization : baseToolMaterialization,
         },
         forkContextMessages: request.messages,
       })
@@ -2787,7 +2789,9 @@ const layer = Layer.effect(
               }),
             )
           }
-          if (publisher.hasProviderError())
+          // Decoder/transport failures throw instead of emitting provider-error.
+          // Settle pending input only after already-started local tools finish.
+          if (publisher.hasProviderError() || stream._tag === "Failure")
             yield* withPublication(
               publisher.failUnsettledTools(
                 "Provider stream ended before this tool call completed. The tool was not executed and made no changes. Retry using smaller, independently verifiable batches.",

@@ -247,6 +247,8 @@ const layer = Layer.effect(
             events.listen((event) => {
               if (event.type !== def.type || event.location?.directory !== _ctx.directory) return Effect.void
               return fn(event.data as EventV2.Data<D>, event.id, event.location).pipe(
+                // Core and replay publishers need not carry this legacy instance.
+                Effect.provideService(InstanceRef, _ctx),
                 Effect.catchCause((cause) =>
                   Effect.logError("share subscriber failed", { type: def.type, cause: cause }),
                 ),
@@ -281,7 +283,6 @@ const layer = Layer.effect(
         yield* watch(Session.Event.Deleted, (data, eventID, location) =>
           cleanup(eventID, location).pipe(
             locks.withLock(data.sessionID),
-            Effect.provideService(InstanceRef, _ctx),
             Effect.catchCause(() => Effect.logWarning("share deletion pending", { sessionID: data.sessionID })),
           ),
         )

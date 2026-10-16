@@ -13,6 +13,7 @@ import {
   ProviderInternalReason,
   TransportReason,
   InvalidRequestReason,
+  InvalidProviderOutputReason,
   type LLMClientShape,
   type LLMRequest,
 } from "@stodex-ai/llm"
@@ -1096,7 +1097,15 @@ const verifyPartialFlushOnFailure = (kind: FragmentKind) =>
         type: "assistant",
         finish: "error",
         error: { type: "unknown", message: "Provider unavailable" },
-        content: [fixture.expectedContent],
+        content: [
+          kind === "tool input"
+            ? {
+                type: "tool",
+                id: fragmentID(kind, "partial"),
+                state: { status: "error", error: { message: expect.stringContaining("not executed") } },
+              }
+            : fixture.expectedContent,
+        ],
       },
     ])
   })
@@ -6140,6 +6149,122 @@ describe("SessionRunnerLLM", () => {
     return runner
   })
 
+  for (const boundary of ["notification", "progress"] as const) {
+    it.effect(`${boundary} response retains Edit for session memory without exposing tools to the response`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        autoMemoryEnabled = true
+        yield* sessionMemoryFixture("Workflow summary retained")
+        const session = yield* SessionV2.Service
+        const database = yield* Database.Service
+        const events = yield* EventV2.Service
+        const filesystem = yield* FSUtil.Service
+        const global = yield* Global.Service
+        if (boundary === "notification")
+          yield* SessionInput.admit(database.db, events, {
+            id: SessionMessage.ID.make("msg_workflow_notification_memory"),
+            sessionID,
+            prompt: Prompt.make({ text: "Report the completed milestone once." }),
+            delivery: "queue",
+            provenance: { taskNotification: true, workflowNotification: true, origin: { kind: "task-notification" } },
+          })
+        if (boundary === "progress") {
+          const registry = yield* ToolRegistry.Service
+          yield* registry.register({
+            TaskOutput: Tool.make({
+              description: "Return a workflow progress snapshot",
+              input: Schema.Struct({}),
+              output: Schema.Struct({ metadata: Schema.Struct({ sessionResponseBoundary: Schema.Boolean }) }),
+              execute: () => Effect.succeed({ metadata: { sessionResponseBoundary: true } }),
+            }),
+          })
+          yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Report workflow progress" }), resume: false })
+        }
+        routedResponses = new Map([
+          [
+            "repl_main_thread",
+            [
+              ...(boundary === "progress"
+                ? [
+                    [
+                      LLMEvent.stepStart({ index: 0 }),
+                      LLMEvent.toolCall({ id: "memory-progress", name: "TaskOutput", input: {} }),
+                      LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+                      LLMEvent.finish({ reason: "tool-calls" }),
+                    ],
+                  ]
+                : []),
+              [
+                ...fragmentFixture("text", "notification-memory-parent", ["Milestone complete"]).partialEvents,
+                LLMEvent.textEnd({ id: "notification-memory-parent" }),
+                LLMEvent.stepFinish({
+                  index: 0,
+                  reason: "stop",
+                  usage: {
+                    inputTokens: 11_000,
+                    nonCachedInputTokens: 11_000,
+                    outputTokens: 50,
+                    reasoningTokens: 0,
+                    cacheReadInputTokens: 0,
+                  },
+                }),
+                LLMEvent.finish({ reason: "stop" }),
+              ],
+            ],
+          ],
+          [
+            "extract_memories",
+            [fragmentFixture("text", "notification-memory-extract", ["No new persistent memories"]).completeEvents],
+          ],
+        ])
+
+        yield* session.resume(sessionID)
+        yield* waitForRequestCount(boundary === "progress" ? 4 : 3)
+        expect(
+          requests
+            .find((request) => request.querySource === "session_memory")
+            ?.tools.some((tool) => tool.name === "edit"),
+        ).toBe(true)
+        yield* waitForRequestCount(boundary === "progress" ? 5 : 4)
+        const summaryPath = path.join(global.config, "projects", "-project", sessionID, "session-memory", "summary.md")
+        const readSummary = filesystem.readFileString(summaryPath).pipe(Effect.orDie)
+        yield* readSummary.pipe(
+          Effect.repeat({ while: (text) => !text.includes("Workflow summary retained") }),
+          Effect.timeout("5 seconds"),
+        )
+
+        const main = requests.filter((request) => request.querySource === "repl_main_thread")
+        const memory = requests.filter((request) => request.querySource === "session_memory")
+        const guidance =
+          boundary === "notification" ? "Give one concise response" : "Answer the user's progress question now"
+        expect(main).toHaveLength(boundary === "progress" ? 2 : 1)
+        expect(main.at(-1)!.tools).toEqual([])
+        expect(main.at(-1)!.system.some((part) => part.text.includes(guidance))).toBe(true)
+        expect(memory).toHaveLength(2)
+        expect(memory[0]!.tools.some((tool) => tool.name === "edit")).toBe(true)
+        expect(memory[0]!.system.some((part) => part.text.includes(guidance))).toBe(false)
+        expect(memory[0]!.system.some((part) => part.text.includes(systemBaseline))).toBe(true)
+        expect(yield* readSummary).toContain("Workflow summary retained")
+        const children = yield* database.db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(eq(SessionTable.parent_id, sessionID))
+          .all()
+          .pipe(Effect.orDie)
+        const content = yield* Effect.forEach(children, (child) => session.context(child.id))
+        expect(
+          content.flat().flatMap((message) => (message.type === "assistant" ? message.content : [])),
+        ).toContainEqual(
+          expect.objectContaining({
+            type: "tool",
+            name: "edit",
+            state: expect.objectContaining({ status: "completed" }),
+          }),
+        )
+      }),
+    )
+  }
+
   for (const successfulTurns of [0, 1]) {
     it.effect(`stops a failed session memory edit after ${successfulTurns} successful turns without another provider request`, () =>
       Effect.gen(function* () {
@@ -11164,6 +11289,100 @@ describe("SessionRunnerLLM", () => {
       expect(executions).toEqual([])
     }),
   )
+
+  for (const status of ["completed", "running"] as const) {
+    it.effect(`settles partial tool input after a thrown stream parsing error and preserves ${status} tools`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        executions.length = 0
+        const session = yield* SessionV2.Service
+        yield* session.prompt({
+          sessionID,
+          prompt: Prompt.make({ text: "Run one complete tool then receive broken input" }),
+          resume: false,
+        })
+        const completed = yield* Deferred.make<void>()
+        const failed = yield* Deferred.make<void>()
+        if (status === "running") {
+          toolExecutionGate = yield* Deferred.make<void>()
+          toolExecutionsStarted = yield* Deferred.make<void>()
+          toolExecutionsReady = 1
+        }
+        const events = yield* EventV2.Service
+        const unsubscribe = yield* events.listen((event) =>
+          Schema.is(SessionEvent.Tool.Success)(event) && event.data.sessionID === sessionID
+            ? Deferred.succeed(completed, undefined).pipe(Effect.asVoid)
+            : Schema.is(SessionEvent.Step.Failed)(event) && event.data.sessionID === sessionID
+              ? Deferred.succeed(failed, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        )
+        yield* Effect.addFinalizer(() => unsubscribe)
+        responseStream = Stream.concat(
+          Stream.fromIterable([
+            LLMEvent.stepStart({ index: 0 }),
+            LLMEvent.toolCall({ id: "call-complete-before-parse-error", name: "echo", input: { text: "once" } }),
+          ]),
+          Stream.fromEffect(Deferred.await(toolExecutionsStarted ?? completed)).pipe(
+            Stream.flatMap(() =>
+              Stream.concat(
+                Stream.fromIterable([
+                  LLMEvent.toolInputStart({ id: "call-broken-json", name: "echo" }),
+                  LLMEvent.toolInputDelta({ id: "call-broken-json", name: "echo", text: '{"text":"partial' }),
+                ]),
+                Stream.fail(
+                  new LLMError({
+                    module: "ProviderShared",
+                    method: "stream",
+                    reason: new InvalidProviderOutputReason({
+                      route: "openai-responses",
+                      message: "Invalid JSON input for openai-responses tool call echo",
+                      raw: '{"text":"partial',
+                    }),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        )
+
+        const run = yield* session.resume(sessionID).pipe(Effect.exit, Effect.forkChild)
+        if (status === "running") {
+          yield* Deferred.await(failed)
+          expect(activeToolExecutions).toBe(1)
+          yield* Deferred.succeed(toolExecutionGate!, undefined)
+        }
+        expect(Exit.isFailure(yield* Fiber.join(run))).toBe(true)
+        expect(executions).toEqual(["once"])
+        const context = yield* session.context(sessionID)
+        expect(context).toMatchObject([
+          { type: "user" },
+          {
+            type: "assistant",
+            finish: "error",
+            error: { message: "Invalid JSON input for openai-responses tool call echo" },
+            content: [
+              { type: "tool", id: "call-complete-before-parse-error", state: { status: "completed" } },
+              {
+                type: "tool",
+                id: "call-broken-json",
+                state: { status: "error", error: { message: expect.stringContaining("not executed") } },
+              },
+            ],
+          },
+        ])
+        yield* replaySessionProjection(sessionID)
+        expect(yield* session.context(sessionID)).toEqual(context)
+        response = fragmentFixture("text", "after-parser-error", ["Recovered"]).completeEvents
+        yield* session.prompt({
+          sessionID,
+          prompt: Prompt.make({ text: "Continue without repeating the completed tool" }),
+          resume: false,
+        })
+        yield* session.resume(sessionID)
+        expect(executions).toEqual(["once"])
+      }),
+    )
+  }
 
   it.effect("projects provider errors emitted before assistant step start", () =>
     Effect.gen(function* () {
