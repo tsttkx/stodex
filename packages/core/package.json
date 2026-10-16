@@ -26,6 +26,11 @@
     "./*": "./src/*.ts"
   },
   "imports": {
+    "#capacity-database": {
+      "bun": "./src/llm/capacity-database.bun.ts",
+      "node": "./src/llm/capacity-database.node.ts",
+      "default": "./src/llm/capacity-database.bun.ts"
+    },
     "#sqlite": {
       "bun": "./src/database/sqlite.bun.ts",
       "node": "./src/database/sqlite.node.ts",

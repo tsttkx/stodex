@@ -177,6 +177,7 @@ export interface HttpJsonTransport<Body, Frame> extends Transport<Body, HttpPrep
 
 export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJsonTransport<Body, Frame> => ({
   id: "http-json",
+  admissionTarget: (prepared) => ({ url: prepared.request.url, headers: prepared.request.headers }),
   with: (patch) => httpJson({ ...input, ...patch }),
   prepare: (prepareInput) =>
     jsonRequestParts({
@@ -222,6 +223,7 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
               )
             : undefined
         const retryOptions = {
+          singleAttempt: runtime.retryState !== undefined,
           onRetry: runtime.onRetry,
           querySource: request.querySource,
           state: runtime.retryState ?? makeRetryState(),

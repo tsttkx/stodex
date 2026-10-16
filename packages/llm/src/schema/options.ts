@@ -136,6 +136,13 @@ export const mergeProviderOptions = (
 }
 
 export class HttpOptions extends Schema.Class<HttpOptions>("LLM.HttpOptions")({
+  // Local admission policy. Never serialized into headers, query or provider JSON.
+  concurrency: Schema.optional(
+    Schema.Struct({
+      max: Schema.optional(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+      group: Schema.optional(Schema.String),
+    }),
+  ),
   body: Schema.optional(JsonSchema),
   headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   query: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -152,8 +159,9 @@ export const mergeHttpOptions = (...items: ReadonlyArray<HttpOptions | undefined
   const body = mergeJsonRecords(...items.map((item) => item?.body))
   const headers = mergeStringRecords(...items.map((item) => item?.headers))
   const query = mergeStringRecords(...items.map((item) => item?.query))
-  if (!body && !headers && !query) return undefined
-  return new HttpOptions({ body, headers, query })
+  const concurrency = items.findLast((item) => item?.concurrency !== undefined)?.concurrency
+  if (!body && !headers && !query && !concurrency) return undefined
+  return new HttpOptions({ body, headers, query, concurrency })
 }
 
 export class GenerationOptions extends Schema.Class<GenerationOptions>("LLM.GenerationOptions")({

@@ -3,7 +3,7 @@ export * as SessionRunnerModel from "./model"
 import { makeLocationNode } from "../../effect/app-node"
 import { clampEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
 import { ANTHROPIC_THINKING } from "@stodex-ai/omp/thinking-budgets"
-import { mergeJsonRecords, type Model } from "@stodex-ai/llm"
+import { HttpOptions, mergeJsonRecords, type Model } from "@stodex-ai/llm"
 import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
 import * as OpenAICompatibleChat from "@stodex-ai/llm/protocols/openai-compatible-chat"
 import * as OpenAIResponses from "@stodex-ai/llm/protocols/openai-responses"
@@ -154,7 +154,7 @@ const withDefaults = (model: ModelV2.Info, route: AnyRoute) => {
     provider: model.providerID,
     endpoint: model.api.url === undefined ? undefined : { baseURL: model.api.url },
     headers: model.request.headers,
-    http: { body: httpBody },
+    http: Schema.decodeUnknownSync(HttpOptions)({ body: httpBody, concurrency: model.api.settings?.concurrency }),
     limits: {
       context: model.limit.context > 0 ? model.limit.context : undefined,
       input: model.limit.input,

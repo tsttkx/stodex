@@ -397,7 +397,7 @@ describe("SessionRunnerModel", () => {
             type: "aisdk",
             package: "@ai-sdk/openai-compatible",
             url: "https://compatible.example/v1",
-            settings: { apiKey: "settings-secret", compatibility: "strict" },
+            settings: { apiKey: "settings-secret", compatibility: "strict", concurrency: { max: 1, group: "account" } },
           }),
           request: { headers: {}, body: {} },
         }),
@@ -413,6 +413,7 @@ describe("SessionRunnerModel", () => {
 
       expect(headers.authorization).toBe("Bearer settings-secret")
       expect(resolved.route.defaults.http?.body).toEqual({})
+      expect(resolved.route.defaults.http?.concurrency).toEqual({ max: 1, group: "account" })
     }),
   )
 

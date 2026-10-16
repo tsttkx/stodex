@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { DateTime, Deferred, Effect, Exit, Fiber } from "effect"
 import { Message, Model, ToolDefinition } from "@stodex-ai/llm"
+import { RequestAdmission } from "@stodex-ai/llm/route"
 import { route } from "@stodex-ai/llm/protocols/openai-chat"
 import { Project } from "@stodex-ai/schema/project"
 import { AgentV2 } from "../src/agent"
@@ -114,6 +115,7 @@ function setup(directory: string) {
     }
     const memory = SessionMemoryMaintenance.make(dependencies)
     const calls: string[] = []
+    const priorities: (string | undefined)[] = []
     const paths: string[] = []
     const seeds: string[] = []
     const released: SessionSchema.ID[] = []
@@ -172,6 +174,7 @@ function setup(directory: string) {
               active++
               maxActive = Math.max(maxActive, active)
               expect(query.querySource).toBe("session_memory")
+              priorities.push(yield* RequestAdmission.Priority)
               const admitted = yield* SessionInput.promoteSteerInputs(
                 database.db,
                 events,
@@ -280,6 +283,7 @@ function setup(directory: string) {
       memory,
       input,
       calls,
+      priorities,
       paths,
       seeds,
       released,
@@ -487,6 +491,7 @@ test("forced summaries wait behind an active extraction and never overlap one an
       yield* Fiber.join(automatic)
       yield* ctx.memory.waitForExtraction(ctx.parent.id)
       expect(ctx.calls).toEqual(["automatic-first", "force-one", "force-two", "automatic-after-force"])
+      expect(ctx.priorities).toEqual([undefined, "foreground", "foreground", undefined])
       expect(ctx.maxActive()).toBe(1)
       expect(yield* ctx.memory.memory(ctx.parent.id)).toBe(notes("automatic-after-force"))
     }),

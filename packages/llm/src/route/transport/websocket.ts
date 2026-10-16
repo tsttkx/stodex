@@ -236,6 +236,7 @@ export interface JsonTransport<Body, Message> extends Transport<Body, JsonPrepar
 
 export const json = <Body, Message>(input: JsonInput<Body, Message>): JsonTransport<Body, Message> => ({
   id: "websocket-json",
+  admissionTarget: (prepared) => ({ url: prepared.url, headers: prepared.headers }),
   with: (patch) => json({ ...input, ...patch }),
   prepare: (prepareInput) =>
     Effect.gen(function* () {

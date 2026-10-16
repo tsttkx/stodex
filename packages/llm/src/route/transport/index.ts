@@ -4,8 +4,10 @@ import type { Auth } from "../auth"
 import type { Interface as RequestExecutorInterface, RetryObserver, RetryState } from "../executor"
 import type { Interface as WebSocketExecutorInterface } from "./websocket"
 import type { LLMError, LLMRequest } from "../../schema"
+import type { RequestAdmission } from "../admission"
 
 export interface TransportRuntime {
+  readonly admission?: RequestAdmission.Interface
   readonly http: RequestExecutorInterface
   readonly webSocket?: WebSocketExecutorInterface
   readonly onRetry?: RetryObserver
@@ -15,6 +17,7 @@ export interface TransportRuntime {
 
 export interface Transport<Body, Prepared, Frame> {
   readonly id: string
+  readonly admissionTarget?: (prepared: Prepared) => RequestAdmission.Target
   readonly prepare: (input: TransportPrepareInput<Body>) => Effect.Effect<Prepared, LLMError>
   readonly frames: (
     prepared: Prepared,

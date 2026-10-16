@@ -34,6 +34,8 @@ export interface Interface {
 }
 
 export interface RetryOptions {
+  /** The decoded stream owns the attempt and its admission permit. */
+  readonly singleAttempt?: boolean
   readonly onRetry?: RetryObserver
   readonly querySource?: QuerySource
   /** One request owns one retry budget across status and stream failures. */
@@ -598,19 +600,16 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
         const configured = options?.timeoutMs ?? numericEnvironment("API_TIMEOUT_MS", 600_000, 1)
         const timeout = Number.isFinite(configured) && configured > 0 ? configured : 600_000
         const state = options?.state ?? makeRetryState()
-        return retryStatusFailures(
-          Effect.suspend(() =>
-            executeOnce(
-              request,
-              timeout,
-              state.firstByteFailures
-                ? (options?.firstByteRetryTimeoutMs ?? options?.firstByteTimeoutMs)
-                : options?.firstByteTimeoutMs,
-            ),
+        const attempt = Effect.suspend(() =>
+          executeOnce(
+            request,
+            timeout,
+            state.firstByteFailures
+              ? (options?.firstByteRetryTimeoutMs ?? options?.firstByteTimeoutMs)
+              : options?.firstByteTimeoutMs,
           ),
-          state,
-          options,
         )
+        return options?.singleAttempt ? attempt : retryStatusFailures(attempt, state, options)
       },
     })
   }),

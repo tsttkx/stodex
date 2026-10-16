@@ -4,6 +4,7 @@ import { Auth, type Auth as AuthDef } from "./auth"
 import { Endpoint, type EndpointPatch } from "./endpoint"
 import { RequestExecutor } from "./executor"
 import { retryProviderStream } from "./retry"
+import { RequestAdmission } from "./admission"
 import type { Framing } from "./framing"
 import { HttpTransport } from "./transport"
 import type { Transport, TransportRuntime } from "./transport"
@@ -293,7 +294,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
                   return Stream.failCause(cause)
                 }),
               )
-              return events.pipe(
+              const decoded = events.pipe(
                 Stream.mapAccumEffect(
                   () => protocol.stream.initial(request),
                   protocol.stream.step,
@@ -302,6 +303,12 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
                     : undefined,
                 ),
                 Stream.catchCause((cause) => Stream.fail(streamError(route, `Failed to read ${route} stream`, cause))),
+              )
+              return RequestAdmission.stream(
+                decoded,
+                routeInput.transport.admissionTarget?.(prepared),
+                request,
+                runtime.admission,
               )
             }),
           )
@@ -446,6 +453,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
     const stream = streamRequestWith({
       http: yield* RequestExecutor.Service,
       webSocket: Option.getOrUndefined(yield* Effect.serviceOption(WebSocketExecutor.Service)),
+      admission: Option.getOrUndefined(yield* Effect.serviceOption(RequestAdmission.Service)),
     })
     return Service.of({ prepare: prepareWith as Interface["prepare"], stream, generate: generateWith(stream) })
   }),

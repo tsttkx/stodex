@@ -2,6 +2,7 @@ export * as SessionMemoryMaintenance from "./session-memory-maintenance"
 
 import { dirname, join } from "node:path"
 import { Deferred, Effect, Option, Semaphore } from "effect"
+import { RequestAdmission } from "@stodex-ai/llm/route"
 import { AgentV2 } from "../../agent"
 import { Config } from "../../config"
 import { Database } from "../../database/database"
@@ -286,7 +287,9 @@ export function make(input: {
         const pending = state.pending
         yield* state.extraction.withPermit(
           Effect.gen(function* () {
-            yield* process({ ...current, force: true }, generation)
+            yield* process({ ...current, force: true }, generation).pipe(
+              Effect.provideService(RequestAdmission.Priority, "foreground"),
+            )
             // Only a completed forced update supersedes earlier pending work.
             // Cancellation while waiting for the permit must leave it runnable.
             if (state.pending === pending) state.pending = undefined
