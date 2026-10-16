@@ -42,7 +42,7 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
           <MenuV2.RadioGroup
             value={mode()}
             onChange={(value) => {
-              const selected = permissionModes.find(mode => mode === value)
+              const selected = permissionModes.find((mode) => mode === value)
               if (!selected || selected === mode()) return
               void permission.setMode(selected, props.sessionID, sdk().directory).catch((error: unknown) => {
                 showToast({
@@ -54,7 +54,7 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
           >
             <For each={permissionModes}>
               {(value) => (
-                <MenuV2.RadioItem value={value} aria-label={permissionModeLabels[value]}>
+                <MenuV2.RadioItem value={value} aria-label={permissionModeLabels[value]} closeOnSelect>
                   <span class="web-permission-label">{permissionModeLabels[value]}</span>
                   <span class="web-permission-description">{language.t(`permission.mode.${value}.description`)}</span>
                 </MenuV2.RadioItem>

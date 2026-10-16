@@ -401,6 +401,8 @@ test("Web permission modes save real session payloads, restore after reload, and
     await expect(page.getByRole("menuitemradio", { name: "Full access", exact: true })).toHaveCount(0)
     await expect(page.getByRole("menuitemradio", { name: "Delegate", exact: true })).toHaveCount(0)
     await page.getByRole("menuitemradio", { name: label, exact: true }).click()
+    await expect(page.getByRole("menuitemradio")).toHaveCount(0)
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
     await expect(trigger).toContainText(label)
     await expect.poll(() => updates.at(-1)?.metadata.permissionMode).toBe(value)
     expect(updates.at(-1)?.metadata).toMatchObject({ retained: "complete" })
@@ -435,12 +437,72 @@ test("a failed Web mode save leaves the confirmed mode selected", async ({ page 
   const trigger = page.locator('[data-action="prompt-permission"]')
   await trigger.click()
   await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).click()
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0)
   await expect(page.getByText("Could not save permission mode", { exact: true })).toBeVisible()
   await expect(trigger).toBeEnabled()
   await expect(trigger).toContainText("manual mode on")
-  await page.keyboard.press("Escape")
   await trigger.click()
   await expect(page.getByRole("menuitemradio", { name: "manual mode on", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  )
+})
+
+test("Web permission menu dismisses unchanged selections with pointer and keyboard", async ({ page }) => {
+  await setup(page)
+  const updates: string[] = []
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === `/session/${fixture.sourceID}`)
+      updates.push(request.postData() ?? "")
+  })
+  const trigger = page.locator('[data-action="prompt-permission"]')
+  for (const key of [undefined, "Enter", "Space"]) {
+    await trigger.click()
+    const selected = page.getByRole("menuitemradio", { name: "manual mode on", exact: true })
+    await expect(selected).toHaveAttribute("aria-checked", "true")
+    if (key) await selected.press(key)
+    if (!key) await selected.click()
+    await expect(page.getByRole("menuitemradio")).toHaveCount(0)
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await expect(trigger).toBeFocused()
+  }
+  expect(updates).toHaveLength(0)
+})
+
+test("Web permission menu closes before a pending save completes", async ({ page }) => {
+  await setup(page)
+  const pending = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  await page.route(
+    (url) => url.pathname === `/session/${fixture.sourceID}`,
+    async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback()
+      requested.resolve()
+      await pending.promise
+      await route.fulfill({
+        json: {
+          ...fixture.sessions.find((session) => session.id === fixture.sourceID),
+          ...route.request().postDataJSON(),
+        },
+      })
+    },
+  )
+  const trigger = page.locator('[data-action="prompt-permission"]')
+  await trigger.click()
+  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).press("Enter")
+  await requested.promise
+  try {
+    await expect(page.getByRole("menuitemradio")).toHaveCount(0)
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await expect(trigger).toBeDisabled()
+    await expect(trigger).toContainText("manual mode on")
+  } finally {
+    pending.resolve()
+  }
+  await expect(trigger).toBeEnabled()
+  await expect(trigger).toContainText("plan mode on")
+  await trigger.click()
+  await expect(page.getByRole("menuitemradio", { name: "plan mode on", exact: true })).toHaveAttribute(
     "aria-checked",
     "true",
   )
