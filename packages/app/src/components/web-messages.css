@@ -667,6 +667,41 @@
     height: 28px;
     margin-top: 2px;
   }
+  .web-skill-detail {
+    margin: 4px 0 8px;
+    border: 1px solid var(--border-weak-base);
+    border-radius: 9px;
+    overflow: hidden;
+    background: light-dark(#f3f4f4, #242426);
+
+    > .web-tool-actions {
+      margin: 0;
+      padding-inline: 4px;
+      border-bottom: 1px solid var(--border-weaker-base);
+    }
+    .tool-collapsible > [data-slot="collapsible-content"] {
+      margin-top: 0;
+    }
+    [data-component="tool-output"] {
+      width: 100%;
+      margin: 0;
+      padding: 10px 12px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      max-height: 240px;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+
+      &::-webkit-scrollbar {
+        display: block;
+      }
+      [data-component="markdown"] {
+        font-size: 13px;
+        line-height: 1.6;
+      }
+    }
+  }
   .web-edit-detail {
     margin: 4px 0 8px;
     border: 1px solid var(--border-weak-base);

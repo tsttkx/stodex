@@ -408,7 +408,11 @@ export function WebToolStep(props: {
               ref={content}
               id={id}
               class="web-tool-detail"
-              classList={{ "web-shell-detail": props.part.tool === "bash" }}
+              classList={{
+                "web-shell-detail": props.part.tool === "bash",
+                "web-skill-detail":
+                  props.part.tool === "skill" && props.part.state.status === "completed" && !!props.part.state.output,
+              }}
               hidden={!props.open}
               aria-hidden={!props.open}
               inert={!props.open}

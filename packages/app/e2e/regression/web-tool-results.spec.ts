@@ -126,7 +126,14 @@ for (const format of ["legacy", "native", "resource"] as const)
 test("Web MCP and skill expansion shows persisted results and keeps copy actions", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   const mcp = JSON.stringify({ status: "OK", result: [{ handle: "tourist", rating: 3384 }] }, null, 2)
-  const skill = "# Brainstorming\n\nRead the project context before discussing the design."
+  const skill =
+    "# Brainstorming\n\n" +
+    Array.from(
+      { length: 24 },
+      () =>
+        "Read the project context before discussing the design. " +
+        "Keep long skill documentation readable. ".repeat(12),
+    ).join("\n\n")
   await mockStodexServer(page, {
     sessions: [session()],
     directory: session().directory,
@@ -138,6 +145,7 @@ test("Web MCP and skill expansion shows persisted results and keeps copy actions
         assistantMessage([
           toolPart("prt_mcp", "codeforces_get_user_info", "completed", { handles: "tourist" }, { output: mcp }),
           toolPart("prt_skill", "skill", "completed", { name: "brainstorming" }, { output: skill }),
+          toolPart("prt_skill_empty", "skill", "completed", { name: "empty-skill" }, { output: "" }),
           textPart("prt_answer", "Read both results."),
         ]),
       ],
@@ -159,6 +167,24 @@ test("Web MCP and skill expansion shows persisted results and keeps copy actions
     const tool = page.locator(`[data-tool-part-id="${id}"]`)
     await tool.locator(".web-tool-row").click()
     await expect(tool.locator('[data-component="tool-output"]')).toContainText(expected)
+    if (id === "prt_skill") {
+      const frame = tool.locator(".web-skill-detail")
+      const output = frame.locator('[data-component="tool-output"]')
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        await expect(frame).toHaveCSS("border-top-width", "1px")
+        await expect(output).toHaveCSS("white-space", "normal")
+        await expect(output).toHaveCSS("overflow-y", "auto")
+        const bounds = await output.boundingBox()
+        expect(bounds!.height).toBeLessThanOrEqual(240)
+        expect(await output.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+        expect(await output.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+        await output.focus()
+        await output.press("Control+End")
+        await expect.poll(() => output.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+        await expect(frame.getByRole("button", { name: "Copy result", exact: true })).toBeVisible()
+      }
+    }
     await expect(tool.getByRole("button", { name: "Copy parameters", exact: true })).toHaveCount(0)
     await expect(tool.locator(".web-tool-actions button")).toHaveCount(1)
     await tool.getByRole("button", { name: "Copy result", exact: true }).click()
@@ -173,6 +199,10 @@ test("Web MCP and skill expansion shows persisted results and keeps copy actions
     await tool.locator(".web-tool-row").click()
     await expect(tool.locator('[data-component="tool-output"]')).toContainText(expected)
   }
+  const empty = page.locator('[data-tool-part-id="prt_skill_empty"]')
+  await empty.locator(".web-tool-row").click()
+  await expect(empty.locator(".web-output-box")).toBeVisible()
+  await expect(empty.locator(".web-skill-detail")).toHaveCount(0)
 })
 
 test("V2 read success exposes actual text-page code before refresh and keeps paging metadata after reload", async ({
