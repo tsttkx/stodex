@@ -92,10 +92,8 @@ test("Web process steps expose real reasoning, added files, edits and command ou
   await expect(read.locator("pre")).toContainText("export const value = 1")
   await expect(read.locator("pre")).not.toContainText("<path>")
   await expect(read.locator("pre")).not.toContainText("Internal instruction")
-  await read.getByRole("button", { name: "Copy parameters", exact: true }).click()
-  await expect
-    .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n")))
-    .toBe(JSON.stringify({ filePath: "src/demo.ts" }, null, 2))
+  await expect(read.getByRole("button", { name: "Copy parameters", exact: true })).toHaveCount(0)
+  await expect(read.locator(".web-tool-actions button")).toHaveCount(1)
   await read.getByRole("button", { name: "Copy result", exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("1: export const value = 1")
   await read.locator(".web-tool-row").click()

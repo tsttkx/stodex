@@ -269,7 +269,7 @@ export function WebContextGroup(props: {
                   <Show when={props.partOpen(part)}>
                     <div id={outputID} class="web-tool-output">
                       <Show when={image()}>
-                        <WebToolActions input={part.state.input} output={output()} />
+                        <WebToolActions output={output()} />
                       </Show>
                       <Show
                         when={image()}
@@ -419,7 +419,6 @@ export function WebToolStep(props: {
               </Show>
               <Show when={props.part.tool !== "bash" && !rawOutput()}>
                 <WebToolActions
-                  input={props.part.state.input}
                   output={
                     props.part.state.status === "completed"
                       ? props.part.state.output
@@ -455,7 +454,7 @@ export function WebToolStep(props: {
                       <div class="web-output-box">
                         <div class="web-output-title">
                           <span>{getToolInfo("websearch").title}</span>
-                          <WebToolActions input={props.part.state.input} output={output()} />
+                          <WebToolActions output={output()} />
                         </div>
                         <div class="web-search-result" data-scrollable tabIndex={0}>
                           <Show when={searchResults()} fallback={<Markdown text={output()} />}>
@@ -639,7 +638,7 @@ export function WebEditDiff(props: { file: ReturnType<typeof webToolFiles>[numbe
       <div class="web-edit-file-title">
         <span title={props.file.file}>{props.file.file}</span>
         <Show when={changes()}>{(changes) => <DiffChanges changes={changes()} />}</Show>
-        <WebToolActions resultOnly input={{}} output={props.file.patch ?? props.file.after ?? ""} />
+        <WebToolActions output={props.file.patch ?? props.file.after ?? ""} />
       </div>
       <div class="web-edit-diff-scroll" data-scrollable tabIndex={0}>
         <Dynamic
@@ -718,7 +717,7 @@ function WebTextOutput(props: { input: Record<string, unknown>; output: string; 
     <div class="web-output-box">
       <div class="web-output-title">
         <span>{props.title || language.t("web.tool.plainText")}</span>
-        <WebToolActions input={props.input} output={props.output} />
+        <WebToolActions output={props.output} />
       </div>
       <pre data-scrollable tabIndex={0}>
         {props.output}
@@ -727,47 +726,38 @@ function WebTextOutput(props: { input: Record<string, unknown>; output: string; 
   )
 }
 
-function WebToolActions(props: { input: Record<string, unknown>; output: string; resultOnly?: boolean }) {
+function WebToolActions(props: { output: string }) {
   const language = useLanguage()
   const i18n = useI18n()
-  const [state, setState] = createStore<{ copied?: "parameters" | "result" }>({})
+  const [state, setState] = createStore({ copied: false })
   let timer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(timer))
+  const label = () => (state.copied ? i18n.t("ui.message.copied") : language.t("web.tool.copyResult"))
   return (
     <div class="web-tool-actions">
-      <For each={props.resultOnly ? (["result"] as const) : (["parameters", "result"] as const)}>
-        {(kind) => {
-          const label = () =>
-            state.copied === kind
-              ? i18n.t("ui.message.copied")
-              : language.t(kind === "parameters" ? "web.tool.copyParameters" : "web.tool.copyResult")
-          return (
-            <TooltipV2 value={label()} placement="top">
-              <IconButtonV2
-                variant="ghost-muted"
-                icon={<Icon name={state.copied === kind ? "check" : "copy"} size="small" />}
-                aria-label={label()}
-                disabled={kind === "result" && !props.output}
-                onClick={() =>
-                  void navigator.clipboard
-                    .writeText(kind === "parameters" ? JSON.stringify(props.input, null, 2) : props.output)
-                    .then(() => {
-                      clearTimeout(timer)
-                      setState("copied", kind)
-                      timer = setTimeout(() => setState("copied", undefined), 2000)
-                    })
-                    .catch((error: unknown) =>
-                      showToast({
-                        title: label(),
-                        description: error instanceof Error ? error.message : String(error),
-                      }),
-                    )
-                }
-              />
-            </TooltipV2>
-          )
-        }}
-      </For>
+      <TooltipV2 value={label()} placement="top">
+        <IconButtonV2
+          variant="ghost-muted"
+          icon={<Icon name={state.copied ? "check" : "copy"} size="small" />}
+          aria-label={label()}
+          disabled={!props.output}
+          onClick={() =>
+            void navigator.clipboard
+              .writeText(props.output)
+              .then(() => {
+                clearTimeout(timer)
+                setState("copied", true)
+                timer = setTimeout(() => setState("copied", false), 2000)
+              })
+              .catch((error: unknown) =>
+                showToast({
+                  title: label(),
+                  description: error instanceof Error ? error.message : String(error),
+                }),
+              )
+          }
+        />
+      </TooltipV2>
     </div>
   )
 }

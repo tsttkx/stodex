@@ -159,6 +159,8 @@ test("Web MCP and skill expansion shows persisted results and keeps copy actions
     const tool = page.locator(`[data-tool-part-id="${id}"]`)
     await tool.locator(".web-tool-row").click()
     await expect(tool.locator('[data-component="tool-output"]')).toContainText(expected)
+    await expect(tool.getByRole("button", { name: "Copy parameters", exact: true })).toHaveCount(0)
+    await expect(tool.locator(".web-tool-actions button")).toHaveCount(1)
     await tool.getByRole("button", { name: "Copy result", exact: true }).click()
     // Windows clipboard text uses CRLF even when writeText receives LF.
     await expect
@@ -267,6 +269,8 @@ test("V2 read success exposes actual text-page code before refresh and keeps pag
     await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText("Offset 510")
     await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText("More content available")
     await expect(row.locator('[data-component="tool-output-metadata"]')).toContainText("Next offset 570")
+    await expect(row.getByRole("button", { name: "Copy parameters", exact: true })).toHaveCount(0)
+    await expect(row.locator(".web-tool-actions button")).toHaveCount(1)
     await row.getByRole("button", { name: "Copy result", exact: true }).click()
     await expect
       .poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n"))
