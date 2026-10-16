@@ -52,10 +52,22 @@ without reducing the allowance. Generic server overload does not change it.
 Existing retry counts, Retry-After handling and the prohibition on replay after
 useful output remain in force. Waiting for local admission consumes no retry.
 
-Foreground and dependent work precede queued maintenance. Maintenance waiting 30
-seconds ages into the same FIFO class. An already running request is not preempted.
-Forced memory summaries inherit foreground priority without changing their source.
-The existing maintenance coalescing and extraction lock remain in use.
+Foreground and dependent work always precede queued maintenance, regardless of
+waiting time. When the same credential is saturated, running maintenance observes
+foreground demand through the shared store and cooperatively yields. Only enough
+maintenance requests to serve that demand yield, newest first. Spare capacity and
+different credentials continue independently. Forced memory summaries inherit
+foreground priority and are not preempted. Maintenance runs when foreground demand
+subsides; the existing coalescing and extraction lock remain in use.
+
+Preemptible maintenance buffers one provider turn before publishing its events.
+On yield, it discards that unpublished response, closes the transport, releases its
+permit with the existing one-second cancellation drain, and requeues. A fresh
+decoder reads the resumed attempt. Local tool calls from the discarded response
+never execute. Completed responses release their permit before publishing tools,
+so tool-dependent provider work cannot deadlock on that permit. Foreground streams
+remain incremental. Actual provider failures retain useful-output retry protection;
+local yields do not consume the provider error retry budget or change capacity.
 
 SQLite transactions coordinate processes sharing the same Stodex state directory.
 Waiting clients do not hold a provider permit or a database transaction while
@@ -110,7 +122,53 @@ Rollback is `git revert <this change's commit>`. The independent learning databa
 is ignored by the old code and may be left in place. No session schema migration,
 permission change, model change or effort reduction is part of this change.
 
-## Validation
+## Foreground admission correction (2026-10-16)
+
+The original implementation was too conservative about running maintenance and too
+permissive about ageing queued maintenance. A live `/new` request spent at least
+73.6 seconds in local admission while old-session maintenance held capacity; aged
+background requests then preceded the new foreground request. The first provider
+event arrived within three seconds of admission. Starting a new session does not
+terminate old-session maintenance.
+
+The correction is isolated on `foreground-admission`, based on
+`f40596e090e1c1d8932ade29ea1c98a8c041afad`. Three focused reviews covered:
+
+1. Queue ordering and cross-process ownership: remove foreground/background ageing
+   inversion; request cooperative cancellation without deleting a live reservation
+   or increasing the provider allowance to bypass a capacity-one key.
+2. Stream and tool safety: keep partial maintenance responses unpublished, close
+   the transport before release, recreate decoder state on resumption, and release
+   before publishing completed tools that may need their own provider request.
+3. Cancellation and compatibility: queued cancellation removes ownership, required
+   summaries remain foreground, spare/high capacity and independent credentials
+   remain concurrent, and provider error retries keep their existing budget.
+
+All participating Stodex hosts must restart to load the correction; `/new` alone
+does not update already running hosts. A cancelled upstream request may still take
+time to drain remotely, so the existing concurrency-error cooldown remains needed.
+Restarting unpublished maintenance can incur additional provider work; sustained
+foreground demand intentionally defers maintenance. No database migration is used.
+Revert the correction commit to restore the preceding implementation.
+
+Correction validation:
+
+- LLM package: 546 passed, 30 skipped, no failures. The admission tests include
+  cancellation while requeued, unpublished tool discard, release before tool
+  publication, and useful-output protection under the real retry wrapper.
+- Core capacity tests: 15 passed, no failures, including an independent-process
+  HTTP reproduction using the production application layer. The old process's
+  stalled response closes before the new foreground HTTP request starts, actual
+  peak concurrency remains one, and maintenance resumes with exactly one published
+  tool call. An explicit saturation barrier checks high-capacity throughput without
+  depending on machine scheduling speed.
+- Eight adjacent memory, compaction, model and tool-event test files: 113 passed,
+  no failures. No live CodeMao request was used; remote cancellation latency remains
+  provider-dependent.
+- Core, LLM and Stodex package typechecks pass. Targeted lint reports zero errors
+  and five existing generic type-assertion warnings in the route client.
+
+## Original capacity change validation
 
 - LLM package: 542 passed, 30 skipped, no failures, including HTTP/SSE retries,
   shared budgets, useful-output replay prevention and active-stream cancellation.

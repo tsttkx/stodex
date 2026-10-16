@@ -283,34 +283,37 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
       streamPrepared: (prepared: Prepared, request: LLMRequest, runtime: TransportRuntime) => {
         const route = `${request.model.provider}/${request.model.route.id}`
         const read = (runtime: TransportRuntime) =>
-          Stream.unwrap(
-            Effect.sync(() => {
-              let failed = false
-              const events = routeInput.transport.frames(prepared, request, runtime).pipe(
-                Stream.mapEffect(decodeEvent(route)),
-                protocol.stream.terminal ? Stream.takeUntil(protocol.stream.terminal) : (stream) => stream,
-                Stream.catchCause((cause) => {
-                  failed = true
-                  return Stream.failCause(cause)
+          RequestAdmission.stream(
+            () =>
+              Stream.unwrap(
+                Effect.sync(() => {
+                  let failed = false
+                  const events = routeInput.transport.frames(prepared, request, runtime).pipe(
+                    Stream.mapEffect(decodeEvent(route)),
+                    protocol.stream.terminal ? Stream.takeUntil(protocol.stream.terminal) : (stream) => stream,
+                    Stream.catchCause((cause) => {
+                      failed = true
+                      return Stream.failCause(cause)
+                    }),
+                  )
+                  const decoded = events.pipe(
+                    Stream.mapAccumEffect(
+                      () => protocol.stream.initial(request),
+                      protocol.stream.step,
+                      protocol.stream.onHalt
+                        ? { onHalt: (state) => (failed ? [] : protocol.stream.onHalt!(state)) }
+                        : undefined,
+                    ),
+                    Stream.catchCause((cause) =>
+                      Stream.fail(streamError(route, `Failed to read ${route} stream`, cause)),
+                    ),
+                  )
+                  return decoded
                 }),
-              )
-              const decoded = events.pipe(
-                Stream.mapAccumEffect(
-                  () => protocol.stream.initial(request),
-                  protocol.stream.step,
-                  protocol.stream.onHalt
-                    ? { onHalt: (state) => (failed ? [] : protocol.stream.onHalt!(state)) }
-                    : undefined,
-                ),
-                Stream.catchCause((cause) => Stream.fail(streamError(route, `Failed to read ${route} stream`, cause))),
-              )
-              return RequestAdmission.stream(
-                decoded,
-                routeInput.transport.admissionTarget?.(prepared),
-                request,
-                runtime.admission,
-              )
-            }),
+              ),
+            routeInput.transport.admissionTarget?.(prepared),
+            request,
+            runtime.admission,
           )
         return routeInput.transport.id === "http-json" ? retryProviderStream(read, request, runtime) : read(runtime)
       },

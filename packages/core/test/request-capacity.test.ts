@@ -136,7 +136,7 @@ test("automatic growth requires real queue pressure and successful overlapping r
   expect(manager.snapshot(target()).verified).toBeGreaterThan(1)
 })
 
-test("priority serves foreground dependencies before maintenance; ageing prevents starvation", async () => {
+test("foreground dependencies precede maintenance even after a long wait", async () => {
   for (const aged of [false, true]) {
     const clock = { value: Date.now() }
     const { manager } = setup({ now: () => clock.value })
@@ -169,8 +169,72 @@ test("priority serves foreground dependencies before maintenance; ageing prevent
         yield* Fiber.join(compact)
       }).pipe(Effect.scoped),
     )
-    expect(order).toEqual(aged ? ["memory", "compact"] : ["compact", "memory"])
+    expect(order).toEqual(["compact", "memory"])
   }
+})
+
+test("only enough maintenance yields to serve foreground; spare slots and other keys remain usable", async () => {
+  const { manager } = setup()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const permits = yield* Effect.forEach([0, 1, 2], () =>
+          manager.service.acquire({ ...target(3), querySource: "session_memory" }),
+        )
+        const released: number[] = []
+        const yielding = yield* Effect.forEach(permits, (permit, index) =>
+          permit.preempt!.pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                released.push(index)
+              }),
+            ),
+            Effect.andThen(permit.finish({ type: "cancelled" })),
+            Effect.forkChild,
+          ),
+        )
+        yield* run(manager, target(1, "independent-key"), Effect.void)
+        expect(released).toEqual([])
+        const foreground = yield* run(manager, target(3), Effect.void).pipe(Effect.forkChild)
+        yield* Fiber.join(foreground)
+        expect(released).toEqual([2])
+        yield* Effect.forEach(yielding, Fiber.interrupt)
+        yield* Effect.forEach(permits, (permit) => permit.finish({ type: "success" }))
+        expect(manager.snapshot(target(3)).tickets).toHaveLength(0)
+      }),
+    ),
+  )
+})
+
+test("foreground overrides protect required summaries and spare capacity does not preempt maintenance", async () => {
+  const { manager } = setup()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const summary = yield* manager.service.acquire({
+          ...target(3),
+          querySource: "session_memory",
+          priority: "foreground",
+        })
+        expect(summary.preempt).toBeUndefined()
+        const maintenance = yield* manager.service.acquire({ ...target(3), querySource: "session_memory" })
+        const state = { yielded: false }
+        const watcher = yield* maintenance.preempt!.pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              state.yielded = true
+            }),
+          ),
+          Effect.forkChild,
+        )
+        yield* run(manager, target(3), Effect.sleep(100))
+        expect(state.yielded).toBe(false)
+        yield* Fiber.interrupt(watcher)
+        yield* maintenance.finish({ type: "success" })
+        yield* summary.finish({ type: "success" })
+      }),
+    ),
+  )
 })
 
 test("cancelling a queued request removes it without consuming a slot", async () => {

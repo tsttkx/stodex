@@ -10,7 +10,6 @@ import { makeGlobalNode } from "../effect/app-node"
 
 const MAX_AUTO = 256
 const CACHE_MS = 24 * 60 * 60 * 1000
-const AGING_MS = 30_000
 const DEAD_GRACE_MS = 15_000
 const background = new Set([
   "session_memory",
@@ -232,9 +231,8 @@ export function make(filename: string, options: { readonly now?: () => number } 
     }
     // Waiting readers do not take SQLite's write lock; only the queue head can admit.
     const head = db.get<{ id: string }>(
-      "SELECT id FROM ticket WHERE key=? AND status=0 ORDER BY CASE WHEN created<=? THEN 0 ELSE priority END, created, rowid LIMIT 1",
+      "SELECT id FROM ticket WHERE key=? AND status=0 ORDER BY priority, created, rowid LIMIT 1",
       ticket.key,
-      time - AGING_MS,
     )
     if (head?.id !== ticket.id) return false
     return transaction(() => {
@@ -242,9 +240,8 @@ export function make(filename: string, options: { readonly now?: () => number } 
       cleanup(ticket.key, time)
       const current = pool(ticket.key)
       const waiting = db.all<Ticket>(
-        "SELECT * FROM ticket WHERE key=? AND status=0 ORDER BY CASE WHEN created<=? THEN 0 ELSE priority END, created, rowid",
+        "SELECT * FROM ticket WHERE key=? AND status=0 ORDER BY priority, created, rowid",
         ticket.key,
-        time - AGING_MS,
       )
       if (waiting[0]?.id !== ticket.id || current.cooldown > time) return false
       const running = db.all<Ticket>("SELECT * FROM ticket WHERE key=? AND status<>0", ticket.key)
@@ -267,6 +264,23 @@ export function make(filename: string, options: { readonly now?: () => number } 
       )
       return true
     })
+  }
+  const shouldPreempt = (ticket: { id: string; key: string }) => {
+    const tickets = db.all<Ticket>("SELECT * FROM ticket WHERE key=? ORDER BY created, rowid", ticket.key)
+    const held = tickets.find((item) => item.id === ticket.id)
+    if (!held || held.status !== 1 || held.priority !== 1) return false
+    const foreground = tickets.filter((item) => item.status === 0 && item.priority === 0)
+    if (!foreground.length) return false
+    const running = tickets.filter((item) => item.status !== 0)
+    const limits = tickets.flatMap((item) => (item.max_limit === null ? [] : [item.max_limit]))
+    const capacity = Math.min(pool(ticket.key).effective, ...limits)
+    // Only the newest maintenance requests needed to make room yield. Spare
+    // capacity and requests belonging to another credential never trigger it.
+    return running
+      .filter((item) => item.status === 1 && item.priority === 1)
+      .reverse()
+      .slice(0, Math.max(0, foreground.length - Math.max(0, capacity - running.length)))
+      .some((item) => item.id === ticket.id)
   }
   const finish = (ticket: { id: string; key: string }, outcome: RequestAdmission.Outcome) =>
     transaction(() => {
@@ -332,7 +346,17 @@ export function make(filename: string, options: { readonly now?: () => number } 
           (ticket) => Effect.sync(() => remove(ticket.id)),
         )
         while (!(yield* operation(() => poll(ticket)))) yield* Effect.sleep(50)
-        return { finish: (outcome) => Effect.sync(() => finish(ticket, outcome)) }
+        const held = yield* operation(() => db.get<Ticket>("SELECT * FROM ticket WHERE id=?", ticket.id)!)
+        return {
+          finish: (outcome) => Effect.sync(() => finish(ticket, outcome)),
+          ...(held.priority === 1
+            ? {
+                preempt: Effect.gen(function* () {
+                  while (!(yield* operation(() => shouldPreempt(ticket)))) yield* Effect.sleep(50)
+                }),
+              }
+            : {}),
+        }
       }),
   }
   return {
