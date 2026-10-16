@@ -77,6 +77,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     workflow: "",
     selection: "",
     scroll: 0,
+    inlineMount: undefined as HTMLDivElement | undefined,
   })
   const fixedCard = () => props.cardFixed && !state.cardHidden && (props.cardAutomatic || state.popup)
   const cardVisible = () => fixedCard() || (!props.cardFixed && state.popup)
@@ -552,8 +553,12 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
           </button>
         </Portal>
       </Show>
-      <Show when={props.panelMount} fallback={<Show when={props.opened}>{body()}</Show>}>
-        {(target) => <Portal mount={target()}>{body()}</Portal>}
+      <div class="web-subagents-inline" ref={(element) => setState("inlineMount", element)} />
+      <Show when={state.inlineMount}>
+        {/* Keep the transcript owner alive while its desktop/mobile mount changes. */}
+        <Portal mount={props.panelMount ?? state.inlineMount}>
+          <Show when={props.opened || props.panelMount}>{body()}</Show>
+        </Portal>
       </Show>
     </>
   )

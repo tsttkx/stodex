@@ -10,6 +10,9 @@
   color: var(--text-base);
   font-size: 13px;
 }
+.web-subagents-inline {
+  display: contents;
+}
 .web-subagents button,
 .web-subagents-popover button {
   cursor: pointer;

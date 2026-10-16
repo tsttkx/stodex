@@ -1,0 +1,85 @@
+import { expect, test } from "@playwright/test"
+import { base64Encode } from "@stodex-ai/core/util/encode"
+import { fixture } from "../smoke/session-timeline.fixture"
+import { mockStodexServer } from "../utils/mock-server"
+
+for (const colorScheme of ["light", "dark"] as const) {
+  for (const width of [1440, 768, 640, 639, 390, 320]) {
+    test(`Web settings remain readable and keyboard accessible in ${colorScheme} mode at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.emulateMedia({ colorScheme })
+      await mockStodexServer(page, {
+        sessions: fixture.sessions,
+        directory: fixture.directory,
+        project: fixture.project,
+        provider: fixture.provider,
+        pageMessages: () => ({ items: [] }),
+      })
+      await page.addInitScript((server) => {
+        localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+        localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" }))
+      }, fixture.serverKey)
+      await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
+      const editor = page.locator('[data-component="prompt-input"]')
+      await expect(async () => {
+        await expect(editor).toHaveAttribute("contenteditable", "true")
+        await editor.fill("保留会话草稿")
+        await expect(editor).toHaveText("保留会话草稿")
+      }).toPass({ timeout: 10_000 })
+      if (width < 1024) await page.locator('[data-slot="titlebar-v2"] button[aria-expanded]').first().click()
+      await page.locator(".web-rail button").last().click()
+      const dialog = page.getByRole("dialog", { name: "设置", exact: true })
+      await expect(dialog).toBeVisible()
+      const content = dialog.locator(".settings-v2-panel[data-selected]")
+      await expect(content).toBeVisible()
+      await expect
+        .poll(() => content.evaluate((element) => element.scrollWidth - element.clientWidth))
+        .toBeLessThanOrEqual(1)
+      const rows = content.locator('[data-slot="settings-v2-row-copy"]')
+      expect(await rows.evaluateAll((elements) => elements.every((element) => element.clientWidth >= 120))).toBe(true)
+      const controls = content.locator('[data-slot="settings-v2-row-control"]')
+      expect(
+        await controls.evaluateAll((elements) =>
+          elements.every((element) => element.scrollWidth <= element.clientWidth + 1),
+        ),
+      ).toBe(true)
+      await content.evaluate((element) => element.scrollTo({ top: element.scrollHeight }))
+      await expect(rows.last()).toBeInViewport()
+      await expect(dialog.getByRole("button", { name: "关闭", exact: true })).toBeInViewport()
+      await content.evaluate((element) => element.scrollTo({ top: 0 }))
+      await page.screenshot({ path: test.info().outputPath(`settings-${width}-${colorScheme}.png`) })
+
+      const tabs = dialog.getByRole("tab")
+      const navigation = dialog.getByRole("tablist")
+      if (width < 640) expect((await navigation.boundingBox())!.height).toBeLessThan(80)
+      expect(
+        await tabs
+          .locator('[data-component="icon"]')
+          .evaluateAll((icons) => icons.every((icon) => icon.getBoundingClientRect().width <= 24)),
+      ).toBe(true)
+      await tabs.first().focus()
+      await page.keyboard.press(width < 640 ? "ArrowRight" : "ArrowDown")
+      await expect(tabs.nth(1)).toBeFocused()
+      await page.keyboard.press("Enter")
+      await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true")
+      await tabs.first().click()
+      await expect(content).toBeVisible()
+      if (width === 390 && colorScheme === "light") {
+        for (const tab of await tabs.all()) {
+          await tab.click()
+          await expect(tab).toHaveAttribute("aria-selected", "true")
+          await expect(content).toBeVisible()
+          await expect
+            .poll(() => content.evaluate((element) => element.scrollWidth - element.clientWidth))
+            .toBeLessThanOrEqual(1)
+        }
+      }
+      await dialog.getByRole("button", { name: "关闭", exact: true }).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(editor).toHaveText("保留会话草稿")
+      await expect(page).toHaveURL(`/server/${base64Encode(fixture.serverKey)}/session/${fixture.sourceID}`)
+    })
+  }
+}

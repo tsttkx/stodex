@@ -81,6 +81,42 @@ for (const [colorScheme, initialWidth] of [
   })
 }
 
+for (const initialWidth of [1440, 390]) {
+  test(`reviewer selection and expanded files survive viewport changes from ${initialWidth}px`, async ({ page }) => {
+    await page.setViewportSize({ width: initialWidth, height: 900 })
+    const panel = await open(page)
+    const transcript = panel.locator(".web-workflow-transcript")
+    const original = await transcript.elementHandle()
+    const heading = panel.getByRole("heading", { name: "problem-03-package", exact: true })
+    const toggle = panel.locator(".web-subagent-change-file")
+    await toggle.scrollIntoViewIfNeeded()
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await expect(heading).toBeVisible()
+    const editor = page.locator('[data-component="prompt-input"]')
+    if (initialWidth > 767) await editor.fill("Keep the parent draft")
+
+    for (const [index, width] of [390, 1440, 390, 1440].entries()) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(heading, `Reviewer should remain open at ${width}px after resize ${index + 1}`).toBeVisible()
+      await expect(toggle).toHaveAttribute("aria-expanded", "true")
+      expect(await original!.evaluate((element) => element.isConnected)).toBe(true)
+      await expect.poll(() => transcript.evaluate((element) => element.clientHeight)).toBeGreaterThan(100)
+      await separated(transcript)
+      await expect
+        .poll(() => transcript.evaluate((element) => element.scrollWidth - element.clientWidth))
+        .toBeLessThanOrEqual(1)
+      await expect(page).toHaveURL(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+    }
+    if (initialWidth > 767) await expect(editor).toHaveText("Keep the parent draft")
+    await page.setViewportSize({ width: 390, height: 900 })
+    await panel.locator('[data-action="subagents-close"]').click()
+    await expect(panel).toHaveCount(0)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect(panel).toHaveCount(0)
+  })
+}
+
 async function separated(transcript: Locator) {
   await expect
     .poll(() =>
@@ -208,7 +244,11 @@ async function open(page: Page) {
   }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   const editor = page.locator('[data-component="prompt-input"]')
-  await editor.fill("/workflow")
+  await expect(async () => {
+    await expect(editor).toHaveAttribute("contenteditable", "true")
+    await editor.fill("/workflow")
+    await expect(editor).toHaveText("/workflow")
+  }).toPass({ timeout: 10_000 })
   await editor.press("Enter")
   const panel = page.locator('[data-component="web-subagents"]')
   await panel.locator('[data-run-id="layout-review"]').click()

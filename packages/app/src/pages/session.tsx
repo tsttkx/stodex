@@ -480,8 +480,9 @@ export default function Page() {
   )
   const isDesktop = createMediaQuery("(min-width: 768px)")
   const openSubagents = (open: boolean) => {
+    setUi("subagentsOpen", open)
     if (!isDesktop()) {
-      setUi("subagentsOpen", open)
+      if (!open) tabs().close("subagents")
       return
     }
     if (!open) {
@@ -492,6 +493,24 @@ export default function Page() {
     view().reviewPanel.open()
     queueMicrotask(() => tabs().setActive("subagents"))
   }
+  createComputed(
+    on(
+      () => ({ desktop: isDesktop(), opened: view().reviewPanel.opened() && tabs().active() === "subagents" }),
+      (current, previous) => {
+        if (platform.platform !== "web") return
+        if (!current.desktop) return
+        if (previous?.desktop === false && ui.subagentsOpen) {
+          batch(() => {
+            tabs().open("subagents")
+            view().reviewPanel.open()
+            tabs().setActive("subagents")
+          })
+          return
+        }
+        setUi("subagentsOpen", current.opened)
+      },
+    ),
+  )
   const size = createSizing()
   const webTerminalTabs = () => platform.platform === "web" && newSessionDesign() && isDesktop()
   // PTYs belong to the workspace and remain mounted during a session host handoff.
@@ -2669,7 +2688,7 @@ export default function Page() {
             sdk={sdk()}
             sync={serverSync()}
             sessionID={params.id!}
-            opened={isDesktop() ? view().reviewPanel.opened() && tabs().active() === "subagents" : ui.subagentsOpen}
+            opened={ui.subagentsOpen}
             panelMount={ui.subagentsMount}
             cardMount={ui.cardElement}
             cardAutomatic={true}
