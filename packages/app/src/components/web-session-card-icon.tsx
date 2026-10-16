@@ -1,7 +1,7 @@
 import { Switch, Match } from "solid-js"
 
 export function WebSessionCardIcon(props: {
-  kind: "changes" | "terminal" | "preview" | "details" | "edit" | "context" | "subagents"
+  kind: "changes" | "terminal" | "preview" | "details" | "edit" | "context" | "subagents" | "workflow"
 }) {
   return (
     <svg
@@ -16,6 +16,12 @@ export function WebSessionCardIcon(props: {
       aria-hidden="true"
     >
       <Switch>
+        <Match when={props.kind === "workflow"}>
+          <rect x="5.5" y="1" width="5" height="4" rx="1" />
+          <path d="M8 5v3M3.5 11V8h9v3" />
+          <rect x="1" y="11" width="5" height="4" rx="1" />
+          <rect x="10" y="11" width="5" height="4" rx="1" />
+        </Match>
         <Match when={props.kind === "subagents"}>
           <rect x="3" y="3" width="10" height="7" rx="3" />
           <path d="M3 14v-1a3 3 0 0 1 3-3h4a3 3 0 0 1 3 3v1M6 1v2M10 1v2M6 6h.1M10 6h.1" />

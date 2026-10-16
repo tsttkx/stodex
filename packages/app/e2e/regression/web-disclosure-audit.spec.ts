@@ -28,9 +28,14 @@ for (const kind of [
   "reasoning",
   "patch",
 ] as const) {
-  test(`Web disclosure exposes content and reopens: ${kind}`, async ({ page }, info) => {
+  test(`Web disclosure exposes content and reopens: ${kind}`, async ({ page, context }, info) => {
     const current = session({ title: "Disclosure audit" })
     const marker = `DETAIL_CONTENT_${kind}`
+    const output =
+      kind === "webfetch"
+        ? `${marker}\r\n\r\n \t\r\nhttps://example.com/notes\r\n\r\nLast paragraph\r\n`
+        : `${marker}\nhttps://example.com/notes`
+    if (kind === "webfetch") await context.grantPermissions(["clipboard-read", "clipboard-write"])
     const input = {
       path: "notes.md",
       filePath: "notes.md",
@@ -66,7 +71,7 @@ for (const kind of [
             : kind === "error"
               ? toolPart("prt_02_audit", "webfetch", "error", input, { error: marker })
               : toolPart("prt_02_audit", kind === "mcp-result" ? "mcp_lookup" : kind, "completed", input, {
-                  output: `${marker}\nhttps://example.com/notes`,
+                  output,
                   metadata: { exitCode: 0 },
                 })
     await installSseTransport(page, { server: fixture.serverKey })
@@ -115,6 +120,16 @@ for (const kind of [
         "href",
         "https://example.com/notes",
       )
+    }
+    if (kind === "webfetch") {
+      await expect(content.locator(".web-output-box pre")).toHaveJSProperty(
+        "textContent",
+        `${marker}\nhttps://example.com/notes\nLast paragraph`,
+      )
+      await content.getByRole("button", { name: "Copy result", exact: true }).click()
+      await expect
+        .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n")))
+        .toBe(output.replace(/\r\n/g, "\n"))
     }
     await row.click()
     await expect(content).not.toBeVisible()

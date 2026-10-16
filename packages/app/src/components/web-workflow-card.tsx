@@ -5,6 +5,7 @@ import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { sessionWorkflowRuns, workflowItems, workflowRuns } from "@/utils/web-workflow-data"
 import { WebSessionCardSection } from "./web-session-card-section"
+import { WebSessionCardIcon } from "./web-session-card-icon"
 
 export function createWebWorkflowQuery(props: {
   sdk: DirectorySDK
@@ -66,6 +67,7 @@ export function WebWorkflowCard(props: { workflows: ReturnType<typeof createWebW
       when={runs().length > 0 || !!query.error}
     >
       <button type="button" class="web-session-card-row" data-action="workflows-toggle" onClick={props.onOpen}>
+        <WebSessionCardIcon kind="workflow" />
         <span>
           {query.isPending
             ? language.t("common.loading")

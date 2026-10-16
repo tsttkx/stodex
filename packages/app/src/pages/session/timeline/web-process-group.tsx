@@ -275,7 +275,6 @@ export function WebContextGroup(props: {
                         when={image()}
                         fallback={
                           <WebTextOutput
-                            input={part.state.input}
                             title={
                               part.tool === "read"
                                 ? String(part.state.input.filePath ?? part.state.input.path ?? "")
@@ -449,7 +448,12 @@ export function WebToolStep(props: {
                     </Show>
                     <Show
                       when={props.part.tool === "websearch" && props.part.state.status === "completed"}
-                      fallback={<WebTextOutput input={props.part.state.input} output={output()} />}
+                      fallback={
+                        <WebTextOutput
+                          compact={props.part.tool === "webfetch" && props.part.state.status === "completed"}
+                          output={output()}
+                        />
+                      }
                     >
                       <div class="web-output-box">
                         <div class="web-output-title">
@@ -711,8 +715,16 @@ function DisclosureChevron() {
   )
 }
 
-function WebTextOutput(props: { input: Record<string, unknown>; output: string; title?: string }) {
+function WebTextOutput(props: { output: string; title?: string; compact?: boolean }) {
   const language = useLanguage()
+  const preview = createMemo(() =>
+    props.compact
+      ? props.output
+          .split(/\r\n|\r|\n/)
+          .filter((line) => line.trim())
+          .join("\n")
+      : props.output,
+  )
   return (
     <div class="web-output-box">
       <div class="web-output-title">
@@ -720,7 +732,7 @@ function WebTextOutput(props: { input: Record<string, unknown>; output: string; 
         <WebToolActions output={props.output} />
       </div>
       <pre data-scrollable tabIndex={0}>
-        {props.output}
+        {preview()}
       </pre>
     </div>
   )
