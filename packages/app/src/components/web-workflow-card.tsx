@@ -1,11 +1,11 @@
-import { createMemo, Show } from "solid-js"
+import { createMemo, For, Show } from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { sessionWorkflowRuns, workflowItems, workflowRuns } from "@/utils/web-workflow-data"
 import { WebSessionCardSection } from "./web-session-card-section"
-import { WebSessionCardIcon } from "./web-session-card-icon"
+import { WebSubagentIcon } from "./web-subagent-icon"
 
 export function createWebWorkflowQuery(props: {
   sdk: DirectorySDK
@@ -66,8 +66,10 @@ export function WebWorkflowCard(props: { workflows: ReturnType<typeof createWebW
       title={language.t("web.workflow.title")}
       when={runs().length > 0 || !!query.error}
     >
-      <button type="button" class="web-session-card-row" data-action="workflows-toggle" onClick={props.onOpen}>
-        <WebSessionCardIcon kind="workflow" />
+      <button type="button" data-action="workflows-toggle" onClick={props.onOpen}>
+        <span class="web-subagents-avatars" aria-hidden="true">
+          <For each={runs().slice(0, 4)}>{(run) => <WebSubagentIcon seed={`workflow:${run.kind}:${run.id}`} />}</For>
+        </span>
         <span>
           {query.isPending
             ? language.t("common.loading")

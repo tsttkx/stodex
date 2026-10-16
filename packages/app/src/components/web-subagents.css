@@ -413,7 +413,8 @@
 .web-session-card-row > img {
   flex-shrink: 0;
 }
-.web-session-card-row > .web-running-ring {
+.web-session-card-row > .web-running-ring,
+[data-action="workflows-toggle"] > .web-running-ring {
   flex: none;
   margin-left: auto;
 }

@@ -344,7 +344,19 @@ test("compact card folds Workflow details independently from the unified subagen
   await expect(card.locator('[data-action="subagents-toggle"]')).toBeVisible()
   await toggle.press("Enter")
   await expect(card.locator('[data-action="workflows-toggle"]')).toBeVisible()
-  await expect(card.locator('[data-action="workflows-toggle"] > svg')).toBeVisible()
+  const workflowIcon = card.locator('[data-action="workflows-toggle"] .web-subagents-avatar').first()
+  await expect(workflowIcon).toBeVisible()
+  await expect(workflowIcon).toHaveCSS("width", "17px")
+  await expect(workflowIcon).toHaveCSS("height", "17px")
+  expect(
+    await card
+      .locator('[data-action="workflows-toggle"] .web-subagents-avatar')
+      .evaluateAll((icons) => icons.map((icon) => icon.outerHTML).sort()),
+  ).toEqual(
+    await card
+      .locator('[data-action="subagents-toggle"] .web-subagents-avatar')
+      .evaluateAll((icons) => icons.map((icon) => icon.outerHTML).sort()),
+  )
   await card.locator('[data-action="workflows-toggle"]').click()
   await expect(page.locator('[data-component="web-subagents"] [data-run-id="dynamic-audit"]')).toBeVisible()
   expect(state.writes).toEqual([])
