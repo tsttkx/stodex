@@ -6,6 +6,7 @@ import path from "node:path"
 import { Effect } from "effect"
 import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { SessionHost } from "../../src/cli/session-host"
+import { SessionHostProcess } from "../../src/cli/session-host-process"
 import { tmpdir } from "../fixture/fixture"
 
 // This fixture owns a real HTTP server and process. No production host or database is used.
@@ -125,6 +126,55 @@ async function waitFor(input: () => Promise<boolean>) {
     await Bun.sleep(10)
   }
 }
+
+test.skipIf(process.platform !== "win32")("process creation identity stays stable across repeated native queries and garbage collection", async () => {
+  await using temp = await tmpdir()
+  const before = Date.now()
+  await using host = await start(temp.path)
+  const created = await SessionHostProcess.startedAt(host.record.pid)
+  expect(created).toBeGreaterThanOrEqual(before)
+  expect(created).toBeLessThanOrEqual(host.record.startedAt)
+  for (let count = 0; count < 20; count++) {
+    Bun.gc(true)
+    expect(await SessionHostProcess.startedAt(host.record.pid)).toBe(created)
+  }
+}, 20_000)
+
+test.skipIf(process.platform !== "win32").each(["stop", "stopIfUnattached", "share", "find", "signal"] as const)("a recycled PID cannot own a legacy host: %s", async (operation) => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  // The real child was born after this old registration. Its PID has been reused.
+  await SessionHost.write(host.registration, { ...host.record, startedAt: 1 })
+  await host.configure({ health: false })
+  const options = { stateDirectory: temp.path }
+  if (operation === "stop") await Effect.runPromise(host.manager.stop(host.record.sessionID))
+  if (operation === "stopIfUnattached") await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  if (operation === "share") await expect(SessionHost.share(host.record.sessionID, options)).rejects.toThrow("unavailable")
+  if (operation === "find") expect(await SessionHost.find(host.record.sessionID, options)).toBeUndefined()
+  if (operation === "signal") await SessionHostProcess.signal({ ...host.record, startedAt: 1 }, "SIGKILL")
+  expect(() => process.kill(host.record.pid, 0)).not.toThrow()
+  expect((await host.requests()).every(item => item.route === "/api/health")).toBe(true)
+  expect((await Bun.file(host.registration).json()).closing).toBeUndefined()
+}, 20_000)
+
+test.skipIf(process.platform !== "win32")("a busy real owner remains protected while a mismatched creation time does not", async () => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  await host.configure({ health: false })
+  const processStartedAt = await SessionHostProcess.startedAt(host.record.pid)
+  expect(processStartedAt).toBeGreaterThan(0)
+  await SessionHost.write(host.registration, { ...host.record, processStartedAt })
+  await expect(Effect.runPromise(host.manager.ensure({ sessionID: host.record.sessionID, directory: temp.path })))
+    .rejects.toThrow("alive but unavailable")
+  await SessionHost.write(host.registration, { ...host.record, processStartedAt: processStartedAt! - 60_000 })
+  await Effect.runPromise(host.manager.stop(host.record.sessionID))
+  expect(() => process.kill(host.record.pid, 0)).not.toThrow()
+  expect((await host.requests()).every(item => item.route === "/api/health")).toBe(true)
+  await SessionHost.write(host.registration, { ...host.record, processStartedAt })
+  await Effect.runPromise(host.manager.stop(host.record.sessionID))
+  await host.exited
+  expect(await Bun.file(host.registration).exists()).toBe(false)
+}, 20_000)
 
 test.each([false, true])("last terminal closes a busy host without a health gate, legacy result=%s", async (result) => {
   await using temp = await tmpdir()

@@ -11,6 +11,7 @@ import { AgentView } from "@stodex-ai/schema/agent-view"
 import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { Flock } from "@stodex-ai/core/util/flock"
 import { launchCommand } from "./session-host-launch"
+import { SessionHostProcess } from "./session-host-process"
 
 const Registration = Schema.Struct({
   schemaVersion: Schema.Literal(1),
@@ -24,6 +25,7 @@ const Registration = Schema.Struct({
   closing: Schema.optional(Schema.Boolean),
   shared: Schema.optional(Schema.Boolean),
   startedAt: Schema.Number,
+  processStartedAt: Schema.optional(Schema.Number),
 })
 type Registration = typeof Registration.Type
 const Secret = Schema.Struct({ hostID: Schema.String, password: Schema.String })
@@ -125,7 +127,7 @@ export async function find(sessionID: SessionSchema.ID, options: Options = {}) {
   const record = await read(sessionID, options)
   if (!record) return
   const live = await connection(record, options)
-  if (!live && alive(record.pid)) throw new Error("The Session host is alive but unavailable")
+  if (!live && await SessionHostProcess.matches(record)) throw new Error("The Session host is alive but unavailable")
   return live
 }
 
@@ -168,7 +170,7 @@ export function manager(options: Options = {}): AgentHost.Interface & {
         const live = previous && (await connection(previous, options))
         if (live && previous?.closing) throw new Error("The Session host is closing; wait for it to settle")
         if (live) return live
-        if (previous && alive(previous.pid))
+        if (previous && await SessionHostProcess.matches(previous))
           throw new Error(
             "The existing Session host is alive but unavailable; it must settle before another host can start",
           )
@@ -250,7 +252,7 @@ export function manager(options: Options = {}): AgentHost.Interface & {
     stop: (sessionID) =>
       locked(sessionID, async () => {
         const record = await read(sessionID, options)
-        if (!record || !alive(record.pid)) return
+        if (!record || !await SessionHostProcess.matches(record)) return
         const live = await credentials(record, options)
         if (!live) throw new Error("Session host credentials are unavailable; retry closing it")
         await write(files(sessionID, options).registration, { ...record, closing: true })
@@ -260,7 +262,7 @@ export function manager(options: Options = {}): AgentHost.Interface & {
       locked(sessionID, async () => {
         const record = await read(sessionID, options)
         if (!record || record.hostID !== hostID || record.background) return
-        if ((await attachment(sessionID, options)).attached || !alive(record.pid)) return
+        if ((await attachment(sessionID, options)).attached || !await SessionHostProcess.matches(record)) return
         // Closing has its own authenticated settlement request and timeout. A short health
         // probe must not prevent a busy host from receiving that request in the first place.
         const live = await credentials(record, options)
@@ -324,7 +326,7 @@ export async function share(sessionID: SessionSchema.ID, options: Options = {}) 
     timeoutMs: 70_000,
   })
   const record = await read(sessionID, options)
-  if (!record || record.closing || !alive(record.pid)) throw new Error("The shared Session host is unavailable")
+  if (!record || record.closing || !await SessionHostProcess.matches(record)) throw new Error("The shared Session host is unavailable")
   if (!record.shared) await write(files(sessionID, options).registration, { ...record, shared: true })
 }
 
@@ -361,6 +363,7 @@ export function idleTime(
 }
 
 async function stopHost(record: Registration, live: AgentHost.Connection, options: Options) {
+  if (!await SessionHostProcess.matches(record)) return
   const self = record.pid === process.pid
   const response = await fetch(`${live.url}/api/session/${record.sessionID}/runtime/close?force=true`, {
     method: "POST",
@@ -374,13 +377,14 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
     async () => {
       if ((await read(record.sessionID, options))?.hostID !== record.hostID)
         throw new Error("Session host ownership changed")
+      if (!await SessionHostProcess.matches(record)) return
       // Self-retirement must run the host's cleanup and cannot wait for its own PID to exit.
       // Windows SIGTERM would terminate immediately, bypassing those cleanup handlers.
       if (self) {
         process.emit("SIGTERM", "SIGTERM")
         return
       }
-      if (alive(record.pid)) process.kill(record.pid, "SIGTERM")
+      await SessionHostProcess.signal(record, "SIGTERM")
     },
     { dir: path.join(directory(options), "locks"), timeoutMs: 10_000 },
   )
@@ -391,11 +395,11 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
     await Bun.sleep(50)
   }
   const exited = Date.now() + 2_000
-  while (alive(record.pid) && Date.now() < exited) await Bun.sleep(50)
+  while (SessionHostProcess.alive(record.pid) && Date.now() < exited) await Bun.sleep(50)
   // Model ownership has already settled. A lingering transport/MCP handle must not leak the retired host.
-  if (alive(record.pid)) process.kill(record.pid, "SIGKILL")
+  await SessionHostProcess.signal(record, "SIGKILL")
   const killed = Date.now() + 5_000
-  while (alive(record.pid)) {
+  while (await SessionHostProcess.matches(record)) {
     if (Date.now() > killed) throw new Error("The retired Session host process did not exit")
     await Bun.sleep(50)
   }
@@ -419,15 +423,6 @@ export const node = makeGlobalNode({
   layer: Layer.sync(AgentHost.Service, () => manager()),
   deps: [],
 })
-
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
 
 /** A renderer owns this lease; ensuring or retaining a host does not attach a terminal. */
 export async function attach(sessionID: SessionSchema.ID, options: Options = {}, expectedHostID?: string) {
@@ -498,6 +493,7 @@ export async function run(input: { sessionID: SessionSchema.ID; directory: strin
   process.env.STODEX_CLIENT = "tui"
   process.chdir(input.directory)
   const started = performance.now()
+  const processStartedAt = await SessionHostProcess.startedAt(process.pid)
   const { Server } = await import("../server/server")
   console.info("session host startup", { stage: "modules-ready", elapsedMs: Math.round(performance.now() - started) })
   // Hosts publish their address through registration and do not need port 4096.
@@ -514,6 +510,7 @@ export async function run(input: { sessionID: SessionSchema.ID; directory: strin
     version: InstallationVersion,
     background: false,
     startedAt: Date.now(),
+    processStartedAt,
   } satisfies Registration).catch(async (error) => {
     await server.stop(true)
     throw error
