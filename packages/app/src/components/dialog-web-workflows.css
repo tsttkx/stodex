@@ -69,18 +69,30 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.web-workflows header {
+.web-workflows > header {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.web-workflows header strong,
+.web-workflows > header strong,
 .web-workflows h3 {
   font-weight: 600;
 }
 .web-workflow-header {
   padding-block: 4px 12px;
   border-bottom: 1px solid var(--border-base);
+}
+.web-workflows[data-embedded="true"][data-page="agent"] .web-workflow-row-heading {
+  justify-content: flex-start;
+}
+.web-workflows[data-embedded="true"][data-page="agent"] .web-workflow-row-heading h3 {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+}
+.web-workflows[data-embedded="true"][data-page="agent"] .web-workflow-metrics {
+  padding-inline-start: 36px;
+  overflow-wrap: anywhere;
 }
 .web-workflow-header .web-workflow-row-heading > strong,
 .web-workflow-header h3 {

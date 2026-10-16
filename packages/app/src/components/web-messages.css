@@ -1,4 +1,4 @@
-[data-component="web-layout"] [data-component="session-timeline"] {
+[data-component="web-layout"] :is([data-component="session-timeline"], .web-subagent-detail) {
   --font-family-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-family-mono: Menlo, Monaco, Consolas, "Courier New", monospace;
@@ -188,7 +188,9 @@
       max-width: 92%;
     }
   }
-  [data-component="web-layout"] [data-component="session-timeline"] [data-component="markdown"] {
+  [data-component="web-layout"]
+    :is([data-component="session-timeline"], .web-subagent-detail)
+    [data-component="markdown"] {
     font-size: 14px;
     line-height: 1.7;
     table {
@@ -204,7 +206,7 @@
   }
 }
 
-[data-component="web-layout"] [data-component="session-timeline"] {
+[data-component="web-layout"] :is([data-component="session-timeline"], .web-subagent-detail) {
   .web-tool-heading {
     display: flex;
     align-items: center;
@@ -365,19 +367,22 @@
   }
 }
 
-[data-component="web-layout"] [data-component="session-timeline"] .web-tool-row > .web-disclosure-chevron {
+[data-component="web-layout"]
+  :is([data-component="session-timeline"], .web-subagent-detail)
+  .web-tool-row
+  > .web-disclosure-chevron {
   order: 3;
   opacity: 1;
 }
 [data-component="web-layout"]
-  [data-component="session-timeline"]
+  :is([data-component="session-timeline"], .web-subagent-detail)
   .web-tool-row:is(:hover, :focus-visible, [aria-expanded="true"])
   > .web-disclosure-chevron {
   opacity: 1;
 }
 
 /* Compact activity disclosures in the Web transcript. */
-[data-component="web-layout"] [data-component="session-timeline"] {
+[data-component="web-layout"] :is([data-component="session-timeline"], .web-subagent-detail) {
   [data-component="web-task-notification"] {
     min-width: 0;
     margin-inline-start: 0;

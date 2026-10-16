@@ -7,7 +7,7 @@ import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { visibleRevertParts } from "@/utils/session-revert"
-import { WebToolStep, WebThinkingStep, webToolFiles } from "@/pages/session/timeline/web-process-group"
+import { WebToolStep, WebThinkingStep, WebEditDiff, webToolFiles } from "@/pages/session/timeline/web-process-group"
 
 export function WebSubagentMessage(props: {
   message: Message
@@ -184,7 +184,10 @@ export function WebSubagentMessage(props: {
           <header>
             <Icon name="review" size="small" />
             <strong>{language.t("web.subagents.changedFiles", { count: files().length })}</strong>
-            <button onClick={() => setState("change", state.change ? "" : files()[0].file)}>
+            <button
+              aria-expanded={!!state.change}
+              onClick={() => setState("change", state.change ? "" : files()[0].file)}
+            >
               {language.t("web.subagents.viewChanges")}
             </button>
           </header>
@@ -193,10 +196,11 @@ export function WebSubagentMessage(props: {
               <button
                 class="web-subagent-change-file"
                 title={file.file}
+                aria-label={file.file}
                 aria-expanded={state.change === file.file}
                 onClick={() => setState("change", state.change === file.file ? "" : file.file)}
               >
-                <span>{file.file}</span>
+                <span>{file.file.split(/[\\/]/).at(-1)}</span>
                 <Show when={file.counted}>
                   <DiffChanges changes={file} />
                 </Show>
@@ -216,30 +220,11 @@ export function WebSubagentMessage(props: {
                 {(path) => (
                   <div class="web-subagent-change-diff">
                     <For each={file().tools}>
-                      {(tool) => {
-                        const selected = createMemo(() => {
-                          const part = tool.part
-                          if (part.state.status !== "completed" || !Array.isArray(part.state.metadata.files))
-                            return part
-                          return {
-                            ...part,
-                            state: {
-                              ...part.state,
-                              metadata: {
-                                ...part.state.metadata,
-                                files: part.state.metadata.files.filter((entry: unknown) => {
-                                  if (!entry || typeof entry !== "object") return false
-                                  const record = entry as Record<string, unknown>
-                                  return (
-                                    (record.file ?? record.relativePath ?? record.movePath ?? record.filePath) === path
-                                  )
-                                }),
-                              },
-                            },
-                          }
-                        })
-                        return <Part part={selected()} message={tool.message} virtualizeDiff defaultOpen={true} />
-                      }}
+                      {(tool) => (
+                        <Show when={webToolFiles(tool.part).find((entry) => entry.file === path)}>
+                          {(change) => <WebEditDiff file={change()} />}
+                        </Show>
+                      )}
                     </For>
                   </div>
                 )}

@@ -56,15 +56,17 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  width: 100%;
+  width: fit-content;
+  max-width: 100%;
   padding: 8px 0;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--border-weaker-base);
+  margin-bottom: 4px;
   color: var(--text-weak);
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
 }
 .web-subagent-changes {
+  flex: none;
+  min-width: 0;
   border: 1px solid var(--border-weaker-base);
   border-radius: 12px;
   overflow: hidden;
@@ -72,6 +74,7 @@
 }
 .web-subagent-changes > header {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   padding: 12px;
@@ -80,13 +83,14 @@
 }
 .web-subagent-changes > header strong {
   flex: 1;
-  font-weight: 400;
+  font-size: 13px;
+  font-weight: 500;
 }
 .web-subagent-changes > header button {
   border: 1px solid var(--border-weaker-base);
   background: var(--v2-background-bg-base);
-  padding: 2px 8px;
-  border-radius: 12px;
+  padding: 4px 10px;
+  border-radius: 8px;
   font-size: 12px;
 }
 .web-subagent-change-file {
@@ -94,7 +98,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 12px;
+  min-width: 0;
+  padding: 10px 12px;
   font-size: 12px;
 }
 .web-subagent-change-file > span:first-child {
@@ -105,6 +110,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.web-subagent-change-file > [data-component="diff-changes"] {
+  flex: none;
+}
 .web-subagent-change-file:hover {
   background: var(--surface-base-hover);
 }
@@ -114,7 +122,8 @@
   font-size: 12px;
 }
 .web-subagent-change-diff {
-  padding: 8px;
+  min-width: 0;
+  padding: 0 8px;
   border-top: 1px solid var(--border-weaker-base);
 }
 .web-subagent-detail .web-tool-detail {
@@ -558,14 +567,25 @@
   flex: 1 1 0;
   height: auto;
   min-height: 0;
-  padding: 0 20px 20px;
+  padding: 0 20px 24px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.web-subagent-detail .web-workflow-transcript > div {
+  max-width: 720px;
+  margin-inline: auto;
 }
 .web-subagent-detail .web-workflow-transcript article {
   border: 0;
-  padding-top: 16px;
-  gap: 6px;
-  font-size: 13px;
-  line-height: 23px;
+  padding-top: 20px;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+/* The transcript already virtualizes rows. Skipped inner layout produces
+   incomplete row measurements when an offscreen file is expanded. */
+.web-workflow-transcript article[data-message-id] :is([data-component="file"], [data-component="tool-trigger"]) {
+  content-visibility: visible;
 }
 .web-subagent-detail .web-workflow-transcript article > strong {
   display: none;
@@ -577,29 +597,35 @@
   margin-top: 0;
 }
 .web-subagent-prose {
-  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.web-subagent-prose > [data-component="text-part"] {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.web-subagent-prose [data-slot="text-part-body"] {
+  min-width: 0;
 }
 .web-subagent-prose [data-slot="text-part-meta"] {
   display: none;
 }
 .web-subagent-prose > time {
-  position: absolute;
-  bottom: 4px;
-  left: 30px;
-  font-size: 11px;
+  /* Share the copy footer's row while keeping the message's layout box. */
+  grid-area: 1 / 1;
+  align-self: end;
+  justify-self: start;
+  margin-inline-start: 32px;
+  font-size: 12px;
   line-height: 24px;
   color: var(--text-weak);
 }
 .web-subagent-detail article[data-message-role="user"] > [data-component="text-part"] {
   align-self: flex-end;
   max-width: 90%;
-  background: light-dark(#eaf3ff, #243345);
-  padding: 8px 12px;
-  border-radius: 16px;
-}
-.web-subagent-detail [data-component="markdown"] {
-  font-size: 13px;
-  line-height: 23px;
+  background: light-dark(#f4f4f4, #2f2f2f);
+  padding: 10px 16px;
+  border-radius: 18px;
 }
 .web-subagent-detail pre {
   max-width: 100%;

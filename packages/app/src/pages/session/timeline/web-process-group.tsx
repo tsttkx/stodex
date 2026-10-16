@@ -579,20 +579,7 @@ function WebEditFile(props: {
   onContentRendered?: () => void
 }) {
   const language = useLanguage()
-  const component = useFileComponent()
   const id = createUniqueId()
-  const diff = createMemo(() => (props.open ? resolveFileDiff(props.file) : undefined))
-  const changes = createMemo(() =>
-    props.file.counted
-      ? props.file
-      : diff()?.hunks.reduce(
-          (total, hunk) => ({
-            additions: total.additions + hunk.additionCount,
-            deletions: total.deletions + hunk.deletionCount,
-          }),
-          { additions: 0, deletions: 0 },
-        ),
-  )
   return (
     <div data-component="web-tool-step" data-edit="true" data-edit-file={props.file.file}>
       <div class="web-tool-heading" data-files="true">
@@ -625,25 +612,46 @@ function WebEditFile(props: {
         </Show>
       </div>
       <Show when={props.open}>
-        <div id={id} class="web-tool-detail web-edit-detail">
-          <div class="web-edit-file-title">
-            <span title={props.file.file}>{props.file.file}</span>
-            <Show when={changes()}>{(changes) => <DiffChanges changes={changes()} />}</Show>
-            <WebToolActions resultOnly input={{}} output={props.file.patch ?? props.file.after ?? ""} />
-          </div>
-          <div class="web-edit-diff-scroll" data-scrollable tabIndex={0}>
-            <Dynamic
-              component={component}
-              mode="diff"
-              diffStyle="unified"
-              overflow="scroll"
-              fileDiff={diff()!}
-              virtualize={false}
-              onRendered={props.onContentRendered}
-            />
-          </div>
+        <div id={id}>
+          <WebEditDiff file={props.file} onContentRendered={props.onContentRendered} />
         </div>
       </Show>
+    </div>
+  )
+}
+
+export function WebEditDiff(props: { file: ReturnType<typeof webToolFiles>[number]; onContentRendered?: () => void }) {
+  const component = useFileComponent()
+  const diff = createMemo(() => resolveFileDiff(props.file))
+  const changes = createMemo(() =>
+    props.file.counted
+      ? props.file
+      : diff()?.hunks.reduce(
+          (total, hunk) => ({
+            additions: total.additions + hunk.additionCount,
+            deletions: total.deletions + hunk.deletionCount,
+          }),
+          { additions: 0, deletions: 0 },
+        ),
+  )
+  return (
+    <div class="web-tool-detail web-edit-detail">
+      <div class="web-edit-file-title">
+        <span title={props.file.file}>{props.file.file}</span>
+        <Show when={changes()}>{(changes) => <DiffChanges changes={changes()} />}</Show>
+        <WebToolActions resultOnly input={{}} output={props.file.patch ?? props.file.after ?? ""} />
+      </div>
+      <div class="web-edit-diff-scroll" data-scrollable tabIndex={0}>
+        <Dynamic
+          component={component}
+          mode="diff"
+          diffStyle="unified"
+          overflow="scroll"
+          fileDiff={diff()!}
+          virtualize={false}
+          onRendered={props.onContentRendered}
+        />
+      </div>
     </div>
   )
 }

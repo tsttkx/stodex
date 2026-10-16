@@ -30,7 +30,7 @@ test("native write exposes the saved Markdown from path and structured result", 
         },
       ),
     ),
-  ).toMatchObject([{ file: "资料.md", after: "# 资料", counted: false }])
+  ).toMatchObject([{ file: "资料.md", after: "# 资料", counted: true, additions: 1, deletions: 0 }])
 })
 
 test("native overwrite preserves the before and after contents", () => {
