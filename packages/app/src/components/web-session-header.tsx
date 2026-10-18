@@ -1,0 +1,304 @@
+import { createEffect, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
+import { useParams } from "@solidjs/router"
+import { useQueryClient } from "@tanstack/solid-query"
+import { Popover } from "@kobalte/core/popover"
+import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
+import { Icon } from "@stodex-ai/ui/v2/icon"
+import { Tooltip } from "@stodex-ai/ui/tooltip"
+import { useDialog } from "@stodex-ai/ui/context/dialog"
+import { useCommand } from "@/context/command"
+import { useLanguage } from "@/context/language"
+import { useSDK } from "@/context/sdk"
+import { useServerSDK } from "@/context/server-sdk"
+import { useGlobal } from "@/context/global"
+import { useTabs } from "@/context/tabs"
+import { ServerConnection } from "@/context/server"
+import { archiveHomeSession } from "@/pages/home-session-archive"
+import { formatServerError } from "@/utils/server-errors"
+import { showToast } from "@/utils/toast"
+import { useTitlebarRightMount } from "./titlebar"
+import { RenameSession } from "./web-session-actions"
+import { WebSessionCardIcon } from "./web-session-card-icon"
+import "./web-subagents.css"
+import "./web-session-header.css"
+
+export function WebSessionHeader() {
+  const params = useParams()
+  const language = useLanguage()
+  const command = useCommand()
+  const sdk = useSDK()
+  const server = useServerSDK()
+  const global = useGlobal()
+  const tabs = useTabs()
+  const dialog = useDialog()
+  const queries = useQueryClient()
+  const mount = useTitlebarRightMount()
+  const context = () => global.ensureServerCtx(server().server)
+  const session = () => (params.id ? context().sync.session.get(params.id) : undefined)
+  const [state, setState] = createStore({ menu: false, details: false, busy: false, keyboard: false })
+  createEffect(() => {
+    params.id
+    server().scope
+    setState({ menu: false, details: false })
+  })
+  const failure = (error: unknown) =>
+    showToast({ title: language.t("common.requestFailed"), description: formatServerError(error, language.t) })
+  const refresh = () => {
+    void queries.invalidateQueries({ queryKey: ["web-session-history"] })
+    void queries.invalidateQueries({ queryKey: ["web-session-search"] })
+  }
+  const rename = () => {
+    const target = session()
+    const owner = context()
+    if (target) dialog.show(() => <RenameSession session={target} context={owner} onSave={refresh} />)
+  }
+  const archive = async () => {
+    const target = session()
+    if (!target || state.busy) return
+    const owner = context()
+    const key = ServerConnection.key(server().server)
+    setState("busy", true)
+    await archiveHomeSession({
+      server: key,
+      session: target,
+      update: async (input) => {
+        const result = await owner.sdk.client.session.update(input, { throwOnError: true })
+        if (result.data) owner.sync.session.remember(result.data)
+      },
+      remove: () => {
+        refresh()
+        if (params.id === target.id && ServerConnection.key(server().server) === key)
+          tabs.newDraft({ server: key, directory: target.directory })
+      },
+      onError: failure,
+    }).finally(() => setState("busy", false))
+  }
+  const copy = (value: string) => void navigator.clipboard.writeText(value).catch(failure)
+  command.register("web-session-header", () => [
+    {
+      id: "web.session.rename",
+      title: language.t("common.rename"),
+      keybind: "mod+alt+r",
+      disabled: !session(),
+      onSelect: rename,
+    },
+    {
+      id: "web.session.archive",
+      title: language.t("common.archive"),
+      keybind: "mod+shift+a",
+      disabled: !session(),
+      onSelect: () => void archive(),
+    },
+  ])
+  return (
+    <Show when={mount()}>
+      {(target) => (
+        <Portal mount={target()}>
+          <div class="web-session-header" data-component="web-session-header">
+            <MenuV2
+              placement="bottom-end"
+              gutter={8}
+              open={state.menu}
+              onOpenChange={(value) => setState("menu", value)}
+            >
+              <MenuV2.Trigger class="web-header-button" aria-label={language.t("common.moreOptions")}>
+                <Icon name="outline-dots" />
+              </MenuV2.Trigger>
+              <MenuV2.Portal>
+                <MenuV2.Content class="web-session-menu">
+                  <MenuV2.Item disabled={!session()} shortcut={command.keybind("web.session.rename")} onSelect={rename}>
+                    <WebSessionCardIcon kind="edit" />
+                    {language.t("common.rename")}
+                  </MenuV2.Item>
+                  <MenuV2.Item
+                    disabled={!session()}
+                    shortcut={command.keybind("web.session.pin")}
+                    onSelect={() => command.trigger("web.session.pin")}
+                  >
+                    <HeaderIcon kind="pin" />
+                    {command.options.find((item) => item.id === "web.session.pin")?.title ??
+                      language.t("web.sidebar.pin")}
+                  </MenuV2.Item>
+                  <MenuV2.Separator />
+                  <MenuV2.Item disabled>
+                    <HeaderIcon kind="side" />
+                    {language.t("web.header.sideChat")}
+                  </MenuV2.Item>
+                  <MenuV2.Sub>
+                    <MenuV2.SubTrigger disabled={!session()}>
+                      <Icon name="branch" />
+                      {language.t("web.header.branch")}
+                    </MenuV2.SubTrigger>
+                    <MenuV2.Portal>
+                      <MenuV2.SubContent class="web-session-menu">
+                        <MenuV2.Item onSelect={() => command.trigger("session.fork")}>
+                          {language.t("command.session.fork")}
+                        </MenuV2.Item>
+                      </MenuV2.SubContent>
+                    </MenuV2.Portal>
+                  </MenuV2.Sub>
+                  <MenuV2.Item disabled>
+                    <HeaderIcon kind="clock" />
+                    {language.t("web.header.schedule")}
+                  </MenuV2.Item>
+                  <MenuV2.Separator />
+                  <MenuV2.Item
+                    disabled={
+                      !session() || !command.options.some((item) => item.id === "session.share" && !item.disabled)
+                    }
+                    onSelect={() => command.trigger("session.share")}
+                  >
+                    <HeaderIcon kind="share" />
+                    {language.t("session.share.action.share")}
+                  </MenuV2.Item>
+                  <MenuV2.Sub>
+                    <MenuV2.SubTrigger>
+                      <Icon name="outline-copy" />
+                      {language.t("web.header.copy")}
+                    </MenuV2.SubTrigger>
+                    <MenuV2.Portal>
+                      <MenuV2.SubContent class="web-session-menu">
+                        <MenuV2.Item onSelect={() => copy(window.location.href)}>
+                          {language.t("web.header.copyLink")}
+                        </MenuV2.Item>
+                        <MenuV2.Item disabled={!session()} onSelect={() => copy(session()?.title ?? "")}>
+                          {language.t("web.header.copyTitle")}
+                        </MenuV2.Item>
+                        <MenuV2.Item onSelect={() => copy(sdk().directory)}>
+                          {language.t("web.sessionCard.copyDirectory")}
+                        </MenuV2.Item>
+                      </MenuV2.SubContent>
+                    </MenuV2.Portal>
+                  </MenuV2.Sub>
+                  <MenuV2.Separator />
+                  <MenuV2.Item onSelect={() => window.open(window.location.href, "_blank", "noopener,noreferrer")}>
+                    <HeaderIcon kind="window" />
+                    {language.t("web.header.newWindow")}
+                  </MenuV2.Item>
+                  <MenuV2.Sub>
+                    <MenuV2.SubTrigger>
+                      <HeaderIcon kind="external" />
+                      {language.t("web.fileCard.openWith")}
+                    </MenuV2.SubTrigger>
+                    <MenuV2.Portal>
+                      <MenuV2.SubContent class="web-session-menu">
+                        <MenuV2.Item
+                          onSelect={() => window.open(window.location.href, "_blank", "noopener,noreferrer")}
+                        >
+                          {language.t("web.header.browser")}
+                        </MenuV2.Item>
+                      </MenuV2.SubContent>
+                    </MenuV2.Portal>
+                  </MenuV2.Sub>
+                  <MenuV2.Separator />
+                  <MenuV2.Item
+                    disabled={!session() || state.busy}
+                    shortcut={command.keybind("web.session.archive")}
+                    onSelect={() => void archive()}
+                  >
+                    <Icon name="archive" />
+                    {language.t("common.archive")}
+                  </MenuV2.Item>
+                </MenuV2.Content>
+              </MenuV2.Portal>
+            </MenuV2>
+            <div id="stodex-session-details-toggle">
+              <Popover
+                open={state.details}
+                onOpenChange={(value) => setState("details", value)}
+                placement="bottom-end"
+                gutter={10}
+              >
+                <Popover.Trigger
+                  onPointerDown={() => setState("keyboard", false)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") setState("keyboard", true)
+                  }}
+                  class="web-header-button web-header-details-fallback"
+                  disabled={!!params.id}
+                  aria-label={language.t("web.sessionCard.title")}
+                >
+                  <WebSessionCardIcon kind="details" />
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Content
+                    class="web-subagents-popover web-session-card-popup"
+                    onOpenAutoFocus={(event) => {
+                      if (!state.keyboard) event.preventDefault()
+                    }}
+                  >
+                    <div class="web-session-card">
+                      <header>
+                        <span>
+                          {sdk()
+                            .directory.replace(/[\\/]+$/, "")
+                            .split(/[\\/]/)
+                            .at(-1)}
+                        </span>
+                      </header>
+                      <p class="web-header-empty">{language.t(params.id ? "common.loading" : "web.header.empty")}</p>
+                    </div>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover>
+            </div>
+            <span class="web-header-divider" aria-hidden="true" />
+            <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("tab.new")}`} placement="bottom">
+              <button
+                class="web-header-button"
+                aria-label={language.t("web.header.newTab")}
+                onClick={() => command.trigger("tab.new")}
+              >
+                <HeaderIcon kind="new" />
+              </button>
+            </Tooltip>
+          </div>
+        </Portal>
+      )}
+    </Show>
+  )
+}
+
+function HeaderIcon(props: { kind: "pin" | "new" | "clock" | "share" | "side" | "window" | "external" }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.1"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <Show when={props.kind === "pin"}>
+        <path d="m9.5 1.5 5 5-2 1-2 3-1.5 1.5-5-5L5.5 6l3-2 1-2.5ZM6.5 9.5l-4 4" />
+      </Show>
+      <Show when={props.kind === "new"}>
+        <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" />
+        <path d="M5.5 8h5M8 5.5v5" />
+      </Show>
+      <Show when={props.kind === "side"}>
+        <circle cx="8" cy="8" r="6" />
+        <path d="M5 8h6M8 5v6" />
+      </Show>
+      <Show when={props.kind === "window"}>
+        <rect x="5" y="2" width="9" height="10" rx="2" />
+        <path d="M3 5H2v9h9v-1" />
+      </Show>
+      <Show when={props.kind === "external"}>
+        <path d="M4 12 12 4M5 4h7v7" />
+      </Show>
+      <Show when={props.kind === "clock"}>
+        <circle cx="8" cy="8" r="6" />
+        <path d="M8 4v4l-2 2" />
+      </Show>
+      <Show when={props.kind === "share"}>
+        <path d="M8 10V1m-3 3 3-3 3 3M3 7v7h10V7" />
+      </Show>
+    </svg>
+  )
+}

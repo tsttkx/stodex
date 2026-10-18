@@ -1326,15 +1326,6 @@
 [data-component="web-layout"] [data-component="session-conversation"] {
   container-name: web-conversation;
 }
-@container web-conversation (min-width: 1140px) {
-  [data-component="session-conversation"]:has(.web-subagents-popover) {
-    [data-component="session-timeline"] [data-timeline-row][data-message-id],
-    [data-component="session-prompt-dock"] > div {
-      translate: min(0px, calc((100cqw - 776px) / 2 - 324px)) 0;
-    }
-  }
-}
-
 #prompt-project-menu[data-web] {
   width: 260px;
   border: 1px solid var(--border-weak-base);

@@ -1,4 +1,15 @@
 export const dict = {
+  "web.header.browser": "Browser",
+  "web.header.sideChat": "New side chat",
+  "web.header.branch": "Branch",
+  "web.header.schedule": "Add scheduled task…",
+  "web.header.copy": "Copy",
+  "web.header.copyLink": "Chat link",
+  "web.header.copyTitle": "Chat title",
+  "web.header.newWindow": "Open in new window",
+  "web.header.newTab": "New tab",
+  "web.header.empty": "Session details will appear here.",
+
   "web.fileCard.openWith": "Open with",
   "web.fileCard.sidebar": "Open in sidebar",
   "web.fileCard.newTab": "Open in new tab",

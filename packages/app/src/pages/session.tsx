@@ -46,7 +46,6 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/r
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
 import { webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
-import { WebConnectionStatus } from "@/components/web-connection-status"
 import { useWebSessionTransport, WebSessionConnectionNotice } from "@/components/web-session-transport"
 import { WebSubagents } from "@/components/web-subagents"
 import { ErrorPage } from "@/pages/error"
@@ -418,7 +417,6 @@ export default function Page() {
     subagentsMount: undefined as HTMLDivElement | undefined,
     workbenchElement: undefined as HTMLDivElement | undefined,
     workbenchTabs: undefined as HTMLDivElement | undefined,
-    cardElement: undefined as HTMLDivElement | undefined,
     webResizeWidth: undefined as number | undefined,
     scrollGesture: 0,
     scroll: {
@@ -2519,9 +2517,6 @@ export default function Page() {
     >
       <SessionRouteFrame>
         <SessionHeader />
-        <Show when={platform.platform === "web"}>
-          <WebConnectionStatus />
-        </Show>
         <Show when={webWorkbench()}>
           <WebWorkbenchHeader
             tabsRef={(element) => setUi("workbenchTabs", element)}
@@ -2575,9 +2570,6 @@ export default function Page() {
               </SessionPanelFrame>
             )}
 
-            <Show when={platform.platform === "web"}>
-              <div ref={(element) => setUi("cardElement", element)} data-component="session-card-slot" />
-            </Show>
 
             <Show when={desktopSessionResizeOpen()}>
               <Show
@@ -2716,13 +2708,6 @@ export default function Page() {
               kind={ui.subagentsKind}
               onKindChange={(kind) => setUi("subagentsKind", kind)}
               panelMount={ui.subagentsMount}
-              cardMount={ui.cardElement}
-              cardAutomatic={true}
-              cardFixed={
-                (desktopSessionResizeOpen()
-                  ? sessionPanelResizedWidth()
-                  : (sessionPanelAvailable() ?? 0) - (desktopFileTreeOpen() ? layout.fileTree.width() : 0)) >= 1140
-              }
               onOpenChange={openSubagents}
               onOpenFile={(path) => {
                 setUi("subagentsOpen", false)

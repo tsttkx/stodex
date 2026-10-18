@@ -1,5 +1,16 @@
 import { webDirectoryStatus } from "@/utils/web-directory-status"
-import { createEffect, createMemo, createResource, createSignal, Match, onMount, Show, Switch, untrack } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
@@ -67,7 +78,14 @@ export type TitlebarUpdate = {
 
 export function useTitlebarRightMount(id = "stodex-titlebar-right") {
   const [mount, setMount] = createSignal<HTMLElement | null>(null)
-  onMount(() => setMount(document.getElementById(id)))
+  onMount(() => {
+    const update = () => setMount(document.getElementById(id))
+    update()
+    // Session-owned portal slots may mount after their consumers, or be replaced on layout changes.
+    const observer = new MutationObserver(update)
+    observer.observe(document.querySelector("header[data-slot]") ?? document.body, { childList: true, subtree: true })
+    onCleanup(() => observer.disconnect())
+  })
   return mount
 }
 
@@ -558,7 +576,7 @@ export function Titlebar(props: {
                   id: "tab.new",
                   category: "tab",
                   title: language.t("command.session.new"),
-                  keybind: "mod+t",
+                  keybind: web() ? "mod+shift+b" : "mod+t",
                   hidden: true,
                   onSelect: openNewTab,
                 },
@@ -700,7 +718,7 @@ export function Titlebar(props: {
                     <Show when={navigation().mount()}>{(mount) => <Portal mount={mount()}>{strip()}</Portal>}</Show>
                   )}
                 </Show>
-                <Show when={!creating()}>
+                <Show when={!web() && !creating()}>
                   <TooltipV2
                     placement="bottom"
                     value={

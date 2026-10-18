@@ -116,7 +116,11 @@ export function WebSessionActions(props: {
   )
 }
 
-function RenameSession(props: { session: GlobalSession; context: ServerCtx; onSave: () => void }) {
+export function RenameSession(props: {
+  session: Pick<GlobalSession, "id" | "directory" | "title">
+  context: ServerCtx
+  onSave: () => void
+}) {
   const language = useLanguage()
   const modal = useDialogContext()
   const [state, setState] = createStore({ title: props.session.title, busy: false, error: "" })

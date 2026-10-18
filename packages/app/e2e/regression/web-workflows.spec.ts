@@ -357,6 +357,7 @@ for (const action of ["Send", "Enter"] as const) {
 test("compact card folds Workflow details independently from the unified subagents entry", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
   const state = await setup(page)
+  await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   const toggle = card.locator('[data-card-section="workflows"] .web-session-card-disclosure')
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
@@ -826,11 +827,8 @@ for (const width of [1920, 390]) {
     const state = await setup(page)
     const editor = page.locator('[data-component="prompt-input"]')
     await editor.fill("Keep this unsent draft")
-    if (width === 1920) await expect(page.locator(".web-session-card-fixed")).toBeVisible()
-    if (width === 390) {
-      await expect(page.locator(".web-session-card-fixed")).toHaveCount(0)
-      await page.locator('[data-action="subagents-menu"]').click()
-    }
+    await expect(page.locator(".web-session-card-popup")).toHaveCount(0)
+    await page.locator('[data-action="subagents-menu"]').click()
     const entry = page.locator('[data-action="workflows-toggle"]')
     await expect(entry).toContainText("2 active · 1 done")
     await expect(entry.locator(".web-running-ring")).toBeVisible()
@@ -839,7 +837,7 @@ for (const width of [1920, 390]) {
     const panel = page.locator('[data-component="web-subagents"]')
     await expect(panel).toBeVisible()
     await expect(page.getByRole("dialog")).toHaveCount(0)
-    await expect(page.locator(".web-session-card-fixed")).toHaveCount(0)
+    await expect(page.locator(".web-session-card-popup")).toHaveCount(0)
     const initialWidth = (await panel.boundingBox())!.width
     if (width === 1920) {
       await dragColumn(page, page.getByRole("separator", { name: "Review and files", exact: true }), -120)
@@ -858,7 +856,8 @@ for (const width of [1920, 390]) {
     expect(state.writes).toEqual([])
     if (width === 1920) {
       await page.getByRole("button", { name: "Collapse workbench" }).click()
-      await expect(page.locator(".web-session-card-fixed")).toBeVisible()
+      await page.locator('[data-action="subagents-menu"]').click()
+      await expect(page.locator(".web-session-card-popup")).toBeVisible()
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
   })

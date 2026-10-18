@@ -92,8 +92,11 @@ test("opens and searches project files inline", async ({ page }) => {
   await expectSessionTitle(page, title)
 
   const panel = page.locator("#review-panel")
-  const openFiles = page.locator("#stodex-titlebar-right").getByRole("button", { name: "All files", exact: true })
-  await openFiles.click()
+  const openFiles = async () => {
+    await page.locator('[data-action="subagents-menu"]').click()
+    await page.locator(".web-session-card-popup").getByRole("button", { name: "All files", exact: true }).click()
+  }
+  await openFiles()
   const filter = panel.getByRole("combobox", { name: "Filter files" })
   await expect(filter).toBeVisible()
   await expect(page.getByRole("tab", { name: "Open file" })).toHaveAttribute("data-selected", "")
@@ -105,7 +108,7 @@ test("opens and searches project files inline", async ({ page }) => {
   await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
   await expect(panel.getByRole("button", { name: "Toggle file tree", exact: true })).toHaveCount(0)
 
-  await openFiles.click()
+  await openFiles()
   await filter.fill("nested")
   const result = panel.getByRole("option", { name: /nested\.ts/ })
   await expect(result).toBeVisible()
@@ -123,7 +126,7 @@ test("opens and searches project files inline", async ({ page }) => {
   await expect(panel.getByText("contents:src/nested.ts", { exact: true })).toBeVisible()
   await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
   await expect(panel.locator('[data-slot="session-review-v2-toolbar"]')).toHaveCount(0)
-  await openFiles.click()
+  await openFiles()
   await panel.getByRole("button", { name: "report.pdf", exact: true }).click()
   await expect(panel.locator('[data-component="web-pdf-preview"] canvas').first()).toBeVisible()
   await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)

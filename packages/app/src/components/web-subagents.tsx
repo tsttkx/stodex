@@ -1,3 +1,4 @@
+import { Popover } from "@kobalte/core/popover"
 import { createEffect, createMemo, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -36,9 +37,6 @@ type Props = {
   onOpenChange: (open: boolean) => void
   onOpenReview: () => void
   onOpenFile: (path: string) => void
-  cardFixed: boolean
-  cardAutomatic: boolean
-  cardMount?: HTMLElement
 }
 
 export function WebSubagents(props: Props) {
@@ -58,9 +56,6 @@ export function WebSubagents(props: Props) {
               onOpenChange={props.onOpenChange}
               onOpenReview={props.onOpenReview}
               onOpenFile={props.onOpenFile}
-              cardFixed={props.cardFixed}
-              cardAutomatic={props.cardAutomatic}
-              cardMount={props.cardMount}
               current={() => owner() === key}
             />
           </Suspense>
@@ -72,10 +67,10 @@ export function WebSubagents(props: Props) {
 
 function SessionSubagents(props: Props & { current: () => boolean }) {
   const language = useLanguage()
-  const mount = useTitlebarRightMount()
+  const mount = useTitlebarRightMount("stodex-session-details-toggle")
   const [state, setState] = createStore({
     popup: false,
-    cardHidden: false,
+    keyboard: false,
     selected: undefined as WebSubagent | undefined,
     limit: 10,
     workflow: "",
@@ -84,42 +79,28 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     scroll: 0,
     inlineMount: undefined as HTMLDivElement | undefined,
   })
-  const fixedCard = () => props.cardFixed && !state.cardHidden && (props.cardAutomatic || state.popup)
-  const cardVisible = () => fixedCard() || (!props.cardFixed && state.popup)
+  const cardVisible = () => state.popup
   const workflows = createWebWorkflowQuery({
     ...props,
     enabled: () => !state.workflow && (cardVisible() || props.opened),
   })
   let panel: HTMLElement | undefined
   let cardToggle: HTMLButtonElement | undefined
-  let cardElement: HTMLElement | undefined
-  createEffect(
-    on(
-      () => props.cardFixed,
-      () => setState("popup", false),
-      { defer: true },
-    ),
-  )
+  let cardElement: HTMLDivElement | undefined
   createEffect(() => {
-    if (props.cardFixed || !state.popup) return
-    const dismiss = (event: PointerEvent | KeyboardEvent) => {
-      const target = event.target
-      if (event instanceof KeyboardEvent) {
-        if (event.key !== "Escape" || event.defaultPrevented) return
-      } else if (
-        target instanceof Element &&
-        (cardElement?.contains(target) ||
-          target.closest('[data-action="subagents-menu"], [role="menu"], [role="dialog"]'))
+    if (!state.popup) return
+    // Listen immediately: the popover's deferred outside listener can miss a rapid second click.
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return
+      if (
+        cardElement?.contains(event.target) ||
+        event.target.closest('[data-action="subagents-menu"], [role="menu"], [role="dialog"]')
       )
         return
       setState("popup", false)
     }
-    document.addEventListener("pointerdown", dismiss)
-    document.addEventListener("keydown", dismiss)
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", dismiss)
-      document.removeEventListener("keydown", dismiss)
-    })
+    document.addEventListener("pointerdown", dismiss, true)
+    onCleanup(() => document.removeEventListener("pointerdown", dismiss, true))
   })
   const tasks = useQuery(() => ({
     queryKey: [props.sdk.scope, props.sdk.directory, "web-subagents", props.sessionID],
@@ -139,7 +120,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   }))
   const teammates = useQuery(() => ({
     queryKey: [props.sdk.scope, props.sdk.directory, "web-subagent-teammates", props.sessionID],
-    enabled: state.popup || props.opened || fixedCard(),
+    enabled: cardVisible() || props.opened,
     queryFn: async ({ signal }): Promise<WebSubagent[]> => {
       const result = await props.sdk.client.team.list({}, { signal, throwOnError: true })
       const members = (result.data ?? [])
@@ -187,7 +168,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
         }),
       )
     },
-    refetchInterval: state.popup || props.opened || fixedCard() ? 3000 : false,
+    refetchInterval: cardVisible() || props.opened ? 3000 : false,
     retry: false,
   }))
   // Keep a failed snapshot visible while its retry is pending. Removing the
@@ -297,6 +278,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       sync={props.sync}
       sessionID={props.sessionID}
       visible={cardVisible()}
+      onDismiss={() => setState("popup", false)}
       onOpenReview={() => {
         setState("popup", false)
         props.onOpenReview()
@@ -532,32 +514,39 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   )
   return (
     <>
-      <Show when={props.cardMount}>
-        <Portal mount={props.cardMount}>
-          <Show when={cardVisible()}>
-            <aside
-              ref={cardElement}
-              class="web-subagents-popover"
-              classList={{ "web-session-card-fixed": props.cardFixed, "web-session-card-inline": !props.cardFixed }}
-              aria-label={language.t("web.sessionCard.title")}
-            >
-              {card()}
-            </aside>
-          </Show>
-        </Portal>
-      </Show>
       <Show when={mount()}>
         <Portal mount={mount()!}>
-          <button
-            type="button"
-            class="web-session-card-toggle"
-            data-action="subagents-menu"
-            aria-label={language.t("web.sessionCard.title")}
-            aria-expanded={cardVisible()}
-            onClick={() => setState({ cardHidden: cardVisible(), popup: !cardVisible() })}
+          <Popover
+            open={state.popup}
+            onOpenChange={(open) => setState("popup", open)}
+            placement="bottom-end"
+            gutter={10}
           >
-            <WebSessionCardIcon kind="details" />
-          </button>
+            <Popover.Trigger
+              onPointerDown={() => setState("keyboard", false)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") setState("keyboard", true)
+              }}
+              class="web-header-button web-session-card-toggle"
+              data-action="subagents-menu"
+              aria-label={language.t("web.sessionCard.title")}
+              aria-expanded={cardVisible()}
+            >
+              <WebSessionCardIcon kind="details" />
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                ref={cardElement}
+                class="web-subagents-popover web-session-card-popup"
+                onOpenAutoFocus={(event) => {
+                  if (!state.keyboard) event.preventDefault()
+                }}
+                aria-label={language.t("web.sessionCard.title")}
+              >
+                {card()}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover>
         </Portal>
       </Show>
       <div class="web-subagents-inline" ref={(element) => setState("inlineMount", element)} />

@@ -3,6 +3,17 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.header.browser": "浏览器",
+  "web.header.sideChat": "新建侧边聊天",
+  "web.header.branch": "分叉",
+  "web.header.schedule": "添加计划任务…",
+  "web.header.copy": "复制",
+  "web.header.copyLink": "会话链接",
+  "web.header.copyTitle": "会话标题",
+  "web.header.newWindow": "在新窗口中打开",
+  "web.header.newTab": "新建标签页",
+  "web.header.empty": "会话详情将在这里显示。",
+
   "web.fileCard.openWith": "打开方式",
   "web.fileCard.sidebar": "在侧栏中打开",
   "web.fileCard.newTab": "在新标签页中打开",

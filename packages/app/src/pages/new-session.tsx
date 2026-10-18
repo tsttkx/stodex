@@ -1,3 +1,4 @@
+import { WebSessionHeader } from "@/components/web-session-header"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
 import { Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, untrack } from "solid-js"
@@ -59,11 +60,15 @@ export default function NewSessionPage() {
 
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
   const directoryReady = () => platform.platform !== "web" || directoryStatus() === "available"
-  createEffect(on([() => sdk().scope, () => sdk().directory, directoryStatus], ([, directory, status]) => {
-    if (platform.platform !== "web" || status !== "available") return
-    // Prepare the shared tool catalog while the user composes the first prompt.
-    void serverSync().mcp.preload(directory).catch(() => undefined)
-  }))
+  createEffect(
+    on([() => sdk().scope, () => sdk().directory, directoryStatus], ([, directory, status]) => {
+      if (platform.platform !== "web" || status !== "available") return
+      // Prepare the shared tool catalog while the user composes the first prompt.
+      void serverSync()
+        .mcp.preload(directory)
+        .catch(() => undefined)
+    }),
+  )
   const DirectoryCommands = () => {
     useComposerCommands()
     return null
@@ -143,7 +148,10 @@ export default function NewSessionPage() {
           onRetry={() => void serverSync().retryDirectory(sdk().directory)}
         />
       </Show>
-      <Show when={rightMount()}>
+      <Show when={platform.platform === "web"}>
+        <WebSessionHeader />
+      </Show>
+      <Show when={platform.platform !== "web" && rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Show when={directoryReady() && settings.visibility.status()}>

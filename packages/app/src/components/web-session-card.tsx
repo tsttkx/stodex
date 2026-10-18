@@ -1,3 +1,4 @@
+import { useCommand } from "@/context/command"
 import { createMemo, For, Show, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQuery } from "@tanstack/solid-query"
@@ -21,11 +22,13 @@ export function WebSessionCard(
     sync: ServerSync
     sessionID: string
     visible: boolean
+    onDismiss: () => void
     onOpenReview: () => void
     onOpenFile: (path: string) => void
   }>,
 ) {
   const language = useLanguage()
+  const command = useCommand()
   const dialog = useDialog()
   const [state, setState] = createStore({ sources: false, preview: false, shell: "", stopping: "", error: "" })
   const shells = useQuery(() => ({
@@ -103,12 +106,21 @@ export function WebSessionCard(
   return (
     <div class="web-session-card" data-component="web-session-card">
       <header>
-        <span title={props.sdk.directory}>
+        <button
+          class="web-session-card-project"
+          title={props.sdk.directory}
+          aria-label={language.t("session.files.all")}
+          onClick={() => {
+            props.onDismiss()
+            command.trigger("web.files.all")
+          }}
+        >
           {props.sdk.directory
             .replace(/[\\/]+$/, "")
             .split(/[\\/]/)
             .at(-1)}
-        </span>
+          <Icon name="chevron-right" size="small" />
+        </button>
         <DropdownMenu>
           <DropdownMenu.Trigger
             class="web-session-card-directory-menu"
@@ -118,6 +130,31 @@ export function WebSessionCard(
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  props.onDismiss()
+                  command.trigger("web.files.all")
+                }}
+              >
+                {language.t("session.files.all")}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  props.onDismiss()
+                  command.trigger("file.open")
+                }}
+              >
+                {language.t("command.file.open")}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => {
+                  props.onDismiss()
+                  command.trigger("terminal.toggle")
+                }}
+              >
+                {language.t("command.terminal.toggle")}
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator />
               <DropdownMenu.Item onSelect={() => setState("preview", true)}>
                 {language.t("web.sessionCard.addPreview")}
               </DropdownMenu.Item>

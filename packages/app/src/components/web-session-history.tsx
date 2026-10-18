@@ -1,3 +1,4 @@
+import { useCommand } from "@/context/command"
 import { createEffect, createMemo, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/solid-query"
@@ -71,6 +72,20 @@ function SessionHistory(props: {
       pinned: {} as Record<string, boolean | undefined>,
     }),
   )
+  const command = useCommand()
+  command.register("web-history-pin", () => [
+    {
+      id: "web.session.pin",
+      title: language.t(
+        props.currentSessionID && preferences.pinned[props.currentSessionID] ? "web.sidebar.unpin" : "web.sidebar.pin",
+      ),
+      keybind: "mod+alt+p",
+      disabled: !props.currentSessionID,
+      onSelect: () => {
+        if (props.currentSessionID) setPreferences("pinned", props.currentSessionID, (value) => !value)
+      },
+    },
+  ])
   const history = useInfiniteQuery(() => ({
     queryKey,
     enabled: props.visible,

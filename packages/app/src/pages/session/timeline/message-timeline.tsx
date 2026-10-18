@@ -63,7 +63,6 @@ import { SessionContextUsage } from "@/components/session-context-usage"
 import { WebTaskNotification } from "@/components/web-task-notification"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
-import { useTitlebarRightMount } from "@/components/titlebar"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { useI18n } from "@stodex-ai/ui/context/i18n"
@@ -379,7 +378,6 @@ export function MessageTimeline(props: {
     return language.t("command.session.new")
   })
   const webLayout = () => platform.platform === "web" && settings.general.newLayoutDesigns()
-  const titlebarMount = useTitlebarRightMount()
   const showHeader = createMemo(() => !!parentID() || (!webLayout() && !!titleValue()))
   const projection = createTimelineProjection({
     messages: sessionMessages,
@@ -1917,9 +1915,6 @@ export function MessageTimeline(props: {
 
   return (
     <div data-component="session-timeline" class="relative w-full h-full min-w-0">
-      <Show when={webLayout() && titlebarMount()}>
-        <Portal mount={titlebarMount()!}>{headerActions()}</Portal>
-      </Show>
       <div
         data-slot="session-jump-to-latest"
         class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-all duration-200 ease-out"

@@ -1430,167 +1430,34 @@ test("Team provider failure remains distinct from an explicit stop and exposes i
   expect(writes(data.state.requests)).toEqual([])
 })
 
-test("session card stays fixed at the upper right with room and moves behind its entry on narrow layouts", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1920, height: 1080 })
-  await setup(page, { empty: true })
-  const card = page.locator(".web-session-card-fixed")
-  await expect(card).toBeVisible()
-  const before = await card.boundingBox()
-  await page
-    .locator('[data-component="session-timeline"] .scroll-view__viewport')
-    .first()
-    .evaluate((element) => (element.scrollTop = element.scrollHeight))
-  const after = await card.boundingBox()
-  expect(after?.y).toBe(before?.y)
-  await page.screenshot({ path: ".tmp/web-luna-acceptance/session-card-fixed-regression.png" })
-  await page.setViewportSize({ width: 800, height: 900 })
-  await expect(card).toHaveCount(0)
-  await expect(page.locator('[data-action="subagents-menu"]')).toBeVisible()
-  await page.locator('[data-action="subagents-menu"]').click()
-  await expect(page.locator('[data-component="web-session-card"]')).toBeVisible()
-  await expect(page.locator('[data-action="subagents-toggle"]')).toHaveCount(0)
-})
-
-for (const width of [1920]) {
-  test(`session card remains pinned through outside clicks, typing and scrolling at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 1000 })
-    await setup(page, { sources: true })
-    const toggle = page.locator('[data-action="subagents-menu"]')
-    const card = page.locator('[data-component="web-session-card"]')
-    if (width < 1400) await toggle.click()
-    await expect(card).toBeVisible()
-    await expect(toggle).toHaveAttribute("aria-expanded", "true")
-    const assertSeparate = async () => {
-      const bounds = (await card.boundingBox())!
-      const timeline = (await page.locator('[data-component="session-timeline"]').boundingBox())!
-      const composer = (await page.locator('[data-component="session-composer"]').boundingBox())!
-      const rail = await page.locator(".web-session-card-fixed").isVisible()
-      if (rail) {
-        const message = (await page
-          .locator('[data-component="session-timeline"] [data-timeline-row][data-message-id]')
-          .first()
-          .boundingBox())!
-        const input = (await page.locator('[data-component="prompt-input"]').boundingBox())!
-        expect(message.x + message.width).toBeLessThanOrEqual(bounds.x)
-        expect(input.x + input.width).toBeLessThanOrEqual(bounds.x)
-        expect(timeline.width).toBeGreaterThanOrEqual(640)
-      } else {
-        expect(bounds.y + bounds.height).toBeLessThanOrEqual(timeline.y)
-        expect(bounds.y + bounds.height).toBeLessThanOrEqual(composer.y)
-        expect(bounds.height).toBeLessThanOrEqual(320)
-      }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
-    }
-    await assertSeparate()
-    const before = await card.boundingBox()
-    const editor = page.locator('[data-component="prompt-input"]')
-    await editor.click()
-    await editor.fill("Keep this draft while the details card stays open")
-    await expect(card).toBeVisible()
-    await editor.press("Escape")
-    await expect(card).toBeVisible()
-    await page
-      .locator('[data-component="session-timeline"] .scroll-view__viewport')
-      .first()
-      .evaluate((element) => {
-        element.scrollTop = element.scrollHeight
-      })
-    expect((await card.boundingBox())!.y).toBeCloseTo(before!.y, 0)
-    await toggle.click()
-    await expect(card).toHaveCount(0)
-    await expect(toggle).toHaveAttribute("aria-expanded", "false")
-    await toggle.click()
-    await expect(card).toBeVisible()
-    await assertSeparate()
-    await expect(editor).toHaveText("Keep this draft while the details card stays open")
-    await expect(card.getByRole("button", { name: "source-1.svg", exact: true })).toBeVisible()
-    const alignment = await card.evaluate((element) => {
-      const header = element.querySelector("header > span")!.getBoundingClientRect()
-      const rows = [...element.querySelectorAll(".web-session-card-row > svg, .web-session-card-row > img")].map(
-        (icon) => icon.getBoundingClientRect().left,
-      )
-      return { header: header.left, rows, overflow: element.scrollWidth - element.clientWidth }
-    })
-    for (const left of alignment.rows) expect(Math.abs(left - alignment.header)).toBeLessThanOrEqual(1)
-    expect(alignment.overflow).toBeLessThanOrEqual(1)
-    await page.screenshot({ path: `.tmp/web-luna-acceptance/card-pinned-${width}.png` })
-  })
-}
-
-for (const width of [1280, 390])
-  test(`narrow details card overlays without reserving message height at ${width}px`, async ({ page }) => {
+for (const width of [390, 1280, 1920]) {
+  test(`details card opens on demand without moving messages at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 })
     await setup(page, { sources: true })
     const timeline = page.locator('[data-component="session-timeline"]')
     const before = await timeline.boundingBox()
     const toggle = page.locator('[data-action="subagents-menu"]')
+    const card = page.locator(".web-session-card-popup")
+    await expect(card).toHaveCount(0)
     await toggle.click()
-    await expect(page.locator(".web-session-card-inline")).toBeVisible()
+    await expect(card).toBeVisible()
+    await expect(card.getByRole("button", { name: "source-1.svg", exact: true })).toBeVisible()
     expect(await timeline.boundingBox()).toEqual(before)
-    await page.locator('[data-component="prompt-input"]').click()
-    await expect(page.locator(".web-session-card-inline")).toHaveCount(0)
-    expect(await timeline.boundingBox()).toEqual(before)
-    await toggle.click()
     await page.keyboard.press("Escape")
-    await expect(page.locator(".web-session-card-inline")).toHaveCount(0)
+    await expect(card).toHaveCount(0)
+    await expect(toggle).toBeFocused()
+    await toggle.click()
+    await page.locator('[data-component="prompt-input"]').click()
+    await expect(card).toHaveCount(0)
+    expect(await timeline.boundingBox()).toEqual(before)
   })
-
-test("medium conversation shifts left for the card without changing message height or width", async ({ page }) => {
-  await page.setViewportSize({ width: 1493, height: 1000 })
-  await setup(page)
-  const card = page.locator(".web-session-card-fixed")
-  await expect(card).toBeVisible()
-  const row = page.locator('[data-component="session-timeline"] [data-timeline-row][data-message-id]').first()
-  const before = (await row.boundingBox())!
-  const cardBounds = (await card.boundingBox())!
-  expect(before.x + before.width).toBeLessThanOrEqual(cardBounds.x)
-  const input = (await page.locator('[data-component="session-composer"]').boundingBox())!
-  expect(input.x + input.width).toBeLessThanOrEqual(cardBounds.x)
-  await page.screenshot({ path: ".tmp/card-message-dynamic-left.png" })
-  await page.locator('[data-action="subagents-menu"]').click()
-  const after = (await row.boundingBox())!
-  expect(after.x).toBeGreaterThan(before.x)
-  expect(after.y).toBe(before.y)
-  expect(after.width).toBe(before.width)
-  expect(after.height).toBe(before.height)
-})
-
-test("floating card leaves the message column unchanged and hides when a detail pane needs the space", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1920, height: 1080 })
-  await setup(page)
-  const toggle = page.locator('[data-action="subagents-menu"]')
-  const card = page.locator(".web-session-card-fixed")
-  const row = page.locator('[data-component="session-timeline"] [data-timeline-row][data-message-id]').first()
-  await expect(card).toBeVisible()
-  const before = await row.boundingBox()
-  const bounds = (await card.boundingBox())!
-  expect(before!.x + before!.width).toBeLessThanOrEqual(bounds.x)
-  await toggle.click()
-  await expect(card).toHaveCount(0)
-  expect(await row.boundingBox()).toEqual(before)
-  await toggle.click()
-  expect(await row.boundingBox()).toEqual(before)
-  await page.screenshot({ path: ".tmp/web-luna-acceptance/floating-card-layout.png" })
-  await page.locator('[data-action="subagents-toggle"]').click()
-  await expect(page.locator(panelSelector)).toBeVisible()
-  await expect(card).toHaveCount(0)
-  await page.locator('[data-action="subagents-close"]').click()
-  await expect(page.locator('[data-component="session-workbench"]')).toBeVisible()
-  await page.getByRole("button", { name: "Collapse workbench" }).click()
-  await expect(card).toBeVisible()
-  await page.setViewportSize({ width: 1280, height: 900 })
-  await expect(card).toHaveCount(0)
-  await page.setViewportSize({ width: 1920, height: 1080 })
-  await expect(card).toBeVisible()
-})
+}
 
 test("compact session card hides empty sections and can still add a local preview", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
   const data = await setup(page, { empty: true })
+  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+    await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await expect(card).toBeVisible()
   await expect.poll(() => data.state.completedLists).toBeGreaterThan(0)
@@ -1616,6 +1483,8 @@ test("compact session card hides empty sections and can still add a local previe
 test("compact session card disclosures stay independent across live data refreshes", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
   const data = await setup(page, { sources: true })
+  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+    await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   const sources = card.getByRole("button", { name: "Sources", exact: true })
   const subagents = card.getByRole("button", { name: "Subagents", exact: true })
@@ -1636,7 +1505,6 @@ test("compact session card disclosures stay independent across live data refresh
   await expect(sources).toHaveAttribute("aria-expanded", "true")
   await subagents.press("Enter")
   await expect(card.locator('[data-action="subagents-toggle"]')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
-  await page.locator('[data-component="user-message"]').click()
   await card.screenshot({ path: ".tmp/compact-card-populated.png" })
   await card.locator('[data-action="subagents-toggle"]').click()
   await expect(page.locator(panelSelector)).toBeVisible()
@@ -1647,22 +1515,41 @@ test("session card archive sources omit order after the first page cursor", asyn
   await page.setViewportSize({ width: 1920, height: 1000 })
   await setup(page, { sources: true })
   const requests: { cursor: string | null; order: string | null }[] = []
-  await page.route(url => url.pathname === `/api/session/${sessionID}/message` && url.searchParams.get("limit") === "100", route => {
-    const query = new URL(route.request().url()).searchParams
-    const cursor = query.get("cursor")
-    const order = query.get("order")
-    requests.push({ cursor, order })
-    if (cursor && order) return route.fulfill({ status: 400, json: { message: "Cursor cannot be combined with order" } })
-    return route.fulfill({ json: {
-      data: cursor ? [{ ...history(sessionID)[0], type: "user", files: [{ uri: "data:text/plain,archived", mime: "text/plain", name: "archived-source.txt" }] }] : [],
-      cursor: cursor ? {} : { next: "archive-next" },
-    } })
-  })
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/message` && url.searchParams.get("limit") === "100",
+    (route) => {
+      const query = new URL(route.request().url()).searchParams
+      const cursor = query.get("cursor")
+      const order = query.get("order")
+      requests.push({ cursor, order })
+      if (cursor && order)
+        return route.fulfill({ status: 400, json: { message: "Cursor cannot be combined with order" } })
+      return route.fulfill({
+        json: {
+          data: cursor
+            ? [
+                {
+                  ...history(sessionID)[0],
+                  type: "user",
+                  files: [{ uri: "data:text/plain,archived", mime: "text/plain", name: "archived-source.txt" }],
+                },
+              ]
+            : [],
+          cursor: cursor ? {} : { next: "archive-next" },
+        },
+      })
+    },
+  )
+  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+    await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await card.locator('[data-action="session-card-sources"]').click()
   await expect(card.getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
   await expect(card.getByRole("alert")).toHaveCount(0)
-  expect(requests).toEqual([{ cursor: null, order: "desc" }, { cursor: "archive-next", order: null }])
+  expect(requests).toEqual([
+    { cursor: null, order: "desc" },
+    { cursor: "archive-next", order: null },
+  ])
   await card.getByRole("button", { name: "Sources", exact: true }).click()
   await card.getByRole("button", { name: "Sources", exact: true }).click()
   await expect(card.getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
@@ -1672,6 +1559,8 @@ test("session card archive sources omit order after the first page cursor", asyn
 test("compact session card retains the Changes entry when the session has changed files", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
   await setup(page, { empty: true, changes: true })
+  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+    await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await expect(card.locator('[data-action="session-card-review"]')).toBeVisible()
   await card.locator('[data-action="session-card-review"]').click()
@@ -1681,6 +1570,8 @@ test("compact session card retains the Changes entry when the session has change
 test("compact session card reveals and removes process sections as their content changes", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
   const data = await setup(page, { empty: true })
+  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+    await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await expect(card.locator("[data-card-section]")).toHaveCount(0)
   data.state.shells = [
@@ -1708,6 +1599,8 @@ test("session card sources expand, preview, attach and copy the actual directory
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   await setup(page, { sources: true })
   await page.locator('[data-action="subagents-menu"]').click()
+  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+    await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await expect(card.getByRole("button", { name: "source-1.svg", exact: true })).toBeVisible()
   await expect(card.getByRole("button", { name: "source-4.svg", exact: true })).toHaveCount(0)
@@ -1734,7 +1627,7 @@ test("session card sources expand, preview, attach and copy the actual directory
   await expect(page.getByRole("button", { name: "Remove attachment", exact: true })).toBeVisible()
 })
 
-test("slow fixed-card data never suspends the parent transcript or composer", async ({ page }) => {
+test("slow details-card data never suspends the parent transcript or composer", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   await setup(page, { empty: true })
   const gate = Promise.withResolvers<void>()
@@ -1749,14 +1642,20 @@ test("slow fixed-card data never suspends the parent transcript or composer", as
     await page.reload()
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
     await expect(page.locator('[data-component="user-message"]')).toContainText(`Child prompt 0 for ${sessionID}`)
-    await expect(page.locator(".web-session-card-fixed")).toBeVisible()
+    if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+      await page.locator('[data-action="subagents-menu"]').click()
+    await expect(page.locator(".web-session-card-popup")).toBeVisible()
     gate.resolve()
-    await expect(page.locator(".web-session-card-fixed")).toBeVisible()
+    if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+      await page.locator('[data-action="subagents-menu"]').click()
+    await expect(page.locator(".web-session-card-popup")).toBeVisible()
     await page.setViewportSize({ width: 800, height: 900 })
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
     await expect(page.locator('[data-action="subagents-menu"]')).toBeVisible()
     await page.setViewportSize({ width: 1920, height: 1080 })
-    await expect(page.locator(".web-session-card-fixed")).toBeVisible()
+    if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+      await page.locator('[data-action="subagents-menu"]').click()
+    await expect(page.locator(".web-session-card-popup")).toBeVisible()
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   } finally {
     gate.resolve()
@@ -1778,7 +1677,9 @@ for (const width of [1920, 390]) {
         startTime: 1700000000000,
       },
     ]
-    if (width < 1400) await page.locator('[data-action="subagents-menu"]').click()
+    await page.locator('[data-action="subagents-menu"]').click()
+    if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
+      await page.locator('[data-action="subagents-menu"]').click()
     const card = page.locator('[data-component="web-session-card"]')
     await expect(card.getByRole("link", { name: "Local preview", exact: true })).toHaveAttribute(
       "href",
@@ -1814,7 +1715,7 @@ for (const width of [1920, 390]) {
     await preview.close()
     await page.reload()
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
-    if (width < 1400) await page.locator('[data-action="subagents-menu"]').click()
+    await page.locator('[data-action="subagents-menu"]').click()
     await expect(card.locator('a[href="http://localhost:4781/preview"]')).toBeVisible()
     expect(writes(data.state.requests)).toEqual([])
   })

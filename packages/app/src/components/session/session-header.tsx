@@ -1,3 +1,4 @@
+import { WebSessionHeader } from "../web-session-header"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
 import { AppIcon } from "@stodex-ai/ui/app-icon"
 import { Button } from "@stodex-ai/ui/button"
@@ -293,6 +294,23 @@ export function SessionHeader() {
       .catch((err: unknown) => showRequestError(language, err))
   }
 
+  command.register("web-header-files", () =>
+    platform.platform === "web"
+      ? [
+          {
+            id: "web.files.all",
+            title: language.t("session.files.all"),
+            disabled: !directoryReady(),
+            onSelect: () => {
+              void tabs().open(SESSION_OPEN_FILE_TAB)
+              tabs().setActive(SESSION_OPEN_FILE_TAB)
+              view().reviewPanel.open()
+            },
+          },
+        ]
+      : [],
+  )
+
   const [centerMount, setCenterMount] = createSignal<HTMLElement | null>(null)
   const rightMount = useTitlebarRightMount()
   onMount(() => {
@@ -301,7 +319,7 @@ export function SessionHeader() {
 
   return (
     <>
-      <Show when={directoryReady() && search() && centerMount()}>
+      <Show when={platform.platform !== "web" && directoryReady() && search() && centerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Button
@@ -332,7 +350,10 @@ export function SessionHeader() {
           </Portal>
         )}
       </Show>
-      <Show when={rightMount()}>
+      <Show when={platform.platform === "web"}>
+        <WebSessionHeader />
+      </Show>
+      <Show when={platform.platform !== "web" && rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
             <Show
@@ -524,39 +545,6 @@ export function SessionHeader() {
               }
             >
               <div class="flex items-center gap-1">
-                <Show when={platform.platform === "web" && isDesktop()}>
-                  <div class="flex items-center gap-1" data-component="web-workbench-actions">
-                    <IconButtonV2
-                      icon={<IconV2 name="folder" />}
-                      variant="ghost-muted"
-                      size="large"
-                      aria-label={language.t("session.files.all")}
-                      disabled={!directoryReady()}
-                      onClick={() => {
-                        void tabs().open(SESSION_OPEN_FILE_TAB)
-                        tabs().setActive(SESSION_OPEN_FILE_TAB)
-                        view().reviewPanel.open()
-                      }}
-                    />
-                    <IconButtonV2
-                      icon={<IconV2 name="magnifying-glass" />}
-                      variant="ghost-muted"
-                      size="large"
-                      aria-label={language.t("command.file.open")}
-                      disabled={!directoryReady()}
-                      onClick={() => command.trigger("file.open")}
-                    />
-                    <IconButtonV2
-                      icon={<Icon name="terminal" />}
-                      variant="ghost-muted"
-                      size="large"
-                      aria-label={language.t("command.terminal.toggle")}
-                      aria-expanded={view().terminal.opened()}
-                      disabled={!directoryReady()}
-                      onClick={toggleTerminal}
-                    />
-                  </div>
-                </Show>
                 <SessionHeaderV2Actions state={v2ActionsState()} />
               </div>
             </Show>

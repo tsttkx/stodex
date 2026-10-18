@@ -259,49 +259,6 @@
 .web-session-card-toggle[aria-expanded="true"] {
   background: var(--surface-base-hover);
 }
-#stodex-titlebar-right > div:has(> .web-session-card-toggle) {
-  order: 10;
-}
-#stodex-titlebar-right > .web-session-card-toggle {
-  order: 10;
-}
-.web-session-card-fixed {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 8;
-  padding: 12px;
-  border: 1px solid var(--border-weaker-base);
-  box-shadow: 0 3px 12px #0000000d;
-}
-[data-component="session-card-slot"] {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 8;
-}
-/* Keep sticky file headers inside the conversation, below its floating card. */
-[data-component="session-conversation"] > [data-component="session-panel"] {
-  isolation: isolate;
-}
-[data-component="session-card-slot"] > div {
-  display: contents;
-}
-.web-session-card-inline {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  margin: 0;
-  padding: 12px;
-  max-width: calc(100% - 24px);
-}
-.web-session-card-fixed,
-.web-session-card-inline {
-  pointer-events: auto;
-}
-.web-session-card-inline .web-session-card {
-  max-height: min(300px, 32dvh);
-}
 [data-component="session-panel-row"] {
   position: relative;
 }
@@ -708,4 +665,20 @@
   width: 100%;
   height: 100%;
   min-width: 0;
+}
+
+.web-session-card-project {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--text-weak);
+}
+.web-session-card-project:hover {
+  color: var(--text-strong);
+}
+.web-session-card header + .web-session-card-section {
+  margin-top: 16px;
 }
