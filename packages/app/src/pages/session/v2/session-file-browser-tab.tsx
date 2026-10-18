@@ -12,6 +12,7 @@ import FileTree, { type Kind } from "@/components/file-tree"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
+import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { displayName } from "@/pages/layout/helpers"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -39,9 +40,10 @@ export function SessionFileBrowserTab(props: {
   filterRef?: (element: HTMLInputElement) => void
 }) {
   const file = useFile()
-  const preview = createMemo(() => {
+  const platform = usePlatform()
+  const browser = createMemo(() => {
     const path = file.pathFromTab(props.tab)
-    return !!path && file.isPreview(path)
+    return (platform.platform !== "web" || props.placeholder) && (!path || !file.isPreview(path))
   })
   const language = useLanguage()
   const layout = useLayout()
@@ -99,7 +101,7 @@ export function SessionFileBrowserTab(props: {
   return (
     <Tabs.Content value={props.tab} class="h-full min-h-0 overflow-hidden">
       <SessionFilePanelV2
-        toolbar={!preview()}
+        toolbar={browser()}
         toolbarStart={
           <>
             <SessionReviewV2SidebarToggle opened={props.state.sidebarOpened()} onToggle={props.state.toggleSidebar} />
@@ -110,7 +112,7 @@ export function SessionFileBrowserTab(props: {
         }
         sidebar={
           <SessionReviewV2Sidebar
-            open={!preview() && props.state.sidebarOpened()}
+            open={browser() && props.state.sidebarOpened()}
             title={<span class="truncate">{title()}</span>}
             filter={filter()}
             onFilterChange={setFilter}

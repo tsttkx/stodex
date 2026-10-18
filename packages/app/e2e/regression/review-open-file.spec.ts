@@ -2,6 +2,7 @@ import { base64Encode } from "@stodex-ai/core/util/encode"
 import { expect, test } from "@playwright/test"
 import { mockStodexServer } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
+import { previewPdf } from "../utils/preview-pdf"
 
 const directory = "C:/Stodex/ReviewOpenFile"
 const projectID = "proj_review_open_file"
@@ -50,10 +51,14 @@ test("opens and searches project files inline", async ({ page }) => {
       if (path) return []
       return [
         fileNode("README.md"),
+        fileNode("report.pdf"),
         { name: "src", path: "src", absolute: `${directory}/src`, type: "directory", ignored: false },
       ]
     },
-    fileContent: (path) => ({ type: "text", content: `contents:${path}` }),
+    fileContent: (path) =>
+      path.endsWith(".pdf")
+        ? { type: "binary", content: previewPdf(), encoding: "base64", mimeType: "application/pdf" }
+        : { type: "text", content: `contents:${path}` },
     findFiles: (input) => {
       searches.push(input)
       return input.query === "nested" ? ["src/nested.ts"] : []
@@ -70,10 +75,11 @@ test("opens and searches project files inline", async ({ page }) => {
           lastProject: { local: directory },
         }),
       )
-      localStorage.setItem(
-        "stodex.global.dat:layout",
-        JSON.stringify({ review: { diffStyle: "split", panelOpened: true } }),
-      )
+      if (!localStorage.getItem("stodex.global.dat:layout"))
+        localStorage.setItem(
+          "stodex.global.dat:layout",
+          JSON.stringify({ review: { diffStyle: "split", panelOpened: true } }),
+        )
       localStorage.setItem(
         "stodex.window.browser.dat:tabs",
         JSON.stringify([{ type: "session", server, sessionId: sessionID }]),
@@ -86,25 +92,20 @@ test("opens and searches project files inline", async ({ page }) => {
   await expectSessionTitle(page, title)
 
   const panel = page.locator("#review-panel")
-  const contextButton = page.getByRole("button", { name: "View context usage" })
-  await contextButton.click()
-  await expect(panel.getByRole("tab", { name: "Context" })).toHaveAttribute("data-selected", "")
-  await panel.getByRole("button", { name: "Open file" }).click()
-  await expect(panel.getByRole("tab", { name: "Open file" })).toHaveAttribute("data-selected", "")
-  await contextButton.click()
-  await expect(panel.getByRole("tab", { name: "Context" })).toHaveAttribute("data-selected", "")
-  await panel.getByRole("button", { name: "Open file" }).click()
+  const openFiles = page.locator("#stodex-titlebar-right").getByRole("button", { name: "All files", exact: true })
+  await openFiles.click()
   const filter = panel.getByRole("combobox", { name: "Filter files" })
-  await expect(filter).toBeFocused()
-  await expect(panel.getByRole("tab", { name: "Open file" })).toHaveAttribute("data-selected", "")
+  await expect(filter).toBeVisible()
+  await expect(page.getByRole("tab", { name: "Open file" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("open-file-project", { exact: true })).toBeVisible()
 
   await panel.getByRole("button", { name: "README.md" }).click()
-  await expect(panel.getByRole("tab", { name: "README.md" })).toHaveAttribute("data-selected", "")
+  await expect(page.getByRole("tab", { name: "README.md" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("contents:README.md", { exact: true })).toBeVisible()
+  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Toggle file tree", exact: true })).toHaveCount(0)
 
-  await panel.getByRole("button", { name: "Open file" }).click()
-  await expect(panel.getByRole("tab", { name: "README.md" })).toHaveCount(0)
+  await openFiles.click()
   await filter.fill("nested")
   const result = panel.getByRole("option", { name: /nested\.ts/ })
   await expect(result).toBeVisible()
@@ -112,16 +113,21 @@ test("opens and searches project files inline", async ({ page }) => {
   expect(resultID).toBeTruthy()
   await expect(filter).toHaveAttribute("aria-activedescendant", resultID!)
   await filter.press("Enter")
-  await expect(panel.getByRole("tab", { name: "nested.ts" })).toHaveAttribute("data-selected", "")
+  await expect(page.getByRole("tab", { name: "nested.ts" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("contents:src/nested.ts", { exact: true })).toBeVisible()
+  await expect(panel.locator('[data-slot="session-review-v2-toolbar"]')).toHaveCount(0)
+  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
   expect(searches).toContainEqual({ query: "nested", dirs: "false", limit: 200 })
 
-  await panel.getByRole("button", { name: "Open file" }).click()
-  await expect(panel.getByRole("tab", { name: "nested.ts" })).toHaveCount(1)
-  await expect(panel.getByRole("tab", { name: "Open file" })).toHaveAttribute("data-selected", "")
-  await page.keyboard.press("Control+w")
-  await expect(panel.getByRole("tab", { name: "Open file" })).toHaveCount(0)
-  await expect(panel.getByRole("tab", { name: "nested.ts" })).toHaveAttribute("data-selected", "")
+  await page.reload()
+  await expect(panel.getByText("contents:src/nested.ts", { exact: true })).toBeVisible()
+  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
+  await expect(panel.locator('[data-slot="session-review-v2-toolbar"]')).toHaveCount(0)
+  await openFiles.click()
+  await panel.getByRole("button", { name: "report.pdf", exact: true }).click()
+  await expect(panel.locator('[data-component="web-pdf-preview"] canvas').first()).toBeVisible()
+  await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
+  await expect(panel.locator('[data-slot="session-review-v2-toolbar"]')).toHaveCount(0)
 })
 
 function fileNode(path: string) {
