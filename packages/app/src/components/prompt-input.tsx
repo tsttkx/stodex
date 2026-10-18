@@ -1875,134 +1875,138 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               </div>
               <div class="flex h-11 items-center px-2" data-slot="composer-toolbar">
                 <div class="flex min-w-0 flex-1 items-center gap-1">
-                  {fileAttachmentInput()}
-                  <TooltipV2
-                    placement="top"
-                    value={
-                      <>
-                        {language.t("prompt.menu.addImagesAndFiles")}
-                        <KeybindV2 keys={command.keybindParts("file.attach")} variant="neutral" />
-                      </>
-                    }
-                  >
-                    <MenuV2 gutter={6} modal={false} placement="top-start">
-                      <MenuV2.Trigger
-                        as={IconButton}
-                        data-action="prompt-attach"
-                        type="button"
-                        icon="plus"
-                        variant="ghost"
-                        class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted"
-                        style={buttons()}
-                        disabled={store.mode !== "normal"}
-                        tabIndex={store.mode === "normal" ? undefined : -1}
-                        aria-label={language.t("prompt.menu.addImagesAndFiles")}
-                      />
-                      <MenuV2.Portal>
-                        <MenuV2.Content
-                          class="[&_[data-slot=menu-v2-item-shortcut]]:w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
-                          style={{ "min-width": "180px" }}
-                          onCloseAutoFocus={(event) => {
-                            if (!store.popover) return
-                            event.preventDefault()
-                            // Kobalte's dropdown restores trigger focus even when this event is prevented.
-                            queueMicrotask(() => {
-                              if (!store.popover) return
-                              if (!document.activeElement?.closest('[data-action="prompt-attach"]')) return
-                              const target = store.slashMenu ? slashPopoverRef?.querySelector("input") : editorRef
-                              target?.focus()
-                            })
-                          }}
-                        >
-                          <MenuV2.Item onSelect={pick} shortcut={command.keybind("file.attach")}>
-                            {language.t("prompt.menu.imagesAndFiles")}
-                          </MenuV2.Item>
-                          <MenuV2.Separator />
-                          <MenuV2.Item onSelect={() => openCommands()} shortcut="/">
-                            {language.t("prompt.menu.commands")}
-                          </MenuV2.Item>
-                          <MenuV2.Item onSelect={openContext} shortcut="@">
-                            {language.t("prompt.menu.context")}
-                          </MenuV2.Item>
-                          <MenuV2.Item onSelect={() => setMode("shell")} shortcut="!">
-                            {language.t("prompt.menu.shellCommand")}
-                          </MenuV2.Item>
-                        </MenuV2.Content>
-                      </MenuV2.Portal>
-                    </MenuV2>
-                  </TooltipV2>
-                  <Show when={platform.platform === "web"}>
-                    <ComposerPermissionControl sessionID={props.controls.session.id} />
-                  </Show>
-                  <Show when={showAgentControl()}>
-                    <ComposerAgentControl state={agentControlState()} />
-                  </Show>
-                  {props.toolbar}
-                  <ComposerModelControl state={modelControlState()} />
-                  <Show when={!providersLoading() && store.mode !== "shell" && showVariantControl()}>
-                    <div
-                      data-component="prompt-variant-control"
-                      class="[&_[data-action=prompt-model-variant]]:![font-weight:440]"
-                      classList={{
-                        "animate-in fade-in": providersShouldFadeIn(),
-                        "hidden group-hover/prompt-input:block group-focus-within/prompt-input:block":
-                          platform.platform !== "web" &&
-                          !props.controls.model.selection.variant.current() &&
-                          !store.variantOpen,
-                      }}
+                  <div data-slot="composer-primary-controls" class="contents">
+                    {fileAttachmentInput()}
+                    <TooltipV2
+                      placement="top"
+                      value={
+                        <>
+                          {language.t("prompt.menu.addImagesAndFiles")}
+                          <KeybindV2 keys={command.keybindParts("file.attach")} variant="neutral" />
+                        </>
+                      }
                     >
-                      <TooltipV2
-                        placement="top"
-                        gutter={4}
-                        value={
-                          <>
-                            {language.t("command.model.variant.cycle")}
-                            <KeybindV2 keys={command.keybindParts("model.variant.cycle")} variant="neutral" />
-                          </>
-                        }
-                      >
-                        <MenuV2
-                          gutter={6}
-                          modal={false}
-                          placement="top-start"
-                          onOpenChange={(open) => setStore("variantOpen", open)}
-                        >
-                          <MenuV2.Trigger
-                            as={ButtonV2}
-                            data-action="prompt-model-variant"
-                            variant="ghost-muted"
-                            size="normal"
-                            class="max-w-[160px] justify-start capitalize"
-                            style={control()}
+                      <MenuV2 gutter={6} modal={false} placement="top-start">
+                        <MenuV2.Trigger
+                          as={IconButton}
+                          data-action="prompt-attach"
+                          type="button"
+                          icon="plus"
+                          variant="ghost"
+                          class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted"
+                          style={buttons()}
+                          disabled={store.mode !== "normal"}
+                          tabIndex={store.mode === "normal" ? undefined : -1}
+                          aria-label={language.t("prompt.menu.addImagesAndFiles")}
+                        />
+                        <MenuV2.Portal>
+                          <MenuV2.Content
+                            class="[&_[data-slot=menu-v2-item-shortcut]]:w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
+                            style={{ "min-width": "180px" }}
+                            onCloseAutoFocus={(event) => {
+                              if (!store.popover) return
+                              event.preventDefault()
+                              // Kobalte's dropdown restores trigger focus even when this event is prevented.
+                              queueMicrotask(() => {
+                                if (!store.popover) return
+                                if (!document.activeElement?.closest('[data-action="prompt-attach"]')) return
+                                const target = store.slashMenu ? slashPopoverRef?.querySelector("input") : editorRef
+                                target?.focus()
+                              })
+                            }}
                           >
-                            <span class="truncate">
-                              {props.controls.model.selection.variant.current() ?? language.t("common.default")}
-                            </span>
-                            <span class="-ml-0.5 -mr-1 flex shrink-0">
-                              <Icon name="chevron-down" size="small" />
-                            </span>
-                          </MenuV2.Trigger>
-                          <MenuV2.Portal>
-                            <MenuV2.Content>
-                              <MenuV2.RadioGroup
-                                value={props.controls.model.selection.variant.current() ?? "default"}
-                                onChange={(value) => {
-                                  props.controls.model.selection.variant.set(value === "default" ? undefined : value)
-                                  restoreFocus()
-                                }}
-                              >
-                                {variants().map((value) => (
-                                  <MenuV2.RadioItem value={value} class="capitalize">
-                                    {value === "default" ? language.t("common.default") : value}
-                                  </MenuV2.RadioItem>
-                                ))}
-                              </MenuV2.RadioGroup>
-                            </MenuV2.Content>
-                          </MenuV2.Portal>
-                        </MenuV2>
-                      </TooltipV2>
-                    </div>
-                  </Show>
+                            <MenuV2.Item onSelect={pick} shortcut={command.keybind("file.attach")}>
+                              {language.t("prompt.menu.imagesAndFiles")}
+                            </MenuV2.Item>
+                            <MenuV2.Separator />
+                            <MenuV2.Item onSelect={() => openCommands()} shortcut="/">
+                              {language.t("prompt.menu.commands")}
+                            </MenuV2.Item>
+                            <MenuV2.Item onSelect={openContext} shortcut="@">
+                              {language.t("prompt.menu.context")}
+                            </MenuV2.Item>
+                            <MenuV2.Item onSelect={() => setMode("shell")} shortcut="!">
+                              {language.t("prompt.menu.shellCommand")}
+                            </MenuV2.Item>
+                          </MenuV2.Content>
+                        </MenuV2.Portal>
+                      </MenuV2>
+                    </TooltipV2>
+                    <Show when={platform.platform === "web"}>
+                      <ComposerPermissionControl sessionID={props.controls.session.id} />
+                    </Show>
+                    <Show when={showAgentControl()}>
+                      <ComposerAgentControl state={agentControlState()} />
+                    </Show>
+                    {props.toolbar}
+                  </div>
+                  <div data-slot="composer-model-controls" class="contents">
+                    <ComposerModelControl state={modelControlState()} />
+                    <Show when={!providersLoading() && store.mode !== "shell" && showVariantControl()}>
+                      <div
+                        data-component="prompt-variant-control"
+                        class="[&_[data-action=prompt-model-variant]]:![font-weight:440]"
+                        classList={{
+                          "animate-in fade-in": providersShouldFadeIn(),
+                          "hidden group-hover/prompt-input:block group-focus-within/prompt-input:block":
+                            platform.platform !== "web" &&
+                            !props.controls.model.selection.variant.current() &&
+                            !store.variantOpen,
+                        }}
+                      >
+                        <TooltipV2
+                          placement="top"
+                          gutter={4}
+                          value={
+                            <>
+                              {language.t("command.model.variant.cycle")}
+                              <KeybindV2 keys={command.keybindParts("model.variant.cycle")} variant="neutral" />
+                            </>
+                          }
+                        >
+                          <MenuV2
+                            gutter={6}
+                            modal={false}
+                            placement="top-start"
+                            onOpenChange={(open) => setStore("variantOpen", open)}
+                          >
+                            <MenuV2.Trigger
+                              as={ButtonV2}
+                              data-action="prompt-model-variant"
+                              variant="ghost-muted"
+                              size="normal"
+                              class="max-w-[160px] justify-start capitalize"
+                              style={control()}
+                            >
+                              <span class="truncate">
+                                {props.controls.model.selection.variant.current() ?? language.t("common.default")}
+                              </span>
+                              <span class="-ml-0.5 -mr-1 flex shrink-0">
+                                <Icon name="chevron-down" size="small" />
+                              </span>
+                            </MenuV2.Trigger>
+                            <MenuV2.Portal>
+                              <MenuV2.Content>
+                                <MenuV2.RadioGroup
+                                  value={props.controls.model.selection.variant.current() ?? "default"}
+                                  onChange={(value) => {
+                                    props.controls.model.selection.variant.set(value === "default" ? undefined : value)
+                                    restoreFocus()
+                                  }}
+                                >
+                                  {variants().map((value) => (
+                                    <MenuV2.RadioItem value={value} class="capitalize">
+                                      {value === "default" ? language.t("common.default") : value}
+                                    </MenuV2.RadioItem>
+                                  ))}
+                                </MenuV2.RadioGroup>
+                              </MenuV2.Content>
+                            </MenuV2.Portal>
+                          </MenuV2>
+                        </TooltipV2>
+                      </div>
+                    </Show>
+                  </div>
                 </div>
                 <Show when={platform.platform === "web" && !!props.controls.session.id}>
                   <SessionContextUsage placement="top" buttonAppearance="v2" />

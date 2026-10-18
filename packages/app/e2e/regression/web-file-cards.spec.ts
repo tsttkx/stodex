@@ -6,13 +6,28 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { session, sessionID, userMessage, assistantMessage, textPart } from "../performance/timeline-stability/fixture"
 
-async function setup(page: Page, attached = false, pages = 2) {
+async function setup(page: Page, attached = false, pages = 2, thinking = false) {
   const current = session({ title: "File preview acceptance" })
   await mockStodexServer(page, {
     sessions: [current],
     directory: current.directory,
     project: fixture.project,
-    provider: fixture.provider,
+    provider: thinking
+      ? {
+          ...fixture.provider,
+          all: fixture.provider.all.map((provider) => ({
+            ...provider,
+            models: {
+              "claude-opus-4-6": {
+                ...provider.models["claude-opus-4-6"],
+                name: "A deliberately long model display name for responsive layout",
+                cost: { input: 1, output: 1 },
+                variants: { medium: {}, high: {} },
+              },
+            },
+          })),
+        }
+      : fixture.provider,
     pageMessages: () => ({
       items: [
         attached
@@ -167,3 +182,80 @@ test("compact file card keeps its open menu inside the card and supports keyboar
   await card.getByRole("button").first().press("Enter")
   await expect(page.locator('[data-component="web-file-preview"] pre')).toBeVisible()
 })
+
+test("composer controls stay separate and operable with a file sidebar and at mobile widths", async ({ page }) => {
+  await page.setViewportSize({ width: 931, height: 803 })
+  await setup(page, false, 2, true)
+  const navigation = page.getByRole("button", { name: "切换菜单", exact: true })
+  if ((await navigation.getAttribute("aria-expanded")) === "true") await navigation.click()
+  await page.getByRole("button", { name: "项目说明.pdf PDF 文档", exact: true }).click()
+  const divider = await page.getByRole("separator", { name: "审查和文件", exact: true }).boundingBox()
+  await page.mouse.move(divider!.x + divider!.width / 2, divider!.y + divider!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(320, divider!.y + divider!.height / 2, { steps: 10 })
+  await page.mouse.up()
+  const composer = page.locator('[data-component="session-composer"]')
+  const variant = composer.locator('[data-action="prompt-model-variant"]')
+  await variant.click()
+  await page.getByRole("menuitemradio", { name: "medium", exact: true }).click()
+  await expect(variant).toHaveText("medium")
+  await expect.poll(async () => (await composer.boundingBox())!.width).toBeLessThan(340)
+  await expectComposerControlsInside(page)
+  await composer.locator('[data-action="prompt-model"]').click()
+  await expect(page.getByRole("menu")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await composer.locator('[data-action="prompt-permission"]').click()
+  await expect(page.getByRole("menuitemradio", { name: "manual mode on", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await composer.locator('[data-action="prompt-attach"]').click()
+  await expect(page.getByRole("menuitem", { name: /图片和文件|Images and files/ })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await composer.locator('[data-component="prompt-input"]').fill("layout-only draft")
+  await expect(composer.locator('[data-action="prompt-submit"]')).toBeEnabled()
+  await expectComposerControlsInside(page)
+  await page.getByRole("button", { name: "收起工作台", exact: true }).click()
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await expectComposerControlsInside(page)
+  const wide = await composer
+    .locator("button")
+    .evaluateAll((nodes) =>
+      nodes.filter((node) => node.getBoundingClientRect().width > 0).map((node) => node.getBoundingClientRect().y),
+    )
+  expect(Math.max(...wide) - Math.min(...wide)).toBeLessThan(2)
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expectComposerControlsInside(page)
+    await variant.press("Enter")
+    await expect(page.getByRole("menuitemradio", { name: "medium", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    )
+    await page.keyboard.press("Escape")
+  }
+})
+
+async function expectComposerControlsInside(page: Page) {
+  await expect(async () => {
+    const boxes = await page.locator('[data-component="session-composer"]').evaluate((node) => ({
+      outer: node.getBoundingClientRect().toJSON(),
+      buttons: Array.from(node.querySelectorAll("button"))
+        .filter((button) => button.getBoundingClientRect().width > 0)
+        .map((button) => ({
+          name: button.textContent || button.getAttribute("aria-label"),
+          ...button.getBoundingClientRect().toJSON(),
+        })),
+    }))
+    expect(boxes.buttons.length).toBeGreaterThanOrEqual(6)
+    for (const [index, box] of boxes.buttons.entries()) {
+      expect(box.left, box.name).toBeGreaterThanOrEqual(boxes.outer.left)
+      expect(box.right, box.name).toBeLessThanOrEqual(boxes.outer.right)
+      expect(box.bottom, box.name).toBeLessThanOrEqual(boxes.outer.bottom)
+      for (const other of boxes.buttons.slice(index + 1)) {
+        expect(
+          box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top,
+          `${box.name} overlaps ${other.name}`,
+        ).toBe(true)
+      }
+    }
+  }).toPass()
+}

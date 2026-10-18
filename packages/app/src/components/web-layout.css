@@ -544,6 +544,7 @@
 
   [data-component="session-new-composer"],
   [data-component="session-composer"] {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -560,6 +561,10 @@
     .composer-model-control {
       margin-left: auto;
       min-width: 0;
+      max-width: 100%;
+      [data-action="prompt-model"] {
+        max-width: 100%;
+      }
     }
     [data-action="prompt-permission"] {
       flex-shrink: 0;
@@ -581,8 +586,49 @@
       min-height: 32px;
     }
     [data-slot="composer-toolbar"] {
-      height: 36px;
+      height: auto;
+      min-height: 36px;
       padding-bottom: 8px;
+      > .flex {
+        display: contents;
+      }
+      > * {
+        flex-shrink: 0;
+      }
+    }
+    [data-slot="composer-primary-controls"],
+    [data-slot="composer-model-controls"] {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+    [data-slot="composer-primary-controls"] {
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    [data-slot="composer-model-controls"] {
+      flex: 1;
+      justify-content: flex-end;
+      [data-component="prompt-variant-control"] {
+        flex-shrink: 0;
+      }
+    }
+    /* The sidebar can narrow the composer without narrowing the viewport. */
+    @container (max-width: 560px) {
+      [data-slot="composer-toolbar"] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        row-gap: 4px;
+      }
+      [data-slot="composer-model-controls"] {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        justify-content: flex-start;
+        .composer-model-control {
+          margin-left: 0;
+        }
+      }
     }
     [data-action="prompt-submit"] {
       border-radius: 999px;
@@ -1296,7 +1342,6 @@
   align-items: center;
   gap: 8px;
 }
-
 
 [data-component="web-layout"][data-workbench-expanded="true"] > .web-navigation {
   display: none;
