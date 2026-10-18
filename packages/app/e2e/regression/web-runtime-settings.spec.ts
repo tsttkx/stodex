@@ -87,10 +87,14 @@ test("Web settings save real configuration patches and restore after reload with
   const state = await setup(page)
   await openSettings(page)
   for (const label of ["Auto Compact Context", "File Checkpointing", "Auto Memory"]) {
-    const toggle = page.getByRole("button", { name: label, exact: true })
-    await expect(toggle).toHaveAttribute("aria-pressed", "true")
-    await toggle.click()
-    await expect(toggle).toHaveAttribute("aria-pressed", "false")
+    const toggle = page.getByRole("switch", { name: label, exact: true })
+    await expect(toggle).toBeChecked()
+    await page
+      .locator('[data-component="switch"]')
+      .filter({ has: toggle })
+      .locator('[data-slot="switch-control"]')
+      .click()
+    await expect(toggle).not.toBeChecked()
   }
   expect(state.patches).toEqual([{ compaction: { auto: false } }, { snapshot: false }, { autoMemoryEnabled: false }])
   expect(state.config.compaction.prune).toBe(false)
@@ -98,17 +102,21 @@ test("Web settings save real configuration patches and restore after reload with
   await page.reload()
   await openSettings(page)
   for (const label of ["Auto Compact Context", "File Checkpointing", "Auto Memory"]) {
-    await expect(page.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "false")
+    await expect(page.getByRole("switch", { name: label, exact: true })).not.toBeChecked()
   }
 })
 
 test("failed configuration writes retain confirmed values and report failure", async ({ page }) => {
   const state = await setup(page, { fail: true })
   await openSettings(page)
-  const toggle = page.getByRole("button", { name: "Auto Compact Context", exact: true })
-  await toggle.click()
-  await expect(page.locator('[data-web-setting="autoCompact"]')).toContainText("Save failed")
-  await expect(toggle).toHaveAttribute("aria-pressed", "true")
+  const toggle = page.getByRole("switch", { name: "Auto Compact Context", exact: true })
+  await toggle.press("Space")
+  await expect(
+    page
+      .locator('[data-component="settings-v2-row"]')
+      .filter({ has: page.locator('[data-web-setting="autoCompact"]') }),
+  ).toContainText("Save failed")
+  await expect(toggle).toBeChecked()
   await expect(toggle).toBeEnabled()
   expect(state.config.compaction.auto).toBe(true)
 })
@@ -116,17 +124,17 @@ test("failed configuration writes retain confirmed values and report failure", a
 test("writes to different settings are serialized and do not show unconfirmed values", async ({ page }) => {
   const state = await setup(page, { delayed: true })
   await openSettings(page)
-  const compact = page.getByRole("button", { name: "Auto Compact Context", exact: true })
-  const memory = page.getByRole("button", { name: "Auto Memory", exact: true })
-  await compact.click()
-  await memory.click()
+  const compact = page.getByRole("switch", { name: "Auto Compact Context", exact: true })
+  const memory = page.getByRole("switch", { name: "Auto Memory", exact: true })
+  await compact.press("Space")
+  await memory.press("Space")
   await expect(compact).toBeDisabled()
   await expect(memory).toBeDisabled()
   expect(state.patches).toEqual([{ compaction: { auto: false } }])
-  await expect(compact).toHaveAttribute("aria-pressed", "true")
+  await expect(compact).toBeChecked()
   state.gate.resolve()
-  await expect(compact).toHaveAttribute("aria-pressed", "false")
-  await expect(memory).toHaveAttribute("aria-pressed", "false")
+  await expect(compact).not.toBeChecked()
+  await expect(memory).not.toBeChecked()
   expect(state.patches).toEqual([{ compaction: { auto: false } }, { autoMemoryEnabled: false }])
 })
 
@@ -135,11 +143,13 @@ test("busy queue preference survives reload, defers provider admission, and Send
 }) => {
   const state = await setup(page, { busy: true })
   await openSettings(page)
-  await page.getByRole("combobox", { name: "Send while busy", exact: true }).selectOption("queue")
-  await page.keyboard.press("Escape")
+  await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
+  await page.getByRole("option", { name: "Queue", exact: true }).click()
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0)
   await page.reload()
   await openSettings(page)
-  await expect(page.getByRole("combobox", { name: "Send while busy", exact: true })).toHaveValue("queue")
+  await expect(page.locator('[data-web-setting="busySend"]').getByRole("button")).toContainText("Queue")
   await page.keyboard.press("Escape")
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("Queue this follow-up while the current task is running.")
@@ -156,8 +166,10 @@ test("busy queue preference survives reload, defers provider admission, and Send
 test("busy queue drains at idle and immediate mode admits a follow-up while busy", async ({ page }) => {
   const state = await setup(page, { busy: true })
   await openSettings(page)
-  await page.getByRole("combobox", { name: "Send while busy", exact: true }).selectOption("queue")
-  await page.keyboard.press("Escape")
+  await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
+  await page.getByRole("option", { name: "Queue", exact: true }).click()
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0)
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("Wait until idle.")
   await editor.press("Enter")
@@ -169,8 +181,10 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
   })
   await expect.poll(() => state.prompts.length).toBe(1)
   await openSettings(page)
-  await page.getByRole("combobox", { name: "Send while busy", exact: true }).selectOption("steer")
-  await page.keyboard.press("Escape")
+  await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
+  await page.getByRole("option", { name: "Inject into current turn", exact: true }).click()
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0)
   await state.transport.send({
     directory: fixture.directory,
     payload: { type: "session.status", properties: { sessionID: fixture.sourceID, status: { type: "busy" } } },
@@ -180,4 +194,25 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
   await expect.poll(() => state.prompts.length).toBe(2)
   expect(state.prompts[1].delivery).toBe("steer")
   await expect(page.locator('[data-component="session-followup-dock"]')).toHaveCount(0)
+})
+
+test("failed MCP connection exposes a recovery action and keeps diagnostic details collapsible", async ({ page }) => {
+  await setup(page)
+  await page.route(
+    (url) => url.pathname === "/mcp",
+    (route) =>
+      route.fulfill({
+        json: {
+          "example-server": { status: "failed", error: "MCP error -32000: Connection closed" },
+        },
+      }),
+  )
+  await openSettings(page)
+  await page.getByRole("tab", { name: "MCP", exact: true }).click()
+  const row = page.locator('[data-component="settings-v2-row"]').filter({ hasText: "example-server" })
+  await expect(row).toContainText("Connection failed. Retry")
+  await expect(row.getByRole("button", { name: "Retry", exact: true })).toBeEnabled()
+  await expect(row.locator("details p")).toBeHidden()
+  await row.locator("summary").click()
+  await expect(row.locator("details p")).toHaveText("MCP error -32000: Connection closed")
 })

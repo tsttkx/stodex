@@ -1,6 +1,4 @@
 [data-component="web-layout"] :is([data-component="session-timeline"], .web-subagent-detail) {
-  --font-family-sans:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-family-mono: Menlo, Monaco, Consolas, "Courier New", monospace;
   --web-chat-body: light-dark(#24272c, #e4e4e7);
   --web-chat-muted: light-dark(#838383, #a1a1aa);
@@ -29,14 +27,14 @@
   }
 
   [data-component="user-message"] {
-    font-size: 14px;
-    line-height: 24px;
+    font-size: 16px;
+    line-height: 1.7;
     [data-slot="user-message-body"] {
       max-width: min(85%, 64ch);
     }
     [data-slot="user-message-text"] {
       border-radius: 18px;
-      background: light-dark(#eaf3ff, #243345);
+      background: light-dark(#f4f4f4, #303030);
       padding: 10px 16px;
     }
   }
@@ -48,7 +46,7 @@
     margin-top: 8px;
     color: var(--web-chat-muted);
     [data-slot="text-part-meta"] {
-      font-size: 11px;
+      font-size: 12px;
     }
   }
   @media (hover: none) {
@@ -61,7 +59,7 @@
   [data-component="markdown"] {
     color: var(--web-chat-body);
     font-family: var(--font-family-sans);
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 400;
     line-height: 1.7;
     letter-spacing: 0;
@@ -147,7 +145,7 @@
       margin: 20px 0;
     }
     table {
-      font-size: 13px;
+      font-size: 14px;
       /* Preserve the columns' intrinsic word widths so wide tables scroll
          inside their existing viewport instead of breaking every character. */
       overflow-wrap: normal;
@@ -182,8 +180,8 @@
     margin-inline: 4px;
   }
   [data-component="web-layout"] [data-component="session-timeline"] [data-component="user-message"] {
-    font-size: 14px;
-    line-height: 24px;
+    font-size: 16px;
+    line-height: 1.7;
     [data-slot="user-message-body"] {
       max-width: 92%;
     }
@@ -191,7 +189,7 @@
   [data-component="web-layout"]
     :is([data-component="session-timeline"], .web-subagent-detail)
     [data-component="markdown"] {
-    font-size: 14px;
+    font-size: 16px;
     line-height: 1.7;
     table {
       overscroll-behavior-inline: contain;

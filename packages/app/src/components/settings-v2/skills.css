@@ -3,6 +3,7 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  font-size: 14px;
 }
 .web-settings-skills-directory,
 .web-settings-skills-help,
@@ -23,11 +24,11 @@
   min-width: 0;
   padding: 8px 10px;
   border: 1px solid var(--border-base);
-  border-radius: 6px;
+  border-radius: 10px;
 }
 .web-settings-skills-toolbar button {
   padding: 8px;
-  border-radius: 6px;
+  border-radius: 10px;
   cursor: pointer;
 }
 .web-settings-skills-list {
@@ -43,7 +44,7 @@
   width: 100%;
   text-align: left;
   padding: 10px;
-  border-radius: 6px;
+  border-radius: 10px;
   cursor: pointer;
 }
 .web-settings-skills-list button[data-selected="true"],

@@ -203,10 +203,10 @@ for (const entry of ["rail", "keyboard", "config", "settings", "palette"] as con
     await expect(page.getByRole("dialog")).toContainText("Only target B")
     await expect(page.getByRole("dialog")).not.toContainText("Only target A")
     await page.getByRole("tab", { name: "General", exact: true }).click()
-    const compact = page.getByRole("button", { name: "Auto Compact Context", exact: true })
-    await expect(compact).toHaveAttribute("aria-pressed", "true")
-    await compact.click()
-    await expect(compact).toHaveAttribute("aria-pressed", "false")
+    const compact = page.getByRole("switch", { name: "Auto Compact Context", exact: true })
+    await expect(compact).toBeChecked()
+    await compact.press("Space")
+    await expect(compact).not.toBeChecked()
     expect(writes.filter((write) => write.path === "/global/config")).toEqual([
       { origin: serverB, path: "/global/config", body: { compaction: { auto: false } }, directory: null },
     ])
@@ -261,8 +261,8 @@ test("Permission mode updates the target server's session with the same ID only 
   const mode = page.locator('[data-action="settings-permission-mode"]').getByRole("button")
   await expect(mode).toBeEnabled()
   await mode.click()
-  await page.getByRole("option", { name: "plan mode on", exact: true }).click()
-  await expect(mode).toContainText("plan mode on")
+  await page.getByRole("option", { name: "Plan mode", exact: true }).click()
+  await expect(mode).toContainText("Plan mode")
   await expect.poll(() => sessions[serverB].metadata.permissionMode).toBe("plan")
   expect(sessions[serverA].metadata.permissionMode).toBe("default")
   const updates = writes.filter((write) => write.path === `/session/${sessionID}`)
@@ -281,7 +281,7 @@ test("A late config response stays on its captured server after Settings closes 
   const { writes, configs, gate } = await setup(page, false, true)
   try {
     await open(page, "rail")
-    await page.getByRole("button", { name: "Auto Compact Context", exact: true }).click()
+    await page.getByRole("switch", { name: "Auto Compact Context", exact: true }).press("Space")
     await expect.poll(() => writes.length).toBe(1)
     await page.keyboard.press("Escape")
     await page.locator('.web-rail button.web-brand[aria-label="Home"]').click()
@@ -293,10 +293,7 @@ test("A late config response stays on its captured server after Settings closes 
     )
     gate.resolve()
     await completed
-    await expect(page.getByRole("button", { name: "Auto Compact Context", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    )
+    await expect(page.getByRole("switch", { name: "Auto Compact Context", exact: true })).toBeChecked()
     expect(writes.map((write) => write.origin)).toEqual([serverB])
     expect(configs[serverA].compaction.auto).toBe(true)
     expect(configs[serverB].compaction.auto).toBe(false)

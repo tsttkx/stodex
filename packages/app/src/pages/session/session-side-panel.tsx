@@ -52,6 +52,7 @@ function renderDiff(value: SnapshotFileDiff | VcsFileDiff): value is RenderDiff 
 }
 
 export function SessionSidePanel(props: {
+  subagentsKind?: "subagents" | "workflows"
   subagentsMount?: (element: HTMLDivElement | undefined) => void
   workbenchTerminals?: boolean
   tabMount?: HTMLDivElement
@@ -354,11 +355,7 @@ export function SessionSidePanel(props: {
                 when={tab === SESSION_OPEN_FILE_TAB}
                 fallback={
                   <Show
-                    when={
-                      tab === "subagents" ||
-                      tab.startsWith("browser:") ||
-                      tab.startsWith("terminal:")
-                    }
+                    when={tab === "subagents" || tab.startsWith("browser:") || tab.startsWith("terminal:")}
                     fallback={
                       <SortableTab
                         tab={tab}
@@ -389,7 +386,9 @@ export function SessionSidePanel(props: {
                         <WebSessionCardIcon
                           kind={
                             tab === "subagents"
-                              ? "subagents"
+                              ? props.subagentsKind === "workflows"
+                                ? "workflow"
+                                : "subagents"
                               : tab.startsWith("browser:")
                                 ? "preview"
                                 : tab.startsWith("terminal:")
@@ -401,7 +400,9 @@ export function SessionSidePanel(props: {
                           ? terminalLabel(tab)
                           : language.t(
                               tab === "subagents"
-                                ? "web.subagents.title"
+                                ? props.subagentsKind === "workflows"
+                                  ? "web.workflow.title"
+                                  : "web.subagents.title"
                                 : "session.workbench.browser",
                             )}
                       </span>
@@ -545,9 +546,7 @@ export function SessionSidePanel(props: {
                         />
                       </Show>
 
-                      <For
-                        each={panelTabs().filter((tab) => tab.startsWith("browser:"))}
-                      >
+                      <For each={panelTabs().filter((tab) => tab.startsWith("browser:"))}>
                         {(tab) => (
                           <div
                             role="tabpanel"

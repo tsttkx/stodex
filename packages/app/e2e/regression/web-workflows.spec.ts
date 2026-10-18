@@ -29,6 +29,7 @@ async function setup(
     completedUsage?: boolean
     completedCount?: number
     failedTeam?: boolean
+    pendingHistory?: Promise<void>
   } = {},
 ) {
   const reads: { path: string; server: string; query: URLSearchParams; directory: string }[] = []
@@ -195,6 +196,7 @@ async function setup(
         })
       }
       if (request.method() === "GET") {
+        if (input.pendingHistory) await input.pendingHistory
         reads.push({ path: url.pathname, query: url.searchParams, server: url.origin, directory })
         if (url.pathname.endsWith("coordinator/state"))
           return route.fulfill({ json: { ...coordinator, executions: [coordinator] } })
@@ -286,6 +288,25 @@ async function open(page: Page, action: "Send" | "Enter" = "Enter") {
   return page.getByRole("dialog").or(page.locator('[data-component="web-subagents"]'))
 }
 
+test("pending Workflow history stays visible as loading instead of reporting an empty history", async ({ page }) => {
+  const gate = Promise.withResolvers<void>()
+  try {
+    await setup(page, { pendingHistory: gate.promise })
+    await page.getByRole("button", { name: "Session details", exact: true }).click()
+    const toggle = page.locator('[data-action="workflows-toggle"]')
+    await expect(toggle).toContainText("Loading")
+    await toggle.click()
+    const panel = page.locator('[data-component="web-subagents"]')
+    await expect(panel.locator(".web-subagents-empty").first()).toContainText("Loading")
+    await expect(panel).not.toContainText("No completed background tasks")
+    gate.resolve()
+    await expect(panel.locator('[data-run-id="static-audit"]')).toBeVisible()
+    await expect(panel.locator(".web-subagents-empty").filter({ hasText: "Loading" })).toHaveCount(0)
+  } finally {
+    gate.resolve()
+  }
+})
+
 for (const action of ["Send", "Enter"] as const) {
   test(`Workflow ${action} keeps active/history scoped and opens the real child transcript without changing the host`, async ({
     page,
@@ -358,6 +379,8 @@ test("compact card folds Workflow details independently from the unified subagen
       .evaluateAll((icons) => icons.map((icon) => icon.outerHTML).sort()),
   )
   await card.locator('[data-action="workflows-toggle"]').click()
+  await expect(page.getByRole("tab", { name: "Workflow", exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="web-subagents"]')).toHaveAttribute("aria-label", "Workflow")
   await expect(page.locator('[data-component="web-subagents"] [data-run-id="dynamic-audit"]')).toBeVisible()
   expect(state.writes).toEqual([])
 })
@@ -920,7 +943,9 @@ test("both entries merge workflows and ordinary agents without counting workflow
   for (const action of ["workflows-toggle", "subagents-toggle"]) {
     await page.locator(`[data-action="${action}"]`).click()
     const panel = page.locator('[data-component="web-subagents"]')
-    await expect(page.locator('.web-workbench-header [role="tab"][data-value="subagents"]')).toHaveText("Subagents")
+    await expect(page.locator('.web-workbench-header [role="tab"][data-value="subagents"]')).toHaveText(
+      action === "workflows-toggle" ? "Workflow" : "Subagents",
+    )
     await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 3")
     await expect(panel.locator('[data-subagents-group="done"] h3')).toHaveText("Done · 1")
     await expect(panel).toContainText("Independent review")
@@ -1051,13 +1076,13 @@ test("unified subagents use the real workbench tabs and retain their hierarchy a
   const workbench = page.locator('[data-component="session-workbench"]')
   const header = page.locator(".web-workbench-header")
   await expect(workbench.locator('[data-component="web-subagents"]')).toBeVisible()
-  await expect(header.getByRole("tab", { name: "Subagents", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(header.getByRole("tab", { name: "Workflow", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect(panel.locator(".web-subagents-heading")).toHaveCount(0)
   await panel.locator('[data-run-id="static-audit"]').click()
   await expect(panel.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
   await header.getByRole("tab", { name: /Changes/ }).click()
   await expect(panel).toBeHidden()
-  await header.getByRole("tab", { name: "Subagents", exact: true }).click()
+  await header.getByRole("tab", { name: "Workflow", exact: true }).click()
   await expect(panel.locator('[data-component="web-workflows"]')).toHaveAttribute("data-page", "phases")
   const width = (await workbench.boundingBox())!.width
   await header.getByRole("button", { name: "Enter full screen" }).hover()
@@ -1073,7 +1098,7 @@ test("unified subagents use the real workbench tabs and retain their hierarchy a
   await header.getByRole("button", { name: "Collapse workbench" }).click()
   await expect(workbench).toBeHidden()
   await page.getByRole("button", { name: "Toggle review", exact: true }).click()
-  await expect(header.getByRole("tab", { name: "Subagents", exact: true })).toBeVisible()
+  await expect(header.getByRole("tab", { name: "Workflow", exact: true })).toBeVisible()
   await header.getByRole("button", { name: "Enter full screen" }).click()
   await expect(page.locator(".web-navigation")).toBeHidden()
   await header.getByRole("button", { name: "Collapse workbench" }).click()

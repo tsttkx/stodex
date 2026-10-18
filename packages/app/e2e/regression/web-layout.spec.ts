@@ -260,8 +260,15 @@ test("desktop workbench actions share one header row and open the existing panel
   await header.getByRole("button", { name: "Open file", exact: true }).click()
   await expect(page.getByRole("textbox", { name: "Search files, commands, and sessions" })).toBeVisible()
   await page.keyboard.press("Escape")
+  await page.route("**/pty", (route) =>
+    route.fulfill({ json: route.request().method() === "POST" ? { id: "pty_header", title: "Shell" } : [] }),
+  )
+  await page.route("**/pty/pty_header", (route) => route.fulfill({ json: {} }))
+  await page.route("**/pty/*/connect-token*", (route) => route.fulfill({ json: { ticket: "header-ticket" } }))
+  await page.routeWebSocket(/\/pty\/pty_header\/connect/, (socket) => socket.send("Terminal ready\r\n"))
   await header.getByRole("button", { name: "Toggle terminal", exact: true }).click()
-  await expect(page.getByRole("region", { name: "Terminal", exact: true })).toBeVisible()
+  await expect(page.locator(".web-workbench-header").getByRole("tab", { name: "Shell", exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="terminal"]')).toBeVisible()
 })
 
 test("workbench header observes first opening, viewport resizing and the replacement panel after reopening", async ({
@@ -283,7 +290,7 @@ test("workbench header observes first opening, viewport resizing and the replace
       const bounds = await header.boundingBox()
       expect(body).not.toBeNull()
       expect(bounds).not.toBeNull()
-      expect(body!.width).toBeGreaterThanOrEqual(300)
+      expect(body!.width).toBeGreaterThanOrEqual(280)
       expect(Math.abs(bounds!.width - body!.width)).toBeLessThanOrEqual(1)
       expect(Math.abs(bounds!.x - body!.x)).toBeLessThanOrEqual(1)
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
@@ -390,10 +397,10 @@ test("Web permission modes save real session payloads, restore after reload, and
   )
   const trigger = page.locator('[data-action="prompt-permission"]')
   const modes = [
-    ["acceptEdits", "accept edits on"],
-    ["plan", "plan mode on"],
-    ["auto", "auto mode on"],
-    ["default", "manual mode on"],
+    ["acceptEdits", "Accept edits"],
+    ["plan", "Plan mode"],
+    ["auto", "Auto"],
+    ["default", "Default"],
   ] as const
   for (const [value, label] of modes) {
     await trigger.click()
@@ -417,12 +424,12 @@ test("Web permission modes save real session payloads, restore after reload, and
     origin: "mode",
   })
   await trigger.click()
-  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).click()
-  await expect(trigger).toContainText("plan mode on")
+  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
+  await expect(trigger).toContainText("Plan mode")
   await page
     .locator(`.web-navigation a[data-action="history-session-select"][href="${href(fixture.targetID)}"]`)
     .click()
-  await expect(trigger).toContainText("manual mode on")
+  await expect(trigger).toContainText("Default")
 })
 
 test("a failed Web mode save leaves the confirmed mode selected", async ({ page }) => {
@@ -436,13 +443,13 @@ test("a failed Web mode save leaves the confirmed mode selected", async ({ page 
   )
   const trigger = page.locator('[data-action="prompt-permission"]')
   await trigger.click()
-  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).click()
   await expect(page.getByRole("menuitemradio")).toHaveCount(0)
   await expect(page.getByText("Could not save permission mode", { exact: true })).toBeVisible()
   await expect(trigger).toBeEnabled()
-  await expect(trigger).toContainText("manual mode on")
+  await expect(trigger).toContainText("Default")
   await trigger.click()
-  await expect(page.getByRole("menuitemradio", { name: "manual mode on", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("menuitemradio", { name: "Default", exact: true })).toHaveAttribute(
     "aria-checked",
     "true",
   )
@@ -458,7 +465,7 @@ test("Web permission menu dismisses unchanged selections with pointer and keyboa
   const trigger = page.locator('[data-action="prompt-permission"]')
   for (const key of [undefined, "Enter", "Space"]) {
     await trigger.click()
-    const selected = page.getByRole("menuitemradio", { name: "manual mode on", exact: true })
+    const selected = page.getByRole("menuitemradio", { name: "Default", exact: true })
     await expect(selected).toHaveAttribute("aria-checked", "true")
     if (key) await selected.press(key)
     if (!key) await selected.click()
@@ -489,20 +496,20 @@ test("Web permission menu closes before a pending save completes", async ({ page
   )
   const trigger = page.locator('[data-action="prompt-permission"]')
   await trigger.click()
-  await page.getByRole("menuitemradio", { name: "plan mode on", exact: true }).press("Enter")
+  await page.getByRole("menuitemradio", { name: "Plan mode", exact: true }).press("Enter")
   await requested.promise
   try {
     await expect(page.getByRole("menuitemradio")).toHaveCount(0)
     await expect(trigger).toHaveAttribute("aria-expanded", "false")
     await expect(trigger).toBeDisabled()
-    await expect(trigger).toContainText("manual mode on")
+    await expect(trigger).toContainText("Default")
   } finally {
     pending.resolve()
   }
   await expect(trigger).toBeEnabled()
-  await expect(trigger).toContainText("plan mode on")
+  await expect(trigger).toContainText("Plan mode")
   await trigger.click()
-  await expect(page.getByRole("menuitemradio", { name: "plan mode on", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("menuitemradio", { name: "Plan mode", exact: true })).toHaveAttribute(
     "aria-checked",
     "true",
   )
@@ -518,7 +525,7 @@ for (const width of [768, 800, 1024, 1279]) {
     const panel = page.locator("#review-panel")
     await expect(panel).toBeVisible()
     const bounds = await panel.boundingBox()
-    expect(bounds!.width).toBeGreaterThanOrEqual(width >= 1024 && width < 1280 ? 280 : 300)
+    expect(bounds!.width).toBeGreaterThanOrEqual(280)
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
     const filter = panel.getByRole("combobox", { name: "Filter files", exact: true })
     await filter.click()

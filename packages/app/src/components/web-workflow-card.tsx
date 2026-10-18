@@ -64,7 +64,7 @@ export function WebWorkflowCard(props: { workflows: ReturnType<typeof createWebW
     <WebSessionCardSection
       name="workflows"
       title={language.t("web.workflow.title")}
-      when={runs().length > 0 || !!query.error}
+      when={runs().length > 0 || query.isLoading || !!query.error}
     >
       <button type="button" data-action="workflows-toggle" onClick={props.onOpen}>
         <span class="web-subagents-avatars" aria-hidden="true">

@@ -58,6 +58,7 @@ async function setup(page: Page) {
     requests.push({ origin: url.origin, path: url.pathname, directory: url.searchParams.get("directory") })
     if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) return
     if (url.pathname === `/api/session/${current.id}/runtime/open`) return
+    if (url.pathname === `/web/session/${current.id}/connect`) return
     writes.push(`${request.method()} ${url.pathname}`)
   })
   await page.addInitScript(() =>
@@ -273,16 +274,20 @@ test("fresh Home restores backend root history, pages and searches beyond its fi
     roots: "true",
     limit: "64",
   })
+  await page.locator(".web-home-projects summary").click()
   await expect(page.locator('[data-component="home-project-row"]').filter({ hasText: "ts4&?#" })).toBeVisible()
+  await page.locator(".web-home-projects summary").click()
   await page.locator('[data-action="home-history-more"]').click()
   await expect(rows).toHaveCount(65)
   await expect(rows.filter({ hasText: older.title })).toBeVisible()
   expect(
     queries.some((query) => query.cursor === String(current.time.updated) && query.cursorID === first.at(-1)!.id),
   ).toBe(true)
+  await page.locator(".web-home-projects summary").click()
   await expect(
     page.locator('[data-component="home-project-row"]').filter({ hasText: "older nongit project" }),
   ).toBeVisible()
+  await page.locator(".web-home-projects summary").click()
   const search = page.locator('[data-component="home-session-search"] input')
   await search.fill("Older exact")
   await expect
@@ -475,6 +480,7 @@ test("closing a discovered project does not reopen it after backend history refr
   const state = await setup(page)
   await page.goto("/")
   const project = page.locator('[data-component="home-project-row"]').filter({ hasText: "ts4&?#" })
+  await page.locator(".web-home-projects summary").click()
   await expect(project).toBeVisible()
   await project.locator("..").locator('[data-action="home-project-menu"]').click()
   await page.getByRole("menuitem", { name: "Close", exact: true }).click()
@@ -519,6 +525,7 @@ test("a deleted session cannot return from an inactive Home search after switchi
   await expect(page.locator('[data-component="home-session-search-row"]')).toContainText(current.title)
   await search.fill("")
   await page.keyboard.press("Escape")
+  await page.locator(".web-home-projects summary").click()
   await page.locator('[data-component="home-project-row"]').filter({ hasText: "other-history" }).click()
   await expect(page.locator('[data-component="home-session-row"]')).toContainText(other.title)
   backend.deleted = true
@@ -529,6 +536,7 @@ test("a deleted session cannot return from an inactive Home search after switchi
   await page.evaluate(
     () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
   )
+  await page.locator(".web-home-projects summary").click()
   await page.locator('[data-component="home-project-row"]').filter({ hasText: "ts4&?#" }).click()
   const searched = page.waitForResponse(
     (response) =>
@@ -640,6 +648,7 @@ test("a delayed Home history response cannot populate another selected server", 
       },
     })
     await started.promise
+    await page.locator(".web-home-projects > summary").click()
     const server = page
       .getByRole("button")
       .filter({ has: page.locator('[data-action="home-server-collapse"]') })
@@ -659,4 +668,19 @@ test("a delayed Home history response cannot populate another selected server", 
   } finally {
     gate.resolve()
   }
+})
+
+test("web home has one permanent sidebar and retains project selection in a collapsible panel", async ({ page }) => {
+  await setup(page)
+  await page.goto("/")
+  const home = page.locator("[data-web-home]")
+  await expect(home).toBeVisible()
+  const projects = home.locator(".web-home-projects")
+  await expect(projects.locator("aside")).toBeHidden()
+  await projects.locator("summary").click()
+  await expect(projects.locator("aside")).toBeVisible()
+  await projects.locator("summary").press("Escape")
+  await expect(projects.locator("aside")).toBeHidden()
+  await expect(projects.locator("summary")).toBeFocused()
+  await expect(page.locator(".web-session-sidebar")).toBeVisible()
 })

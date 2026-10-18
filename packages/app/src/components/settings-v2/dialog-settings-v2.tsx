@@ -99,7 +99,7 @@ export const DialogSettings: Component<{
                     <Show when={platform.platform === "web"}>
                       <TabsV2.Trigger value="skills">
                         <Icon name="code" />
-                        Skills
+                        {language.t("web.skills.title")}
                       </TabsV2.Trigger>
                       <TabsV2.Trigger value="mcp">
                         <Icon name="mcp" />

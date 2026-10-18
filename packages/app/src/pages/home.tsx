@@ -716,35 +716,65 @@ export function NewHome() {
     })
   }
 
+  const projectColumn = () => (
+    <HomeProjectColumn
+      projects={projects()}
+      recentlyClosed={recentlyClosed()}
+      homedir={homedir()}
+      selected={selection()}
+      focusServer={focusServer}
+      selectProject={selectProject}
+      openNewSession={openProjectNewSession}
+      openRecentProject={(conn, directory) => addProjects(conn, [directory])}
+      chooseProject={(conn) => void chooseProject(conn)}
+      editProject={editProject}
+      closeProject={(conn, directory) => {
+        const next = closeHomeProject(
+          selection(),
+          ServerConnection.key(conn),
+          global.ensureServerCtx(conn).projects,
+          directory,
+        )
+        if (next) setSelection(next)
+      }}
+      clearNotifications={clearNotifications}
+      unseenCount={unseenCount}
+      openSettings={openSettings}
+      openHelp={() => platform.openLink("https://github.com/tsttkx/tech/issues")}
+      language={language}
+    />
+  )
+
   return (
-    <div class="rounded-[10px] shadow-[var(--v2-elevation-raised)] m-2 min-h-0 lg:overflow-hidden bg-v2-background-bg-base self-stretch flex-1">
+    <div
+      data-web-home={platform.platform === "web" ? "" : undefined}
+      class="rounded-[10px] shadow-[var(--v2-elevation-raised)] m-2 min-h-0 lg:overflow-hidden bg-v2-background-bg-base self-stretch flex-1"
+    >
       <div class="mx-auto grid h-full w-full max-w-[1080px] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 px-3 lg:grid-cols-[280px_minmax(0,720px)] lg:grid-rows-1 lg:gap-8 lg:px-6">
-        <HomeProjectColumn
-          projects={projects()}
-          recentlyClosed={recentlyClosed()}
-          homedir={homedir()}
-          selected={selection()}
-          focusServer={focusServer}
-          selectProject={selectProject}
-          openNewSession={openProjectNewSession}
-          openRecentProject={(conn, directory) => addProjects(conn, [directory])}
-          chooseProject={(conn) => void chooseProject(conn)}
-          editProject={editProject}
-          closeProject={(conn, directory) => {
-            const next = closeHomeProject(
-              selection(),
-              ServerConnection.key(conn),
-              global.ensureServerCtx(conn).projects,
-              directory,
-            )
-            if (next) setSelection(next)
-          }}
-          clearNotifications={clearNotifications}
-          unseenCount={unseenCount}
-          openSettings={openSettings}
-          openHelp={() => platform.openLink("https://github.com/tsttkx/tech/issues")}
-          language={language}
-        />
+        <Show when={platform.platform === "web"} fallback={projectColumn()}>
+          <details
+            class="web-home-projects"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return
+              event.currentTarget.open = false
+              event.currentTarget.querySelector("summary")?.focus()
+            }}
+            onClick={(event) => {
+              if (
+                !(event.target instanceof Element) ||
+                !event.target.closest('[data-component="home-project-row"], [data-action="home-project-new-session"]')
+              )
+                return
+              event.currentTarget.open = false
+            }}
+          >
+            <summary>
+              {language.t("home.projects")} ·{" "}
+              {selectedProject() ? displayName(selectedProject()!) : language.t("home.title")}
+            </summary>
+            {projectColumn()}
+          </details>
+        </Show>
 
         <section
           class="min-h-0 min-w-0 flex-1 flex flex-col pt-6 lg:pt-12 relative"
@@ -862,12 +892,14 @@ export function NewHome() {
             </Show>
           </ScrollView>
         </section>
-        <HomeUtilityNav
-          class="flex lg:hidden"
-          openSettings={openSettings}
-          openHelp={() => platform.openLink("https://github.com/tsttkx/tech/issues")}
-          language={language}
-        />
+        <Show when={platform.platform !== "web"}>
+          <HomeUtilityNav
+            class="flex lg:hidden"
+            openSettings={openSettings}
+            openHelp={() => platform.openLink("https://github.com/tsttkx/tech/issues")}
+            language={language}
+          />
+        </Show>
       </div>
     </div>
   )

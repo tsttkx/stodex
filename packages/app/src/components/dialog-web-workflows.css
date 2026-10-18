@@ -372,3 +372,23 @@
 .web-workflow-collection .web-subagents-row > strong {
   font-weight: 400;
 }
+
+.web-workflow-agent-label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+.web-workflow-agent-label > span {
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.web-workflow-agent-label > strong {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  color: var(--text-strong);
+}

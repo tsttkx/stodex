@@ -414,6 +414,7 @@ export default function Page() {
     workbenchExpanded: false,
     workbenchWidth: 0,
     subagentsOpen: false,
+    subagentsKind: "subagents" as "subagents" | "workflows",
     subagentsMount: undefined as HTMLDivElement | undefined,
     workbenchElement: undefined as HTMLDivElement | undefined,
     workbenchTabs: undefined as HTMLDivElement | undefined,
@@ -1272,7 +1273,12 @@ export default function Page() {
   }
 
   const DirectoryCommands = () => {
-    useComposerCommands({ onOpenWorkflows: () => openSubagents(true) })
+    useComposerCommands({
+      onOpenWorkflows: () => {
+        setUi("subagentsKind", "workflows")
+        openSubagents(true)
+      },
+    })
     return null
   }
   useSessionCommands({
@@ -2627,6 +2633,7 @@ export default function Page() {
 
           <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
             <SessionSidePanel
+              subagentsKind={ui.subagentsKind}
               subagentsMount={platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined}
               canReview={canReview}
               diffs={reviewDiffs}
@@ -2657,6 +2664,7 @@ export default function Page() {
                 <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
                   <div class="min-h-0 flex-1">
                     <SessionSidePanel
+                      subagentsKind={ui.subagentsKind}
                       workbenchTerminals={webTerminalTabs()}
                       tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
                       subagentsMount={
@@ -2715,6 +2723,8 @@ export default function Page() {
               sync={serverSync()}
               sessionID={params.id!}
               opened={ui.subagentsOpen}
+              kind={ui.subagentsKind}
+              onKindChange={(kind) => setUi("subagentsKind", kind)}
               panelMount={ui.subagentsMount}
               cardMount={ui.cardElement}
               cardAutomatic={true}

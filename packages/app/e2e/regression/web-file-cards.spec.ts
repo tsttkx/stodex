@@ -6,7 +6,7 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { session, sessionID, userMessage, assistantMessage, textPart } from "../performance/timeline-stability/fixture"
 
-async function setup(page: Page, attached = false, pages = 2, thinking = false) {
+async function setup(page: Page, attached = false, pages = 2, thinking = false, prose = "") {
   const current = session({ title: "File preview acceptance" })
   await mockStodexServer(page, {
     sessions: [current],
@@ -45,7 +45,8 @@ async function setup(page: Page, attached = false, pages = 2, thinking = false) 
         assistantMessage([
           textPart(
             "prt_preview",
-            "[项目说明.txt](./docs/notes.txt)\n\n[项目说明.pdf](./docs/report.pdf)\n\n[不存在.txt](./docs/missing.txt)\n\n[网页链接](https://example.com/report.pdf)\n\n`docs/notes.txt`",
+            prose ||
+              "[项目说明.txt](./docs/notes.txt)\n\n[项目说明.pdf](./docs/report.pdf)\n\n[不存在.txt](./docs/missing.txt)\n\n[网页链接](https://example.com/report.pdf)\n\n`docs/notes.txt`",
           ),
         ]),
       ],
@@ -69,7 +70,7 @@ async function setup(page: Page, attached = false, pages = 2, thinking = false) 
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" }))
   }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
-  await expect(page.locator('[data-component="web-file-card"]')).toHaveCount(attached ? 4 : 3)
+  await expect(page.locator('[data-component="web-file-card"]')).toHaveCount(prose ? 1 : attached ? 4 : 3)
 }
 
 test("file cards match the reference, open text once, download original bytes and report missing files", async ({
@@ -205,7 +206,7 @@ test("composer controls stay separate and operable with a file sidebar and at mo
   await expect(page.getByRole("menu")).toBeVisible()
   await page.keyboard.press("Escape")
   await composer.locator('[data-action="prompt-permission"]').click()
-  await expect(page.getByRole("menuitemradio", { name: "manual mode on", exact: true })).toBeVisible()
+  await expect(page.getByRole("menuitemradio", { name: "默认", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
   await composer.locator('[data-action="prompt-attach"]').click()
   await expect(page.getByRole("menuitem", { name: /图片和文件|Images and files/ })).toBeVisible()
@@ -259,3 +260,26 @@ async function expectComposerControlsInside(page: Page) {
     }
   }).toPass()
 }
+
+test("file links preserve prose and table flow while standalone cards follow the real dark theme", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" })
+  await setup(
+    page,
+    false,
+    2,
+    false,
+    "[独立文件](./docs/notes.txt)\n\n详见 [文本说明](./docs/notes.txt)。\n\n- [列表文件](./docs/report.pdf)：三页说明。\n\n| 文件 | 说明 |\n| --- | --- |\n| [表格文件](./docs/notes.txt) | 正文 |",
+  )
+  const card = page.locator('[data-component="web-file-card"]')
+  await expect(card).not.toHaveCSS("background-color", "rgb(255, 255, 255)")
+  await expect(page.locator('[data-component="web-file-link"]')).toHaveCount(3)
+  const paragraph = page.locator('[data-component="markdown"] p').filter({ hasText: "详见" })
+  await expect(paragraph).toHaveText("详见 文本说明。")
+  await expect(paragraph.locator("[data-markdown-file-card]")).toHaveCount(0)
+  await expect(page.locator("td [data-markdown-file-card]")).toHaveCount(0)
+  expect((await page.locator('td [data-component="web-file-link"]').boundingBox())!.height).toBeLessThan(40)
+  await page.getByRole("button", { name: "文本说明", exact: true }).click()
+  await expect(page.locator('[data-component="web-file-preview"] pre')).toContainText("原始文本")
+  await page.emulateMedia({ colorScheme: "light" })
+  await expect(card).toHaveCSS("background-color", "rgb(255, 255, 255)")
+})

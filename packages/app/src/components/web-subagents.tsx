@@ -30,7 +30,9 @@ type Props = {
   sync: ServerSync
   sessionID: string
   opened: boolean
+  kind?: "subagents" | "workflows"
   panelMount?: HTMLElement
+  onKindChange?: (kind: "subagents" | "workflows") => void
   onOpenChange: (open: boolean) => void
   onOpenReview: () => void
   onOpenFile: (path: string) => void
@@ -50,6 +52,8 @@ export function WebSubagents(props: Props) {
             <SessionSubagents
               {...target}
               opened={props.opened}
+              kind={props.kind}
+              onKindChange={props.onKindChange}
               panelMount={props.panelMount}
               onOpenChange={props.onOpenChange}
               onOpenReview={props.onOpenReview}
@@ -75,6 +79,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     selected: undefined as WebSubagent | undefined,
     limit: 10,
     workflow: "",
+    kind: "subagents" as "subagents" | "workflows",
     selection: "",
     scroll: 0,
     inlineMount: undefined as HTMLDivElement | undefined,
@@ -245,6 +250,8 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       })),
     ].toSorted((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
   })
+  const panelTitle = () =>
+    language.t((props.kind ?? state.kind) === "workflows" ? "web.workflow.title" : "web.subagents.title")
   const active = createMemo(() => entries().filter((entry) => entry.active))
   const done = createMemo(() => entries().filter((entry) => !entry.active))
   const rows = createMemo(() => new Map(entries().map((entry) => [entry.key, entry])))
@@ -278,8 +285,9 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       trigger?.focus({ preventScroll: true })
     })
   }
-  const open = () => {
-    setState({ popup: false, selected: undefined, workflow: "" })
+  const open = (kind: "subagents" | "workflows" = "subagents") => {
+    setState({ popup: false, selected: undefined, workflow: "", kind })
+    props.onKindChange?.(kind)
     props.onOpenChange(true)
     queueMicrotask(() => panel?.focus({ preventScroll: true }))
   }
@@ -299,14 +307,14 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       }}
     >
       <Suspense>
-        <WebWorkflowCard workflows={workflows} onOpen={open} />
+        <WebWorkflowCard workflows={workflows} onOpen={() => open("workflows")} />
       </Suspense>
       <WebSessionCardSection
         name="subagents"
         title={language.t("web.subagents.title")}
         when={entries().length > 0 || !!queryError()}
       >
-        <button ref={cardToggle} type="button" data-action="subagents-toggle" onClick={open}>
+        <button ref={cardToggle} type="button" data-action="subagents-toggle" onClick={() => open()}>
           <span class="web-subagents-avatars" aria-hidden="true">
             <For each={entries().slice(0, 4)}>{(entry) => <WebSubagentIcon seed={entry.key} />}</For>
           </span>
@@ -326,7 +334,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       data-embedded={!!props.panelMount}
       class="web-subagents"
       data-component="web-subagents"
-      aria-label={language.t("web.subagents.title")}
+      aria-label={panelTitle()}
       onKeyDown={(event) => {
         if (event.defaultPrevented || event.isComposing) return
         const target = event.target instanceof HTMLElement ? event.target : undefined
@@ -364,12 +372,9 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
         <header class="web-subagents-heading">
           <div class="web-subagents-tab">
             <span class="web-subagents-tab-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1">
-                <rect x="3" y="3" width="10" height="7" rx="3" />
-                <path d="M5 13v-1.5M11 13v-1.5M6 1v2M10 1v2M6 6h.1M10 6h.1" stroke-linecap="round" />
-              </svg>
+              <WebSessionCardIcon kind={(props.kind ?? state.kind) === "workflows" ? "workflow" : "subagents"} />
             </span>
-            <strong>{language.t("web.subagents.title")}</strong>
+            <strong>{panelTitle()}</strong>
             <IconButton
               icon="close"
               variant="ghost"
@@ -487,8 +492,10 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                       )}
                     </For>
                     <Show when={!(group === "active" ? active() : done()).length}>
-                      <p class="web-subagents-empty">
-                        {language.t(group === "active" ? "web.subagents.emptyActive" : "web.subagents.emptyDone")}
+                      <p class="web-subagents-empty" role="status">
+                        {tasks.isLoading || teammates.isLoading || workflows.query.isLoading
+                          ? language.t("common.loading")
+                          : language.t(group === "active" ? "web.background.emptyActive" : "web.background.emptyDone")}
                       </p>
                     </Show>
                     <Show when={group === "done" && done().length > state.limit}>

@@ -4,6 +4,10 @@ import { useLanguage } from "@/context/language"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
 import { useSettings } from "@/context/settings"
+import { Switch } from "@stodex-ai/ui/v2/switch-v2"
+import { SelectV2 } from "@stodex-ai/ui/v2/select-v2"
+import { SettingsRowV2 } from "./settings-v2/parts/row"
+import { SettingsListV2 } from "./settings-v2/parts/list"
 import "./web-runtime-settings.css"
 
 type Key = "autoCompact" | "checkpoint" | "autoMemory" | "copyFullResponse" | "busySend"
@@ -93,32 +97,36 @@ export function WebRuntimeSettings() {
     </Show>
   )
   const toggle = (key: Exclude<Key, "busySend">) => (
-    <div class="web-settings-row" data-web-setting={key}>
-      <div class="min-w-0 flex-1">
-        <span class="web-settings-label">{language.t(`web.settings.${key}`)}</span>
-        {rowFeedback(key)}
-        <Show when={key !== "autoCompact"}>
-          <div class="web-settings-desc">
-            {language.t(
+    <SettingsRowV2
+      title={
+        <>
+          {language.t(`web.settings.${key}`)}
+          {rowFeedback(key)}
+        </>
+      }
+      description={
+        key === "autoCompact"
+          ? undefined
+          : language.t(
               key === "checkpoint"
                 ? "web.settings.checkpoint.description"
                 : key === "copyFullResponse"
                   ? "web.settings.copyFullResponse.description"
                   : "web.settings.autoMemory.description",
-            )}
-          </div>
-        </Show>
+            )
+      }
+    >
+      <div data-web-setting={key}>
+        <Switch
+          hideLabel
+          checked={!!current() && checked(key)}
+          disabled={!current() || !!state.pending[key]}
+          onChange={() => save(key)}
+        >
+          {language.t(`web.settings.${key}`)}
+        </Switch>
       </div>
-      <button
-        type="button"
-        class="web-settings-toggle-switch"
-        classList={{ on: !!current() && checked(key) }}
-        aria-label={language.t(`web.settings.${key}`)}
-        aria-pressed={!!current() && checked(key)}
-        disabled={!current() || !!state.pending[key]}
-        onClick={() => save(key)}
-      />
-    </div>
+    </SettingsRowV2>
   )
 
   return (
@@ -131,34 +139,40 @@ export function WebRuntimeSettings() {
           </button>
         </div>
       </Show>
-      <section class="web-settings-group">
-        <h3 class="web-settings-group-title">{language.t("web.settings.behavior")}</h3>
-        <div class="web-settings-card">
+      <section class="settings-v2-section">
+        <h3 class="settings-v2-section-title">{language.t("web.settings.behavior")}</h3>
+        <SettingsListV2>
           <For each={["autoCompact", "checkpoint", "copyFullResponse"] as const}>{toggle}</For>
-          <div class="web-settings-row" data-web-setting="busySend">
-            <div class="min-w-0 flex-1">
-              <span class="web-settings-label">{language.t("web.settings.busySend")}</span>
-              {rowFeedback("busySend")}
-              <div class="web-settings-desc">{language.t("web.settings.busySend.description")}</div>
+          <SettingsRowV2
+            title={
+              <>
+                {language.t("web.settings.busySend")}
+                {rowFeedback("busySend")}
+              </>
+            }
+            description={language.t("web.settings.busySend.description")}
+          >
+            <div data-web-setting="busySend">
+              <SelectV2
+                appearance="inline"
+                options={["queue", "steer"] as const}
+                current={settings.general.followup()}
+                value={(value) => value}
+                label={(value) => language.t(`web.settings.busySend.${value}`)}
+                placeholder={language.t("web.settings.busySend")}
+                onSelect={(value) => {
+                  if (!value) return
+                  settings.general.setFollowup(value)
+                  feedback("busySend", "success")
+                }}
+              />
             </div>
-            <select
-              class="web-settings-inline-select"
-              aria-label={language.t("web.settings.busySend")}
-              value={settings.general.followup()}
-              onChange={(event) => {
-                settings.general.setFollowup(event.currentTarget.value === "queue" ? "queue" : "steer")
-                feedback("busySend", "success")
-              }}
-            >
-              <option value="queue">{language.t("web.settings.busySend.queue")}</option>
-              <option value="steer">{language.t("web.settings.busySend.steer")}</option>
-            </select>
-          </div>
-        </div>
+          </SettingsRowV2>
+        </SettingsListV2>
       </section>
-      <section class="web-settings-group">
-        <h3 class="web-settings-group-title">{language.t("web.settings.memory")}</h3>
-        <div class="web-settings-card">{toggle("autoMemory")}</div>
+      <section class="settings-v2-section">
+        <h3 class="settings-v2-section-title">{language.t("web.settings.memory")}</h3>
+        <SettingsListV2>{toggle("autoMemory")}</SettingsListV2>
       </section>
     </div>
   )

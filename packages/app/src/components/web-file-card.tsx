@@ -1,4 +1,4 @@
-import { onMount, type ParentProps } from "solid-js"
+import { onMount, Show, type ParentProps } from "solid-js"
 import { checksum } from "@stodex-ai/core/util/encode"
 import { createStore } from "solid-js/store"
 import { FileLinkContext, type FileLinkInput } from "@stodex-ai/session-ui/context/file-link"
@@ -107,43 +107,58 @@ function WebFileCard(props: { input: FileLinkInput; directory: string; onOpen: (
       .finally(() => setState("busy", false))
   }
   return (
-    <span class="web-file-card" data-component="web-file-card">
-      <button type="button" class="web-file-card-main" onClick={open} title={name()}>
-        <span class="web-file-card-icon" aria-hidden="true">
-          <svg
-            width="22"
-            height="22"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" />
-            <path d="M14 3v5h5M8 12h8M8 16h6" />
-          </svg>
-        </span>
-        <span class="web-file-card-label">
-          <span class="web-file-card-name">{name()}</span>
-          <span class="web-file-card-type">{type()}</span>
-        </span>
-      </button>
-      <MenuV2 placement="bottom-end" gutter={4}>
-        <MenuV2.Trigger class="web-file-card-open" disabled={state.busy}>
-          {language.t("web.fileCard.openWith")}
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-            <path d="m4 6 4 4 4-4" />
-          </svg>
-        </MenuV2.Trigger>
-        <MenuV2.Portal>
-          <MenuV2.Content>
-            <MenuV2.Item onSelect={open}>{language.t("web.fileCard.sidebar")}</MenuV2.Item>
-            <MenuV2.Item onSelect={() => void exportFile(false)}>{language.t("web.fileCard.newTab")}</MenuV2.Item>
-            <MenuV2.Item onSelect={() => void exportFile(true)}>{language.t("web.fileCard.download")}</MenuV2.Item>
-          </MenuV2.Content>
-        </MenuV2.Portal>
-      </MenuV2>
-    </span>
+    <Show
+      when={!props.input.inline}
+      fallback={
+        <button
+          type="button"
+          class="web-file-link"
+          data-component="web-file-link"
+          title={language.t("web.fileCard.sidebar")}
+          onClick={open}
+        >
+          {name()}
+        </button>
+      }
+    >
+      <span class="web-file-card" data-component="web-file-card">
+        <button type="button" class="web-file-card-main" onClick={open} title={name()}>
+          <span class="web-file-card-icon" aria-hidden="true">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" />
+              <path d="M14 3v5h5M8 12h8M8 16h6" />
+            </svg>
+          </span>
+          <span class="web-file-card-label">
+            <span class="web-file-card-name">{name()}</span>
+            <span class="web-file-card-type">{type()}</span>
+          </span>
+        </button>
+        <MenuV2 placement="bottom-end" gutter={4}>
+          <MenuV2.Trigger class="web-file-card-open" disabled={state.busy}>
+            {language.t("web.fileCard.openWith")}
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+              <path d="m4 6 4 4 4-4" />
+            </svg>
+          </MenuV2.Trigger>
+          <MenuV2.Portal>
+            <MenuV2.Content>
+              <MenuV2.Item onSelect={open}>{language.t("web.fileCard.sidebar")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => void exportFile(false)}>{language.t("web.fileCard.newTab")}</MenuV2.Item>
+              <MenuV2.Item onSelect={() => void exportFile(true)}>{language.t("web.fileCard.download")}</MenuV2.Item>
+            </MenuV2.Content>
+          </MenuV2.Portal>
+        </MenuV2>
+      </span>
+    </Show>
   )
 }

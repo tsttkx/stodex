@@ -502,10 +502,20 @@ export function Markdown(
         const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
         if (!fileLink.matches(href)) return
         const title = link.textContent ?? ""
+        // Full cards belong to standalone links. Keep prose, list descriptions and table cells inline.
+        const block = link.closest("p, li, td, th, h1, h2, h3, h4, h5, h6")
+        const inline =
+          !!link.closest("td, th, h1, h2, h3, h4, h5, h6") ||
+          !block ||
+          block.textContent?.trim() !== title.trim() ||
+          block.querySelectorAll("a").length > 1
         const host = document.createElement("span")
-        host.dataset.markdownFileCard = ""
+        if (!inline) host.dataset.markdownFileCard = ""
         link.replaceWith(host)
-        fileCards.set(host, runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title }), host))!)
+        fileCards.set(
+          host,
+          runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title, inline }), host))!,
+        )
       })
     }
     container

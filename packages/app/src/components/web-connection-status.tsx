@@ -1,17 +1,19 @@
+import { useLanguage } from "@/context/language"
 import { Show } from "solid-js"
 import { Portal } from "solid-js/web"
 import { useServerSDK } from "@/context/server-sdk"
 import { useTitlebarRightMount } from "./titlebar"
 
 export function WebConnectionStatus() {
+  const language = useLanguage()
   const sdk = useServerSDK()
   const mount = useTitlebarRightMount()
   const label = () =>
     sdk().connection() === "connected"
-      ? "Connected"
+      ? language.t("web.connection.connected")
       : sdk().connection() === "connecting"
-        ? "Connecting"
-        : "Disconnected"
+        ? language.t("web.connection.connecting")
+        : language.t("web.connection.disconnected")
   return (
     <Show when={mount()}>
       {(element) => (

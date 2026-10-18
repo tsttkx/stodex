@@ -171,6 +171,7 @@ export function DialogWebWorkflows(props: {
               .map((item) => item.finishedAt ?? item.updatedAt ?? item.startedAt ?? item.createdAt ?? 0) ?? []),
           ),
           count: `${phase.done}/${phase.total}`,
+          detail: "",
         }))
       : agents().map((item) => ({
           id: item.id,
@@ -178,6 +179,7 @@ export function DialogWebWorkflows(props: {
           status: item.status,
           time: item.finishedAt ?? item.updatedAt ?? item.startedAt ?? item.createdAt ?? 0,
           count: "",
+          detail: `${item.role}${item.attempt ? ` · #${item.attempt}` : ""}`,
         })),
   )
   const entryByID = createMemo(() => new Map(entries().map((item) => [item.id, item])))
@@ -842,7 +844,12 @@ export function DialogWebWorkflows(props: {
                                       <WebSubagentIcon
                                         seed={`${selected().id}:${state.phase ?? "phases"}:${item().id}`}
                                       />
-                                      <strong title={item().label}>{item().label}</strong>
+                                      <span class="web-workflow-agent-label">
+                                        <strong title={item().label}>{item().label}</strong>
+                                        <Show when={item().detail}>
+                                          <span>{item().detail}</span>
+                                        </Show>
+                                      </span>
                                       <Show when={item().count}>
                                         <span class="web-subagents-state">{item().count}</span>
                                       </Show>

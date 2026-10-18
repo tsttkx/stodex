@@ -162,7 +162,7 @@ export function SettingsCapabilities(props: {
   return (
     <>
       <div class="settings-v2-tab-header flex items-center justify-between gap-4">
-        <h2 class="settings-v2-tab-title">{props.kind === "skills" ? "Skills" : "MCP"}</h2>
+        <h2 class="settings-v2-tab-title">{props.kind === "skills" ? language.t("web.skills.title") : "MCP"}</h2>
         <ButtonV2
           size="small"
           variant="ghost"
@@ -198,18 +198,36 @@ export function SettingsCapabilities(props: {
                             <>
                               <span>{statusLabel(status.status)}</span>
                               <Show when={"error" in status && status.error}>
-                                <p>{"error" in status ? status.error : ""}</p>
+                                <p>{language.t("web.mcp.failedHint")}</p>
+                                <details class="web-mcp-error-details">
+                                  <summary>{language.t("web.mcp.errorDetails")}</summary>
+                                  <p>{"error" in status ? status.error : ""}</p>
+                                </details>
                               </Show>
                             </>
                           }
                         >
-                          <Switch
-                            checked={status.status === "connected"}
-                            disabled={!directory() || state.pending.includes(name)}
-                            onChange={() => void toggle(name)}
+                          <Show
+                            when={status.status === "failed" || status.status === "needs_client_registration"}
+                            fallback={
+                              <Switch
+                                hideLabel
+                                checked={status.status === "connected"}
+                                disabled={!directory() || state.pending.includes(name)}
+                                onChange={() => void toggle(name)}
+                              >
+                                {name}
+                              </Switch>
+                            }
                           >
-                            {name}
-                          </Switch>
+                            <ButtonV2
+                              variant="neutral"
+                              disabled={!directory() || state.pending.includes(name)}
+                              onClick={() => void toggle(name)}
+                            >
+                              {language.t("web.settings.retry")}
+                            </ButtonV2>
+                          </Show>
                         </SettingsRowV2>
                       )}
                     </For>

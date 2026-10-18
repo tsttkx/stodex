@@ -3,7 +3,7 @@ import { ButtonV2 } from "@stodex-ai/ui/v2/button-v2"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Icon } from "@stodex-ai/ui/icon"
 import { usePermission } from "@/context/permission"
-import { permissionModeLabels, permissionModes } from "@/context/permission-mode"
+import { permissionModes } from "@/context/permission-mode"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
@@ -34,7 +34,7 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
         title={managed() ? language.t("permission.mode.managed") : undefined}
       >
         <Icon name="shield" size="small" />
-        <span>{permissionModeLabels[mode()]}</span>
+        <span>{language.t(`permission.mode.${mode()}`)}</span>
         <Icon name="chevron-down" size="small" />
       </MenuV2.Trigger>
       <MenuV2.Portal>
@@ -54,8 +54,8 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
           >
             <For each={permissionModes}>
               {(value) => (
-                <MenuV2.RadioItem value={value} aria-label={permissionModeLabels[value]} closeOnSelect>
-                  <span class="web-permission-label">{permissionModeLabels[value]}</span>
+                <MenuV2.RadioItem value={value} aria-label={language.t(`permission.mode.${value}`)} closeOnSelect>
+                  <span class="web-permission-label">{language.t(`permission.mode.${value}`)}</span>
                   <span class="web-permission-description">{language.t(`permission.mode.${value}.description`)}</span>
                 </MenuV2.RadioItem>
               )}

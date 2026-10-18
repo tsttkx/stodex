@@ -7,10 +7,10 @@
   box-sizing: border-box;
   padding: 12px;
   margin: 12px 0;
-  border: 1px solid #eeeeee;
+  border: 1px solid light-dark(#eeeeee, #383838);
   border-radius: 12px;
-  background: #fff;
-  color: #303030;
+  background: light-dark(#fff, #212121);
+  color: light-dark(#303030, #ececec);
   font-family: var(--font-family-sans);
   text-align: left;
   line-height: 20px;
@@ -34,7 +34,7 @@
   height: 40px;
   flex-shrink: 0;
   border-radius: 10px;
-  background: #f7f7f6;
+  background: light-dark(#f7f7f6, #2c2c2c);
   color: #28caff;
 }
 .web-file-card-label {
@@ -51,7 +51,7 @@
   font-weight: 500;
 }
 .web-file-card-type {
-  color: #8a8a8a;
+  color: light-dark(#767676, #aaa);
   font-size: 12px;
   font-weight: 400;
   line-height: 18px;
@@ -64,16 +64,16 @@
   flex-shrink: 0;
   height: 28px;
   padding: 0 9px;
-  border: 1px solid #ededed;
+  border: 1px solid light-dark(#ededed, #444);
   border-radius: 9px;
   background: transparent;
-  color: #5d5d5d;
+  color: light-dark(#5d5d5d, #ccc);
   font-size: 13px;
   line-height: 20px;
   cursor: pointer;
 }
 .web-file-card-open:hover {
-  background: #f7f7f7;
+  background: light-dark(#f7f7f7, #303030);
 }
 .web-file-card button:focus-visible {
   outline: 2px solid #28caff;
@@ -85,11 +85,21 @@
 [data-slot="user-message-attachments"]:has(.web-file-card) {
   width: 100%;
 }
-[data-theme="dark"] .web-file-card {
-  background: var(--background-base);
-  color: var(--text-base);
-  border-color: var(--border-weak-base);
+.web-file-link {
+  display: inline;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-[data-theme="dark"] .web-file-card-icon {
-  background: var(--background-weak);
+.web-file-link:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
 }
