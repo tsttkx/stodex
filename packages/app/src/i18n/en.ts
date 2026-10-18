@@ -1,4 +1,8 @@
 export const dict = {
+  "web.header.archivedChats": "Archived chats",
+  "web.header.restoreChat": "Restore chat",
+  "web.file.preview": "Preview",
+  "web.file.source": "Source",
   "web.header.browser": "Browser",
   "web.header.sideChat": "New side chat",
   "web.header.branch": "Branch",

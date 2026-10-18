@@ -48,6 +48,21 @@ const awaitDeferred = <T>(deferred: Deferred.Deferred<T>, message: string) =>
 const remove = (id: SessionID) => SessionNs.use.remove(id)
 
 describe("session.created event", () => {
+  it.instance("restored sessions reappear in active history", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const info = yield* session.create({})
+      for (const time of [0, undefined]) {
+        yield* session.setArchived({ sessionID: info.id, time: 123 })
+        expect((yield* session.listGlobal()).some((item) => item.id === info.id)).toBe(false)
+        yield* session.setArchived({ sessionID: info.id, time })
+        expect((yield* session.get(info.id)).time.archived).toBeUndefined()
+        expect((yield* session.listGlobal()).some((item) => item.id === info.id)).toBe(true)
+      }
+      yield* session.remove(info.id)
+    }),
+  )
+
   it.instance("preserves independent concurrent session patches", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service

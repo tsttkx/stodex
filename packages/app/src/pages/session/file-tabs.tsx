@@ -23,6 +23,7 @@ import { createSessionTabs } from "@/pages/session/helpers"
 
 const WebFileEditor = lazy(() => import("@/components/web-file-editor"))
 const WebFilePreview = lazy(() => import("@/components/web-file-preview"))
+const WebMarkdownFile = lazy(() => import("@/components/web-markdown-file"))
 
 function FileCommentMenu(props: {
   moreLabel: string
@@ -470,16 +471,30 @@ export function SessionFileView(props: { tab: string }) {
   return (
     <Show
       when={
-        platform.platform === "web" && ((path() && file.isPreview(path()!)) || path()?.toLowerCase().endsWith(".pdf"))
+        platform.platform === "web" && /\.(md|markdown)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
       }
       fallback={
         <Show
-          when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
-          fallback={content()}
+          when={
+            platform.platform === "web" &&
+            ((path() && file.isPreview(path()!)) || path()?.toLowerCase().endsWith(".pdf"))
+          }
+          fallback={
+            <Show
+              when={platform.platform === "web" && state()?.loaded && state()?.content?.type === "text"}
+              fallback={content()}
+            >
+              <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
+                <Show when={path()} keyed>
+                  {(path) => <WebFileEditor path={path} active={activeFileTab() === props.tab} />}
+                </Show>
+              </Suspense>
+            </Show>
+          }
         >
           <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
             <Show when={path()} keyed>
-              {(path) => <WebFileEditor path={path} active={activeFileTab() === props.tab} />}
+              {(path) => <WebFilePreview path={path} />}
             </Show>
           </Suspense>
         </Show>
@@ -487,7 +502,7 @@ export function SessionFileView(props: { tab: string }) {
     >
       <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
         <Show when={path()} keyed>
-          {(path) => <WebFilePreview path={path} />}
+          {(path) => <WebMarkdownFile path={path} active={activeFileTab() === props.tab} />}
         </Show>
       </Suspense>
     </Show>

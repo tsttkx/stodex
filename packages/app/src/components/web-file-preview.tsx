@@ -18,6 +18,7 @@ export default function WebFilePreview(props: { path: string }) {
   const text = createMemo(() => {
     const current = content()
     if (!current || pdf()) return ""
+    if (["md", "markdown"].includes(extension()) && state()?.draft !== undefined) return state()!.draft!
     if (current.encoding !== "base64") return current.content
     if (!current.mimeType?.startsWith("text/")) return ""
     return new TextDecoder().decode(Uint8Array.from(atob(current.content), (value) => value.charCodeAt(0)))

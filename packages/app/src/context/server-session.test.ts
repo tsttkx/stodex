@@ -412,6 +412,25 @@ describe("server session", () => {
     expect(store.history.more("child")).toBe(true)
   })
 
+  test("archive, rename and restore preserve the loaded transcript", async () => {
+    const user = userMessage("message-1")
+    const part = textPart(user.id)
+    const client = messageClient(response([{ info: user, parts: [part] }]))
+    const store = createServerSession(client)
+    await store.sync("child")
+    for (const info of [
+      { ...session("child", "root"), time: { created: 1, updated: 2, archived: 2 } },
+      { ...session("child", "root"), title: "renamed", time: { created: 1, updated: 3, archived: 2 } },
+      { ...session("child", "root"), title: "renamed", time: { created: 1, updated: 4, archived: 0 } },
+    ]) {
+      store.apply({ type: "session.updated", properties: { info } })
+      expect(store.data.info.child).toEqual(info)
+      expect(store.data.message.child).toEqual([user])
+      expect(store.data.part[user.id]).toEqual([part])
+    }
+    expect(client.requests).toHaveLength(1)
+  })
+
   test("does not let an optimistic user suppress initial root backfill", async () => {
     const user = userMessage("message-1")
     const part = textPart(user.id)

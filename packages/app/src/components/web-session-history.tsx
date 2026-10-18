@@ -644,9 +644,10 @@ export async function loadHistoryPage(
   pageParam: HistoryCursor | undefined,
   signal: AbortSignal,
   search?: string,
+  archived?: boolean,
 ): Promise<HistoryPage> {
   const response = await client.experimental.session.list(
-    { roots: true, hasConversation: "true", directory, search: search || undefined, limit: 64, ...pageParam },
+    { roots: true, hasConversation: "true", directory, search: search || undefined, archived, limit: 64, ...pageParam },
     { signal, throwOnError: true },
   )
   const raw = response.response.headers.get("x-next-cursor")

@@ -61,6 +61,17 @@ export function WebSessionHeader() {
     const owner = context()
     const key = ServerConnection.key(server().server)
     setState("busy", true)
+    if (target.time.archived) {
+      await owner.sdk.client.session
+        .update({ sessionID: target.id, directory: target.directory, time: { archived: 0 } }, { throwOnError: true })
+        .then((result) => {
+          if (result.data) owner.sync.session.remember(result.data)
+          refresh()
+        })
+        .catch(failure)
+        .finally(() => setState("busy", false))
+      return
+    }
     await archiveHomeSession({
       server: key,
       session: target,
@@ -95,7 +106,7 @@ export function WebSessionHeader() {
     },
     {
       id: "web.session.archive",
-      title: language.t("common.archive"),
+      title: language.t(session()?.time.archived ? "web.header.restoreChat" : "common.archive"),
       keybind: "mod+shift+a",
       disabled: !session(),
       onSelect: () => void archive(),
@@ -206,7 +217,7 @@ export function WebSessionHeader() {
                     onSelect={() => void archive()}
                   >
                     <Icon name="archive" />
-                    {language.t("common.archive")}
+                    {language.t(session()?.time.archived ? "web.header.restoreChat" : "common.archive")}
                   </MenuV2.Item>
                 </MenuV2.Content>
               </MenuV2.Portal>

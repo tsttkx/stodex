@@ -105,6 +105,11 @@ test("opens and searches project files inline", async ({ page }) => {
   await panel.getByRole("button", { name: "README.md" }).click()
   await expect(page.getByRole("tab", { name: "README.md" })).toHaveAttribute("data-selected", "")
   await expect(panel.getByText("contents:README.md", { exact: true })).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Preview", exact: true })).toHaveAttribute("aria-pressed", "true")
+  await panel.getByRole("button", { name: "Source", exact: true }).click()
+  await expect(panel.locator('[data-component="web-file-editor"]')).toBeVisible()
+  await panel.getByRole("button", { name: "Preview", exact: true }).click()
+  await expect(panel.locator('[data-component="web-file-preview"]')).toContainText("contents:README.md")
   await expect(panel.locator('[data-slot="session-review-v2-sidebar"]')).toHaveCount(0)
   await expect(panel.getByRole("button", { name: "Toggle file tree", exact: true })).toHaveCount(0)
 

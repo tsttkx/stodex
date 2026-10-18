@@ -3,6 +3,10 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.header.archivedChats": "已归档会话",
+  "web.header.restoreChat": "取消归档",
+  "web.file.preview": "预览",
+  "web.file.source": "源码",
   "web.header.browser": "浏览器",
   "web.header.sideChat": "新建侧边聊天",
   "web.header.branch": "分叉",

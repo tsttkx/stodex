@@ -21,7 +21,7 @@ export function DialogWebSessionSearch(props: { connection: ServerConnection.Any
   const tabs = useTabs()
   const context = useGlobal().ensureServerCtx(props.connection)
   const server = ServerConnection.key(props.connection)
-  const [state, setState] = createStore({ text: "", query: "" })
+  const [state, setState] = createStore({ text: "", query: "", archived: false })
   let results!: HTMLDivElement
   createEffect(() => {
     if (!props.current()) modal.close()
@@ -33,20 +33,29 @@ export function DialogWebSessionSearch(props: { connection: ServerConnection.Any
   })
   const history = useInfiniteQuery(() => {
     const query = state.query
+    const archived = state.archived
     return {
-      queryKey: ["web-session-search", server, context.sdk.scope, query],
+      queryKey: ["web-session-search", server, context.sdk.scope, query, archived],
       enabled: props.current(),
       initialPageParam: undefined as { cursor: number; cursorID?: string } | undefined,
-      queryFn: ({ pageParam, signal }) => loadHistoryPage(context.sdk.client, undefined, pageParam, signal, query),
+      queryFn: ({ pageParam, signal }) =>
+        loadHistoryPage(context.sdk.client, undefined, pageParam, signal, query, archived),
       getNextPageParam: (page) => page.next,
+      refetchOnMount: "always",
       retry: false,
     }
   })
   const sessions = createMemo(() =>
     [
       ...new Map(history.data?.pages.flatMap((page) => page.sessions).map((session) => [session.id, session])).values(),
-    ].filter((session) => !session.parentID && !session.time.archived),
+    ].filter((session) => !session.parentID && !!session.time.archived === state.archived),
   )
+  createEffect(() => {
+    // The compatibility endpoint includes active chats when archived=true.
+    // Continue past active-only pages so an archive search does not look empty.
+    if (state.archived && !sessions().length && history.hasNextPage && !history.isFetching && !history.isError)
+      void history.fetchNextPage()
+  })
   return (
     <Dialog title={language.t("home.sessions.search.placeholder")}>
       <div class="web-chat-search" data-component="web-chat-search">
@@ -72,6 +81,14 @@ export function DialogWebSessionSearch(props: { connection: ServerConnection.Any
             }}
           />
         </div>
+        <label class="flex items-center gap-2 px-4 py-2 text-13-regular text-text-weak">
+          <input
+            type="checkbox"
+            checked={state.archived}
+            onChange={(event) => setState("archived", event.currentTarget.checked)}
+          />
+          {language.t("web.header.archivedChats")}
+        </label>
         <div ref={results} class="web-chat-search-results" aria-busy={history.isFetching}>
           <Show when={history.isLoading || state.query !== state.text.trim()}>
             <p role="status">{language.t("common.loading")}</p>
@@ -101,7 +118,13 @@ export function DialogWebSessionSearch(props: { connection: ServerConnection.Any
             </For>
           </Show>
           <Show
-            when={state.query === state.text.trim() && !history.isLoading && !history.isError && !sessions().length}
+            when={
+              state.query === state.text.trim() &&
+              !history.isLoading &&
+              !history.isError &&
+              !history.hasNextPage &&
+              !sessions().length
+            }
           >
             <p role="status">
               {state.query

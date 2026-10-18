@@ -1,3 +1,4 @@
+.web-markdown-file,
 .web-file-preview,
 .web-pdf-preview {
   display: flex;
@@ -8,6 +9,28 @@
   overflow: hidden;
   color: var(--text-base, #262626);
   background: var(--background-base, #fff);
+}
+.web-markdown-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.web-markdown-modes {
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-weak-base, #e8e8e8);
+}
+.web-markdown-modes button {
+  padding: 5px 12px;
+  border-radius: 7px;
+  color: var(--text-weak);
+  font-size: 13px;
+  cursor: pointer;
+}
+.web-markdown-modes button[aria-pressed="true"] {
+  background: var(--surface-raised-base, #f3f3f3);
+  color: var(--text-base);
 }
 .web-file-preview-notice {
   padding: 28px;

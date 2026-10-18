@@ -1010,7 +1010,8 @@ export function createServerSession(
       case "session.updated": {
         const info = (event.properties as { info: Session }).info
         remember(info)
-        if (info.time.archived) evict([info.id])
+        // Archiving changes list visibility, not the open transcript's lifetime.
+        // Normal cache eviction still bounds retained session content.
         return
       }
       case "session.deleted": {
