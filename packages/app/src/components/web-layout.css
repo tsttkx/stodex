@@ -1008,6 +1008,10 @@
     color: var(--text-strong);
     background: var(--surface-base-hover);
   }
+  .web-review-actions > button[aria-expanded="true"] {
+    color: var(--icon-interactive-base);
+    background: var(--surface-base-hover);
+  }
   .web-review-actions > button[data-refreshing="true"] > svg {
     animation: web-review-refresh-spin 0.8s linear infinite;
   }
@@ -1018,8 +1022,53 @@
     border-radius: 8px;
     font-size: 13px;
   }
+  .web-review-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+  .web-review-tree {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 40%;
+    max-width: 320px;
+    min-width: 0;
+    border-left: 1px solid var(--border-weaker-base);
+  }
+  .web-review-tree-filter {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 8px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-weaker-base);
+    border-radius: 8px;
+    color: var(--text-weak);
+    input {
+      min-width: 0;
+      width: 100%;
+      outline: none;
+      font-size: 13px;
+    }
+    &:focus-within {
+      border-color: var(--border-focus);
+    }
+  }
+  .web-review-tree-files {
+    flex: 1;
+    min-height: 0;
+    .scroll-view__viewport {
+      padding: 0 6px 8px;
+    }
+    p {
+      padding: 8px;
+      color: var(--text-weak);
+    }
+  }
   .web-review-files {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow: auto;
   }

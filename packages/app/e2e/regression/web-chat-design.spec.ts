@@ -440,9 +440,12 @@ test("narration stays visible and edits open inline diffs or the matching review
   await page.screenshot({ path: ".tmp/edit-layout-shell.png" })
   await command.locator(".web-tool-row").click()
   await edit.locator(".web-activity-file").click()
+  await expect(page.getByRole("tab", { name: "layout.tsx", exact: true })).toHaveAttribute("data-selected", "")
+  await page.locator(".web-change-summary").click()
   const review = page.locator('[data-component="web-review-panel"]')
   await expect(review).toBeVisible()
   const file = review.locator('.web-review-file[data-file="src/layout.tsx"]')
+  await file.locator(".web-review-file-toggle").click()
   await expect(file.locator(".web-review-file-toggle")).toHaveAttribute("aria-expanded", "true")
   await expect(file.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("layout.tsx")
   await file.locator(".web-review-file-toggle").click()
@@ -584,8 +587,83 @@ test("review toolbar refresh, diff layout and file browser perform visible actio
     "true",
   )
   await review.getByRole("button", { name: "Show file tree", exact: true }).click()
-  await expect(page.getByRole("tab", { name: "Open file", exact: true })).toHaveAttribute("data-selected", "")
-  await expect(page.getByRole("tab", { name: /^Changes/ })).toBeVisible()
+  await expect(page.getByRole("tab", { name: "Open file", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("data-selected", "")
+  const tree = review.locator(".web-review-tree")
+  await expect(tree).toBeVisible()
+  await expect(tree.getByRole("button", { name: /layout.tsx/ })).toContainText("+2")
+  await tree.getByRole("button", { name: /layout.tsx/ }).click()
+  await expect(review.locator(".web-review-detail")).toBeVisible()
+  await review.getByRole("button", { name: "Show file tree", exact: true }).click()
+  await expect(tree).toHaveCount(0)
+  await expect(review.locator(".web-review-detail")).toBeVisible()
+})
+
+test("review file tree filters and locates changed files within the current review scope", async ({ page }) => {
+  await setup(page)
+  await page.route("**/vcs/review?*", (route) => {
+    const staged = new URL(route.request().url()).searchParams.get("mode") === "staged"
+    return route.fulfill({
+      json: {
+        diffs: staged
+          ? []
+          : Array.from({ length: 120 }, (_, index) => ({
+              ...change,
+              file: `src/group-${Math.floor(index / 10)}/${String(index).padStart(3, "0")}.ts`,
+            })),
+        commits: [],
+        more: false,
+      },
+    })
+  })
+  await page.locator(".web-change-summary").click()
+  const review = page.locator('[data-component="web-review-panel"]')
+  const scope = review.getByRole("button", { name: "Change scope", exact: true })
+  await scope.click()
+  await page.getByRole("menuitem", { name: "Unstaged", exact: true }).click()
+  const toggle = review.getByRole("button", { name: "Show file tree", exact: true })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-expanded", "true")
+  const tree = review.locator(".web-review-tree")
+  const filter = tree.getByRole("searchbox")
+  await filter.fill("119")
+  const entry = tree.getByRole("button", { name: /119.ts/ })
+  await expect(entry).toContainText("+1")
+  await expect(tree.getByRole("button", { name: /118.ts/ })).toHaveCount(0)
+  await entry.click()
+  await expect(review.locator('.web-review-file[data-file="src/group-11/119.ts"] .web-review-detail')).toBeVisible()
+  await filter.fill("")
+  // Selecting the same path again must locate a row even after the diff list becomes virtualized.
+  await tree.locator(".scroll-view__viewport").evaluate((element) => {
+    element.scrollTop = element.clientHeight
+  })
+  await expect(entry).toBeVisible()
+  await review.locator(".web-review-files").evaluate((element) => {
+    element.scrollTop = 0
+  })
+  await entry.press("Enter")
+  const selected = review.locator('.web-review-file[data-file="src/group-11/119.ts"]')
+  await expect(selected).toBeInViewport()
+  await expect(entry).toHaveAttribute("data-selected", "")
+  await expect(page.getByRole("tab", { name: "Open file", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("data-selected", "")
+  const body = await review.locator(".web-review-files").boundingBox()
+  const sidebar = await tree.boundingBox()
+  expect(sidebar!.x).toBeGreaterThanOrEqual(body!.x + body!.width - 1)
+  await scope.click()
+  await page.getByRole("menuitem", { name: "Last turn", exact: true }).click()
+  await expect(tree.getByRole("button", { name: /layout.tsx/ })).toBeVisible()
+  await expect(tree.getByRole("button", { name: /119.ts/ })).toHaveCount(0)
+  await tree.getByRole("button", { name: "src", exact: true }).click()
+  await expect(tree.getByRole("button", { name: /layout.tsx/ })).toHaveCount(0)
+  await tree.getByRole("button", { name: "src", exact: true }).click()
+  await expect(tree.getByRole("button", { name: /layout.tsx/ })).toBeVisible()
+  await scope.click()
+  await page.getByRole("menuitem", { name: "Staged", exact: true }).click()
+  await expect(tree.locator('[data-slot="file-tree-v2-row"]')).toHaveCount(0)
+  await toggle.click()
+  await expect(tree).toHaveCount(0)
+  await expect(toggle).toHaveAttribute("aria-expanded", "false")
 })
 
 test("multi-file edits have independent one-click diffs, accurate counts and bounded scrolling", async ({ page }) => {

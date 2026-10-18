@@ -10,6 +10,7 @@ import {
   splitProps,
   type ComponentProps,
   type ParentProps,
+  type JSX,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import type { FileNode } from "@stodex-ai/sdk/v2"
@@ -60,6 +61,7 @@ const FileTreeNodeV2 = (
       draggable: boolean
       kinds?: ReadonlyMap<string, Kind>
       as?: "div" | "button"
+      metadata?: JSX.Element
     },
 ) => {
   const [local, rest] = splitProps(p, [
@@ -70,6 +72,7 @@ const FileTreeNodeV2 = (
     "kinds",
     "as",
     "children",
+    "metadata",
     "class",
     "classList",
   ])
@@ -99,6 +102,7 @@ const FileTreeNodeV2 = (
     >
       {local.children}
       <span class="flex-1 min-w-0 text-12-medium whitespace-nowrap truncate">{local.node.name}</span>
+      {local.metadata}
       {(() => {
         const value = kind()
         if (!value || local.node.type !== "file") return null
@@ -131,6 +135,7 @@ export default function FileTreeV2(props: {
   kinds?: ReadonlyMap<string, Kind>
   draggable?: boolean
   onFileClick?: (file: FileNode) => void
+  metadata?: (path: string) => JSX.Element
 }) {
   const file = useFile()
   const draggable = () => props.draggable ?? true
@@ -218,6 +223,7 @@ export default function FileTreeV2(props: {
                       active={active()}
                       draggable={draggable()}
                       kinds={props.kinds}
+                      metadata={props.metadata?.(row()!.node.originalPath)}
                       as="button"
                       type="button"
                       class="relative"

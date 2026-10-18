@@ -41,7 +41,6 @@ export type ReviewPanelV2Props = {
   mode?: "git" | "branch" | "turn"
   onModeChange?: (mode: "git" | "branch" | "turn") => void
   onRefresh?: () => void | Promise<unknown>
-  onOpenTree?: () => void
   title?: JSX.Element
   empty?: JSX.Element
   diffs: () => ReviewDiff[]

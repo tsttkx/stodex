@@ -1449,16 +1449,6 @@ export default function Page() {
       if (vcsMode()) return vcsQuery.refetch({ throwOnError: true })
       return serverSync().session.sync(params.id!, { force: true })
     },
-    onOpenTree: () => {
-      if (newSessionDesign()) {
-        if (!reviewV2State.sidebarOpened()) reviewV2State.toggleSidebar()
-        tabs().open(SESSION_OPEN_FILE_TAB)
-        tabs().setActive(SESSION_OPEN_FILE_TAB)
-        return
-      }
-      layout.fileTree.setTab("all")
-      layout.fileTree.toggle()
-    },
     get title() {
       return changesTitleV2()
     },
