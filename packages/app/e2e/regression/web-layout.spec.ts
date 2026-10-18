@@ -99,16 +99,16 @@ test("web uses a vertical session list and collapsing it preserves the mounted c
   expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
 })
 
-test("the sidebar new session action works after returning home without a registered project", async ({ page }) => {
+test("brand and sidebar open the same local draft without a registered project", async ({ page }) => {
   await setup(page)
   await expect(page.locator(".web-conversation-heading")).toContainText("Uncommitted changes inquiry")
   await page.route(
     (url) => url.pathname === "/project",
     (route) => route.fulfill({ json: [] }),
   )
-  await page.locator(".web-rail").getByRole("button", { name: "Home", exact: true }).last().click()
-  await expect(page).toHaveURL("/")
-  await expect(page).toHaveTitle("Home")
+  await page.locator(".web-rail").getByRole("button", { name: "New session", exact: true }).last().click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(page).toHaveTitle("New session")
   await page.locator(".web-sidebar-actions").getByRole("button", { name: "New session", exact: true }).click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()

@@ -27,6 +27,7 @@ import {
   onCleanup,
   type ParentProps,
   Show,
+  untrack,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { CommandProvider, useCommand, type CommandOption } from "@/context/command"
@@ -38,7 +39,7 @@ import { ServerSyncProvider, useServerSync } from "@/context/server-sync"
 import { GlobalProvider, useGlobal } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
-import { LayoutProvider } from "@/context/layout"
+import { LayoutProvider, useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
@@ -68,6 +69,39 @@ import { NewHome, LegacyHome } from "@/pages/home"
 
 const NewSession = lazy(() => import("@/pages/new-session"))
 const MissingServerRoute = lazy(() => import("@/components/missing-server-route"))
+
+function WebStart() {
+  const global = useGlobal()
+  const server = useServer()
+  const layout = useLayout()
+  const tabs = useTabs()
+  const settings = useSettings()
+  const navigate = useNavigate()
+  createEffect(() => {
+    if (!layout.ready() || !tabs.ready()) return
+    const selection = layout.home.selection()
+    const connection =
+      (settings.general.newLayoutDesigns() &&
+        global.servers.list().find((item) => ServerConnection.key(item) === selection.server)) ||
+      server.current
+    if (!connection) return
+    const context = global.ensureServerCtx(connection)
+    if (!context.sync.ready) return
+    const directory =
+      (selection.server === ServerConnection.key(connection) && selection.directory) ||
+      context.projects.last() ||
+      context.sync.data.path.directory
+    if (!directory) return
+    untrack(() => {
+      if (!settings.general.newLayoutDesigns()) {
+        navigate(`/${base64Encode(directory)}/session`, { replace: true })
+        return
+      }
+      tabs.newDraft({ server: ServerConnection.key(connection), directory })
+    })
+  })
+  return null
+}
 
 const SessionRoute = () => {
   const settings = useSettings()
@@ -602,6 +636,7 @@ export function AppInterface(props: {
 
 function Routes(props: { serverScoped?: JSX.Element }) {
   const settings = useSettings()
+  const platform = usePlatform()
 
   return (
     <>
@@ -613,7 +648,7 @@ function Routes(props: { serverScoped?: JSX.Element }) {
         <Show when={!settings.general.newLayoutDesigns()}>
           {
             <>
-              <Route path="/" component={LegacyHome} />
+              <Route path="/" component={platform.platform === "web" ? WebStart : LegacyHome} />
               <Route path="/server/:serverKey/session/:id" component={LegacyTargetSessionRoute} />
             </>
           }
@@ -624,7 +659,7 @@ function Routes(props: { serverScoped?: JSX.Element }) {
         </Route>
       </Route>
       <Show when={settings.general.newLayoutDesigns()}>
-        <Route path="/" component={NewHome} />
+        <Route path="/" component={platform.platform === "web" ? WebStart : NewHome} />
         <Route path="/:dir/session/:id" component={NewLayoutLegacySessionRedirect} />
         <Route path="/server/:serverKey/session/:id" component={TargetSessionRoute} />
       </Show>

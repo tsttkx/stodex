@@ -746,35 +746,9 @@ export function NewHome() {
   )
 
   return (
-    <div
-      data-web-home={platform.platform === "web" ? "" : undefined}
-      class="rounded-[10px] shadow-[var(--v2-elevation-raised)] m-2 min-h-0 lg:overflow-hidden bg-v2-background-bg-base self-stretch flex-1"
-    >
+    <div class="rounded-[10px] shadow-[var(--v2-elevation-raised)] m-2 min-h-0 lg:overflow-hidden bg-v2-background-bg-base self-stretch flex-1">
       <div class="mx-auto grid h-full w-full max-w-[1080px] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 px-3 lg:grid-cols-[280px_minmax(0,720px)] lg:grid-rows-1 lg:gap-8 lg:px-6">
-        <Show when={platform.platform === "web"} fallback={projectColumn()}>
-          <details
-            class="web-home-projects"
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return
-              event.currentTarget.open = false
-              event.currentTarget.querySelector("summary")?.focus()
-            }}
-            onClick={(event) => {
-              if (
-                !(event.target instanceof Element) ||
-                !event.target.closest('[data-component="home-project-row"], [data-action="home-project-new-session"]')
-              )
-                return
-              event.currentTarget.open = false
-            }}
-          >
-            <summary>
-              {language.t("home.projects")} ·{" "}
-              {selectedProject() ? displayName(selectedProject()!) : language.t("home.title")}
-            </summary>
-            {projectColumn()}
-          </details>
-        </Show>
+        {projectColumn()}
 
         <section
           class="min-h-0 min-w-0 flex-1 flex flex-col pt-6 lg:pt-12 relative"

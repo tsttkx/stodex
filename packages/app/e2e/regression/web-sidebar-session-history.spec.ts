@@ -281,8 +281,11 @@ test("history excludes empty and switch-only sessions while an unsent draft chan
   await expect(page.locator(`${panel} [data-action="history-session-select"]`)).toHaveCount(2)
   expect(state.writes).toEqual([])
   await page.locator(".web-brand").click()
-  await expect(page.locator('[data-component="home-session-row"]')).toHaveCount(1)
-  expect(lists.length).toBeGreaterThan(1)
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(page.locator('[data-component="prompt-input"]')).toHaveText(
+    "Unsent draft text is not a saved conversation",
+  )
+  expect(lists.length).toBeGreaterThan(0)
   expect(lists.every((url) => url.searchParams.get("hasConversation") === "true")).toBe(true)
   expect(state.writes).toEqual([])
 })
@@ -422,7 +425,7 @@ test("sidebar links support a real new tab and New session retains native direct
     await popup.close()
   }
   await page.bringToFront()
-  await page.locator('.web-sidebar-actions button').click()
+  await page.locator(".web-sidebar-actions button").click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await page.locator('[data-action="prompt-project"]').click()
   await page.getByRole("menuitem", { name: "New project", exact: true }).click()
@@ -445,7 +448,7 @@ test("sidebar links support a real new tab and New session retains native direct
   expect(state.writes).toEqual(["POST /native/directory-picker"])
 })
 
-test("sidebar ignores a late history response after selecting another server through Home", async ({ page }) => {
+test("sidebar ignores a late history response after switching servers from a draft", async ({ page }) => {
   const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
   const state = await setup(page)
   const peer = fixture.serverKey.includes("127.0.0.1")
@@ -478,7 +481,7 @@ test("sidebar ignores a late history response after selecting another server thr
     await expandHistorySession(row(page, other.id))
     await expect(row(page, other.id)).toBeVisible()
     await page.locator(".web-brand").click()
-    await expect(page.locator('[data-component="home-session-row"]').filter({ hasText: root.title })).toBeVisible()
+    await expect(page).toHaveURL(/\/new-session\?draftId=/)
     backend.hold = true
     await transport.send({
       directory: root.directory,
@@ -489,12 +492,14 @@ test("sidebar ignores a late history response after selecting another server thr
       },
     })
     await started.promise
-    await page
-      .getByRole("button")
-      .filter({ has: page.locator('[data-action="home-server-collapse"]') })
-      .filter({ hasText: new URL(peer).host })
-      .click()
-    await page.locator('[data-component="home-session-row"]').filter({ hasText: peerSession.title }).click()
+    // Switch route within the same document so the old in-flight response still resolves.
+    await page.evaluate(
+      (href) => {
+        window.history.pushState(null, "", href)
+        window.dispatchEvent(new PopStateEvent("popstate"))
+      },
+      href(peerSession.id, peer),
+    )
     await expect(page).toHaveURL(href(peerSession.id, peer))
     await expandHistorySession(row(page, peerSession.id))
     await expect(row(page, peerSession.id)).toBeVisible()

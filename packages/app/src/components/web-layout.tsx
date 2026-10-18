@@ -10,7 +10,7 @@ import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useCommand } from "@/context/command"
 import { useNotification } from "@/context/notification"
 import { useLanguage } from "@/context/language"
-import { tabKey, useTabs } from "@/context/tabs"
+import { useTabs } from "@/context/tabs"
 import { useLayout } from "@/context/layout"
 import { useGlobal } from "@/context/global"
 import { ServerConnection, useServer } from "@/context/server"
@@ -81,29 +81,10 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
       />
     ))
   }
-  const home = () => {
-    const route = layout.route()
-    const draft =
-      route.type === "draft"
-        ? tabs.store.find((tab) => tab.type === "draft" && tab.draftID === route.draftID)
-        : undefined
-    const key = route.type === "session" ? (route.server ?? server.key) : draft?.server
-    const connection = global.servers.list().find((item) => ServerConnection.key(item) === key)
-    if (connection && key) {
-      const ctx = global.ensureServerCtx(connection)
-      const directory =
-        route.type === "session"
-          ? (ctx.sync.session.data.info[route.sessionId]?.directory ??
-            tabs.info[tabKey({ type: "session", server: key, sessionId: route.sessionId })]?.directory)
-          : draft?.type === "draft"
-            ? draft.directory
-            : undefined
-      if (directory) ctx.projects.open(directory)
-      layout.home.setSelection({ server: key, directory })
-    }
+  const newSession = () => {
     setState("agents", false)
     setState("mainHref", undefined)
-    navigate("/")
+    command.trigger("tab.new")
     close()
   }
 
@@ -235,7 +216,7 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
         inert={compact() && !state.open}
       >
         <nav class="web-rail" aria-label="Stodex">
-          <button class="web-brand" type="button" aria-label={language.t("home.title")} onClick={home}>
+          <button class="web-brand" type="button" aria-label={language.t("command.session.new")} onClick={newSession}>
             <Mark class="w-5 h-6" />
           </button>
           <div class="flex-1" />

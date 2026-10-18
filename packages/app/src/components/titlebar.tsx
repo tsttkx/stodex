@@ -391,7 +391,7 @@ export function Titlebar(props: {
               headingTitle() ??
               (layout.route().type === "session"
                 ? language.t("common.loading")
-                : creating()
+                : creating() || web()
                   ? language.t("command.session.new")
                   : language.t("home.title"))
             const headingDirectory = createMemo(() => {
@@ -532,14 +532,9 @@ export function Titlebar(props: {
             }
             const toggleHome = () => {
               const current = currentTab()
-              if (web() && layout.route().type !== "home" && current) {
-                const directory =
-                  current.type === "draft"
-                    ? current.directory
-                    : (session()?.directory ?? tabs.info[tabKey(current)]?.directory)
-                const connection = global.servers.list().find((item) => ServerConnection.key(item) === current.server)
-                if (connection && directory) global.ensureServerCtx(connection).projects.open(directory)
-                layout.home.setSelection({ server: current.server, directory })
+              if (web()) {
+                openNewTab()
+                return
               }
               tabs.toggleHome({ home: layout.route().type === "home", current })
             }
@@ -665,9 +660,7 @@ export function Titlebar(props: {
                         onClick={navigation().toggle}
                       />
                       <div class="web-conversation-heading">
-                        <span>
-                          {headingText()}
-                        </span>
+                        <span>{headingText()}</span>
                         <Show when={headingSession()?.directory}>
                           <small title={headingSession()?.directory}>{headingDirectory()} · Stodex</small>
                         </Show>

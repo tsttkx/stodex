@@ -1443,55 +1443,6 @@
   }
 }
 
-[data-component="web-layout"] [data-web-home] {
-  margin: 0;
-  border-radius: 0;
-  box-shadow: none;
-  width: 100%;
-}
-[data-web-home] > div {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 12px;
-  max-width: 800px;
-  padding: 24px;
-}
-[data-web-home] > div > section {
-  padding-top: 0;
-}
-.web-home-projects {
-  position: relative;
-  z-index: 40;
-}
-.web-home-projects > summary {
-  width: fit-content;
-  max-width: 100%;
-  cursor: pointer;
-  color: var(--text-weak);
-  font-size: 14px;
-  padding: 8px 12px;
-  border-radius: 10px;
-}
-.web-home-projects > summary:hover {
-  background: var(--surface-base-hover);
-}
-.web-home-projects > summary:focus-visible {
-  outline: 2px solid var(--border-focus);
-}
-.web-home-projects > aside {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  width: min(320px, 100%);
-  max-height: min(460px, 65vh);
-  margin: 8px 0 0;
-  padding: 16px;
-  background: var(--v2-background-bg-base);
-  border: 1px solid var(--border-weak-base);
-  border-radius: 14px;
-  box-shadow: 0 8px 24px #00000014;
-}
-
 [data-component="web-layout"] .web-connection-address {
   display: none;
 }
