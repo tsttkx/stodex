@@ -362,9 +362,19 @@ export function Markdown(
     streaming?: boolean
     class?: string
     classList?: Record<string, boolean>
+    transformHtml?: (html: string) => Promise<string>
+    deferRendering?: boolean
   },
 ) {
-  const [local, others] = splitProps(props, ["text", "cacheKey", "streaming", "class", "classList"])
+  const [local, others] = splitProps(props, [
+    "text",
+    "cacheKey",
+    "streaming",
+    "class",
+    "classList",
+    "transformHtml",
+    "deferRendering",
+  ])
   const marked = useMarked()
   const i18n = useI18n()
   const fileLink = useFileLink()
@@ -437,7 +447,24 @@ export function Markdown(
           return { key: blockKey, mode: block.mode, raw: block.raw, hash: hash ?? "", html: safe }
         }),
       )
-        .then((blocks) => ({ text: src.text, blocks }) satisfies RenderResult)
+        .then(
+          async (blocks) =>
+            ({
+              text: src.text,
+              blocks: local.transformHtml
+                ? await Promise.all(
+                    blocks.map(async (block) =>
+                      block.mode === "code"
+                        ? block
+                        : {
+                            ...block,
+                            html: sanitizeMarkdown(await local.transformHtml!(block.html)),
+                          },
+                    ),
+                  )
+                : blocks,
+            }) satisfies RenderResult,
+        )
         .catch(
           () =>
             ({
@@ -465,7 +492,10 @@ export function Markdown(
     const container = root()
     const result = html.latest ?? html()
     const projected = projection()
-    const content = local.text ? pendingBlocks(result, projected, local.cacheKey, owner) : []
+    const content =
+      local.text && !(local.deferRendering && html.loading)
+        ? pendingBlocks(result, projected, local.cacheKey, owner)
+        : []
     if (!container) return
     if (isServer) return
     if (content.length === 0) {
@@ -539,6 +569,7 @@ export function Markdown(
   return (
     <div
       data-component="markdown"
+      aria-busy={local.deferRendering ? html.loading : undefined}
       classList={{
         ...local.classList,
         [local.class ?? ""]: !!local.class,

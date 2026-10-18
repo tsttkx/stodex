@@ -1,9 +1,9 @@
-import { createMemo, lazy, Match, onCleanup, Show, Suspense, Switch } from "solid-js"
-import { Markdown } from "@stodex-ai/session-ui/markdown"
+import { createMemo, lazy, Match, Show, Suspense, Switch } from "solid-js"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
-import { fileExtension } from "@/utils/web-file-link"
+import { fileExtension, previewImageSource } from "@/utils/web-file-link"
 import { filePreviewBlob } from "./web-file-card"
+import WebMarkdownPreview from "./web-markdown-preview"
 import "./web-file-preview.css"
 
 const WebPdfPreview = lazy(() => import("./web-pdf-preview"))
@@ -25,10 +25,7 @@ export default function WebFilePreview(props: { path: string }) {
   const blob = createMemo(() => (content() ? filePreviewBlob(props.path, content()!) : undefined))
   const image = createMemo(() => {
     const current = content()
-    if (!current?.mimeType?.startsWith("image/") || current.mimeType === "image/svg+xml") return
-    const url = URL.createObjectURL(blob()!)
-    onCleanup(() => URL.revokeObjectURL(url))
-    return url
+    return current ? previewImageSource(current) : undefined
   })
   return (
     <section class="web-file-preview" data-component="web-file-preview" aria-label={props.path}>
@@ -73,7 +70,7 @@ export default function WebFilePreview(props: { path: string }) {
             onScroll={(event) => file.setScrollTop(props.path, event.currentTarget.scrollTop)}
           >
             <Show when={["md", "markdown"].includes(extension())} fallback={<pre>{text()}</pre>}>
-              <Markdown text={text()} />
+              <WebMarkdownPreview path={props.path} text={text()} />
             </Show>
           </div>
         </Match>

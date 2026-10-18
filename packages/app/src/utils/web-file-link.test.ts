@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { localFileLink } from "./web-file-link"
+import { localFileLink, previewFileLink, previewImageSource } from "./web-file-link"
 
 describe("message file targets", () => {
   test("accepts encoded and Windows paths inside the current workspace", () => {
@@ -21,5 +21,35 @@ describe("message file targets", () => {
       "#heading",
     ])
       expect(localFileLink(href, "D:/project")).toBeUndefined()
+  })
+})
+
+describe("preview document resources", () => {
+  test("resolves sibling and parent resources from the document directory", () => {
+    expect(previewFileLink("image.png", "docs/guide.md", "D:/project")).toBe("docs/image.png")
+    expect(previewFileLink("../assets/a%20b.png", "docs/guide.md", "D:/project")).toBe("assets/a b.png")
+    expect(previewFileLink("./sub/../image.png", "docs/guide.md", "D:/project")).toBe("docs/image.png")
+    expect(previewFileLink("file:///D:/project/assets/图.png", "docs/guide.md", "D:/project")).toBe("assets/图.png")
+    expect(previewFileLink("a%2520b.png", "docs/guide.md", "D:/project")).toBe("docs/a%20b.png")
+  })
+  test("rejects resources without a workspace location and escapes beyond the workspace", () => {
+    for (const href of [
+      "../../private.png",
+      "%2e%2e/%2e%2e/private.png",
+      "javascript:x.png",
+      "https://example.com/a.png",
+      "//host/a.png",
+      "a%00.png",
+      "#section",
+    ])
+      expect(previewFileLink(href, "docs/guide.md", "D:/project")).toBeUndefined()
+    expect(previewFileLink("image.png", "__attachments__/id/upload.md", "D:/project")).toBeUndefined()
+  })
+  test("uses CSP-compatible image data and preserves the SVG source-view boundary", () => {
+    expect(previewImageSource({ content: "YWJj", encoding: "base64", mimeType: "image/png" })).toBe(
+      "data:image/png;base64,YWJj",
+    )
+    expect(previewImageSource({ content: "<svg/>", mimeType: "image/svg+xml" })).toBeUndefined()
+    expect(previewImageSource({ content: "hello", mimeType: "text/plain" })).toBeUndefined()
   })
 })
