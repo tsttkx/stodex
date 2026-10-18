@@ -116,11 +116,12 @@ export function createPromptAttachmentsCore(input: PromptAttachmentsCoreInput) {
     event.preventDefault()
     event.stopPropagation()
 
-    const files = Array.from(clipboardData.items).flatMap((item) => {
+    const items = Array.from(clipboardData.items).flatMap((item) => {
       if (item.kind !== "file") return []
       const file = item.getAsFile()
       return file ? [file] : []
     })
+    const files = items.length ? items : Array.from(clipboardData.files)
 
     if (files.length > 0) {
       await addAttachments(files, true, target)

@@ -1624,7 +1624,7 @@ test("session card sources expand, preview, attach and copy the actual directory
     buffer: Buffer.from("Test-only attachment"),
   })
   await expect(page.getByText("acceptance-source.txt", { exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Remove attachment", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Remove attachment:/ })).toBeVisible()
 })
 
 test("slow details-card data never suspends the parent transcript or composer", async ({ page }) => {

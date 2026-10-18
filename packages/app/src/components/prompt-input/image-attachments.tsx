@@ -2,6 +2,7 @@ import { Component, For, Show } from "solid-js"
 import { Icon } from "@stodex-ai/ui/icon"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
 import type { ImageAttachmentPart } from "@/context/prompt"
+import "./image-attachments.css"
 
 type PromptImageAttachmentsProps = {
   attachments: ImageAttachmentPart[]
@@ -10,46 +11,42 @@ type PromptImageAttachmentsProps = {
   removeLabel: string
 }
 
-const fallbackClass = "size-16 rounded-md bg-surface-base flex items-center justify-center border border-border-base"
-const imageClass =
-  "size-16 rounded-md object-cover border border-border-base hover:border-border-strong-base transition-colors"
-const removeClass =
-  "absolute -top-1.5 -right-1.5 size-5 rounded-full bg-surface-raised-stronger-non-alpha border border-border-base flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-surface-raised-base-hover"
-const nameClass = "absolute bottom-0 left-0 right-0 px-1 py-0.5 bg-black/50 rounded-b-md"
-
 export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (props) => {
   return (
     <Show when={props.attachments.length > 0}>
-      <div class="flex flex-wrap gap-2 px-3 pt-3">
+      <div class="prompt-attachments" data-component="prompt-attachments">
         <For each={props.attachments}>
           {(attachment) => (
             <Tooltip value={attachment.filename} placement="top" contentClass="break-all">
-              <div class="relative group">
+              <div class="prompt-attachment" data-component="prompt-attachment">
                 <Show
                   when={attachment.mime.startsWith("image/")}
                   fallback={
-                    <div class={fallbackClass}>
-                      <Icon name="folder" class="size-6 text-text-weak" />
+                    <div class="prompt-attachment-preview">
+                      <AttachmentDocumentIcon />
                     </div>
                   }
                 >
-                  <img
-                    src={attachment.dataUrl}
-                    alt={attachment.filename}
-                    class={imageClass}
+                  <button
+                    type="button"
+                    class="prompt-attachment-preview prompt-attachment-image"
+                    aria-label={attachment.filename}
                     onClick={() => props.onOpen(attachment)}
-                  />
+                  >
+                    <img src={attachment.dataUrl} alt={attachment.filename} />
+                  </button>
                 </Show>
                 <button
                   type="button"
                   onClick={() => props.onRemove(attachment.id)}
-                  class={removeClass}
-                  aria-label={props.removeLabel}
+                  class="prompt-attachment-remove"
+                  aria-label={`${props.removeLabel}: ${attachment.filename}`}
                 >
                   <Icon name="close" class="size-3 text-text-weak" />
                 </button>
-                <div class={nameClass}>
-                  <span class="text-10-regular text-white truncate block">{attachment.filename}</span>
+                <div class="prompt-attachment-name">
+                  <AttachmentDocumentIcon />
+                  <span>{attachment.filename}</span>
                 </div>
               </div>
             </Tooltip>
@@ -57,5 +54,14 @@ export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (p
         </For>
       </div>
     </Show>
+  )
+}
+
+function AttachmentDocumentIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <path d="M13 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V10l-7-7Z" />
+      <path d="M13 3v5a2 2 0 0 0 2 2h5" />
+    </svg>
   )
 }

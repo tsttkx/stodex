@@ -4,6 +4,46 @@ import { createPromptAttachmentsCore } from "@/components/prompt-input/attachmen
 import { createPromptState } from "@/context/prompt"
 
 describe("prompt attachment session ownership", () => {
+  test("pastes files exposed only through the clipboard file list", async () => {
+    await createRoot(async (dispose) => {
+      const prompt = createPromptState()
+      const attachments = createPromptAttachmentsCore({
+        capture: prompt.capture,
+        editor: () => document.createElement("div"),
+      })
+      const clipboard = new DataTransfer()
+      clipboard.items.add(new File(["# 中文附件\nFILE-PASTE-OK"], "test.md", { type: "text/markdown" }))
+      // Some clipboard providers expose FileList without file-kind DataTransferItems.
+      Object.defineProperty(clipboard, "files", { value: clipboard.files })
+      Object.defineProperty(clipboard, "items", { value: [] })
+      const event = new ClipboardEvent("paste", { clipboardData: clipboard, cancelable: true })
+      await attachments.handlePaste(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(images(prompt)).toHaveLength(1)
+      expect(images(prompt)[0]).toMatchObject({
+        filename: "test.md",
+        mime: "text/plain",
+        dataUrl: `data:text/plain;base64,${Buffer.from("# 中文附件\nFILE-PASTE-OK").toString("base64")}`,
+      })
+      dispose()
+    })
+  })
+
+  test("does not duplicate a pasted file exposed in both clipboard collections", async () => {
+    await createRoot(async (dispose) => {
+      const prompt = createPromptState()
+      const attachments = createPromptAttachmentsCore({
+        capture: prompt.capture,
+        editor: () => document.createElement("div"),
+      })
+      const clipboard = new DataTransfer()
+      clipboard.items.add(new File(["hello"], "test.md", { type: "text/markdown" }))
+      await attachments.handlePaste(new ClipboardEvent("paste", { clipboardData: clipboard }))
+      expect(images(prompt)).toHaveLength(1)
+      dispose()
+    })
+  })
+
   test("adds an asynchronously read image to the session where the read started", async () => {
     await createRoot(async (dispose) => {
       const sessions = { A: createPromptState(), B: createPromptState() }

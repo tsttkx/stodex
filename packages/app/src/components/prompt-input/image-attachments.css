@@ -1,0 +1,101 @@
+.prompt-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 276px;
+  overflow-y: auto;
+  padding: 12px 12px 4px;
+}
+
+.prompt-attachment {
+  position: relative;
+  width: 160px;
+  flex: 0 0 160px;
+  border: 1px solid var(--border-weak-base, #e5e5e5);
+  border-radius: 8px;
+  background: var(--background-base, #fff);
+}
+
+.prompt-attachment-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 88px;
+  overflow: hidden;
+  border-radius: 7px 7px 0 0;
+  background: var(--background-weak, #f7f7f7);
+  color: var(--text-weak, #737373);
+}
+
+.prompt-attachment-preview > svg {
+  width: 22px;
+  height: 22px;
+}
+
+.prompt-attachment-image {
+  cursor: pointer;
+}
+
+.prompt-attachment-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.prompt-attachment-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  color: var(--text-base, #262626);
+  font-size: 12px;
+}
+
+.prompt-attachment-name svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: #168bff;
+}
+
+.prompt-attachment-name span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompt-attachment-remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--border-weak-base, #e5e5e5);
+  background: var(--background-base, #fff);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.prompt-attachment:hover .prompt-attachment-remove,
+.prompt-attachment:focus-within .prompt-attachment-remove {
+  opacity: 1;
+}
+
+.prompt-attachment button:focus-visible {
+  outline: 2px solid #168bff;
+  outline-offset: 2px;
+}
+
+@media (hover: none) {
+  .prompt-attachment-remove {
+    opacity: 1;
+  }
+}
