@@ -1,4 +1,6 @@
-import { Component, createMemo } from "solid-js"
+import { Component, createEffect, createMemo, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import { Button } from "@stodex-ai/ui/button"
 import { useNavigate, useParams } from "@solidjs/router"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
@@ -8,9 +10,14 @@ import { Dialog } from "@stodex-ai/ui/dialog"
 import { List } from "@stodex-ai/ui/list"
 import { showToast } from "@/utils/toast"
 import { extractPromptFromParts } from "@/utils/prompt"
-import type { TextPart as SDKTextPart } from "@stodex-ai/sdk/v2/client"
+import type { TextPart } from "@stodex-ai/sdk/v2/client"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { useLanguage } from "@/context/language"
+import { useServerSDK } from "@/context/server-sdk"
+import { ServerConnection } from "@/context/server"
+import { useSettings } from "@/context/settings"
+import { sessionHref, legacySessionHref } from "@/utils/session-route"
+import { webTaskNotification } from "@/utils/web-task-notification"
 
 interface ForkableMessage {
   id: string
@@ -30,6 +37,26 @@ export const DialogFork: Component = () => {
   const prompt = usePrompt()
   const dialog = useDialog()
   const language = useLanguage()
+  const server = useServerSDK()
+  const settings = useSettings()
+  const [state, setState] = createStore({ loading: false, failed: false })
+  const more = () => !!params.id && sync().session.history.more(params.id)
+  const loading = () => state.loading || (!!params.id && sync().session.history.loading(params.id))
+  const loadEarlier = async () => {
+    const id = params.id
+    if (!id || loading() || !more()) return
+    setState({ loading: true, failed: false })
+    await sync()
+      .session.history.loadMore(id)
+      .catch((error: unknown) => {
+        setState("failed", true)
+        showToast({
+          title: language.t("common.requestFailed"),
+          description: error instanceof Error ? error.message : String(error),
+        })
+      })
+      .finally(() => setState("loading", false))
+  }
 
   const messages = createMemo((): ForkableMessage[] => {
     const sessionID = params.id
@@ -42,7 +69,8 @@ export const DialogFork: Component = () => {
       if (message.role !== "user") continue
 
       const parts = sync().data.part[message.id] ?? []
-      const textPart = parts.find((x): x is SDKTextPart => x.type === "text" && !x.synthetic && !x.ignored)
+      if (webTaskNotification(message, parts)) continue
+      const textPart = parts.find((x): x is TextPart => x.type === "text" && !x.synthetic && !x.ignored)
       if (!textPart) continue
 
       result.push({
@@ -53,6 +81,12 @@ export const DialogFork: Component = () => {
     }
 
     return result.reverse()
+  })
+
+  createEffect(() => {
+    // Recent history may contain only background notifications. Reach a real
+    // user message before claiming that there is nothing to fork.
+    if (!messages().length && more() && !loading() && !state.failed) void loadEarlier()
   })
 
   const handleSelect = (item: ForkableMessage | undefined) => {
@@ -67,6 +101,9 @@ export const DialogFork: Component = () => {
       attachmentName: language.t("common.attachment"),
     })
     const dir = base64Encode(sdk().directory)
+    const directory = sdk().directory
+    const serverKey = ServerConnection.key(server().server)
+    const canonical = settings.general.newLayoutDesigns()
 
     sdk()
       .client.session.fork({ sessionID, messageID: item.id })
@@ -77,7 +114,7 @@ export const DialogFork: Component = () => {
         }
         dialog.close()
         prompt.set(restored, undefined, { dir, id: forked.data.id })
-        navigate(`/${dir}/session/${forked.data.id}`)
+        navigate(canonical ? sessionHref(serverKey, forked.data.id) : legacySessionHref(directory, forked.data.id))
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
@@ -90,7 +127,7 @@ export const DialogFork: Component = () => {
       <List
         class="flex-1 px-3 min-h-0 [&_[data-slot=list-scroll]]:flex-1 [&_[data-slot=list-scroll]]:min-h-0"
         search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
-        emptyMessage={language.t("dialog.fork.empty")}
+        emptyMessage={language.t(loading() ? "common.loading" : "dialog.fork.empty")}
         key={(x) => x.id}
         items={messages}
         filterKeys={["text"]}
@@ -103,6 +140,13 @@ export const DialogFork: Component = () => {
           </div>
         )}
       </List>
+      <Show when={more()}>
+        <div class="px-3 pb-3">
+          <Button variant="ghost" disabled={loading()} onClick={() => void loadEarlier()}>
+            {language.t(loading() ? "session.messages.loadingEarlier" : "session.messages.loadEarlier")}
+          </Button>
+        </div>
+      </Show>
     </Dialog>
   )
 }

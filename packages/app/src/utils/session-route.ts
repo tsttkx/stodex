@@ -6,6 +6,10 @@ export function sessionHref(server: ServerConnection.Key, sessionID: string) {
   return `/server/${base64Encode(server)}/session/${sessionID}`
 }
 
+export function webDraftHref(server: ServerConnection.Key, directory: string) {
+  return `/new-session?serverKey=${base64Encode(server)}&directory=${encodeURIComponent(directory)}`
+}
+
 export function legacySessionHref(directory: string, sessionID: string) {
   return `/${base64Encode(directory)}/session/${sessionID}`
 }

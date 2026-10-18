@@ -224,11 +224,39 @@ function LegacyServerLayout(props: ParentProps<{ serverScoped?: JSX.Element }>) 
 }
 
 function DraftRoute() {
-  const [search] = useSearchParams<{ draftId?: string }>()
+  const [search] = useSearchParams<{ draftId?: string; serverKey?: string; directory?: string }>()
   const settings = useSettings()
   const tabs = useTabs()
+  const global = useGlobal()
+  const incoming = () => !search.draftId && !!search.serverKey && !!search.directory
+  createEffect(() => {
+    if (!tabs.ready() || !incoming()) return
+    const connection = global.servers
+      .list()
+      .find((item) => ServerConnection.key(item) === parseServerKey(search.serverKey))
+    if (!connection) return
+    untrack(() =>
+      tabs.newDraft({ server: ServerConnection.key(connection), directory: search.directory! }, undefined, {
+        fresh: true,
+        replace: true,
+      }),
+    )
+  })
   return (
-    <Show when={tabs.ready()}>
+    <Show
+      when={tabs.ready() && !incoming()}
+      fallback={
+        <Show
+          when={
+            tabs.ready() &&
+            incoming() &&
+            !global.servers.list().some((item) => ServerConnection.key(item) === parseServerKey(search.serverKey))
+          }
+        >
+          <MissingServerRoute serverKey={parseServerKey(search.serverKey)} />
+        </Show>
+      }
+    >
       <Show
         when={tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId)}
         keyed

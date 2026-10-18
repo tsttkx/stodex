@@ -1,4 +1,4 @@
-import { createEffect, Show } from "solid-js"
+import { createEffect, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useParams } from "@solidjs/router"
@@ -21,6 +21,7 @@ import { showToast } from "@/utils/toast"
 import { useTitlebarRightMount } from "./titlebar"
 import { RenameSession } from "./web-session-actions"
 import { WebSessionCardIcon } from "./web-session-card-icon"
+import { webDraftHref } from "@/utils/session-route"
 import "./web-subagents.css"
 import "./web-session-header.css"
 
@@ -76,7 +77,15 @@ export function WebSessionHeader() {
     }).finally(() => setState("busy", false))
   }
   const copy = (value: string) => void navigator.clipboard.writeText(value).catch(failure)
+  const newTab = () =>
+    window.open(webDraftHref(ServerConnection.key(server().server), sdk().directory), "_blank", "noopener,noreferrer")
   command.register("web-session-header", () => [
+    {
+      id: "web.tab.new",
+      title: language.t("web.header.newTab"),
+      keybind: "mod+shift+b",
+      onSelect: newTab,
+    },
     {
       id: "web.session.rename",
       title: language.t("common.rename"),
@@ -126,19 +135,19 @@ export function WebSessionHeader() {
                     <HeaderIcon kind="side" />
                     {language.t("web.header.sideChat")}
                   </MenuV2.Item>
-                  <MenuV2.Sub>
-                    <MenuV2.SubTrigger disabled={!session()}>
-                      <Icon name="branch" />
-                      {language.t("web.header.branch")}
-                    </MenuV2.SubTrigger>
-                    <MenuV2.Portal>
-                      <MenuV2.SubContent class="web-session-menu">
-                        <MenuV2.Item onSelect={() => command.trigger("session.fork")}>
-                          {language.t("command.session.fork")}
-                        </MenuV2.Item>
-                      </MenuV2.SubContent>
-                    </MenuV2.Portal>
-                  </MenuV2.Sub>
+                  <HeaderSubmenu
+                    disabled={!session()}
+                    label={
+                      <>
+                        <Icon name="branch" />
+                        {language.t("web.header.branch")}
+                      </>
+                    }
+                  >
+                    <MenuV2.Item onSelect={() => command.trigger("session.fork")}>
+                      {language.t("command.session.fork")}
+                    </MenuV2.Item>
+                  </HeaderSubmenu>
                   <MenuV2.Item disabled>
                     <HeaderIcon kind="clock" />
                     {language.t("web.header.schedule")}
@@ -153,45 +162,43 @@ export function WebSessionHeader() {
                     <HeaderIcon kind="share" />
                     {language.t("session.share.action.share")}
                   </MenuV2.Item>
-                  <MenuV2.Sub>
-                    <MenuV2.SubTrigger>
-                      <Icon name="outline-copy" />
-                      {language.t("web.header.copy")}
-                    </MenuV2.SubTrigger>
-                    <MenuV2.Portal>
-                      <MenuV2.SubContent class="web-session-menu">
-                        <MenuV2.Item onSelect={() => copy(window.location.href)}>
-                          {language.t("web.header.copyLink")}
-                        </MenuV2.Item>
-                        <MenuV2.Item disabled={!session()} onSelect={() => copy(session()?.title ?? "")}>
-                          {language.t("web.header.copyTitle")}
-                        </MenuV2.Item>
-                        <MenuV2.Item onSelect={() => copy(sdk().directory)}>
-                          {language.t("web.sessionCard.copyDirectory")}
-                        </MenuV2.Item>
-                      </MenuV2.SubContent>
-                    </MenuV2.Portal>
-                  </MenuV2.Sub>
+                  <HeaderSubmenu
+                    label={
+                      <>
+                        <Icon name="outline-copy" />
+                        {language.t("web.header.copy")}
+                      </>
+                    }
+                  >
+                    <MenuV2.Item onSelect={() => copy(window.location.href)}>
+                      {language.t("web.header.copyLink")}
+                    </MenuV2.Item>
+                    <MenuV2.Item disabled={!session()} onSelect={() => copy(session()?.title ?? "")}>
+                      {language.t("web.header.copyTitle")}
+                    </MenuV2.Item>
+                    <MenuV2.Item onSelect={() => copy(sdk().directory)}>
+                      {language.t("web.sessionCard.copyDirectory")}
+                    </MenuV2.Item>
+                  </HeaderSubmenu>
                   <MenuV2.Separator />
-                  <MenuV2.Item onSelect={() => window.open(window.location.href, "_blank", "noopener,noreferrer")}>
+                  <MenuV2.Item
+                    onSelect={() => window.open(window.location.href, "_blank", "popup,noopener,noreferrer")}
+                  >
                     <HeaderIcon kind="window" />
                     {language.t("web.header.newWindow")}
                   </MenuV2.Item>
-                  <MenuV2.Sub>
-                    <MenuV2.SubTrigger>
-                      <HeaderIcon kind="external" />
-                      {language.t("web.fileCard.openWith")}
-                    </MenuV2.SubTrigger>
-                    <MenuV2.Portal>
-                      <MenuV2.SubContent class="web-session-menu">
-                        <MenuV2.Item
-                          onSelect={() => window.open(window.location.href, "_blank", "noopener,noreferrer")}
-                        >
-                          {language.t("web.header.browser")}
-                        </MenuV2.Item>
-                      </MenuV2.SubContent>
-                    </MenuV2.Portal>
-                  </MenuV2.Sub>
+                  <HeaderSubmenu
+                    label={
+                      <>
+                        <HeaderIcon kind="external" />
+                        {language.t("web.fileCard.openWith")}
+                      </>
+                    }
+                  >
+                    <MenuV2.Item onSelect={() => window.open(window.location.href, "_blank", "noopener,noreferrer")}>
+                      {language.t("web.header.browser")}
+                    </MenuV2.Item>
+                  </HeaderSubmenu>
                   <MenuV2.Separator />
                   <MenuV2.Item
                     disabled={!session() || state.busy}
@@ -245,12 +252,8 @@ export function WebSessionHeader() {
               </Popover>
             </div>
             <span class="web-header-divider" aria-hidden="true" />
-            <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("tab.new")}`} placement="bottom">
-              <button
-                class="web-header-button"
-                aria-label={language.t("web.header.newTab")}
-                onClick={() => command.trigger("tab.new")}
-              >
+            <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("web.tab.new")}`} placement="bottom">
+              <button class="web-header-button" aria-label={language.t("web.header.newTab")} onClick={newTab}>
                 <HeaderIcon kind="new" />
               </button>
             </Tooltip>
@@ -258,6 +261,40 @@ export function WebSessionHeader() {
         </Portal>
       )}
     </Show>
+  )
+}
+
+function HeaderSubmenu(props: { label: JSX.Element; disabled?: boolean; children: JSX.Element }) {
+  const [state, setState] = createStore({ open: false })
+  let content: HTMLDivElement | undefined
+  let entering = false
+  return (
+    <MenuV2.Sub
+      open={state.open}
+      onOpenChange={(open) => {
+        if (!open && entering) return
+        setState("open", open)
+      }}
+    >
+      <MenuV2.SubTrigger
+        disabled={props.disabled}
+        onPointerLeave={(event) => {
+          // Kobalte can focus the parent menu and close a left-flipped submenu
+          // during a fast pointer crossing, before the destination receives its click.
+          entering = event.relatedTarget instanceof Node && !!content?.contains(event.relatedTarget)
+          queueMicrotask(() => {
+            entering = false
+          })
+        }}
+      >
+        {props.label}
+      </MenuV2.SubTrigger>
+      <MenuV2.Portal>
+        <MenuV2.SubContent ref={content} class="web-session-menu">
+          {props.children}
+        </MenuV2.SubContent>
+      </MenuV2.Portal>
+    </MenuV2.Sub>
   )
 }
 

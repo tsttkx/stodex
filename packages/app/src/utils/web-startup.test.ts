@@ -1,6 +1,20 @@
 import { expect, test } from "bun:test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
 import { webStartupLocation } from "./web-startup"
+import { webDraftHref } from "./session-route"
+import { ServerConnection } from "@/context/server"
+
+test("fresh browser draft preserves its server and directory instead of reusing a legacy draft", () => {
+  const server = "http://127.0.0.1:4453"
+  const href = webDraftHref(ServerConnection.Key.make(server), "D:\\项目 空间\\a&b?#")
+  const result = webStartupLocation(`${server}${href}&auth_token=test-token`, server)
+  const target = new URL(result.href, server)
+  expect(result.explicit).toBe(true)
+  expect(target.pathname).toBe("/new-session")
+  expect(target.searchParams.get("serverKey")).toBe(base64Encode(server))
+  expect(target.searchParams.get("directory")).toBe("D:\\项目 空间\\a&b?#")
+  expect(target.searchParams.has("auth_token")).toBe(false)
+})
 
 test("CLI session launch uses its server and removes credentials and launch selectors", () => {
   const server = "http://127.0.0.1:53348"

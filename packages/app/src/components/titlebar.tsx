@@ -576,7 +576,7 @@ export function Titlebar(props: {
                   id: "tab.new",
                   category: "tab",
                   title: language.t("command.session.new"),
-                  keybind: web() ? "mod+shift+b" : "mod+t",
+                  keybind: web() ? undefined : "mod+t",
                   hidden: true,
                   onSelect: openNewTab,
                 },

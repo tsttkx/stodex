@@ -1,4 +1,4 @@
-import type { Page, Route } from "@playwright/test"
+import type { BrowserContext, Page, Route } from "@playwright/test"
 
 const emptyList = new Set([
   "/skill",
@@ -35,7 +35,7 @@ export interface MockServerConfig {
   sessionStatus?: unknown
 }
 
-export async function mockStodexServer(page: Page, config: MockServerConfig) {
+export async function mockStodexServer(page: Page | BrowserContext, config: MockServerConfig) {
   const cursors = new Map<string, string>()
   let nextCursor = 0
   const staticRoutes: Record<string, unknown> = {

@@ -198,9 +198,13 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         if (!tab || tab.type !== "draft") throw new Error(`Draft not found: ${draftID}`)
         return tab
       },
-      newDraft(draft: Omit<DraftTab, "type" | "draftID">, prompt?: string) {
+      newDraft(
+        draft: Omit<DraftTab, "type" | "draftID">,
+        prompt?: string,
+        options?: { fresh?: boolean; replace?: boolean },
+      ) {
         const existing =
-          platform.platform === "web" && !prompt
+          platform.platform === "web" && !prompt && !options?.fresh
             ? store.findLast(
                 (tab) =>
                   tab.type === "draft" &&
@@ -220,7 +224,9 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
               tabs.push({ type: "draft", draftID, ...draft })
             }),
           )
-          navigate(prompt ? `${draftHref(draftID)}&prompt=${encodeURIComponent(prompt)}` : draftHref(draftID))
+          navigate(prompt ? `${draftHref(draftID)}&prompt=${encodeURIComponent(prompt)}` : draftHref(draftID), {
+            replace: options?.replace,
+          })
         })
       },
       updateDraft(draftID: string, draft: Partial<Omit<DraftTab, "type" | "draftID">>) {

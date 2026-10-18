@@ -6,13 +6,15 @@ export function webStartupLocation(href: string, server: string) {
   const url = new URL(href)
   const directory = url.searchParams.get("directory")
   const session = url.searchParams.get("session")
-  const target =
-    session && /^ses_[\w-]+$/.test(session)
+  const draft = url.pathname === "/new-session" && url.searchParams.has("serverKey") && !!directory
+  const target = draft
+    ? undefined
+    : session && /^ses_[\w-]+$/.test(session)
       ? `/server/${base64Encode(server)}/session/${session}`
       : directory
         ? `/${base64Encode(directory)}/session`
         : undefined
-  const explicit = !!target || url.searchParams.has("auth_token")
+  const explicit = draft || !!target || url.searchParams.has("auth_token")
   url.searchParams.delete("auth_token")
   if (target) {
     url.pathname = target

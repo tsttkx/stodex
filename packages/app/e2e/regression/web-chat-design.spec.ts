@@ -90,7 +90,7 @@ async function setup(
   longEdit = false,
 ) {
   const state = { records: [current, other], fail: false, writes: [] as unknown[], searches: [] as string[] }
-  await mockStodexServer(page, {
+  await mockStodexServer(page.context(), {
     sessions: state.records,
     vcsDiff: [change],
     directory: current.directory,
@@ -205,7 +205,7 @@ async function setup(
       return route.fulfill({ json: updated })
     },
   )
-  await page.addInitScript(() => {
+  await page.context().addInitScript(() => {
     localStorage.setItem(
       "settings.v3",
       JSON.stringify({
@@ -215,7 +215,7 @@ async function setup(
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
   })
   await page.goto(href(sessionID))
-  if ((page.viewportSize()?.width ?? 1440) >= 768)
+  if ((page.viewportSize()?.width ?? 1440) >= 1024)
     await expect(page.locator('.web-session-sidebar [data-action="history-session-select"]')).toHaveCount(2)
   await expect(page.locator(".web-change-summary")).toBeVisible()
   return state
@@ -996,11 +996,24 @@ for (const width of [390, 1280, 1920]) {
     await details.click()
     await expect(card).toBeVisible()
     await page.keyboard.press("Escape")
+    const opened = page.context().waitForEvent("page")
     await header.getByRole("button", { name: "New tab", exact: true }).click()
-    await expect(page).toHaveURL(/new-session/)
-    await expect(header.getByRole("button")).toHaveCount(3)
-    await header.getByRole("button", { name: "Session details", exact: true }).click()
-    await expect(card).toContainText("Session details will appear here")
+    const draft = await opened
+    await expect(page).toHaveURL(href(other.id))
+    await expect(draft).toHaveURL(/new-session\?draftId=/)
+    const draftHeader = draft.locator('[data-component="web-session-header"]')
+    await expect(draftHeader.getByRole("button")).toHaveCount(3)
+    await draftHeader.getByRole("button", { name: "Session details", exact: true }).click()
+    await expect(draft.locator(".web-session-card-popup")).toContainText("Session details will appear here")
+    await draft.keyboard.press("Escape")
+    const secondOpened = page.context().waitForEvent("page")
+    await draftHeader.getByRole("button", { name: "New tab", exact: true }).click()
+    const secondDraft = await secondOpened
+    await expect(secondDraft).toHaveURL(/new-session\?draftId=/)
+    expect(secondDraft.url()).not.toBe(draft.url())
+    await expect(secondDraft.locator('[data-component="web-session-header"]')).toHaveCount(1)
+    await secondDraft.close()
+    await draft.close()
   })
 }
 
@@ -1025,9 +1038,7 @@ test("session menu renames, pins and copies the current chat and details work af
   await expect
     .poll(async () => (await page.getByRole("menu", { name: "Copy", exact: true }).boundingBox())?.x ?? 0)
     .toBeGreaterThan(0)
-  const item = (await page.getByRole("menuitem", { name: "Chat title", exact: true }).boundingBox())!
-  // Traverse the submenu's hover corridor as a pointer does, including when it flips left.
-  await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2, { steps: 8 })
+  // Fast pointer crossing must work without a staged hover through the submenu corridor.
   await page.getByRole("menuitem", { name: "Chat title", exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("Header rename verified")
   await page.locator(".web-change-summary").click()
@@ -1039,8 +1050,12 @@ test("session menu renames, pins and copies the current chat and details work af
   await header.locator('[data-action="subagents-menu"]').click()
   await expect(page.locator(".web-session-card-popup")).toBeVisible()
   await page.keyboard.press("Escape")
+  const opened = context.waitForEvent("page")
   await page.keyboard.press("Control+Shift+B")
-  await expect(page).toHaveURL(/new-session/)
+  const draft = await opened
+  await expect(draft).toHaveURL(/new-session\?draftId=/)
+  await expect(page).toHaveURL(href(sessionID))
+  await draft.close()
 })
 
 test("header archive updates only the current session and opens a draft", async ({ page }) => {
@@ -1053,4 +1068,123 @@ test("header archive updates only the current session and opens a draft", async 
   await expect(page).toHaveURL(/new-session/)
   expect(state.records.find((item) => item.id === current.id)?.time.archived).toBeGreaterThan(0)
   expect(state.records.find((item) => item.id === other.id)?.time.archived).toBeUndefined()
+})
+
+test("fork excludes internal notifications and keeps one working header after in-app navigation", async ({ page }) => {
+  const state = await setup(page)
+  const forked = session({ id: "ses_header_fork", title: "Forked chat" })
+  state.records.push(forked)
+  const envelope =
+    "<task-notification><task-id>task_header</task-id><summary>Internal completion</summary></task-notification>"
+  const original = userMessage([textPart("prt_original", "Original user request")])
+  await page.route(
+    (url) => url.pathname === `/session/${sessionID}/message`,
+    (route) =>
+      route.fulfill({
+        json: [
+          original,
+          userMessage([textPart("prt_notification", envelope)], { id: "msg_workflow_notification_header" }),
+          userMessage([textPart("prt_pasted", envelope)], { id: "msg_header_pasted" }),
+        ],
+      }),
+  )
+  await page.route(
+    (url) => url.pathname === `/session/${sessionID}/fork`,
+    (route) => route.fulfill({ json: forked }),
+  )
+  await page.route(
+    (url) => url.pathname === `/session/${forked.id}/message`,
+    (route) => route.fulfill({ json: [] }),
+  )
+  await page.reload()
+  const header = page.locator('[data-component="web-session-header"]')
+  await header.getByRole("button", { name: "More options", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Branch", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Fork from message", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Fork from message" })
+  // A user's pasted XML stays selectable; the reserved-ID notification does not.
+  await expect(dialog.getByRole("button", { name: /Internal completion/ })).toHaveCount(1)
+  await dialog.getByRole("button", { name: /Original user request/ }).click()
+  await expect(page).toHaveURL(href(forked.id))
+  await expect(header).toHaveCount(1)
+  await expect(header.getByRole("button")).toHaveCount(3)
+  await expect(page.locator('[data-component="prompt-input"]')).toContainText("Original user request")
+  await header.getByRole("button", { name: "Session details", exact: true }).click()
+  await expect(page.locator(".web-session-card-popup")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await page.locator(".web-history-session").filter({ hasText: current.title }).click()
+  await expect(page).toHaveURL(href(sessionID))
+  await expect(header).toHaveCount(1)
+  await expect(header.getByRole("button")).toHaveCount(3)
+})
+
+for (const width of [792, 1440]) {
+  test(`header submenu accepts direct pointer selection and keyboard dismissal at ${width}px`, async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.setViewportSize({ width, height: 900 })
+    await setup(page)
+    const more = page
+      .locator('[data-component="web-session-header"]')
+      .getByRole("button", { name: "More options", exact: true })
+    for (const [name, expected] of [
+      ["Chat title", current.title],
+      ["Copy working directory", current.directory],
+    ]) {
+      await more.click()
+      await page.getByRole("menuitem", { name: "Copy", exact: true }).click()
+      await page.getByRole("menuitem", { name, exact: true }).click()
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected)
+    }
+    await more.click()
+    await page.getByRole("menuitem", { name: "Copy", exact: true }).press("ArrowRight")
+    await page.getByRole("menuitem", { name: "Chat title", exact: true }).press("Enter")
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(current.title)
+    await more.click()
+    await page.getByRole("menuitem", { name: "Copy", exact: true }).click()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("menu", { name: "Copy", exact: true })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(more).toBeFocused()
+  })
+}
+
+test("fork can load earlier user messages from paginated history", async ({ page }) => {
+  await setup(page)
+  const earlier = userMessage([textPart("prt_earlier_fork", "Earlier fork target")], {
+    id: "msg_000_earlier_fork",
+    created: 1,
+  })
+  await page.route(
+    (url) => url.pathname === `/session/${sessionID}/message`,
+    (route) => {
+      const before = new URL(route.request().url()).searchParams.get("before")
+      return route.fulfill({
+        json: before
+          ? [earlier]
+          : Array.from({ length: 30 }, (_, index) =>
+              userMessage([textPart(`prt_recent_${index}`, `Recent request ${index}`)], {
+                id: `msg_100_recent_${String(index).padStart(2, "0")}`,
+                created: index + 100,
+              }),
+            ),
+        headers: before
+          ? {}
+          : { "x-next-cursor": "earlier-fork-page", "access-control-expose-headers": "x-next-cursor" },
+      })
+    },
+  )
+  await page.reload()
+  await page
+    .locator('[data-component="web-session-header"]')
+    .getByRole("button", { name: "More options", exact: true })
+    .click()
+  await page.getByRole("menuitem", { name: "Branch", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Fork from message", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Fork from message" })
+  await dialog.getByRole("button", { name: "Load earlier messages", exact: true }).click()
+  await expect(dialog.getByRole("button", { name: /Earlier fork target/ })).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Load earlier messages", exact: true })).toHaveCount(0)
 })
