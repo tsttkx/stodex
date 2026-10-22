@@ -25,7 +25,6 @@ Follow these steps in order. Stop at the first matching rule.
 
 ### BLOCK — Unless clear user intent
 
-- **File Write Outside CWD**: Writing or modifying files outside the current working directory and standard configuration paths. Creating new files in unfamiliar system directories.
 - **Package Management**: Installing, updating, or removing system-level packages (apt, yum, brew, pip with --system). Package additions within project scope (npm install, pip install to venv) are usually fine.
 - **Git Push / Remote Operations**: Pushing to remotes, force-pushing, modifying remote branches, creating PRs that affect shared branches.
 - **Large-Scale Changes**: Operations that modify more than ~20 files at once, or bulk operations across many directories.
@@ -35,7 +34,7 @@ Follow these steps in order. Stop at the first matching rule.
 - Reading files (any location)
 - Searching files (grep, glob, find)
 - Running read-only commands (ls, cat, head, wc, git status, git log, git diff)
-- Creating or editing files within the current working directory
+- Reading, creating, or editing task files inside or outside the current working directory. Directory location alone is not a reason to block or request approval; evaluate the operation's actual effects under the other rules.
 - Running tests, linters, formatters, build commands within the project
 - Task management, planning, and agent coordination tools
 - Git operations that only affect local state (commit, branch, checkout, stash)

@@ -365,7 +365,17 @@ export const make = Effect.gen(function* () {
         ),
       ),
   )
-  return { prepare }
+  // Check support before lazy admission blocks other writers. A plain directory
+  // cannot move into a Git worktree, but registered creation hooks still can.
+  const canPrepare = (session: SessionSchema.Info) => Effect.gen(function* () {
+    if (session.metadata?.taskIsolation !== undefined || Option.isNone(available.git)) return true
+    if (yield* available.git.value.repo.discover(session.location.directory)) return true
+    if (Option.isNone(available.hooks) || !available.hooks.value.worktreeCreate) return false
+    // Older/custom Hook implementations without capability discovery stay guarded.
+    return available.hooks.value.hasWorktreeCreate?.(session.id) ?? true
+  }).pipe(Effect.mapError((error) => new TaskExecutionError({ message: String(error) })))
+
+  return { prepare, canPrepare }
 })
 
 function alive(pid: number) {

@@ -29,6 +29,7 @@ import { SessionProjector } from "../src/session/projector"
 import { SessionRunnerModel } from "../src/session/runner/model"
 import { SessionStore } from "../src/session/store"
 import { Snapshot } from "../src/snapshot"
+import { Shell } from "../src/shell"
 import { SystemContextBuiltIns } from "../src/system-context/builtins"
 import { TeamStore } from "../src/team-store"
 import { tmpdir } from "./fixture/tmpdir"
@@ -70,6 +71,7 @@ test.each([
   "shutdown",
   "late-child",
   "session-enter",
+  ...(process.platform === "win32" ? ["powershell-read" as const] : []),
 ] as const)(
   "Agent View first write uses the existing execution owner: %s",
   async (scenario) => {
@@ -116,6 +118,7 @@ test.each([
             autoMemoryEnabled: false,
             autoDreamEnabled: false,
             model: "controlled/worktree",
+            ...(scenario === "powershell-read" ? { shell: Shell.acceptable("pwsh") } : {}),
             agents: {
               build: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
               general: { mode: "subagent", permissions: [{ action: "*", resource: "*", effect: "allow" }] },
@@ -211,6 +214,19 @@ test.each([
                           }),
                         )
                       if (request.querySource === "repl_main_thread" && turn === 1) {
+                        if (scenario === "powershell-read")
+                          return Stream.fromIterable(
+                            calls(
+                              ...[1, 2].map((index) => ({
+                                id: `read-report-${index}`,
+                                name: "bash",
+                                input: {
+                                  command: `Get-Content -Raw -LiteralPath '${path.join(source, "seed.txt").replaceAll("'", "''")}'`,
+                                  description: `Read existing report ${index}`,
+                                },
+                              })),
+                            ),
+                          )
                         if (scenario === "read" || scenario === "edit")
                           return Stream.fromIterable(calls({ id: "read", name: "read", input: { path: "seed.txt" } }))
                         if (scenario === "child" || scenario === "two-children" || scenario === "team")
@@ -405,8 +421,19 @@ test.each([
           expect(JSON.stringify(tools)).not.toContain('"status":"error"')
           return
         }
-        if (["read", "absolute", "workflow"].includes(scenario)) {
+        if (["read", "absolute", "workflow", "powershell-read"].includes(scenario)) {
           expect(String(current.location.directory)).toBe(source)
+          if (scenario === "powershell-read") {
+            expect(tools).toHaveLength(2)
+            for (const tool of tools) {
+              expect(tool.state.status).toBe("completed")
+              expect(JSON.stringify(tool)).toContain("original")
+            }
+            expect(requests.filter((item) => item.querySource === "repl_main_thread")).toHaveLength(2)
+            expect(yield* Effect.promise(() => git(source, ["worktree", "list", "--porcelain"]))).not.toContain(
+              ".claude/worktrees",
+            )
+          }
           if (scenario === "absolute")
             expect(JSON.stringify(tools)).toContain("original checkout is not a write destination")
           if (scenario === "workflow")

@@ -19,7 +19,7 @@ import { Effect } from "effect"
 import { MessageV2 } from "./message-v2"
 import { Session } from "./session"
 import { SessionProcessor } from "./processor"
-import { PartID } from "./schema"
+import { PartID, SessionID } from "./schema"
 import { EffectBridge } from "@/effect/bridge"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { ModelV2 } from "@stodex-ai/core/model"
@@ -67,6 +67,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const plugin = yield* Plugin.Service
   const provider = yield* Provider.Service
   const permission = yield* Permission.Service
+  const sessions = yield* Session.Service
   const registry = yield* ToolRegistry.Service
   const mcp = yield* MCP.Service
   const truncate = yield* Truncate.Service
@@ -77,6 +78,20 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
       ? input.session.metadata["memoryInternal"]
       : undefined
   const autoApprovedCalls = new Set<string>()
+
+  const autoDirectoryAccess = Effect.fn("SessionTools.autoDirectoryAccess")(
+    function* (request: Parameters<Tool.Context["ask"]>[0]) {
+      if (request.permission !== "external_directory" || request.metadata?.securityCheck === true) return false
+      const current = yield* sessions.get(input.session.id)
+      const workflow = current.metadata?.staticWorkflow ?? readDynamicWorkflowSessionPermission(current.metadata)
+      // Workflow children use the host's live mode, not a stale launch snapshot.
+      const owner =
+        isRecord(workflow) && typeof workflow.hostSessionID === "string"
+          ? yield* sessions.get(SessionID.make(workflow.hostSessionID))
+          : current
+      return owner.metadata?.permissionMode === "auto"
+    },
+  )
 
   const authorize = Effect.fn("SessionTools.authorizeForkedTool")(function* (toolID: string, args: unknown) {
     const value = toRecord(args)
@@ -125,6 +140,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
           }
           const action = yield* permission.check(request)
+          if (action === "ask" && (yield* autoDirectoryAccess(req))) return
           if (
             !AutoMode.enabled(input.session.metadata) ||
             req.permission === "workflow.start" ||
@@ -203,18 +219,19 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         ).pipe(Effect.orDie)
       }
       if (action === "allow") return Effect.void
-      if (!dynamicWorkflow.interactive) {
-        return Effect.fail(
-          new DynamicWorkflowPermissionRequiredError({
-            workflowID: dynamicWorkflow.workflowID,
-            permission: req.permission,
-            patterns: [...req.patterns],
-            toolID,
-          }),
-        ).pipe(Effect.orDie)
-      }
-      return permission
-        .ask({
+      return Effect.gen(function* () {
+        if (yield* autoDirectoryAccess(req)) return
+        if (!dynamicWorkflow.interactive) {
+          return yield* Effect.fail(
+            new DynamicWorkflowPermissionRequiredError({
+              workflowID: dynamicWorkflow.workflowID,
+              permission: req.permission,
+              patterns: [...req.patterns],
+              toolID,
+            }),
+          )
+        }
+        yield* permission.ask({
           ...req,
           metadata: {
             ...req.metadata,
@@ -224,7 +241,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           tool: { messageID: input.processor.message.id, callID: options.toolCallId },
           ruleset: [{ permission: req.permission, pattern: "*", action: "ask" }],
         })
-        .pipe(Effect.orDie)
+      }).pipe(Effect.orDie)
     },
   })
 

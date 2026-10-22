@@ -1698,6 +1698,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
         promptOps,
         hooks,
       }).pipe(
+        Effect.provideService(Session.Service, sessions),
         Effect.provideService(Plugin.Service, plugin),
         Effect.provideService(Permission.Service, permission),
         Effect.provideService(ToolRegistry.Service, registry),
@@ -1735,6 +1736,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
                 hooks,
                 canUseTool: fork.canUseTool,
               }).pipe(
+                Effect.provideService(Session.Service, sessions),
                 Effect.provideService(Plugin.Service, plugin),
                 Effect.provideService(Permission.Service, permission),
                 Effect.provideService(ToolRegistry.Service, registry),
@@ -1835,7 +1837,12 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
             lastUser.id < lastAssistant.id
           ) {
             if (!lastAssistant.error && CompletionCheck.active(sessionID)) {
-              const checked = yield* Effect.exit(CompletionCheck.evaluate(sessionID, msgs))
+              // Compaction changes the model's context, not the tool receipts
+              // available to submission checks for this child session.
+              const checked = yield* Effect.exit(Effect.gen(function* () {
+                const transcript = yield* sessions.messages({ sessionID })
+                return yield* CompletionCheck.evaluate(sessionID, transcript)
+              }))
               if (Exit.isFailure(checked)) {
                 if (Cause.hasInterruptsOnly(checked.cause)) return yield* Effect.interrupt
                 lastAssistant.error = new SessionV1.APIError({
@@ -2023,6 +2030,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
               promptOps,
               hooks,
             }).pipe(
+              Effect.provideService(Session.Service, sessions),
               Effect.provideService(Plugin.Service, plugin),
               Effect.provideService(Permission.Service, permission),
               Effect.provideService(ToolRegistry.Service, registry),
@@ -2086,6 +2094,7 @@ ${acquired.sessionIDs.map((sessionID) => `- ${sessionID}`).join("\n")}`
                       hooks,
                       canUseTool: fork.canUseTool,
                     }).pipe(
+                      Effect.provideService(Session.Service, sessions),
                       Effect.provideService(Plugin.Service, plugin),
                       Effect.provideService(Permission.Service, permission),
                       Effect.provideService(ToolRegistry.Service, registry),

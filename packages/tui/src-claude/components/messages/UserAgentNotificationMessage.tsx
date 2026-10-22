@@ -5,6 +5,7 @@ import { BLACK_CIRCLE } from '../../constants/figures.js';
 import { Box, Text, type TextProps } from '../../ink.js';
 import { extractTag } from '../../utils/uiMessages.js';
 import { taskNotificationSummary } from '../../stodex/message-text.js';
+import { WorkflowNotificationMessage } from './WorkflowNotificationMessage.js';
 type Props = {
   addMargin: boolean;
   param: TextBlockParam;
@@ -48,6 +49,16 @@ export function UserAgentNotificationMessage(t0: Props): React.ReactNode {
   if (!summary) {
     return null;
   }
+  if (extractTag(text, "task-type") === "local_workflow") {
+    const lines = summary.split("\n")
+    const status = extractTag(text, "status")
+    return <WorkflowNotificationMessage
+      addMargin={addMargin}
+      title={lines[0]!.replace(/^(Workflow "[^\n]+") completed successfully$/, "$1 · 执行已结束")}
+      content={lines.slice(1).join("\n")}
+      color={status === "paused" ? "warning" : getStatusColor(status)}
+    />
+  }
   let t3;
   if ($[2] !== text) {
     const status = extractTag(text, "status");
@@ -61,7 +72,7 @@ export function UserAgentNotificationMessage(t0: Props): React.ReactNode {
   const t4 = addMargin ? 1 : 0;
   let t5;
   if ($[4] !== color) {
-    t5 = <Text color={color}>{BLACK_CIRCLE}</Text>;
+    t5 = <Box minWidth={2} flexShrink={0}><Text color={color}>{BLACK_CIRCLE}</Text></Box>;
     $[4] = color;
     $[5] = t5;
   } else {
@@ -69,7 +80,7 @@ export function UserAgentNotificationMessage(t0: Props): React.ReactNode {
   }
   let t6;
   if ($[6] !== summary || $[7] !== t5) {
-    t6 = <Text>{t5} {summary}</Text>;
+    t6 = <Box flexDirection="row" width="100%">{t5}<Box flexGrow={1} flexShrink={1} minWidth={0}><Text>{summary}</Text></Box></Box>;
     $[6] = summary;
     $[7] = t5;
     $[8] = t6;

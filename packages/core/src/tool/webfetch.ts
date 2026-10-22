@@ -8,6 +8,7 @@ import { makeLocationNode } from "../effect/app-node"
 import { LayerNodePlatform } from "../effect/app-node-platform"
 import { PermissionV2 } from "../permission"
 import { collectBoundedResponseBody } from "./http-body"
+import { retryWebRequests } from "./http-retry"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -154,7 +155,8 @@ const boundOutput = (output: string) =>
 const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const tools = yield* Tools.Service
-    const http = yield* HttpClient.HttpClient
+    const client = yield* HttpClient.HttpClient
+    const http = retryWebRequests(client)
     const permission = yield* PermissionV2.Service
     const cache = new LRUCache<string, typeof Output.Type>({
       maxSize: 50 * 1024 * 1024,

@@ -30,6 +30,8 @@ Run tests from package directories. Relevant suites include omp/test/runtime.tes
 
 The explicit sync command overwrites vendored sources. Retain the local summary-budget corrections and own-property validation in catalog/compat/apply.ts when updating the snapshot; runtime.test.ts and compat.test.ts cover those regressions. Upstream fingerprints identify the imported source, not a claim that locally corrected files remain byte-identical.
 
+Stodex additionally treats models.dev's explicit effort ranges as authoritative over name-based inference, including when a configured endpoint changes protocol. Unsupported explicit efforts are rejected, never clamped to a lower level. Only documented aliases may resolve to another supported spelling. The legacy Haiku budget rule in `catalog/compat/rules.json` is limited to pre-4.7 revisions so it cannot conflict with the modern adaptive rule. Preserve these corrections when syncing; Core's catalog/runtime tests and the TUI effort tests cover the boundaries.
+
 Provider request tests prepare the actual HTTP body without making paid provider calls. TUI interaction tests validate selection and displayed settings; they do not measure real terminal scroll frame rates.
 
 ## Validation record

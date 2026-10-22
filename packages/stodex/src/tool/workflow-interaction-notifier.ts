@@ -133,7 +133,7 @@ const layer = Layer.effect(Service, Effect.gen(function* () {
       if (!owner || (owner.hostSessionID === request.sessionID && !owner.execution)) return
       pending.set(request.id, { request, ...owner })
       yield* service.record({ ...owner, sourceSessionID: request.sessionID, requestID: request.id,
-        kind: "question", event: "requested", notify: true,
+        kind: "question", event: "requested", notify: !owner.execution,
         text: ["后台正在等待原提问的用户答复：", ...request.questions.flatMap((question) => [
           `- ${question.header}：${question.question}`,
           ...question.options.map((option) => `  ${option.label}：${option.description}`),

@@ -70,10 +70,11 @@ test("OMP adaptive effort, budget thinking and off reach the actual Anthropic re
   })
 })
 
-test("OMP clamping preserves Responses summary defaults and controls wire output caps", async () => {
+test("unsupported effort fails before requesting; supported effort preserves Responses defaults", async () => {
   const model = catalog("gpt-5.4", "openai", "@ai-sdk/openai", "https://api.openai.com/v1")
   model.request.body = { apiKey: "test-only-key", reasoning: { effort: "low", summary: "auto" }, store: false }
-  const result = await prepare(model, "max")
+  await expect(prepare(model, "max")).rejects.toThrow("Variant unavailable")
+  const result = await prepare(model, "xhigh")
   expect(result.options.effort).toBe("xhigh")
   expect(result.body.reasoning).toEqual({ effort: "xhigh", summary: "auto" })
   expect(result.body.apiKey).toBeUndefined()
@@ -97,10 +98,7 @@ test("OMP Qwen template controls and GLM off dialect reach the provider body", a
   expect(enabled.body.chat_template_kwargs).toMatchObject({ enable_thinking: true, reasoning_effort: "medium" })
   expect(enabled.body.reasoning_effort).toBeUndefined()
   expect(qwen.thinking?.requiresEffort).toBe(true)
-  expect((await prepare(qwen, "none")).body.chat_template_kwargs).toMatchObject({
-    enable_thinking: true,
-    reasoning_effort: "low",
-  })
+  await expect(prepare(qwen, "none")).rejects.toThrow("Variant unavailable")
   const toggle = catalog("Qwen3-8B", "vllm", "@ai-sdk/openai-compatible", "http://127.0.0.1:8000/v1")
   expect((await prepare(toggle, "none")).body.chat_template_kwargs).toMatchObject({ enable_thinking: false })
   const glm = catalog("glm-4.7", "zai", "@ai-sdk/openai-compatible", "https://api.z.ai/api/paas/v4")
@@ -117,4 +115,25 @@ test("OMP Chat output fields clamp to the provider cap and OpenRouter can omit d
   const routed = (await prepare(router, "high")).body
   expect(routed.max_tokens).toBeUndefined()
   expect(routed.max_completion_tokens).toBeUndefined()
+})
+
+test("new Haiku adaptive thinking does not collide with legacy budget policy", async () => {
+  const modern = catalog("claude-haiku-5-5", "anthropic", "@ai-sdk/anthropic", "https://api.anthropic.com/v1")
+  expect(modern.thinking?.mode).toBe("anthropic-adaptive")
+  expect((await prepare(modern, "max")).body).toMatchObject({
+    thinking: { type: "adaptive" },
+    output_config: { effort: "max" },
+  })
+  const legacy = catalog("claude-haiku-4-5", "anthropic", "@ai-sdk/anthropic", "https://api.anthropic.com/v1")
+  expect(legacy.thinking?.mode).toBe("budget")
+  expect((await prepare(legacy, "high")).body.thinking).toMatchObject({ type: "enabled" })
+})
+
+test("unsupported configured defaults and disabled efforts cannot fall back at request time", async () => {
+  const model = catalog("gpt-5.4", "openai", "@ai-sdk/openai", "https://api.openai.com/v1")
+  model.request.body.reasoning = { effort: "max" }
+  await expect(prepare(model)).rejects.toThrow("Variant unavailable")
+  model.request.body = {}
+  model.variants = model.variants.filter((variant) => variant.id !== "high")
+  await expect(prepare(model, "high")).rejects.toThrow("Variant unavailable")
 })

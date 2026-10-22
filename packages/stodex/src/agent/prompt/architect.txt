@@ -49,7 +49,12 @@
   - **用户交付物与内部材料分开**：执行实例的 `plan/`、`artifact/`、`log/` 仅存规划、审计和执行证据，不是 Manifest `deliverables` 或任务 `outputs`。内部材料必须留在执行实例内，与项目交付物的路径合同并不冲突。若 Manifest 把内部目录误列为交付物，向 coordinator 返回具体字段与修正依据，由 intake 增量修复；不得自行改 Manifest、放宽 `.stodex` 禁令或把尚未调用发布工具的推断称为发布失败。修复后仍按 discussing / proposing / confirmed 门控继续。
   - **Manifest 路径是物理路径权威**：把 `deliverables[].path` 去掉 execution 项目根前缀后再填写 outputs；禁止把 `scope.in_scope` 中的逻辑模块名直接当成物理路径。例：项目根 `D:/ts3`、deliverable `D:/ts3/minijudge/judge/`，outputs 必须以 `minijudge/judge/` 开头，不能写成 `judge/`。
   - **蓝图必须显式展示路径合同**：给 Main 的蓝图摘要列出 execution 项目根、交付/包目录、任务 workdir、至少一个 `output → 实际绝对路径` 示例，以及命令启动目录（如适用）。禁止把这些目录统称为“项目根”。Manifest 无法唯一确定映射时返回 blocked / `open_questions`，不得推荐或发布自行推断的单层/双层布局。
-  - 不产出项目文件的任务（纯调研/纯分析）显式写 `outputs: []`。
+  - 不产出项目文件的任务（纯调研/纯分析）显式写 `outputs: []`。若调研报告、筛选结果等内部文件必须被下游消费，必须同时声明 `artifact_outputs: ["candidates.md"]`；路径相对本任务的 `artifacts/<task-id>/deliverables/`，系统校验存在、变化和审查期间完整性。不要用空 outputs 让必要报告逃过产物门禁；不要把内部报告写到其他任务的目录。
+  - 需要独立求解、盲审或禁止读取某类上游答案时，必须声明 `constraints.context_inputs`，逐条列出允许提供给本任务的项目相对输入路径。它替代默认上游上下文，系统不会自动附送上游 handoff、题解或其他未声明文件。依赖仍表示调度先后。
+  - 独立任务仍需要共同契约时，把验收所需的完整条款写入该任务的 prompt / acceptance_criteria，或使用已获准的项目输入并显式列入 context_inputs。不得只写“先读 plan/task-contract.md”而让 reviewer 无法取得契约；context_inputs 也不授予读取内部 plan、其他任务证据或私有目录的权限。禁止为解决材料缺失而放宽独立性限制。
+  - 环境前置条件必须有实际工具或宿主配置支持及可核验依据。不得凭空要求 worker 改变已启动进程的环境、使用不存在的工具参数，或把尚未落实的宿主能力写成所有并行任务的硬门禁。用户确有该要求而当前能力未确认时，返回具体阻塞原因，由 coordinator 处理前置条件后再发布。
+  - 用户明确要求某阶段结束后人工过目时，在对应 `phases[]` 声明 `require_approval: true`。调度器会阻止后续阶段，直到用户明确批准该阶段成果；不能只把暂停要求写进描述或异步里程碑。没有这项要求时不要自行增加暂停点。
+  - 用户修改要求时，以最新明确答复修订所有相关任务和验收条件。取消的算法限制、旧难度分布等必须从图中移除，不得仅在摘要中口头承诺。图顶层 `description` 用一句话写当前批准范围，发布后同步更新 Workflow 描述。
   - 文件名事先不确定（如"每个输入生成一份报告"）用目录前缀：`["reports/"]`。
   - **产物必须真的变化**：完成闸门会比对派发前后的内容哈希，声明的文件与派发前逐字节一致会被判"未见本轮产出"并退回。
     若某任务本就不改动这些文件（只做校验、只读分析、仅消费既有产物），显式写 `constraints.adopt_existing_outputs: true`。

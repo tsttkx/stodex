@@ -28,6 +28,7 @@ import { Config } from "@/config/config"
 import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { Ripgrep } from "@stodex-ai/core/ripgrep"
 import { Session } from "@/session/session"
+import { MessageV2 } from "@/session/message-v2"
 import type { SessionPrompt } from "../../src/session/prompt"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionRunState } from "@/session/run-state"
@@ -3634,6 +3635,48 @@ describe("tool.task", () => {
       expect(CompletionCheck.active(result.metadata.sessionId)).toBe(false)
     }),
   )
+
+  for (const repair of [false, true]) background.instance(`factual worker completion keeps missing-evidence repair in its own session: ${repair}`, () => Effect.gen(function* () {
+    const test = yield* TestInstance
+    const jobs = yield* BackgroundJob.Service
+    const sessions = yield* Session.Service
+    const { chat, assistant } = yield* seed("Factual completion")
+    const execution = createCoordinatorExecution({ project_directory: test.directory, session_id: chat.id, mode: "ensure" })
+    const graph = { tasks: [{ id: "research", type: "report", title: "Research", outputs: [], verification_mode: "factual_verification" as const }] }
+    writeTaskGraph(execution, graph)
+    const runtime = readTaskRuntime(execution, graph)
+    const dispatch = issueTaskDispatch(execution.id, "research", runtime.tasks.research!, "worker")
+    writeTaskRuntime(execution, runtime)
+    const tool = yield* TaskTool
+    const observed: string[] = []
+    const result = yield* (yield* tool.init()).execute({ description: "Research", prompt: `<!--dispatch:${dispatch}-->\nResearch`, subagent_type: "worker", background: true }, {
+      sessionID: chat.id, messageID: assistant.id, agent: "main", abort: new AbortController().signal,
+      messages: [], metadata: () => Effect.void, ask: () => Effect.void,
+      extra: { coordinatorProgrammatic: true, coordinatorModel: ref, promptOps: {
+        ...stubOps(), prompt: (input: SessionPrompt.PromptInput) => Effect.gen(function* () {
+          observed.push(input.sessionID)
+          const response = reply(input, "Research report")
+          yield* sessions.updateMessage(response.info)
+          const missing = yield* CompletionCheck.evaluate(input.sessionID, [])
+          expect(missing.ok).toBe(false)
+          if (!missing.ok) expect(missing.feedback).toContain("当前会话")
+          if (repair) {
+            yield* sessions.updatePart({ id: PartID.ascending(), messageID: response.info.id, sessionID: input.sessionID,
+              type: "tool", tool: "websearch", callID: "verify-source", state: { status: "completed", input: { query: "research" },
+                output: "Verified source", title: "source", metadata: {}, time: { start: Date.now(), end: Date.now() } } })
+            const messages = yield* sessions.messages({ sessionID: input.sessionID })
+            expect((yield* CompletionCheck.evaluate(input.sessionID, messages)).ok).toBe(true)
+          }
+          return response
+        }),
+      } },
+    })
+    const done = yield* jobs.wait({ id: result.metadata.sessionId, timeout: 3000 })
+    expect(observed).toEqual([result.metadata.sessionId])
+    expect(done.info?.status).toBe(repair ? "completed" : "error")
+    if (!repair) expect(done.info?.error).toContain("事实核查缺少")
+    expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks.research?.dispatch_seq).toBe(1)
+  }), 30_000)
 
   background.instance("persists verification tools from the complete child transcript", () =>
     Effect.gen(function* () {
@@ -7697,14 +7740,20 @@ describe("tool.task", () => {
         })
         const graph = { tasks: [{ id: "t-001", type: "lesson", title: "Review", outputs: [] }] }
         writeTaskGraph(execution, graph)
-        const runtime = readTaskRuntime(execution, graph)
-        const task = runtime.tasks["t-001"]!
-        issueTaskDispatch(execution.id, "t-001", task, "worker")
-        observeTaskDispatch(task, "worker-job", Date.now())
-        commitTaskArtifact(task, "worker-job")
-        const dispatchKey = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
-        writeTaskRuntime(execution, runtime)
-        const jobID = SessionID.make("ses_review-json-reasons")
+        const jobs = yield* BackgroundJob.Service
+        yield* runCoordinatorTick(execution, {}, jobs, chat.id)
+        const worker = listCoordinatorDispatchActions(execution)[0]!
+        expect(claimCoordinatorDispatch(test.directory, worker.dispatch_key, "worker", "worker-job").ok).toBe(true)
+        const workerOwnership = registerCoordinatorJob({ execution, id: "worker-job", dispatch_key: worker.dispatch_key, task_id: "t-001", role: "worker", artifact_revision: "current" })
+        expect(confirmCoordinatorDispatch(test.directory, worker.dispatch_key, "worker-job")).toBe(true)
+        startCoordinatorJob(execution, "worker-job", workerOwnership.owner_epoch)
+        fs.mkdirSync(path.join(execution.directory, "artifacts", "t-001", "evidence"), { recursive: true })
+        fs.writeFileSync(path.join(execution.directory, "artifacts", "t-001", "evidence", "evidence.md"), "人工核对完成")
+        finishCoordinatorJob(execution, "worker-job", "completed", "人工核对完成", workerOwnership.owner_epoch)
+        yield* runCoordinatorTick(execution, {}, jobs, chat.id)
+        const dispatchKey = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "reviewer")!.dispatch_key
+        const sessions = yield* Session.Service
+        const jobID = (yield* sessions.create({ title: "Review verdict normalization", agent: "reviewer" })).id
         expect(claimCoordinatorDispatch(test.directory, dispatchKey, "reviewer", jobID).ok).toBe(true)
         const ownership = registerCoordinatorJob({
           execution,
@@ -7753,8 +7802,8 @@ describe("tool.task", () => {
     30_000,
   )
 
-  background.instance(
-    "capsule light review uses the durable verdict path without restricting tools",
+  for (const full of [false, true]) for (const ending of ["same-turn", "later-turn", "compacted"] as const) background.instance(
+    `capsule ${full ? "full" : "light"} review uses the durable verdict path without restricting tools (${ending})`,
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -7791,7 +7840,8 @@ describe("tool.task", () => {
               type: "analysis",
               title: "Bounded review",
               outputs: ["summary.md"],
-              verification_mode: "human_judgment" as const,
+              verification_mode: full ? "factual_verification" as const : "human_judgment" as const,
+              review_mode: full ? "full" : "light",
               acceptance_criteria: ["Summary is internally consistent"],
             },
             {
@@ -7854,7 +7904,7 @@ describe("tool.task", () => {
           sessionID: "capsule-worker",
           specHash: taskSpecHash(readTaskGraph(execution)!.tasks[0]!),
           workdir: ".",
-          executions: [],
+          executions: full ? [{ tool: "webfetch", ok: true, target: "https://example.com", startedAt: 1, endedAt: 2, outputExcerpt: "source" }] : [],
         })
         finishCoordinatorJob(execution, "capsule-worker", "completed", "完成", workerOwnership.owner_epoch)
         yield* tickDef.execute({}, ctx)
@@ -7862,7 +7912,7 @@ describe("tool.task", () => {
         const reviewAction = listCoordinatorDispatchActions(execution).find(
           (action) => action.subagent_type === "reviewer",
         )!
-        expect(reviewAction.prompt).toContain("<!--coordinator-review-mode:light-->")
+        expect(reviewAction.prompt).toContain(`<!--coordinator-review-mode:${full ? "full" : "light"}-->`)
         expect(reviewAction.prompt).toContain("coordinator_review_verdict")
         let calls = 0
         const task = yield* TaskTool
@@ -7888,6 +7938,17 @@ describe("tool.task", () => {
                     expect(input.format).toBeUndefined()
                     const response = reply(input, "Trailing acknowledgement must not replace the audit")
                     yield* sessions.updateMessage(response.info)
+                    expect((yield* CompletionCheck.evaluate(input.sessionID, [])).ok).toBe(false)
+                    if (full) {
+                      const missing = yield* definition.execute({ verdict: "pass", report: "review passed with full audit" },
+                        { ...ctx, sessionID: input.sessionID, messageID: response.info.id, agent: "reviewer" }).pipe(Effect.exit)
+                      expect(Exit.isFailure(missing)).toBe(true)
+                      if (Exit.isFailure(missing)) expect(Cause.pretty(missing.cause)).toContain("独立查证")
+                      expect(readCoordinatorReviewDecision(execution, input.sessionID)).toBeNull()
+                      yield* sessions.updatePart({ id: PartID.ascending(), messageID: response.info.id, sessionID: input.sessionID,
+                        type: "tool", tool: "webfetch", callID: "independent-source", state: { status: "completed", input: { url: "https://example.com" },
+                          output: "Independent source", title: "source", metadata: {}, time: { start: Date.now(), end: Date.now() } } })
+                    }
                     const submitted = yield* definition.execute(
                       { verdict: "pass", reasons: ["all criteria covered"], report: "review passed with full audit" },
                       { ...ctx, sessionID: input.sessionID, messageID: response.info.id, agent: "reviewer" },
@@ -7895,7 +7956,8 @@ describe("tool.task", () => {
                     const report = (yield* sessions.messages({ sessionID: input.sessionID }))
                       .flatMap((message) => message.parts)
                       .find((part) => part.id === submitted.metadata.reviewReportPartID)!
-                    return {
+                    expect((yield* CompletionCheck.evaluate(input.sessionID, [])).ok).toBe(true)
+                    const submittedResponse = {
                       info: response.info,
                       parts: [
                         {
@@ -7918,6 +7980,31 @@ describe("tool.task", () => {
                         ...response.parts,
                       ],
                     }
+                    for (const part of submittedResponse.parts) yield* sessions.updatePart(part)
+                    if (ending === "same-turn") return submittedResponse
+                    const continuation = yield* sessions.updateMessage({
+                      id: MessageID.ascending(), sessionID: input.sessionID, role: "user",
+                      agent: "reviewer", model: ref, time: { created: Date.now() },
+                    })
+                    yield* sessions.updatePart({
+                      id: PartID.ascending(), sessionID: input.sessionID, messageID: continuation.id,
+                      ...(ending === "compacted"
+                        ? { type: "compaction" as const, auto: true }
+                        : { type: "text" as const, text: "Finish the submitted review." }),
+                    })
+                    const final = reply(input, "Done")
+                    if (final.info.role !== "assistant") throw new Error("Expected an assistant")
+                    final.info.parentID = continuation.id
+                    if (ending === "compacted") final.info.summary = true
+                    yield* sessions.updateMessage(final.info)
+                    for (const part of final.parts) yield* sessions.updatePart(part)
+                    if (ending === "compacted") {
+                      const visible = MessageV2.filterCompacted(
+                        (yield* sessions.messages({ sessionID: input.sessionID })).toReversed(),
+                      )
+                      expect(visible.flatMap((message) => message.parts).some((part) => part.id === report.id)).toBe(false)
+                    }
+                    return final
                   }).pipe(Effect.orDie),
               } satisfies TaskPromptOps,
             },

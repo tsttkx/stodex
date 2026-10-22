@@ -133,7 +133,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["sessionID"]
   readonly messageID?: {
@@ -149,7 +149,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["messageID"]
   readonly directory: {
@@ -165,7 +165,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["directory"]
   readonly prompt: {
@@ -181,7 +181,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["prompt"]
   readonly title?: {
@@ -197,7 +197,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["title"]
   readonly agent?: {
@@ -213,7 +213,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["agent"]
   readonly model?: {
@@ -229,7 +229,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["model"]
   readonly permissionMode?: {
@@ -245,7 +245,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["permissionMode"]
   readonly permissions?: {
@@ -261,7 +261,7 @@ export type AgentViewsDispatchInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
   }["permissions"]
 }
@@ -650,7 +650,7 @@ export type AgentsListOutput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
-      readonly origin?: "mode"
+      readonly origin?: "mode" | "default"
     }>
     readonly hooks?: {
       readonly PreToolUse?: ReadonlyArray<{

@@ -112,8 +112,20 @@ export function adaptMessageBundles(
     })
   }
 
+  // Keep the latest state per real request. Distinct child requests must never
+  // collapse merely because they name the same directory or ask the same question.
+  const interactionRows = new Map<string, number>()
+  const hiddenRows = new Set<number>()
+  output.forEach((message, index) => {
+    if (message.type !== 'system' || message.subtype !== 'informational' || !message.workflowInteraction) return
+    const key = message.workflowInteraction.key
+    const previous = interactionRows.get(key)
+    if (previous !== undefined) hiddenRows.add(previous)
+    interactionRows.set(key, index)
+  })
+
   const result = {
-    messages: output,
+    messages: hiddenRows.size ? output.filter((_, index) => !hiddenRows.has(index)) : output,
     toolNames: [...toolNames],
     inProgressToolUseIDs,
     streamingToolUses: emptyStreamingToolUses,
@@ -367,6 +379,19 @@ function adaptAssistantBundle(
 
   for (const part of bundle.parts) {
     if (part.type === 'text') {
+      const interaction = part.metadata?.workflowInteraction
+      if (part.synthetic && isRecord(interaction) && typeof interaction.kind === 'string' &&
+        typeof interaction.event === 'string' && typeof interaction.requestID === 'string' &&
+        typeof interaction.sourceSessionID === 'string') {
+        progress.push({
+          type: 'system', subtype: 'informational', level: 'info', content: part.text,
+          uuid: stableUUID(`workflow:${bundle.info.id}:${part.id}`),
+          timestamp: new Date(bundle.info.time.created).toISOString(),
+          workflowInteraction: { kind: interaction.kind, event: interaction.event,
+            key: JSON.stringify([interaction.executionID, interaction.sourceSessionID, interaction.kind, interaction.requestID]) },
+        })
+        continue
+      }
       if (part.synthetic && isRecord(part.metadata?.compactionFailure) && part.text.trim()) {
         progress.push(systemMessage(bundle, part.id, 'informational', part.text, 'error'))
         continue
@@ -412,6 +437,19 @@ function adaptAssistantBundle(
         !part.ignored &&
         !isBackgroundMemoryNotification(part.metadata)
       ) {
+        // Old DeepSeek responses may contain a textual call instead of a real
+        // tool part. This projection reports that failure; it must never replay
+        // history or manufacture a successful tool invocation.
+        if (!part.synthetic && bundle.info.role === 'assistant' && bundle.info.time.completed &&
+          /deepseek/i.test(`${bundle.info.providerID}/${bundle.info.modelID}`) &&
+          !bundle.parts.some(candidate => candidate.type === 'tool') &&
+          /^\s*<[|｜]{1,2}DSML[|｜]{1,2}\s*(calls|function_calls)>[\s\S]*<\/[|｜]{1,2}DSML[|｜]{1,2}\s*\1>\s*$/.test(part.text)) {
+          const names = [...new Set([...part.text.matchAll(/<[|｜]{1,2}DSML[|｜]{1,2}\s*invoke name="([a-zA-Z0-9_.:-]+)">/g)]
+            .map(match => match[1]))].slice(0, 8)
+          progress.push(systemMessage(bundle, part.id, 'informational',
+            `模型返回了未执行的工具调用${names.length ? `（${names.join('、')}）` : ''}。这条历史记录没有对应的执行结果，恢复会话不会执行它。`, 'warning'))
+          continue
+        }
         content.push({ type: 'text', text: part.text })
       }
       continue

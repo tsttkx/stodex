@@ -1,3 +1,4 @@
+import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notification-format"
 import type {
   Message,
   Part,
@@ -252,7 +253,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
               sessionID: info.sessionID,
               messageID: info.id,
               type: "text",
-              text,
+              text: message.metadata?.workflowInteraction ? formatWorkflowNotification(text) : text,
               synthetic: message.type === "synthetic" && message.metadata?.memoryCommandOutput !== true,
               metadata: {
                 ...message.metadata,

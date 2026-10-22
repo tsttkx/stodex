@@ -36,6 +36,17 @@ function rawDatabase(projectDir: string) {
   return new Database(path.join(projectDir, ".stodex", "local", "coordinator.sqlite"))
 }
 
+test("published descriptions replace old requirements and omission does not retain a stale launch goal", async () => {
+  await using directory = await tmpdir()
+  const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "description-revisions", mode: "ensure", description: "5 题全黄" })
+  const graph: TaskGraph = { description: "2 黄 + 3 绿", tasks: [{ id: "task", title: "Create problems", type: "text", outputs: [] }] }
+  publishTaskGraph(execution, graph, 0)
+  expect(getCoordinatorExecution(directory.path, execution.id)?.description).toBe("2 黄 + 3 绿")
+  publishTaskGraph(execution, { tasks: graph.tasks }, 1)
+  expect(getCoordinatorExecution(directory.path, execution.id)?.description).toBeUndefined()
+  expect(execution.description).toBeUndefined()
+})
+
 function graphOf(ids: string[]): TaskGraph {
   return { tasks: ids.map((id) => ({ id, type: "lesson", title: `Task ${id}`, outputs: [] })) }
 }

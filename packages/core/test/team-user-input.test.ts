@@ -396,6 +396,24 @@ function fixture(scenario: "idle" | "prepare" | "cleanup" | "resume-prepare") {
   }
 }
 
+test.each(["completed", "failed", "cancelled"])("Team completion reports preserve the original job timestamp: %s", outcome => {
+  const env = fixture("resume-prepare")
+  return env.run(ctx => Effect.gen(function* () {
+    yield* Deferred.await(env.childStarted)
+    env.fault.failProvider = outcome === "failed"
+    if (outcome === "cancelled") yield* ctx.execution.interrupt(ctx.childID)
+    if (outcome !== "cancelled") yield* Deferred.succeed(env.childGate, undefined)
+    const settled = yield* ctx.jobs.wait({ id: ctx.child.id })
+    yield* ctx.jobs.retrySettlement(ctx.child.id)
+    yield* ctx.session.resume(ctx.parent.id)
+    const report = (yield* ctx.session.context(ctx.parent.id)).find(message => message.id === `msg_team_result_${ctx.child.id}`)
+    expect(settled.info?.completed_at).toBeNumber()
+    expect(report?.metadata?.teamTask).toMatchObject({
+      childSessionID: ctx.childID, taskID: ctx.child.id, completedAt: settled.info!.completed_at,
+    })
+  }))
+}, 30_000)
+
 test("Team retries preparation while the failed task notification is still being saved", () => {
   const env = fixture("resume-prepare")
   return env.run((ctx) => Effect.gen(function* () {

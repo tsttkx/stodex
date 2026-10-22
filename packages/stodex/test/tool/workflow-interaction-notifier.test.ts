@@ -1,12 +1,11 @@
 import { expect } from "bun:test"
 import path from "node:path"
 import { DateTime, Effect, Fiber } from "effect"
-import { and, eq } from "drizzle-orm"
+import { eq } from "drizzle-orm"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Database } from "@stodex-ai/core/database/database"
 import { EventV2 } from "@stodex-ai/core/event"
-import { EventTable } from "@stodex-ai/core/event/sql"
 import { QuestionV2 } from "@stodex-ai/core/question"
 import { SessionStore } from "@stodex-ai/core/session/store"
 import { SessionEvent } from "@stodex-ai/core/session/event"
@@ -30,7 +29,7 @@ const questions = [{ header: "Blueprint", question: "Approve the two-stage websi
 ] }]
 
 for (const ending of ["answered", "rejected", "interrupted", "v2"] as const) {
-  it.instance(`background question ${ending} retains records and cancels its stale queued progress response`, () => Effect.gen(function* () {
+  it.instance(`background question ${ending} retains answers without starting a redundant Main turn`, () => Effect.gen(function* () {
     const sessions = yield* Session.Service
     const current = yield* SessionStore.Service
     const database = yield* Database.Service
@@ -67,33 +66,22 @@ for (const ending of ["answered", "rejected", "interrupted", "v2"] as const) {
     const messages = yield* pollWithTimeout(current.context(root.id).pipe(Effect.map((messages) =>
       messages.filter((message) => message.metadata?.workflowInteraction).length === 2 ? messages : undefined)), "Missing interaction records")
     expect(messages).toHaveLength(2)
-    expect(messages.every((message) => message.type === "synthetic" && message.metadata?.modelVisible === false && message.metadata?.displayRole === "assistant")).toBe(true)
+    expect(messages.every((message) => message.type === "synthetic" && message.metadata?.displayRole === "assistant")).toBe(true)
+    expect(messages[0]?.metadata?.modelVisible).toBe(false)
+    expect(messages[1]?.metadata?.modelVisible).toBe(true)
     const records = messages.filter((message) => message.type === "synthetic")
     expect(records[0]?.text).toContain("Approve the two-stage website plan?")
     expect(records[0]?.text).toContain("Yes：Use the proposed plan")
     expect(records[0]?.text).toContain("工作流状态：paused")
     expect(records[1]?.text).toContain(ending === "answered" || ending === "v2" ? "答复：Yes" : "未收到答复，也未授予确认")
-    const inputs = yield* pollWithTimeout(database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, root.id)).all().pipe(Effect.orDie,
-      Effect.map((inputs) => inputs.length === 1 && inputs[0]!.cancelled_seq !== null ? inputs : undefined)), "Stale question reminder was not cancelled")
-    expect(inputs).toHaveLength(1)
-    expect(inputs[0]?.promoted_seq).toBeNull()
-    const admission = yield* database.db.select().from(EventTable).where(and(
-      eq(EventTable.aggregate_id, root.id), eq(EventTable.seq, inputs[0]!.admitted_seq),
-    )).get().pipe(Effect.orDie)
-    expect(admission?.data.metadata).toMatchObject({ workflowInteractionNotification: true })
-    expect(inputs[0]?.prompt.system).toContain("never answer on the user's behalf")
-    expect(inputs[0]?.prompt.system).toContain("The user may already have answered or dismissed it")
-    if (ending === "answered") {
-      expect(inputs[0]?.prompt.text).toContain("已完成任务：1/2")
-      expect(inputs[0]?.prompt.text).toContain("当前阶段：Design")
-      expect(inputs[0]?.prompt.text).toContain("Need brand approval")
-      expect(records[0]?.text).not.toContain("Foundation ready")
-    } else expect(inputs[0]?.prompt.text).toContain("任务图尚未发布")
+    const inputs = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, root.id)).all().pipe(Effect.orDie)
+    expect(inputs).toHaveLength(0)
+    expect(records[0]?.text).not.toContain("Foundation ready")
     const outbox = listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")
     expect(outbox).toHaveLength(2)
     for (const record of outbox) if (record.payload.kind === "notify_main") yield* notifier.notify(record.payload)
     expect(yield* current.context(root.id)).toHaveLength(2)
-    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, root.id)).all().pipe(Effect.orDie)).toHaveLength(1)
+    expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, root.id)).all().pipe(Effect.orDie)).toHaveLength(0)
     expect(yield* question.list()).toHaveLength(0)
     yield* SessionInput.promoteNextQueuedInput(database.db, events, root.id)
     const promoted = (yield* current.context(root.id)).find((message) => message.type === "user")

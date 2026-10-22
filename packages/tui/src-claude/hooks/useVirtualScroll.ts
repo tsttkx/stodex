@@ -130,9 +130,8 @@ export type VirtualScrollResult = {
  * scroll height constant for the rest at O(1) fiber cost each.
  *
  * Height estimation: fixed DEFAULT_ESTIMATE for unmeasured items, replaced
- * by real Yoga heights after first layout. No scroll anchoring — overscan
- * absorbs estimate errors. If drift is noticeable in practice, anchoring
- * (scrollBy(delta) when topSpacer changes) is a straightforward followup.
+ * by real Yoga heights after first layout. During a width change, retain
+ * the visible message and its row offset until the measured heights settle.
  *
  * stickyScroll caveat: render-node-to-output.ts:450 sets scrollTop=maxScroll
  * during Ink's render phase, which does NOT fire ScrollBox.subscribe. The
@@ -173,6 +172,12 @@ export function useVirtualScroll(
   })
   const itemRefs = useRef(new Map<string, DOMElement>())
   const refCache = useRef(new Map<string, (el: DOMElement | null) => void>())
+  const resizeAnchorRef = useRef<{
+    key: string
+    offset: number
+    settled?: { start: number; end: number; spacer: number; version: number }
+  } | null>(null)
+  const restoringResizeRef = useRef(false)
   // Inline ref-compare: must run before offsets is computed below. The
   // skip-flag guards useLayoutEffect from re-populating heightCache with
   // PRE-resize Yoga heights (useLayoutEffect reads Yoga from the frame
@@ -191,6 +196,19 @@ export function useVirtualScroll(
   const prevRangeRef = useRef<readonly [number, number] | null>(null)
   const freezeRendersRef = useRef(0)
   if (prevColumns.current !== columns) {
+    const scroll = scrollRef.current
+    if (scroll && !scroll.isSticky() && scroll.getPendingDelta() === 0) {
+      const top = scroll.getScrollTop()
+      for (const [key, el] of itemRefs.current) {
+        const yoga = el.yogaNode
+        if (!yoga || yoga.getComputedWidth() === 0) continue
+        const y = yoga.getComputedTop()
+        if (y <= top && y + yoga.getComputedHeight() > top) {
+          resizeAnchorRef.current = { key, offset: top - y }
+          break
+        }
+      }
+    }
     const ratio = prevColumns.current / columns
     prevColumns.current = columns
     for (const [k, h] of heightCache.current) {
@@ -227,7 +245,11 @@ export function useVirtualScroll(
   // same bin. NaN sentinel = ref not attached.
   const subscribe = useCallback(
     (listener: () => void) =>
-      scrollRef.current?.subscribe(listener) ?? NOOP_UNSUB,
+      scrollRef.current?.subscribe(() => {
+        // Explicit navigation wins over an unfinished resize correction.
+        if (!restoringResizeRef.current) resizeAnchorRef.current = null
+        listener()
+      }) ?? NOOP_UNSUB,
     [scrollRef],
   )
   useSyncExternalStore(subscribe, () => {
@@ -591,7 +613,7 @@ export function useVirtualScroll(
   // viewport's bounds during mutation so it never paints the new children
   // through the previous range's clamp.
   useInsertionEffect(() => {
-    if (isSticky) {
+    if (isSticky || resizeAnchorRef.current) {
       scrollRef.current?.setClampBounds(undefined, undefined)
     } else {
       scrollRef.current?.setClampBounds(clampMin, clampMax)
@@ -623,6 +645,19 @@ export function useVirtualScroll(
     if (spacerYoga && spacerYoga.getComputedWidth() > 0) {
       listOriginRef.current = spacerYoga.getComputedTop()
     }
+    const anchor = resizeAnchorRef.current
+    const el = anchor && itemRefs.current.get(anchor.key)
+    if (anchor && el) {
+      // Resolve the element's top in Ink's next layout, including the prefix
+      // and virtual spacer. Reapply while measurements replace width estimates.
+      restoringResizeRef.current = true
+      scrollRef.current?.scrollToElement(
+        el,
+        Math.min(anchor.offset, Math.max(0, (el.yogaNode?.getComputedHeight() ?? 1) - 1)),
+      )
+      restoringResizeRef.current = false
+    }
+    if (anchor && !el) resizeAnchorRef.current = null
     if (skipMeasurementRef.current) {
       skipMeasurementRef.current = false
       return
@@ -644,6 +679,24 @@ export function useVirtualScroll(
       }
     }
     if (anyChanged) offsetVersionRef.current++
+    if (anchor && !frozenRange) {
+      if (
+        !anyChanged &&
+        // A deferred range may appear stable while its replacement is still
+        // rendering. Keep the anchor until that replacement and its spacer
+        // have committed, or widening can jump several messages forward.
+        effStart === start &&
+        effEnd === end &&
+        offsetsRef.current.version === offsetVersionRef.current &&
+        anchor.settled?.version === offsetVersionRef.current &&
+        anchor.settled?.start === effStart &&
+        anchor.settled.end === effEnd &&
+        anchor.settled.spacer === effTopSpacer
+      ) {
+        resizeAnchorRef.current = null
+      }
+      anchor.settled = { start: effStart, end: effEnd, spacer: effTopSpacer, version: offsetVersionRef.current }
+    }
   })
 
   // Stable per-key callback refs. React's ref-swap dance (old(null) then

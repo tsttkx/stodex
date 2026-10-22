@@ -11,6 +11,16 @@ const message = (id: string, text = envelope, metadata?: Record<string, unknown>
   return { info: bundle.info as UserMessage, parts: bundle.parts }
 }
 
+test("workflow decision context does not leak its internal envelope into the user timeline", () => {
+  const input = message(
+    "msg_workflow_notification_current",
+    `${envelope}\n<workflow-user-decisions>Historical answers</workflow-user-decisions>`,
+  )
+  expect(webAgentNotification(input.info.id, webTaskNotification(input.info, input.parts))).toBe(true)
+  const pasted = message("human", `${envelope}\n<workflow-user-decisions>Historical answers</workflow-user-decisions>`)
+  expect(webTaskNotification(pasted.info, pasted.parts)).toBeUndefined()
+})
+
 test.each(["msg_task_notification_task_a", "msg_monitor_task_a_1", "msg_workflow_notification_run_a"])(
   "reserved durable notification %s uses the unchanged CLI summary",
   (id) => {

@@ -76,13 +76,18 @@ function executeOutbox(
   if (payload.kind === "publish_file") {
     return Effect.sync(() => publishFile(execution, payload))
   }
+  // Old outbox rows can arrive after a terminal commit. A phase observation
+  // must not tell Main the execution is still running after it has ended.
+  if (/:phase:\d+:completed$/.test(payload.notification_id) &&
+    ["completed", "cancelled", "failed"].includes(getCoordinatorExecution(execution.project_directory, execution.id)?.status ?? ""))
+    return Effect.void
   if (!notifier) return Effect.fail(new Error("Main notification requires the Reactor notifier"))
   const status: TaskNotificationStatus = payload.status === "cancelled" ? "killed" : payload.status
   const name = execution.label ?? "Static Workflow"
   const summary =
     payload.summary ??
     (payload.notification_id === `${execution.id}:completed`
-      ? `Workflow "${name}" completed successfully`
+      ? `Workflow "${name}" execution completed; see the report for verification results and unresolved findings`
       : payload.notification_id === `${execution.id}:planning:started`
         ? `Workflow "${name}" started in the background`
         : payload.status === "cancelled"

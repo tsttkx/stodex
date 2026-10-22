@@ -184,6 +184,49 @@ const mustTruncate = (result: {
 }
 
 describe("tool.shell", () => {
+  each("coordinator search literals and exclusion globs are not protected paths", item =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      createCoordinatorExecution({ project_directory: tmp, session_id: ctx.sessionID, mode: "ensure" })
+      fs.writeFileSync(path.join(tmp, "search.txt"), "literal .stodex marker")
+      const result = yield* runIn(tmp, run({
+        command: 'rg -n ".stodex" -g "!.stodex/**" .',
+      }))
+      expect(result.output).toContain("literal .stodex marker")
+      const denied = yield* runIn(tmp, fail({
+        command: 'rg -n "marker" .stodex/executions',
+      }))
+      expect(denied.message).toContain("Shell access")
+      if (item.label === "bash") {
+        const substituted = yield* runIn(tmp, fail({
+          command: "rg --regexp=<(cat .stodex/executions/private) search.txt",
+        }))
+        expect(substituted.message).toContain("Shell access")
+      }
+      if (PS.has(item.label)) {
+        const listing = yield* runIn(tmp, run({
+          command: 'Get-ChildItem -Force -Exclude ".stodex"',
+        }))
+        expect(listing.output).toContain("search.txt")
+        const searched = yield* runIn(tmp, run({
+          command: "Select-String -LiteralPath 'search.txt' -Pattern '\\.stodex'",
+        }))
+        expect(searched.output).toContain("literal .stodex marker")
+        const protectedSearch = yield* runIn(tmp, fail({
+          command: "Select-String -LiteralPath '.stodex/executions/*' -Pattern 'marker'",
+        }))
+        expect(protectedSearch.message).toContain("Shell access")
+        const dynamicSearch = yield* runIn(tmp, fail({
+          command: 'Select-String -LiteralPath search.txt -Pattern "$(Get-Content .stodex/executions/private)"',
+        }))
+        expect(dynamicSearch.message).toContain("Shell access")
+        const expressionSearch = yield* runIn(tmp, fail({
+          command: "Select-String -LiteralPath search.txt -Pattern @{ value = (Get-Content '.stodex/executions/private') }",
+        }))
+        expect(expressionSearch.message).toContain("Shell access")
+      }
+    }),
+  )
   for (const item of ps) {
     it.live(`benchmark-local TEMP keeps PowerShell redirection within project permissions [${item.label}]`, () =>
       withShell(item, Effect.gen(function* () {
@@ -258,6 +301,16 @@ describe("tool.shell", () => {
           expect(path.resolve(implicit.metadata.cwd)).toBe(path.resolve(workdir))
           const explicit = yield* run({ command: "echo root", workdir: "." })
           expect(path.resolve(explicit.metadata.cwd)).toBe(path.resolve(tmp))
+          const originalTemp = process.env.TEMP
+          fs.writeFileSync(path.join(workdir, "temp-probe.cjs"), 'const os=require("node:os"); const fs=require("node:fs"); const path=require("node:path"); const temp=os.tmpdir(); fs.writeFileSync(path.join(temp,"probe.txt"),"temporary"); console.log(JSON.stringify({temp,tmp:process.env.TMP,tempEnv:process.env.TEMP}));')
+          const permissions: Array<Omit<PermissionV1.Request, "id" | "sessionID" | "tool">> = []
+          const probe = yield* run({ command: "bun temp-probe.cjs" }, capture(permissions))
+          expect(probe.metadata.exit).toBe(0)
+          const scratch = path.join(execution.directory, "artifacts", "t-001", "scratch")
+          expect(JSON.parse(probe.output)).toEqual({ temp: scratch, tmp: scratch, tempEnv: scratch })
+          expect(fs.readFileSync(path.join(scratch, "probe.txt"), "utf8")).toBe("temporary")
+          expect(permissions.every((request) => request.permission === "bash")).toBe(true)
+          expect(process.env.TEMP).toBe(originalTemp)
         }),
       )
     }),
@@ -1275,7 +1328,7 @@ describe("tool.shell abort", () => {
         const updates: string[] = []
         const result = yield* run(
           {
-            command: `echo first && sleep 0.1 && echo second`,
+            command: `${PS.has(sh()) ? "& " : ""}${bin} -e ${evalarg('console.log("first"); await Bun.sleep(100); console.log("second")')}`,
           },
           {
             ...ctx,

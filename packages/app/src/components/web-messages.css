@@ -397,6 +397,9 @@
     [data-slot="notification-status"] {
       flex: none;
       display: flex;
+      [data-component="icon"] {
+        color: inherit;
+      }
     }
     [data-slot="notification-summary"] {
       flex: 1;
@@ -404,12 +407,14 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      font-weight: 600;
+      color: var(--web-chat-body);
     }
     [data-action="notification-toggle"] {
       display: flex;
       align-items: center;
       gap: 6px;
-      flex: 1;
+      flex: 0 1 auto;
       min-width: 0;
       padding-block: 3px;
       border-radius: 4px;
@@ -434,11 +439,10 @@
       flex: none;
     }
     [data-slot="notification-detail"] {
-      margin: 6px 0 2px 8px;
-      padding-inline-start: 16px;
-      border-inline-start: 1px solid var(--border-weak-base);
+      margin: 4px 0 2px 24px;
       min-width: 0;
-      pre {
+      > pre,
+      > [data-slot="notification-markdown"] {
         max-height: 240px;
         overflow: auto;
         overscroll-behavior: contain;
@@ -449,15 +453,37 @@
         font-size: 13px;
         line-height: 22px;
       }
+      > [data-slot="notification-markdown"] {
+        white-space: normal;
+        [data-component="markdown"] {
+          font-size: inherit;
+          line-height: inherit;
+          :is(h1, h2, h3, h4, h5, h6) {
+            font-size: 14px;
+            font-weight: 600;
+            line-height: 22px;
+            margin-block: 10px 4px;
+          }
+          > :first-child {
+            margin-block-start: 0;
+          }
+          :is(th, td) {
+            padding: 5px 12px;
+          }
+        }
+      }
     }
-    &[data-status="completed"] [data-slot="notification-status"] {
-      color: var(--text-success-base);
+    &[data-status="completed"] :is([data-slot="notification-status"], [data-slot="notification-state"]) {
+      color: var(--text-diff-add-base);
     }
-    &[data-status="failed"] [data-slot="notification-status"] {
-      color: var(--text-critical-base);
+    &[data-status="failed"] :is([data-slot="notification-status"], [data-slot="notification-state"]) {
+      color: var(--text-diff-delete-base);
     }
-    &[data-status="killed"] [data-slot="notification-status"] {
-      color: var(--text-warning-base);
+    &:is([data-status="killed"], [data-status="cancelled"], [data-status="stopped"],
+      [data-status="warning"], [data-status="blocked"], [data-status="permission"],
+      [data-status="waiting_permission"], [data-status="paused"])
+      :is([data-slot="notification-status"], [data-slot="notification-state"]) {
+      color: var(--icon-warning-active);
     }
   }
 

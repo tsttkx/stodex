@@ -1,5 +1,5 @@
 import { Effort, THINKING_EFFORTS } from "./catalog/effort"
-import { clampThinkingLevelForModel, defaultSupportedEffort, resolveWireModelId } from "./catalog/model-thinking"
+import { resolveWireModelId } from "./catalog/model-thinking"
 import type { ModelSpec, ThinkingConfig } from "./catalog/types"
 
 // Stodex's serializable model boundary. The upstream helpers only read these fields.
@@ -32,23 +32,35 @@ export function spec(model: RuntimeModel): ModelSpec {
   }
 }
 
-export function clampEffort(model: RuntimeModel, value: string | undefined): Effort | "none" | undefined {
+export function resolveEffort(model: RuntimeModel, value: string | undefined): Effort | "none" | undefined {
+  if (value === undefined || model.reasoning === false) return undefined
   if (value === "none") {
-    return model.thinking?.requiresEffort && !model.thinking.suppressWhenOff
-      ? defaultSupportedEffort(spec(model))
-      : model.reasoning === false
-        ? undefined
-        : "none"
+    return model.thinking?.requiresEffort && !model.thinking.suppressWhenOff ? undefined : "none"
   }
-  return clampThinkingLevelForModel(
-    spec(model),
-    THINKING_EFFORTS.find((effort) => effort === value),
-  )
+  const direct = THINKING_EFFORTS.find((effort) => effort === value && model.thinking?.efforts.includes(effort))
+  if (direct) return direct
+  const mapped = model.thinking?.effortMap?.[value as Effort]
+  return THINKING_EFFORTS.find((effort) => effort === mapped && model.thinking?.efforts.includes(effort))
 }
 
-// OMP model-controls.setModel: target default wins; otherwise clamp the current level.
+export function requireEffort(model: RuntimeModel, value: string | undefined) {
+  const effort = resolveEffort(model, value)
+  if (value !== undefined && effort === undefined)
+    throw new Error(
+      `Thinking effort ${value} is not supported by ${model.id ?? "this model"}. Supported efforts: ${model.thinking?.efforts.join(", ") || "none"}. Select a supported effort; no lower effort was substituted.`,
+    )
+  return effort
+}
+
+// An explicit choice survives a model switch. Unsupported values remain visible
+// and are rejected at request admission instead of silently lowering quality.
 export function modelSwitchEffort(model: RuntimeModel, current?: string) {
-  return clampEffort(model, model.thinking?.defaultLevel ?? current ?? Effort.High)
+  if (current !== undefined) return resolveEffort(model, current) ?? current
+  if (model.reasoning === false) return undefined
+  return (
+    model.thinking?.defaultLevel ??
+    (model.thinking?.efforts.includes(Effort.High) ? Effort.High : model.thinking?.efforts[0])
+  )
 }
 
 export function wireModelId(model: RuntimeModel, effort?: string) {
@@ -59,7 +71,7 @@ export function wireModelId(model: RuntimeModel, effort?: string) {
 }
 
 export function wireEffort(model: RuntimeModel, value: string | undefined) {
-  const level = clampEffort(model, value)
+  const level = requireEffort(model, value)
   if (level === undefined || level === "none") return level
   return model.thinking?.effortMap?.[level] ?? level
 }

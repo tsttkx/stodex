@@ -291,7 +291,15 @@ function toLLMMessage(message: SessionMessage.Message, model?: Model): Message[]
         ...promptAttachments(message),
       ]
     case "synthetic":
-      if (message.metadata?.modelVisible === false) return []
+      // Older Workflow producers hid the actual answer together with UI-only
+      // requests. Recover those durable answers at read time without rewriting
+      // history or making unrelated hidden synthetic records model-visible.
+      const interaction = message.metadata?.workflowInteraction
+      const resolvedInteraction = message.id.startsWith("msg_workflow_interaction_") &&
+        typeof interaction === "object" && interaction !== null &&
+        "event" in interaction && ["answered", "rejected", "cancelled", "published"].includes(String(interaction.event)) &&
+        "kind" in interaction && ["question", "permission", "blueprint"].includes(String(interaction.kind))
+      if (message.metadata?.modelVisible === false && !resolvedInteraction) return []
       const fileResult = compactFileResult(message.metadata)
       if (fileResult)
         return [Message.make({ id: message.id, role: "user", content: compactFileContent(fileResult), metadata: message.metadata })]

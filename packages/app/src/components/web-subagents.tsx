@@ -206,31 +206,46 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       void tasks.refetch({ cancelRefetch: false })
     }),
   )
-  const entries = createMemo(() => {
+  const subagentEntries = createMemo(() => {
     const children = new Set(
       workflows.runs().flatMap((run) => run.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : []))),
     )
-    return [
-      ...all()
-        .filter((task) => !children.has(task.childID))
-        .map((task) => ({
-          key: `agent:${task.childID}`,
-          task,
-          workflow: undefined,
-          name: task.name,
-          updatedAt: task.timeUpdated,
-          active: task.state !== "settled",
-        })),
-      ...workflows.runs().map((workflow) => ({
-        key: `workflow:${workflow.kind}:${workflow.id}`,
-        task: undefined,
-        workflow,
-        name: workflow.name,
-        updatedAt: workflow.updatedAt,
-        active: ["running", "paused", "permission"].includes(workflow.status),
-      })),
-    ].toSorted((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+    return all()
+      .filter((task) => !children.has(task.childID))
+      .map((task) => ({
+        key: `agent:${task.childID}`,
+        task,
+        workflow: undefined,
+        name: task.name,
+        updatedAt: task.timeUpdated,
+        active: task.state !== "settled",
+      }))
+      .toSorted((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
   })
+  const entries = createMemo(() =>
+    (props.kind ?? state.kind) === "workflows"
+      ? workflows
+          .runs()
+          .map((workflow) => ({
+            key: `workflow:${workflow.kind}:${workflow.id}`,
+            task: undefined,
+            workflow,
+            name: workflow.name,
+            updatedAt: workflow.updatedAt,
+            active: ["running", "paused", "permission"].includes(workflow.status),
+          }))
+          .toSorted((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+      : subagentEntries(),
+  )
+  createEffect(
+    on(
+      () => props.kind,
+      () => {
+        setState({ selected: undefined, workflow: "", selection: "", scroll: 0, limit: 10 })
+      },
+      { defer: true },
+    ),
+  )
   const panelTitle = () =>
     language.t((props.kind ?? state.kind) === "workflows" ? "web.workflow.title" : "web.subagents.title")
   const active = createMemo(() => entries().filter((entry) => entry.active))
@@ -294,16 +309,19 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       <WebSessionCardSection
         name="subagents"
         title={language.t("web.subagents.title")}
-        when={entries().length > 0 || !!queryError()}
+        when={subagentEntries().length > 0 || !!queryError()}
       >
         <button ref={cardToggle} type="button" data-action="subagents-toggle" onClick={() => open()}>
           <span class="web-subagents-avatars" aria-hidden="true">
-            <For each={entries().slice(0, 4)}>{(entry) => <WebSubagentIcon seed={entry.key} />}</For>
+            <For each={subagentEntries().slice(0, 4)}>{(entry) => <WebSubagentIcon seed={entry.key} />}</For>
           </span>
           <span>
-            {queryError() && !entries().length
+            {queryError() && !subagentEntries().length
               ? language.t("web.subagents.title")
-              : language.t("web.subagents.count", { active: active().length, done: done().length })}
+              : language.t("web.subagents.count", {
+                  active: subagentEntries().filter((entry) => entry.active).length,
+                  done: subagentEntries().filter((entry) => !entry.active).length,
+                })}
           </span>
         </button>
       </WebSessionCardSection>

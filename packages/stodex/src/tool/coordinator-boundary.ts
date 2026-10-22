@@ -2,6 +2,21 @@ import fs from "fs"
 import path from "path"
 import { coordinatorSessionScope, resolveCoordinatorExecution } from "./coordinator-state"
 
+/** Keep tools' automatic temporary files in the already authorized execution. */
+export function coordinatorTaskScratch(projectDirectory: string, sessionID: string) {
+  if (!fs.existsSync(path.join(projectDirectory, ".stodex", "local", "coordinator.sqlite"))) return
+  const scope = coordinatorSessionScope(projectDirectory, sessionID)
+  if (!scope?.task_id || (scope.role !== "worker" && scope.role !== "reviewer")) return
+  const execution = resolveCoordinatorExecution(projectDirectory, sessionID)
+  if (!execution || execution.id !== scope.execution_id) throw new Error("Coordinator scratch scope mismatch")
+  const root = path.join(execution.directory, "artifacts", scope.task_id)
+  const target = path.join(root, "scratch")
+  if (!contains(path.join(execution.directory, "artifacts"), root) || path.basename(root) !== scope.task_id) throw new Error("Invalid scratch task ID")
+  assertCoordinatorPathAccess({ project_directory: projectDirectory, session_id: sessionID, target, access: "write" })
+  fs.mkdirSync(target, { recursive: true })
+  return target
+}
+
 export function assertCoordinatorPathAccess(input: {
   project_directory: string
   session_id: string
@@ -86,9 +101,14 @@ export function assertCoordinatorShellAccess(
   const absolute = executionRoot.replaceAll("\\", "/").toLowerCase()
   // 剥掉对自己执行实例的引用后再判定，仍拦截跨执行实例（另一个 exe_）与 .stodex/local 数据库路径。
   const allowed = selfRoot
-    ? normalized
-        .replaceAll(selfRoot.replaceAll("\\", "/").toLowerCase(), "")
-        .replaceAll(path.relative(projectDirectory, selfRoot).replaceAll("\\", "/").toLowerCase(), "")
+    ? [selfRoot, path.relative(projectDirectory, selfRoot)].reduce((text, root) => {
+        const base = root.replaceAll("\\", "/").toLowerCase()
+        const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        return text.replace(new RegExp(`${escaped}(?=/|[\\s'";)|<>]|$)(?:/[^\\s'";)|<>]*)?`, "g"), (reference) => {
+          const resolved = path.posix.normalize(reference)
+          return resolved === base || resolved.startsWith(`${base}/`) ? "" : reference
+        })
+      }, normalized)
     : normalized
   if (
     allowed.includes(relative) ||

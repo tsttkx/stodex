@@ -100,7 +100,9 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const whitelistedDirs = [TRUNCATION_GLOB, path.join(Global.Path.tmp, "*")]
     const readonlyExternalDirectory: PermissionV2.Ruleset = [
-      { action: "external_directory", resource: "*", effect: "ask" },
+      // Auto reviews this default gate; explicit configuration and sensitive-file
+      // asks below must still require human approval.
+      { action: "external_directory", resource: "*", effect: "ask", origin: "default" },
       ...whitelistedDirs.map(
         (resource): PermissionV2.Rule => ({ action: "external_directory", resource, effect: "allow" }),
       ),

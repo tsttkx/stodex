@@ -481,30 +481,36 @@ export default function Page() {
   )
   const isDesktop = createMediaQuery("(min-width: 768px)")
   const openSubagents = (open: boolean) => {
+    const tab = ui.subagentsKind
     setUi("subagentsOpen", open)
     if (!isDesktop()) {
-      if (!open) tabs().close("subagents")
+      if (!open) tabs().close(tab)
       return
     }
     if (!open) {
-      tabs().close("subagents")
+      tabs().close(tab)
       return
     }
-    tabs().open("subagents")
+    tabs().open(tab)
     view().reviewPanel.open()
-    queueMicrotask(() => tabs().setActive("subagents"))
+    queueMicrotask(() => tabs().setActive(tab))
   }
   createComputed(
     on(
-      () => ({ desktop: isDesktop(), opened: view().reviewPanel.opened() && tabs().active() === "subagents" }),
+      () => ({
+        desktop: isDesktop(),
+        tab: tabs().active(),
+        opened: view().reviewPanel.opened() && ["subagents", "workflows"].includes(tabs().active() ?? ""),
+      }),
       (current, previous) => {
         if (platform.platform !== "web") return
         if (!current.desktop) return
+        if (current.tab === "subagents" || current.tab === "workflows") setUi("subagentsKind", current.tab)
         if (previous?.desktop === false && ui.subagentsOpen) {
           batch(() => {
-            tabs().open("subagents")
+            tabs().open(ui.subagentsKind)
             view().reviewPanel.open()
-            tabs().setActive("subagents")
+            tabs().setActive(ui.subagentsKind)
           })
           return
         }
@@ -2569,7 +2575,6 @@ export default function Page() {
                 {sessionPanelContent()}
               </SessionPanelFrame>
             )}
-
 
             <Show when={desktopSessionResizeOpen()}>
               <Show

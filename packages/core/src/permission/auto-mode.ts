@@ -1,6 +1,6 @@
 export * as AutoMode from "./auto-mode"
 
-import { Effect, Schema } from "effect"
+import { Cause, Effect, Schema } from "effect"
 import { LLM, LLMEvent, type LLMClientShape, type Model } from "@stodex-ai/llm"
 import type { SessionMessage } from "../session/message"
 import BASE_PROMPT from "./auto-mode-classifier.txt"
@@ -61,19 +61,21 @@ export function make(llm: Pick<LLMClientShape, "generate">) {
       recordSuccess(input.sessionID)
       return { behavior: "allow" as const }
     }
-    const result = yield* llm
-      .generate(
+    const result = yield* Effect.gen(function* () {
+      const { SessionRunnerModel } = yield* Effect.promise(() => import("../session/runner/model"))
+      const runtime = SessionRunnerModel.runtimeOptions(input.model)
+      const thinking = runtime.thinking?.type === "enabled" || runtime.thinking?.type === "adaptive" ||
+        (runtime.effort !== undefined && runtime.effort !== "none")
+      // Some providers disable or reject reasoning when a tool is forced.
+      // Keep the configured effort and require a valid classification below.
+      const forced = !thinking || (input.model.route.protocol !== "anthropic-messages" &&
+        input.model.compatibility?.omp?.disableReasoningOnForcedToolChoice !== true &&
+        input.model.compatibility?.omp?.disableReasoningOnToolChoice !== true)
+      return yield* llm.generate(
         LLM.request({
           model: input.model,
           querySource: "auto_mode",
-          thinking: { type: "disabled" },
-          // OpenAI routes select reasoning from effort, independently of thinking.
-          effort:
-            (input.model.route.protocol === "openai-responses" || input.model.route.protocol === "openai-chat") &&
-            (input.model.compatibility?.reasoning === true || input.model.compatibility?.thinking !== undefined ||
-              input.model.defaults?.providerOptions?.openai?.reasoningEffort !== undefined ||
-              input.model.route.defaults.providerOptions?.openai?.reasoningEffort !== undefined)
-              ? "none" : undefined,
+          ...runtime,
           system: BASE_PROMPT.replace("<permissions_template>", () => PERMISSIONS_PROMPT),
           prompt: transcript(input.messages, input.tool, input.args),
           tools: [
@@ -83,21 +85,22 @@ export function make(llm: Pick<LLMClientShape, "generate">) {
               inputSchema: RESULT_SCHEMA,
             },
           ],
-          toolChoice: { type: "tool", name: "classify_result" },
-          generation: { maxTokens: 4096, temperature: 0 },
+          toolChoice: forced ? { type: "tool", name: "classify_result" } : undefined,
+          generation: { maxTokens: 4096, ...(thinking ? {} : { temperature: 0 }) },
         }),
       )
-      .pipe(
-        Effect.flatMap((response) => {
-          const failure = response.events.find(LLMEvent.is.providerError)
-          if (failure) return Effect.fail(new Error(failure.message))
-          const call = response.events.find((event) => event.type === "tool-call" && event.name === "classify_result")
-          return Schema.decodeUnknownEffect(Response)(call?.type === "tool-call" ? call.input : undefined)
-        }),
-        Effect.catch((error) =>
-          Effect.logWarning("Auto mode classifier unavailable", { error }).pipe(Effect.as(undefined)),
-        ),
-      )
+    }).pipe(
+      Effect.flatMap((response) => {
+        const failure = response.events.find(LLMEvent.is.providerError)
+        if (failure) return Effect.fail(new Error(failure.message))
+        const call = response.events.find((event) => event.type === "tool-call" && event.name === "classify_result")
+        return Schema.decodeUnknownEffect(Response)(call?.type === "tool-call" ? call.input : undefined)
+      }),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+        return Effect.logWarning("Auto mode classifier unavailable", { error: Cause.pretty(cause) }).pipe(Effect.as(undefined))
+      }),
+    )
     if (!result)
       return { behavior: "deny" as const, message: "Auto mode classifier is unavailable. The action was not executed." }
     if (!result.shouldBlock) {

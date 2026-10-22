@@ -27,6 +27,24 @@ const message: SessionMessage = {
 }
 
 describe("V2 durable tool output", () => {
+  test("workflow blueprint display uses a phase table without rewriting its durable text", () => {
+    const text =
+      "蓝图已发布：example，修订 1，1 个任务。\n阶段：1. Research\n任务：t-001: Candidate（阶段 1）\n执行状态：paused。"
+    const notification: SessionMessage = {
+      id: "msg_workflow_blueprint",
+      sessionID: session.id,
+      type: "synthetic",
+      text,
+      time: { created: 1 },
+      metadata: { workflowInteraction: { kind: "blueprint", event: "published" } },
+    }
+    expect(adaptSessionMessages([notification], session)[0].parts[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("| 1. Research | 1 |"),
+    })
+    expect(notification.text).toBe(text)
+    expect(adaptSessionMessages([{ ...notification, metadata: {} }], session)[0].parts[0]).toMatchObject({ text })
+  })
   test("MCP image content survives snapshot and live success without base64 in text output", () => {
     const content = [{ type: "file" as const, mime: "image/png", uri: "data:image/png;base64,eA==", name: "page.png" }]
     const structured = { content: [{ type: "image", data: "eA==", mimeType: "image/png" }] }

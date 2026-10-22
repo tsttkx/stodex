@@ -10,7 +10,8 @@ if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
   // inside the UI loader mixes jsxDEV calls with production React after a
   // development cache expires. Start source launches in one consistent mode.
   const mode = process.env.NODE_ENV ?? "production"
-  if (!import.meta.path.includes("$bunfs") &&
+  // Bun uses /$bunfs on Unix and B:/~BUN on Windows for compiled entrypoints.
+  if (!/^(?:[A-Za-z]:)?[\\/](?:\$bunfs|~BUN)[\\/]/.test(import.meta.path) &&
     (process.env.NODE_ENV === undefined || process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH === undefined)) {
     const cache = Bun.fileURLToPath(new URL(`../dist/transpiler/${Bun.version}-${mode}/`, import.meta.url))
     const child = Bun.spawn([process.execPath, ...process.execArgv, ...process.argv.slice(1)], {

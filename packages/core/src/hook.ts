@@ -795,6 +795,7 @@ export type RegisteredHookInput = {
 
 export interface Interface {
   readonly hasStop: boolean
+  readonly hasWorktreeCreate?: (sessionID: SessionSchema.ID) => boolean
   readonly preToolUse: (input: PreToolUseInput) => Effect.Effect<PreToolUseResult>
   readonly postToolUse: (input: PostToolUseInput) => Effect.Effect<PostToolUseResult>
   readonly postToolUseFailure: (input: PostToolUseFailureInput) => Effect.Effect<PostToolUseFailureResult>
@@ -2799,6 +2800,7 @@ const layer = Layer.effect(
         }),
     )
     return Service.of({
+      hasWorktreeCreate: (sessionID) => matching("WorktreeCreate", sessionID).length > 0,
       get hasStop() {
         if (disabled) return false
         return (

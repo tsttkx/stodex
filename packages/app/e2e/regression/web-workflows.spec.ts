@@ -905,7 +905,7 @@ for (const width of [1920, 390]) {
   })
 }
 
-test("both entries merge workflows and ordinary agents without counting workflow members twice", async ({ page }) => {
+test("Workflow and Subagents entries stay separate without counting workflow members twice", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   const state = await setup(page)
   await page.route(
@@ -940,23 +940,29 @@ test("both entries merge workflows and ordinary agents without counting workflow
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("Preserve this draft")
   for (const action of ["workflows-toggle", "subagents-toggle"]) {
+    await page.locator('[data-action="subagents-menu"]').click()
     await page.locator(`[data-action="${action}"]`).click()
-    const panel = page.locator('[data-component="web-subagents"]')
-    await expect(page.locator('.web-workbench-header [role="tab"][data-value="subagents"]')).toHaveText(
-      action === "workflows-toggle" ? "Workflow" : "Subagents",
-    )
-    await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 3")
-    await expect(panel.locator('[data-subagents-group="done"] h3')).toHaveText("Done · 1")
-    await expect(panel).toContainText("Independent review")
+    const panel = page.locator('[data-component="web-subagents"]:visible')
+    await expect(page.getByRole("tab", {
+      name: action === "workflows-toggle" ? "Workflow" : "Subagents",
+      exact: true,
+    })).toHaveAttribute("aria-selected", "true")
     await expect(panel).not.toContainText("Duplicate worker")
-    await expect(panel.locator("[data-run-id]")).toHaveCount(3)
-    await panel.locator('[data-subagent-session-id="ses_independent_agent"]').click()
-    await expect(panel.locator(".web-subagent-detail")).toContainText("Actual saved result from ses_independent_agent")
-    await page.keyboard.press("Escape")
-    await expect(panel.locator('[data-subagent-session-id="ses_independent_agent"]')).toBeFocused()
-    await page.locator('[data-action="subagents-close"]').click()
+    if (action === "workflows-toggle") {
+      await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 2")
+      await expect(panel.locator('[data-subagents-group="done"] h3')).toHaveText("Done · 1")
+      await expect(panel.locator("[data-run-id]")).toHaveCount(3)
+      await expect(panel).not.toContainText("Independent review")
+    }
+    if (action === "subagents-toggle") {
+      await expect(panel.locator('[data-subagents-group="active"] h3')).toHaveText("Active · 1")
+      await expect(panel.locator("[data-run-id]")).toHaveCount(0)
+      await panel.locator('[data-subagent-session-id="ses_independent_agent"]').click()
+      await expect(panel.locator(".web-subagent-detail")).toContainText("Actual saved result from ses_independent_agent")
+      await page.keyboard.press("Escape")
+      await expect(panel.locator('[data-subagent-session-id="ses_independent_agent"]')).toBeFocused()
+    }
     await expect(editor).toHaveText("Preserve this draft")
-    await page.getByRole("button", { name: "Collapse workbench" }).click()
   }
   expect(state.writes).toEqual([])
   await expect(page).toHaveURL(new RegExp(`${href}$`))

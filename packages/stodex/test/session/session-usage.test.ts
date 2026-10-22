@@ -51,7 +51,7 @@ it.instance("session usage handles missing and empty sessions in a mixed batch",
   yield* insertProjected(projected.id)
   expect(yield* sessions.usage([])).toEqual({})
   expect(yield* sessions.usage([SessionID.make("ses_missing_usage")])).toEqual({})
-  expect(yield* sessions.usage([empty.id], "context")).toEqual({ [empty.id]: { tokenCount: 0, toolCount: 0 } })
+  expect(yield* sessions.usage([empty.id], "context")).toEqual({ [empty.id]: { tokenCount: 0, toolCount: 0, usageKnown: false } })
   expect(yield* sessions.usage([populated.id, projected.id, SessionID.make("ses_missing_usage"), empty.id])).toEqual({
     [populated.id]: { tokenCount: 360, toolCount: 2 },
     [projected.id]: { tokenCount: 1500, toolCount: 2 },

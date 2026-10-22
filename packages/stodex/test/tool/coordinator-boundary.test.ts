@@ -150,6 +150,10 @@ describe("coordinator execution boundary", () => {
       artifact_revision: "current",
     })
     const attempt = path.join(execution.directory, "artifacts", "t-001")
+    for (const reference of [`${execution.directory}-other/private.txt`, `${execution.directory}/../exe_other/private.txt`]) {
+      expect(() => assertCoordinatorShellAccess(directory.path, "worker-session",
+        `python "${reference}"`, directory.path)).toThrow("Shell access")
+    }
 
     // worker 在自己执行实例内读/写全放开：自己 attempt、上游产物、scratch、别的任务、plan 都可读写
     const upstream = path.join(execution.directory, "artifacts", "t-000")

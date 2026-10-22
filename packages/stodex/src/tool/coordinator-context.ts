@@ -11,7 +11,7 @@ import {
 } from "./coordinator-state"
 import { readToolExecutions, SHELL_TOOLS, WEB_TOOLS, type ToolExecution } from "./coordinator-evidence"
 import { loadDomainProfile } from "./domain-profile"
-import { expandOutputs } from "./coordinator-workspace"
+import { expandOutputs, artifactOutputDirectory, artifactOutputPaths } from "./coordinator-workspace"
 
 export const CAPSULE_VERSION = "capsule-v1"
 const CAPSULE_TOKEN_BUDGET = 3_000
@@ -39,6 +39,8 @@ export interface TaskContextCapsule {
     review_mode?: TaskGraphTask["review_mode"]
     acceptance_criteria: string[]
     outputs: string[]
+    artifact_outputs?: string[]
+    context_inputs?: string[]
     workdir: string
     verifiers: string[]
   }
@@ -111,6 +113,15 @@ export function persistReviewFeedback(input: {
   return { path: file, sha256, spec_hash: input.spec_hash, dispatch_key: input.dispatch_key, job_id: input.job_id }
 }
 
+// Explicit no-read instructions in older graphs must also suppress automatic
+// upstream enrichment. Do not guess allowed files: only context_inputs names them.
+export function taskContextInputs(task: TaskGraphTask) {
+  if (task.constraints?.context_inputs !== undefined) return task.constraints.context_inputs
+  const contract = [task.description, task.prompt, ...(task.acceptance_criteria ?? [])].filter(Boolean).join("\n")
+  return /(?:禁止|不得|不能|不允许|不要)\s*(?:读取|阅读|参考|查看|读)|(?:must not|do not|never|without)\s+(?:read(?:ing)?|consult(?:ing)?|view(?:ing)?)|仅(?:依据|根据|使用).{0,30}(?:题面|statement)/i.test(contract)
+    ? [] : undefined
+}
+
 export function buildTaskContextCapsule(input: {
   execution: CoordinatorExecution
   task: TaskGraphTask
@@ -127,8 +138,8 @@ export function buildTaskContextCapsule(input: {
   const upstream = dependencies.slice(0, 8).map((task) => ({
     task_id: task.id,
     title: task.title.slice(0, 200),
-    outputs: (task.outputs ?? []).slice(0, 12).map((item) => item.slice(0, 300)),
-    handoff: readText(path.join(input.execution.directory, "artifacts", task.id, "handoff.md"), 500),
+    outputs: taskContextInputs(input.task) !== undefined ? [] : (task.outputs ?? []).slice(0, 12).map((item) => item.slice(0, 300)),
+    handoff: taskContextInputs(input.task) !== undefined ? undefined : readText(path.join(input.execution.directory, "artifacts", task.id, "handoff.md"), 500),
   }))
   const downstream =
     input.role === "reviewer"
@@ -151,6 +162,8 @@ export function buildTaskContextCapsule(input: {
     ...(input.task.review_mode ? { review_mode: input.task.review_mode } : {}),
     acceptance_criteria: (input.task.acceptance_criteria ?? []).slice(0, 12).map((item) => item.slice(0, 300)),
     outputs: (input.task.outputs ?? []).slice(0, 32).map((item) => item.slice(0, 300)),
+    artifact_outputs: input.task.artifact_outputs,
+    context_inputs: taskContextInputs(input.task),
     workdir: effectiveTaskWorkdir(input.task),
     verifiers: (input.task.constraints?.verifiers ?? []).slice(0, 8).map((item) => item.slice(0, 200)),
   }
@@ -229,8 +242,11 @@ export function buildTaskContextCapsule(input: {
   ]
   const declarations = [
     ...(input.task.outputs ?? []),
-    ...dependencies.flatMap((task) => task.outputs ?? []),
+    ...(taskContextInputs(input.task) ?? dependencies.flatMap((task) => task.outputs ?? [])),
   ]
+  const artifactTasks = taskContextInputs(input.task) === undefined ? [input.task, ...dependencies] : [input.task]
+  const artifactDeclarations = artifactTasks.flatMap((task) => (task.artifact_outputs ?? []).map((output) =>
+    path.posix.join(path.relative(input.execution.project_directory, artifactOutputDirectory(input.execution.directory, task.id)).replaceAll("\\", "/"), output)))
   const scope = JSON.stringify({
     execution_id: input.execution.id,
     task_id: input.task.id,
@@ -238,7 +254,8 @@ export function buildTaskContextCapsule(input: {
     spec_hash: input.spec_hash,
     declarations: [
       ...declarations,
-      ...(input.role === "worker"
+      ...artifactDeclarations,
+      ...(input.role === "worker" && taskContextInputs(input.task) === undefined
         ? anchors.map((file) => path.posix.join(task.workdir.replaceAll("\\", "/"), file))
         : []),
     ],
@@ -253,10 +270,11 @@ export function buildTaskContextCapsule(input: {
     ...new Set([
       ...expandOutputs(
         input.execution.project_directory,
-        input.role === "worker" ? anchors.map((file) => path.posix.join(task.workdir.replaceAll("\\", "/"), file)) : [],
+        input.role === "worker" && taskContextInputs(input.task) === undefined ? anchors.map((file) => path.posix.join(task.workdir.replaceAll("\\", "/"), file)) : [],
         { existingOnly: true },
       ),
       ...expandOutputs(input.execution.project_directory, declarations, { limit: 33, existingOnly: true }),
+      ...artifactTasks.flatMap((task) => artifactOutputPaths(input.execution.project_directory, input.execution.directory, task.id, task.artifact_outputs ?? [], { limit: 33, existingOnly: true })),
     ]),
   ]
   const allowed = candidates.slice(0, 32)

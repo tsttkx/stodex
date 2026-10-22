@@ -26,10 +26,11 @@ describe("supportedVariant", () => {
     expect(supportedVariant(model({ high: {} }), "high")).toBe("high")
   })
 
-  test("clears a stale variant after switching models", () => {
-    expect(supportedVariant(model({ low: {} }), "high")).toBeUndefined()
-    expect(supportedVariant(model(undefined), "high")).toBeUndefined()
-    expect(supportedVariant(model({ high: { disabled: true } }), "high")).toBeUndefined()
+  test("retains a stale explicit effort so admission reports it instead of silently selecting a default", () => {
+    expect(supportedVariant(model({ low: {} }), "high")).toBe("high")
+    expect(supportedVariant(model(undefined), "high")).toBe("high")
+    expect(supportedVariant(model({ high: { disabled: true } }), "high")).toBe("high")
+    expect(supportedVariant(model({ low: {}, high: {} }), "max")).toBe("max")
   })
 
   test("keeps the explicit model default selection", () => {

@@ -24,6 +24,29 @@ const it = testEffect(AppNodeBuilder.build(LayerNode.group([
   SessionStore.node, Database.node, EventV2.node,
 ])))
 
+it.instance("multiline shell permission notifications stay concise without altering the actual approval target", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const events = yield* EventV2.Service
+    const store = yield* SessionStore.Service
+    const host = yield* sessions.create({ title: "Workflow host", agent: "general" })
+    const child = yield* sessions.create({ parentID: host.id, title: "Python audit", agent: "general" })
+    const command = "@'\n" + "print('FULL_SCRIPT_BODY')\n".repeat(100) + "'@ | python -"
+    const request = { id: PermissionV2.ID.create(), sessionID: child.id, action: "bash",
+      resources: [command], save: [command], metadata: {} }
+    yield* events.publish(PermissionV2.Event.Asked, request)
+    yield* events.publish(PermissionV2.Event.Replied, { sessionID: child.id, requestID: request.id, reply: "once" })
+    const messages = yield* pollWithTimeout(store.context(host.id).pipe(Effect.map(messages =>
+      messages.filter(message => message.type === "synthetic").length === 2 ? messages : undefined)), "missing permission notifications")
+    const text = messages.filter(message => message.type === "synthetic").map(message => message.text).join("\n")
+    expect(text).toContain("多行命令或内容")
+    expect(text).toContain("权限结果：本次允许")
+    expect(text).not.toContain("FULL_SCRIPT_BODY")
+    expect(text.length).toBeLessThan(700)
+    expect(request.resources).toEqual([command])
+    expect(request.save).toEqual([command])
+  }), 30000)
+
 for (const isolated of [false, true]) for (const reply of ["once", "always", "reject"] as const) {
   it.instance(`background permission ${reply} isolated=${isolated} retains records and cancels the stale input without changing the decision`, () =>
     Effect.gen(function* () {

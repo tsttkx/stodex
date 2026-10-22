@@ -31,6 +31,7 @@ import { useAppStateStore } from '../../state/AppState.js';
 import { isBackgroundTask, type TaskState } from '../../tasks/types.js';
 import { getPillLabel } from '../../tasks/pillLabel.js';
 import { useSelectedMessageBg } from '../messageActions.js';
+import { WorkflowNotificationMessage } from './WorkflowNotificationMessage.js';
 type Props = {
   message: SystemMessage;
   addMargin: boolean;
@@ -66,6 +67,18 @@ export function SystemTextMessage(t0: Props): React.ReactNode {
     isTranscriptMode
   } = t0;
   const bg = useSelectedMessageBg();
+  if (message.subtype === "informational" && message.workflowInteraction) {
+    const interaction = message.workflowInteraction
+    const waiting = interaction.event === "requested"
+    const rejected = interaction.event === "rejected" || interaction.event === "cancelled"
+    const title = interaction.kind === "permission" ? "Workflow 权限" : interaction.kind === "blueprint" ? "Workflow 蓝图" : "Workflow 提问"
+    return <WorkflowNotificationMessage
+      addMargin={addMargin}
+      title={`${title} · ${waiting ? "待处理" : rejected ? "已取消 / 拒绝" : interaction.event === "published" ? "已发布" : "已答复"}`}
+      color={waiting ? "warning" : interaction.event === "rejected" ? "error" : rejected ? "warning" : "success"}
+      content={message.content}
+    />
+  }
   if (message.subtype === "completed_turn") return <TurnCompletionMessage durationMs={message.durationMs as number} completedAt={message.completedAt as number} />;
   if (message.subtype === "turn_recap") return <TurnRecapMessage text={message.content as string} />;
   if (message.subtype === "goal_completed") return <GoalCompletionMessage completion={message.goalCompletion as GoalCompletion} addMargin={addMargin} verbose={verbose} />;

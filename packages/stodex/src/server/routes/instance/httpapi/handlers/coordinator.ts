@@ -17,6 +17,8 @@ import {
   pauseCoordinatorExecution,
   readTaskGraph,
   readTaskRuntime,
+  readCoordinatorReviewDecision,
+  phaseApprovalFingerprint,
   resolveCoordinatorExecution,
   resumeCoordinatorExecution,
   retryCoordinatorTask,
@@ -107,11 +109,21 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
   // 不把整个快照打成空——执行存在这个事实本身就是 UI 需要的信息。
   try {
     const graph = readTaskGraph(execution)
+    // Older executions kept the launch description even after requirements
+    // changed. A published graph is the current scope; no description is safer
+    // than presenting an obsolete goal as the accepted one.
+    if (graph) executionSnapshot.description = graph.description?.trim() || undefined
     const runtime = graph ? readTaskRuntime(execution, graph) : null
     const actions = listCoordinatorDispatchActions(execution)
     // UI terminal states must be durable: heartbeat expiry alone can describe a
     // job still protected by Reactor's active registry. Reactor persists orphaning.
     const jobs = listCoordinatorJobs(execution, Infinity)
+    const latestReviewers = new Map<string, typeof jobs[number]>()
+    for (const job of jobs) {
+      if (job.role !== "reviewer") continue
+      const previous = latestReviewers.get(job.task_id)
+      if (!previous || job.created_at > previous.created_at) latestReviewers.set(job.task_id, job)
+    }
     const tasks = (graph?.tasks ?? []).flatMap((task) => {
       const taskRuntime = runtime?.tasks[task.id]
       if (!taskRuntime) return []
@@ -133,6 +145,11 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
         }
         if (taskRuntime.state.kind === "review_ready") return "Waiting for review"
         if (taskRuntime.state.kind !== "waiting") return
+        const checkpoint = graph?.phases?.find((phase) => phase.require_approval && task.phase !== undefined && phase.id < task.phase &&
+          (runtime?.phases[String(phase.id)]?.approval?.approved_at === undefined ||
+            runtime.phases[String(phase.id)]?.approval?.fingerprint !== phaseApprovalFingerprint(graph, runtime, phase.id)))
+        if (checkpoint && graph?.tasks.filter((task) => task.phase === checkpoint.id).every((task) =>
+          ["completed", "cancelled"].includes(runtime?.tasks[task.id]?.state.kind ?? ""))) return `Waiting for approval of ${checkpoint.name}`
         if (
           task.phase !== undefined &&
           graph?.tasks.some((other) => {
@@ -189,7 +206,18 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
     return {
       execution: executionSnapshot,
       tasks,
-      jobs: jobs.map((job) => ({
+      jobs: jobs.map((job) => {
+        const task = runtime?.tasks[job.task_id]
+        const result = task?.job_results?.[job.id]
+        const decision = job.role === "reviewer" ? readCoordinatorReviewDecision(execution, job.id) : null
+        const latestReviewer = latestReviewers.get(job.task_id)?.id === job.id
+        const acceptance = job.status !== "completed" ? undefined : result ? result.accepted ? "accepted" as const : "rejected" as const
+          : job.role === "reviewer" && execution.review_protocol === "structured" && !decision ? "unsubmitted" as const
+          : decision?.verdict === "fail" ? "rejected" as const
+          : job.role === "worker" && task?.artifact_job_id === job.id ? "accepted" as const
+          : latestReviewer && task?.state.kind === "completed" && decision?.verdict === "pass" ? "accepted" as const
+          : "unknown" as const
+        return {
         id: job.id,
         taskID: job.task_id,
         role: job.role,
@@ -198,7 +226,10 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
         ...(job.started_at === undefined ? {} : { startedAt: job.started_at }),
         ...(job.finished_at === undefined ? {} : { finishedAt: job.finished_at }),
         ...(job.error ? { error: job.error } : {}),
-      })),
+        ...(decision ? { reviewVerdict: decision.verdict } : {}),
+        ...(acceptance ? { acceptance } : {}),
+        ...(result?.reason ? { acceptanceReason: result.reason } : {}),
+      }}),
     }
   } catch {
     return { execution: executionSnapshot, tasks: [], jobs: [] }

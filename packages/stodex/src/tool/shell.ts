@@ -5,7 +5,7 @@ import * as Tool from "./tool"
 import path from "path"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
-import { assertCoordinatorPathAccess, assertCoordinatorShellAccess } from "./coordinator-boundary"
+import { assertCoordinatorPathAccess, assertCoordinatorShellAccess, coordinatorTaskScratch } from "./coordinator-boundary"
 import { lazy } from "@/util/lazy"
 import { Language, type Node } from "web-tree-sitter"
 
@@ -75,6 +75,8 @@ const SWITCHES = new Set(["-confirm", "-debug", "-force", "-nonewline", "-recurs
 type Part = {
   type: string
   text: string
+  start: number
+  end: number
 }
 
 type Scan = {
@@ -104,7 +106,7 @@ function parts(node: Node) {
       for (let j = 0; j < child.childCount; j++) {
         const item = child.child(j)
         if (!item || item.type === "command_argument_sep" || item.type === "redirection") continue
-        out.push({ type: item.type, text: item.text })
+        out.push({ type: item.type, text: item.text, start: item.startIndex, end: item.endIndex })
       }
       continue
     }
@@ -118,7 +120,7 @@ function parts(node: Node) {
     ) {
       continue
     }
-    out.push({ type: child.type, text: child.text })
+    out.push({ type: child.type, text: child.text, start: child.startIndex, end: child.endIndex })
   }
   return out
 }
@@ -129,6 +131,45 @@ function source(node: Node) {
 
 function commands(node: Node) {
   return node.descendantsOfType("command").filter((child): child is Node => Boolean(child))
+}
+
+// Search patterns and exclusion filters are data, not filesystem targets.
+// Mask only literal arguments of known commands; executable interpolation and
+// every other argument still go through the coordinator boundary.
+function coordinatorCommand(root: Node, command: string, ps: boolean) {
+  const masked: Part[] = []
+  for (const node of commands(root)) {
+    const args = parts(node)
+    const name = unquote(args[0]?.text ?? "").toLowerCase()
+    const search = name === "rg" || name === "grep"
+    const selectString = ps && name === "select-string"
+    if (!search && !selectString && name !== "get-childitem") continue
+    let pattern = search && !args.some(arg => ["-e", "--regexp", "-f", "--file", "--files"].includes(unquote(arg.text)))
+    for (let index = 1; index < args.length; index++) {
+      const arg = args[index]!
+      const text = unquote(arg.text)
+      const previous = unquote(args[index - 1]!.text).toLowerCase()
+      const exclusion = name === "get-childitem" && previous === "-exclude" ||
+        search && (["-g", "--glob", "--iglob"].includes(previous) && text.startsWith("!") ||
+          /^(?:--(?:i?glob)=|-g)!/.test(text) ||
+          previous === "--exclude" || previous === "--exclude-dir" || /^--exclude(?:-dir)?=/.test(text))
+      const explicitPattern = search && (["-e", "--regexp"].includes(previous) || /^--regexp=/.test(text)) ||
+        selectString && previous === "-pattern"
+      // Values following other flags can be paths or program arguments.
+      const flagValue = index > 1 && args[index - 1]!.text.startsWith("-") &&
+        !["-n", "-i", "-l", "-c", "-H", "-h", "-r", "-R", "--hidden", "--no-ignore", "--files-with-matches", "--fixed-strings"].includes(args[index - 1]!.text)
+      const positionalPattern = pattern && !text.startsWith("-") && !flagValue
+      if (positionalPattern || explicitPattern) pattern = false
+      const literal = arg.text.replace(/^--(?:regexp|i?glob|exclude(?:-dir)?)=/, "")
+      if ((exclusion || explicitPattern || positionalPattern) &&
+        (/^'(?:[^']|'')*'$/.test(literal) || /^"(?:[^"\\]|\\.)*"$/.test(literal) ||
+          !/[()<>{};|&"'`\s]/.test(literal)) &&
+        // Even inside double quotes, these can execute or expand to code.
+        !dynamic(text, ps)) masked.push(arg)
+    }
+  }
+  return masked.sort((a, b) => b.start - a.start)
+    .reduce((text, part) => text.slice(0, part.start) + " ".repeat(part.end - part.start) + text.slice(part.end), command)
 }
 
 function unquote(text: string) {
@@ -145,10 +186,10 @@ function home(text: string) {
   return text
 }
 
-function envValue(key: string) {
-  if (process.platform !== "win32") return process.env[key]
-  const name = Object.keys(process.env).find((item) => item.toLowerCase() === key.toLowerCase())
-  return name ? process.env[name] : undefined
+function envValue(key: string, env: NodeJS.ProcessEnv) {
+  if (process.platform !== "win32") return env[key]
+  const name = Object.keys(env).find((item) => item.toLowerCase() === key.toLowerCase())
+  return name ? env[name] : undefined
 }
 
 function auto(key: string, cwd: string, shell: string) {
@@ -158,10 +199,10 @@ function auto(key: string, cwd: string, shell: string) {
   if (name === "PSHOME") return path.dirname(shell)
 }
 
-function expand(text: string, cwd: string, shell: string) {
+function expand(text: string, cwd: string, shell: string, env: NodeJS.ProcessEnv) {
   const out = unquote(text)
-    .replace(/\$\{env:([^}]+)\}/gi, (_, key: string) => envValue(key) || "")
-    .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (_, key: string) => envValue(key) || "")
+    .replace(/\$\{env:([^}]+)\}/gi, (_, key: string) => envValue(key, env) || "")
+    .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (_, key: string) => envValue(key, env) || "")
     .replace(/\$(HOME|PWD|PSHOME)(?=$|[\\/])/gi, (_, key: string) => auto(key, cwd, shell) || "")
   return home(out)
 }
@@ -374,8 +415,8 @@ export const ShellTool = Tool.define(
       return path.resolve(root, text)
     })
 
-    const argPath = Effect.fn("ShellTool.argPath")(function* (arg: string, cwd: string, ps: boolean, shell: string) {
-      const text = ps ? expand(arg, cwd, shell) : home(unquote(arg))
+    const argPath = Effect.fn("ShellTool.argPath")(function* (arg: string, cwd: string, ps: boolean, shell: string, env: NodeJS.ProcessEnv) {
+      const text = ps ? expand(arg, cwd, shell, env) : home(unquote(arg))
       const file = text && prefix(text)
       if (!file || dynamic(file, ps)) return
       const next = ps ? provider(file) : file
@@ -390,6 +431,7 @@ export const ShellTool = Tool.define(
       shell: string,
       instance: InstanceContext,
       sessionID: string,
+      env: NodeJS.ProcessEnv,
     ) {
       const scan: Scan = {
         dirs: new Set<string>(),
@@ -405,7 +447,7 @@ export const ShellTool = Tool.define(
 
         if (cmd && (FILES.has(cmd) || (shellKind === "cmd" && CMD_FILES.has(cmd)))) {
           for (const arg of pathArgs(command, ps, shellKind === "cmd")) {
-            const resolved = yield* argPath(arg, cwd, ps, shell)
+            const resolved = yield* argPath(arg, cwd, ps, shell, env)
             yield* Effect.logInfo("resolved path", { arg, resolved })
             if (!resolved) continue
             assertCoordinatorPathAccess({
@@ -430,14 +472,17 @@ export const ShellTool = Tool.define(
     })
 
     const shellEnv = Effect.fn("ShellTool.shellEnv")(function* (ctx: Tool.Context, cwd: string) {
+      const instance = yield* InstanceState.context
+      const scratch = coordinatorTaskScratch(instance.directory, ctx.sessionID)
       const extra = yield* plugin.trigger(
         "shell.env",
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
       return {
-        ...process.env,
-        ...extra.env,
+        ...Object.fromEntries(Object.entries({ ...process.env, ...extra.env }).filter(([key]) =>
+          !scratch || !["tmpdir", "tmp", "temp"].includes(key.toLowerCase()))),
+        ...(scratch ? { TMPDIR: scratch, TMP: scratch, TEMP: scratch } : {}),
       }
     })
 
@@ -658,7 +703,6 @@ export const ShellTool = Tool.define(
                 : scope && (scope.role === "worker" || scope.role === "reviewer")
                   ? path.resolve(instanceCtx.directory, scope.workdir)
                   : instanceCtx.directory
-              assertCoordinatorShellAccess(instanceCtx.directory, ctx.sessionID, params.command, cwd)
               if (ctx.extra?.["memoryInternal"] && !MemoryShellReadOnly.check(params.command)) {
                 throw new Error(
                   "Only read-only shell commands are permitted in this context (ls, find, grep, cat, stat, wc, head, tail, and similar)",
@@ -678,11 +722,14 @@ export const ShellTool = Tool.define(
                 if (plan) assertCompletionTimeout(plan, params.command, cwd, timeout, name)
               }
               const ps = Shell.ps(shell)
+              const env = yield* shellEnv(ctx, cwd)
               yield* Effect.scoped(
                 Effect.gen(function* () {
                   const tree = yield* Effect.acquireRelease(parse(params.command, ps), (tree) =>
                     Effect.sync(() => tree.delete()),
                   )
+                  assertCoordinatorShellAccess(instanceCtx.directory, ctx.sessionID,
+                    coordinatorCommand(tree.rootNode, params.command, ps), cwd)
                   if (
                     ctx.extra?.["memoryInternal"] &&
                     !MemoryShellReadOnly.checkParsed(
@@ -694,7 +741,7 @@ export const ShellTool = Tool.define(
                       "Only read-only shell commands are permitted in this context (ls, find, grep, cat, stat, wc, head, tail, and similar)",
                     )
                   }
-                  const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx, ctx.sessionID)
+                  const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx, ctx.sessionID, env)
                   if (!containsPath(cwd, instanceCtx)) scan.dirs.add(cwd)
                   for (const directory of scan.dirs)
                     assertCoordinatorPathAccess({
@@ -712,7 +759,7 @@ export const ShellTool = Tool.define(
                   shell,
                   command: params.command,
                   cwd,
-                  env: yield* shellEnv(ctx, cwd),
+                  env,
                   timeout,
                 },
                 ctx,

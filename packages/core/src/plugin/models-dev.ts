@@ -187,7 +187,7 @@ export const ModelsDevPlugin = define({
               const id = ModelV2.ID.make(model.id)
               const draft = models.get(id) ?? (ModelV2.Info.empty(providerID, id) as ModelV2.MutableInfo)
               applyModel(draft, model, { cost: baseCost, package: item.npm })
-              applyModelPolicy(draft, provider)
+              applyModelPolicy(draft, provider, true, effortControls(model))
               models.set(id, draft)
               for (const [mode, options] of Object.entries(model.experimental?.modes ?? {})) {
                 const id = ModelV2.ID.make(`${model.id}-${mode}`)
@@ -198,7 +198,7 @@ export const ModelsDevPlugin = define({
                   request: options.provider,
                   package: item.npm,
                 })
-                applyModelPolicy(draft, provider)
+                applyModelPolicy(draft, provider, true, effortControls(model))
                 models.set(id, draft)
               }
             }
@@ -212,3 +212,13 @@ export const ModelsDevPlugin = define({
     )
   }),
 })
+
+function effortControls(model: ModelsDev.Model) {
+  const options = model.reasoning_options?.filter((item) => item.type === "effort")
+  if (!options?.length) return undefined
+  const efforts = options.flatMap((item) => item.values).filter((value): value is string => value !== null)
+  return {
+    efforts,
+    toggle: efforts.includes("none") || model.reasoning_options!.some((item) => item.type === "toggle"),
+  }
+}

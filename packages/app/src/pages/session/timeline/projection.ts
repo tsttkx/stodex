@@ -28,6 +28,11 @@ export function createTimelineProjection(input: {
       }
       result.set(message.parentID, [message])
     })
+    // The synchronization store is ID-sorted for binary lookup. Workflow
+    // notification IDs contain hashes, so that order is not chronological.
+    result.forEach((messages) =>
+      messages.sort((left, right) => left.time.created - right.time.created || left.id.localeCompare(right.id)),
+    )
     return result
   })
   const activeMessageID = createMemo(() => {

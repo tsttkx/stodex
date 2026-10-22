@@ -65,7 +65,7 @@
   cursor: default;
 }
 .web-workflows [role="alert"] {
-  color: var(--text-critical-base);
+  color: var(--text-diff-delete-base);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -187,17 +187,17 @@
   background: var(--surface-base-hover);
 }
 .web-workflow-status[data-status="completed"] {
-  color: var(--text-success-base);
-  background: color-mix(in srgb, var(--text-success-base) 8%, transparent);
+  color: var(--text-diff-add-base);
+  background: color-mix(in srgb, var(--text-diff-add-base) 8%, transparent);
 }
 .web-workflow-status[data-status="failed"] {
-  color: var(--text-critical-base);
-  background: color-mix(in srgb, var(--text-critical-base) 8%, transparent);
+  color: var(--text-diff-delete-base);
+  background: color-mix(in srgb, var(--text-diff-delete-base) 8%, transparent);
 }
 .web-workflow-status[data-status="permission"],
 .web-workflow-status[data-status="paused"] {
-  color: var(--text-warning-base);
-  background: color-mix(in srgb, var(--text-warning-base) 8%, transparent);
+  color: var(--icon-warning-active);
+  background: color-mix(in srgb, var(--icon-warning-active) 8%, transparent);
 }
 .web-workflow-status[data-status="running"] {
   color: var(--text-interactive-base);

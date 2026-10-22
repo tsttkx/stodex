@@ -3,7 +3,8 @@ import { InstanceState } from "@/effect/instance-state"
 import { Session } from "@/session/session"
 import { PartID } from "@/session/schema"
 import { Tool } from "./tool"
-import { submitCoordinatorReviewDecision } from "./coordinator-state"
+import { submitCoordinatorReviewDecision, coordinatorSessionScope, getCoordinatorExecution } from "./coordinator-state"
+import { harvestToolExecutions } from "./coordinator-evidence"
 
 const ReviewVerdictParams = Schema.Struct({
   verdict: Schema.Literals(["pass", "fail", "invalid_spec", "insufficient_context"]).annotate({
@@ -51,6 +52,33 @@ export const CoordinatorReviewVerdictTool = Tool.define(
           const report = params.report?.trim()
           if (report === "") throw new Error("The audit report must not be empty")
           const instance = yield* InstanceState.context
+          const scope = coordinatorSessionScope(instance.directory, ctx.sessionID)
+          const execution = scope ? getCoordinatorExecution(instance.directory, scope.execution_id) : null
+          if (execution && scope?.task_id && (params.verdict === "pass" || params.verdict === "fail")) {
+            const { checkReviewSubmission } = yield* Effect.promise(() => import("./coordinator"))
+            const transcript = yield* sessions.messages({ sessionID: ctx.sessionID }).pipe(Effect.orDie)
+            const evidence = harvestToolExecutions(transcript.flatMap((message) => message.parts))
+            const checked = checkReviewSubmission(
+              execution,
+              scope.task_id,
+              ctx.sessionID,
+              report ??
+                transcript
+                  .flatMap((message) =>
+                    message.info.role === "assistant"
+                      ? message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+                      : [],
+                  )
+                  .at(-1) ??
+                "",
+              params.verdict === "pass" ? "PASS" : "FAIL",
+              evidence,
+            )
+            if (!checked.ok)
+              throw new Error(
+                `尚未接受审查结论：${checked.reason}。在当前会话补齐所缺验证或报告后重新提交，保留已完成的检查，不要整轮重做。`,
+              )
+          }
           const decision = submitCoordinatorReviewDecision({
             project_directory: instance.directory,
             session_id: ctx.sessionID,

@@ -1,7 +1,7 @@
 export * as SessionRunnerModel from "./model"
 
 import { makeLocationNode } from "../../effect/app-node"
-import { clampEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
+import { resolveEffort, requireEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
 import { ANTHROPIC_THINKING } from "@stodex-ai/omp/thinking-budgets"
 import { HttpOptions, mergeJsonRecords, type Model } from "@stodex-ai/llm"
 import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
@@ -51,7 +51,7 @@ export class VariantUnavailableError extends Schema.TaggedErrorClass<VariantUnav
   },
 ) {
   override get message() {
-    return `Variant unavailable for ${this.providerID}/${this.modelID}: ${this.variant}`
+    return `Variant unavailable for ${this.providerID}/${this.modelID}: ${this.variant}. Select a supported effort; no lower effort was substituted.`
   }
 }
 
@@ -184,8 +184,8 @@ const withVariant = (
         model.variants.find((item) => ["none", "minimal", "low", "medium", "xhigh", "max"].includes(item.id))?.id)
   const requested = variantID === "default" || variantID === undefined ? (model.request.variant ?? fallback) : variantID
   const id =
-    requested && model.thinking && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(requested)
-      ? clampEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, requested)
+    requested && model.thinking && !model.variants.some((variant) => variant.id === requested)
+      ? (resolveEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, requested) ?? requested)
       : requested
   const variant = model.variants.find((item) => item.id === id)
   if (!variant && id !== undefined)
@@ -194,6 +194,23 @@ const withVariant = (
         providerID: model.providerID,
         modelID: model.id,
         variant: ModelV2.VariantID.make(id),
+      }),
+    )
+  const configuredEffort = [body.reasoning, body.output_config]
+    .flatMap((value) => (typeof value === "object" && value !== null && "effort" in value ? [value.effort] : []))
+    .concat(body.reasoning_effort === undefined ? [] : [body.reasoning_effort])
+    .find((value): value is string => typeof value === "string")
+  if (
+    !variant &&
+    model.thinking &&
+    configuredEffort !== undefined &&
+    resolveEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, configuredEffort) === undefined
+  )
+    return Effect.fail(
+      new VariantUnavailableError({
+        providerID: model.providerID,
+        modelID: model.id,
+        variant: ModelV2.VariantID.make(configuredEffort),
       }),
     )
   return Effect.succeed(
@@ -254,7 +271,7 @@ const anthropicProviderOptions = (model: ModelV2.Info) => {
     const requested = typeof output === "object" && output !== null && "effort" in output ? output.effort : undefined
     const effort =
       typeof requested === "string"
-        ? clampEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, requested)
+        ? requireEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, requested)
         : undefined
     const selected =
       model.capabilities.reasoning === false || thinking?.type === "disabled" || effort === "none"
@@ -427,7 +444,7 @@ export const runtimeOptions = (model: Model) => {
   })()
   const effort = configuredEffort ?? envEffort
   if (model.compatibility?.reasoning !== undefined || model.compatibility?.thinking !== undefined) {
-    const effective = typeof effort === "string" ? clampEffort(model.compatibility, effort) : undefined
+    const effective = typeof effort === "string" ? requireEffort(model.compatibility, effort) : undefined
     return {
       thinking: effective === "none" ? { type: "disabled" as const } : resolvedThinking,
       effort: effective === "none" && model.route.protocol === "anthropic-messages" ? undefined : effective,
@@ -437,17 +454,11 @@ export const runtimeOptions = (model: Model) => {
     model.route.protocol === "anthropic-messages"
       ? ["low", "medium", "high", "max"]
       : ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-  const resolvedEffort =
-    model.route.protocol === "anthropic-messages" &&
-    effort === "max" &&
-    !AnthropicMessages.modelSupportsMaxEffort(model)
-      ? "high"
-      : effort
   return {
     thinking: resolvedThinking,
     effort:
-      typeof resolvedEffort === "number" || values.includes(String(resolvedEffort))
-        ? (resolvedEffort as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | number)
+      typeof effort === "number" || values.includes(String(effort))
+        ? (effort as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | number)
         : undefined,
   }
 }

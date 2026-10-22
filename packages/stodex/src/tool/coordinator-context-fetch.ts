@@ -55,11 +55,13 @@ export const CoordinatorContextFetchTool = Tool.define(
             throw new Error(`Path is outside the task capsule: ${request.path}`)
           const absolute = path.resolve(execution.project_directory, relative)
           const project = path.resolve(execution.project_directory)
+          const artifactRelative = path.relative(path.join(execution.directory, "artifacts"), absolute).replaceAll("\\", "/")
+          const internalReport = /^[A-Za-z0-9][A-Za-z0-9._-]*\/deliverables\/.+/.test(artifactRelative) && !artifactRelative.split("/").includes("..")
           if (
             !absolute.startsWith(project + path.sep) ||
             /^(?:\/|[a-z]:)/i.test(relative) ||
             relative.split("/").some((part) => part === "..") ||
-            relative.split("/")[0]?.toLowerCase() === ".stodex"
+            (relative.split("/")[0]?.toLowerCase() === ".stodex" && !internalReport)
           )
             throw new Error("Capsule path escaped the project output scope")
           const segments = path.relative(project, absolute).split(path.sep)

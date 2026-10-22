@@ -252,11 +252,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const selected = () => scope()?.variant
     const variantFor = (model: ReturnType<typeof current>) => {
       if (!model) return
+      // Explicit Auto must not resurrect an older per-model saved effort.
+      if (selected() === null) return
       const variants = Object.keys(model.variants ?? {})
-      const resolved = resolveModelVariant({ variants, selected: selected(), configured: configured(model) })
+      const resolved = resolveModelVariant({ variants, selected: selected(), configured: configured(model), model })
       if (resolved) return resolved
       const saved = models.variant.get({ providerID: model.provider.id, modelID: model.id })
-      if (saved && variants.includes(saved)) return saved
+      return resolveModelVariant({ variants, selected: saved, configured: undefined, model })
     }
 
     const snapshot = () => {
@@ -342,7 +344,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         list() {
           const item = current()
           if (!item?.variants) return []
-          return Object.keys(item.variants)
+          return Object.entries(item.variants)
+            .filter(([, variant]) => variant.disabled !== true)
+            .map(([id]) => id)
         },
         set(value: string | undefined) {
           startTransition(() =>

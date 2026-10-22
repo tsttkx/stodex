@@ -60,6 +60,11 @@ it.instance("generated SDK reads cumulative session usage through the real HttpA
     [projected.id]: { tokenCount: 380, toolCount: 1 },
     [legacy.id]: { tokenCount: 230, toolCount: 0 },
   })
+  const unmeasured = yield* sessions.create({})
+  const unknown = yield* Effect.promise(() => sdk.session.usage({ sessionIDs: [unmeasured.id], mode: "context" }))
+  expect(unknown.data).toEqual({
+    [unmeasured.id]: { tokenCount: 0, toolCount: 0, usageKnown: false },
+  })
 
   const limit = yield* Effect.promise(() => sdk.session.usage({ sessionIDs: Array.from({ length: 100 }, () => projected.id) }))
   expect(limit.response.status).toBe(200)

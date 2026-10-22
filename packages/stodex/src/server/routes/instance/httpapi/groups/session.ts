@@ -182,7 +182,11 @@ export const SessionApi = HttpApi.make("session")
             sessionIDs: Schema.Array(SessionID).check(Schema.isMaxLength(100)),
             mode: Schema.optional(Schema.Literal("context")),
           }),
-          success: Schema.Record(Schema.String, Schema.Struct({ tokenCount: Schema.Finite, toolCount: Schema.Finite })),
+          success: Schema.Record(Schema.String, Schema.Struct({
+            tokenCount: Schema.Finite,
+            toolCount: Schema.Finite,
+            usageKnown: Schema.optional(Schema.Boolean),
+          })),
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.usage",

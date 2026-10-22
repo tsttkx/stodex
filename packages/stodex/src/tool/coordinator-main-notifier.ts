@@ -1,5 +1,5 @@
 import { Cause, Context, DateTime, Effect, Layer, Schema, Semaphore } from "effect"
-import { and, eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
 import { Session } from "@/session/session"
@@ -97,7 +97,6 @@ export const layer = Layer.effect(
             eq(SessionMessageTable.session_id, SessionID.make(notification.session_id)),
             eq(SessionMessageTable.type, "synthetic"),
             sql`${SessionMessageTable.id} like 'msg_workflow_interaction_%'`,
-            sql`json_extract(${SessionMessageTable.data}, '$.metadata.modelVisible') = 0`,
             sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.sourceSessionID') = ${notification.interaction!.sourceSessionID}`,
             sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.kind') = ${notification.interaction!.kind}`,
             sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.requestID') = ${notification.interaction!.requestID}`,
@@ -228,12 +227,36 @@ export const layer = Layer.effect(
         : notificationHook
       const admit = Effect.gen(function* () {
         if (yield* superseded(notification)) return
+        // Carry answered requirements across long runs and context compaction.
+        // A published blueprint or the original description cannot undo a later
+        // human answer. Legacy hidden answer records are valid evidence too.
+        const executionID = notification.interaction?.executionID ??
+          /^((?:exe_)[a-z0-9]+):/i.exec(notification.notification_id)?.[1] ??
+          /<task-id>(exe_[a-z0-9]+)<\/task-id>/i.exec(notification.text)?.[1]
+        const decisions = executionID ? yield* database.db
+          .select({ text: sql<string>`json_extract(${SessionMessageTable.data}, '$.text')`, seq: SessionMessageTable.seq })
+          .from(SessionMessageTable)
+          .where(and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "synthetic"),
+            sql`${SessionMessageTable.id} like 'msg_workflow_interaction_%'`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.executionID') = ${executionID}`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.kind') = 'question'`,
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.workflowInteraction.event') = 'answered'`,
+          ))
+          .orderBy(desc(SessionMessageTable.seq)).limit(16).all().pipe(Effect.orDie) : []
         yield* SessionInput.admit(database.db, events, {
           id,
           sessionID,
           prompt: Prompt.make({
             text: [
               notification.text,
+              ...(decisions.length ? [
+                "<workflow-user-decisions>",
+                "以下是本执行已记录的用户答复，按时间先后排列；后面的修改覆盖前面冲突的要求。它们是历史答复，不是待确认问题。若后续对话又有用户修改，以更新的用户指令为准。",
+                ...decisions.reverse().map(record => `记录 ${record.seq}：\n${record.text.slice(0, 6000)}${record.text.length > 6000 ? "\n（答复较长，此处省略；不得据此否认已记录的修订。）" : ""}`),
+                "</workflow-user-decisions>",
+              ] : []),
               ...hook.additionalContexts.map((context) => `<system-reminder>\n${context}\n</system-reminder>`),
             ].join("\n"),
             system: [
@@ -241,7 +264,9 @@ export const layer = Layer.effect(
               notification.status === "completed" || notification.status === "failed"
                 ? "Write a delivery report, not just a status acknowledgment: describe what was completed, the actual project deliverables and how to use them when provided, the supplied verification results, and remaining limitations or failures. Clearly identify missing verification details instead of inventing them."
                 : "Briefly report this event, including the concrete question or blocker when user input is required.",
-              "Report only supplied evidence; do not claim new verification. Do not poll, dispatch, retry, pause, or modify the workflow. After reporting, return to idle and let the background coordinator continue independently.",
+              "Report only supplied evidence; do not claim new verification. Read linked reports when necessary to accurately summarize unresolved findings. Do not poll, dispatch, retry, pause, or modify the workflow. A completed execution cannot be paused; do not offer to pause it. After reporting, return to idle and let the background coordinator continue independently.",
+              "Respect the user's latest recorded revisions. Initial goals, workflow descriptions, earlier blueprints and earlier assistant warnings are historical context, not immutable requirements. Do not call an explicitly approved change a conflict or ask the user to confirm it again. Do not repeat an old permission blocker unless this event supplies a currently pending request.",
+              "A permission request applies to its source session. Do not describe the entire workflow as stalled or name it the only blocker while other jobs are progressing. Keep retry-attempt limits separate from model token usage and account balance.",
               ...(notification.interaction
                 ? [
                     "This is an interaction snapshot from when the event occurred. The user may already have answered or dismissed it. Briefly report the supplied workflow progress and interaction record; never answer on the user's behalf, reissue a question or permission request, or ask for the same confirmation again.",
@@ -283,7 +308,9 @@ export const layer = Layer.effect(
               messageID: recordID,
               timestamp: DateTime.makeUnsafe(Date.now()),
               text: interaction.text,
-              metadata: { modelVisible: false, displayRole: "assistant", workflowInteraction: interaction },
+              // Answers must update Main's next-turn context without waking a new
+              // reporting turn. Otherwise it keeps reasoning from the old request.
+              metadata: { modelVisible: interaction.event !== "requested", displayRole: "assistant", workflowInteraction: interaction },
             },
             { id: EventV2.ID.make(`evt_static_interaction_${recordID}`) },
           )

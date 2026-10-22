@@ -29,6 +29,28 @@ const dynamic: DynamicWorkflowRunProgress = {
 }
 
 describe("Web CCB Workflow data boundary", () => {
+  test("one blocked task does not move a phase with running work into completed history", () => {
+    const coordinator: CoordinatorState = {
+      executions: [],
+      execution: { id: "mixed", status: "active", graphRevision: 1, createdAt: 1 },
+      tasks: ["blocked", "running", "pending"].map((status, index) => ({
+        id: `t-${index}`,
+        title: `Candidate ${index}`,
+        phase: 1,
+        phaseName: "Research",
+        status,
+        stateKind: status,
+        retryCount: 0,
+        reviewEscalated: false,
+        dependencies: [],
+      })),
+      jobs: [],
+    }
+    const item = workflowItems(coordinator, [], new Set(), new Set(), [], {}, {})[0]
+    expect(workflowPhases(item)).toEqual([{ id: "1", name: "Research", status: "running", done: 0, total: 3 }])
+    expect(item.tasks?.[0].status).toBe("blocked")
+  })
+
   test.each(["active", "cancelled"])(
     "Static phase follows a blocked task instead of three completed attempts (%s)",
     (status) => {

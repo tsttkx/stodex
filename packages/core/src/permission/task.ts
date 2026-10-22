@@ -58,7 +58,7 @@ export function evaluate(input: {
   const effects = [agent?.effect ?? "ask", session?.effect ?? "allow", effective?.effect ?? "allow"]
   const policy = [[...input.principal.agentRules, ...input.plan], input.principal.sessionRules, input.principal.effectiveSessionRules]
     .flatMap((rules) => match(rules.filter((rule) => rule.origin !== "mode")) ?? [])
-  const explicitAsk = input.principal.mode === "auto" && policy.some((rule) => rule.effect === "ask")
+  const explicitAsk = input.principal.mode === "auto" && policy.some((rule) => rule.effect === "ask" && rule.origin !== "default")
   return {
     effect: effects.includes("deny") || policy.some((rule) => rule.effect === "deny")
       ? "deny"

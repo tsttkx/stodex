@@ -308,6 +308,7 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                               teamTask: {
                                 taskID: entry.taskID,
                                 childSessionID: childID,
+                                completedAt: chosen.completed_at ?? chosen.started_at,
                                 inputIDs: entry.result?.inputIDs ?? [inputID],
                               },
                             },
@@ -317,6 +318,7 @@ export const make = Effect.fn("TeamTask.make")(function* (runner: {
                               teamTask: {
                                 taskID: entry.taskID,
                                 childSessionID: childID,
+                                completedAt: chosen.completed_at ?? chosen.started_at,
                                 inputIDs: entry.result?.inputIDs ?? [inputID],
                               },
                             },

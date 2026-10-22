@@ -8,6 +8,7 @@ import { LayerNode } from "../src/effect/layer-node"
 import { Database } from "../src/database/database"
 import { EventV2 } from "../src/event"
 import { Global } from "../src/global"
+import { Hook } from "../src/hook"
 import { Git } from "../src/git"
 import { AppProcess } from "../src/process"
 import { FSUtil } from "../src/fs-util"
@@ -28,6 +29,8 @@ import { AgentViewWorktree } from "../src/session/agent-view-worktree"
 import { BackgroundJob } from "../src/background-job"
 import { SessionMessage } from "../src/session/message"
 import { SessionEvent } from "../src/session/event"
+import { updateMetadata } from "../src/session/info"
+import { Shell } from "../src/shell"
 import { tmpdir } from "./fixture/tmpdir"
 
 async function git(directory: string, args: string[]) {
@@ -58,6 +61,8 @@ test.each([
   "cancel-lazy-waiter",
   "cancel-lazy-commit",
   "monitor-guard",
+  "plain-concurrent",
+  ...(process.platform === "win32" ? ["powershell-read" as const] : []),
 ] as const)(
   "session worktree actual Git and permission boundary: %s",
   async (scenario) => {
@@ -69,17 +74,20 @@ test.each([
       const external = path.join(temp.path, "external")
       yield* Effect.promise(async () => {
         await mkdir(source)
-        await git(source, ["init"])
-        await git(source, ["config", "user.name", "Worktree Test"])
-        await git(source, ["config", "user.email", "worktree@example.test"])
         await Bun.write(path.join(source, "seed"), "initial")
-        await git(source, ["add", "."])
-        await git(source, ["commit", "-m", "initial"])
-        await git(source, ["worktree", "add", "--detach", external])
+        if (scenario !== "plain-concurrent") {
+          await git(source, ["init"])
+          await git(source, ["config", "user.name", "Worktree Test"])
+          await git(source, ["config", "user.email", "worktree@example.test"])
+          await git(source, ["add", "."])
+          await git(source, ["commit", "-m", "initial"])
+          await git(source, ["worktree", "add", "--detach", external])
+        }
         await Bun.write(
           path.join(source, "stodex.json"),
           JSON.stringify({
             autoMemoryEnabled: false,
+            ...(scenario === "powershell-read" ? { shell: Shell.acceptable("pwsh") } : {}),
             agents: {
               build: { permissions: [{ action: "*", resource: "*", effect: "allow" }] },
             },
@@ -137,11 +145,9 @@ test.each([
             scenario === "workflow"
               ? { staticWorkflow: {} }
               : {
-                  ...(
-                    scenario.startsWith("cancel-lazy") || scenario === "monitor-guard"
-                      ? { agentView: { background: true } }
-                      : {}
-                  ),
+                  ...(scenario.startsWith("cancel-lazy") || scenario === "monitor-guard" || scenario === "plain-concurrent"
+                    ? { agentView: { background: true } }
+                    : {}),
                   permissionMode:
                     scenario === "bypass" ? "bypassPermissions" : scenario === "auto" ? "auto" : "default",
                 },
@@ -150,6 +156,146 @@ test.each([
             ...(scenario === "deny" ? [{ action: "EnterWorktree", resource: "*", effect: "deny" as const }] : []),
           ],
         })
+        if (scenario === "plain-concurrent") {
+          const gate = yield* AgentViewWorktree.make.pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+          const hooks = yield* Hook.Service.pipe(Effect.provide(locations.get(parent.location).pipe(Layer.orDie)))
+          const started = yield* Deferred.make<void>()
+          const released = yield* Deferred.make<void>()
+          const writing = yield* gate.run(
+            { sessionID: parent.id, callID: "long-write", name: "write", args: { path: "first" } },
+            () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(released))),
+          ).pipe(Effect.forkScoped)
+          yield* Deferred.await(started)
+          const child = yield* sessions.create({ parentID: parent.id, location: parent.location })
+          for (const sessionID of [parent.id, child.id]) {
+            yield* gate.run({ sessionID, callID: "parallel-write", name: "write", args: { path: sessionID } },
+              (session) => Effect.promise(() => Bun.write(path.join(session.location.directory, sessionID), "written")))
+            expect(yield* Effect.promise(() => Bun.file(path.join(source, sessionID)).text())).toBe("written")
+            expect(String((yield* sessions.get(sessionID)).location.directory)).toBe(source)
+          }
+          // Hook-backed plain directories still require a safe migration boundary.
+          const registered = yield* hooks.register({ event: "WorktreeCreate", hooks: [{ type: "command", command: "must-not-run" }] })
+          expect(hooks.hasWorktreeCreate?.(parent.id)).toBe(true)
+          const blocked = yield* gate.run(
+            { sessionID: parent.id, callID: "hook-write", name: "write", args: { path: "blocked" } },
+            () => Effect.die("Hook migration must not overlap an active writer"),
+          ).pipe(Effect.exit)
+          expect(Exit.isFailure(blocked)).toBe(true)
+          if (Exit.isFailure(blocked)) expect(Cause.pretty(blocked.cause)).toContain("write already running")
+          yield* hooks.unregister(registered)
+          expect(hooks.hasWorktreeCreate?.(parent.id)).toBe(false)
+          yield* Deferred.succeed(released, undefined)
+          yield* Fiber.join(writing)
+          // Do not cache unsupported status: git init must enable isolation later.
+          yield* Effect.promise(async () => {
+            await git(source, ["init"])
+            await git(source, ["config", "user.name", "Worktree Test"])
+            await git(source, ["config", "user.email", "worktree@example.test"])
+            await git(source, ["add", "."])
+            await git(source, ["commit", "-m", "initial"])
+          })
+          yield* gate.run({ sessionID: parent.id, callID: "git-write", name: "write", args: { path: "isolated" } },
+            (session) => Effect.promise(() => Bun.write(path.join(session.location.directory, "isolated"), "isolated")))
+          expect(String((yield* sessions.get(parent.id)).location.directory)).not.toBe(source)
+          expect(yield* Effect.promise(() => Bun.file(path.join(source, "isolated")).exists())).toBe(false)
+          yield* gate.finish(parent.id, true)
+          return
+        }
+        if (scenario === "powershell-read") {
+          const database = yield* Database.Service
+          const gate = yield* AgentViewWorktree.make.pipe(
+            Effect.provide(locations.get(parent.location).pipe(Layer.orDie)),
+          )
+          const started = yield* Deferred.make<void>()
+          const released = yield* Deferred.make<void>()
+          const writing = yield* gate
+            .run({ sessionID: parent.id, callID: "foreground-write", name: "write", args: { path: "seed" } }, () =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(released))),
+            )
+            .pipe(Effect.forkScoped)
+          yield* Deferred.await(started)
+          yield* updateMetadata(database, events, parent.id, (metadata) => ({
+            ...metadata,
+            agentView: { background: true },
+          }))
+          const read = `Get-Content -Raw -LiteralPath '${path.join(source, "seed").replaceAll("'", "''")}'`
+          const run = (command: string, directory: string) =>
+            Effect.promise(async () => {
+              const child = Bun.spawn(
+                [Shell.acceptable("pwsh"), "-NoProfile", "-NonInteractive", "-Command", command],
+                {
+                  cwd: directory,
+                  stdout: "pipe",
+                  stderr: "pipe",
+                },
+              )
+              const output = await new Response(child.stdout).text()
+              const error = await new Response(child.stderr).text()
+              if (await child.exited) throw new Error(error)
+              return output.trim()
+            })
+          expect(
+            yield* Effect.all(
+              ["bash", "PowerShell"].map((name) =>
+                gate.run({ sessionID: parent.id, callID: name, name, args: { command: read } }, (session) =>
+                  run(read, session.location.directory),
+                ),
+              ),
+              { concurrency: "unbounded" },
+            ),
+          ).toEqual(["initial", "initial"])
+          const listing = `Get-ChildItem -Recurse '${source.replaceAll("'", "''")}' -ErrorAction SilentlyContinue | Select-Object FullName,Length | Format-Table -AutoSize`
+          expect(yield* gate.run({ sessionID: parent.id, callID: "listing", name: "bash", args: { command: listing } },
+            (session) => run(listing, session.location.directory))).toContain("seed")
+          expect(String((yield* sessions.get(parent.id)).location.directory)).toBe(source)
+          const denied = yield* gate
+            .run({ sessionID: parent.id, callID: "concurrent-write", name: "write", args: { path: "result" } }, () =>
+              Effect.die("A concurrent write must not execute"),
+            )
+            .pipe(Effect.exit)
+          expect(Exit.isFailure(denied)).toBe(true)
+          if (Exit.isFailure(denied)) expect(Cause.pretty(denied.cause)).toContain("write already running")
+          yield* Deferred.succeed(released, undefined)
+          yield* Fiber.join(writing)
+          yield* gate.run(
+            { sessionID: parent.id, callID: "isolated-write", name: "write", args: { path: "result" } },
+            (session) => Effect.promise(() => Bun.write(path.join(session.location.directory, "result"), "isolated")),
+          )
+          const moved = yield* sessions.get(parent.id)
+          expect(String(moved.location.directory)).not.toBe(source)
+          expect(
+            yield* gate.run(
+              { sessionID: parent.id, callID: "original-read", name: "bash", args: { command: read } },
+              (session) => run(read, session.location.directory),
+            ),
+          ).toBe("initial")
+          // The settled-input guard must agree with admission, including commands
+          // whose source path becomes explicit after a permission hook.
+          yield* gate.check({ sessionID: parent.id, name: "bash", args: { command: read } })
+          for (const command of [
+            `Set-Content -LiteralPath '${path.join(source, "seed")}' -Value changed`,
+            `${read} | Set-Content -LiteralPath '${path.join(source, "seed")}'`,
+          ]) {
+            expect(
+              (yield* gate
+                .run({ sessionID: parent.id, callID: command, name: "bash", args: { command } }, () =>
+                  Effect.die("A write to the original checkout must not execute"),
+                )
+                .pipe(Effect.result))._tag,
+            ).toBe("Failure")
+          }
+          const write = "Set-Content -LiteralPath local.txt -Value isolated"
+          yield* gate.run(
+            { sessionID: parent.id, callID: "local-write", name: "bash", args: { command: write } },
+            (session) => run(write, session.location.directory),
+          )
+          expect(yield* Effect.promise(() => Bun.file(path.join(source, "seed")).text())).toBe("initial")
+          expect(
+            (yield* Effect.promise(() => Bun.file(path.join(moved.location.directory, "local.txt")).text())).trim(),
+          ).toBe("isolated")
+          expect(yield* gate.finish(parent.id, true)).toMatchObject({ retained: true })
+          return
+        }
         if (["auto", "default", "deny", "bypass"].includes(scenario)) {
           yield* Effect.gen(function* () {
             const permissions = yield* PermissionV2.Service
@@ -232,9 +378,7 @@ test.each([
           })
           expect((yield* gate.withMovement(parent.id, Effect.void).pipe(Effect.result))._tag).toBe("Failure")
           expect(yield* gate.finish(parent.id)).toBeUndefined()
-          expect(yield* Effect.promise(() => Bun.file(path.join(moved.location.directory, ".git")).exists())).toBe(
-            true,
-          )
+          expect(yield* Effect.promise(() => Bun.file(path.join(moved.location.directory, ".git")).exists())).toBe(true)
           yield* Deferred.succeed(secondRelease, undefined)
           yield* jobs.wait({ id: second.id })
           expect(yield* gate.finish(parent.id)).toMatchObject({ retained: false })

@@ -149,11 +149,11 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("lowers Claude effort and clamps max to the source-supported model set", () =>
+  it.effect("rejects unsupported max effort instead of lowering it; preserves supported requests", () =>
     Effect.gen(function* () {
       const sonnet = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
         LLM.request({ model: sonnet46, prompt: "Think.", effort: "max" }),
-      )
+      ).pipe(Effect.flip)
       const opus = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
         LLM.request({ model: opus46, prompt: "Think.", effort: "max" }),
       )
@@ -161,7 +161,7 @@ describe("Anthropic Messages route", () => {
         LLM.request({ model: sonnet46, prompt: "Think.", effort: "low" }),
       )
 
-      expect(sonnet.body.output_config).toEqual({ effort: "high" })
+      expect(sonnet.message).toContain("no lower effort was substituted")
       expect(opus.body.output_config).toEqual({ effort: "max" })
       expect(low.body.output_config).toEqual({ effort: "low" })
       expect(AnthropicMessages.effortBetaHeader(sonnet46, undefined)).toBe(AnthropicMessages.EFFORT_BETA_HEADER)

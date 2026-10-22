@@ -106,7 +106,7 @@ describe("getTabReorderIndex", () => {
 })
 
 describe("createSessionTabs", () => {
-  test.each(["subagents", "terminal:pty_one", "browser:one"])(
+  test.each(["subagents", "workflows", "terminal:pty_one", "browser:one"])(
     "selects %s alongside files without loading it as a file",
     (active) => {
       createRoot((dispose) => {

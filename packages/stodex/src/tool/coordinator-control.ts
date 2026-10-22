@@ -5,6 +5,8 @@ import { BackgroundJob } from "@/background/job"
 import {
   cancelCoordinatorExecution,
   cancelCoordinatorTask,
+  clarifyCoordinatorTask,
+  approveCoordinatorPhase,
   coordinatorSessionScope,
   pauseCoordinatorExecution,
   resolveCoordinatorExecution,
@@ -23,6 +25,8 @@ const ControlParams = Schema.Struct({
     Schema.Literal("cancel_execution"),
     Schema.Literal("cancel_task"),
     Schema.Literal("retry_task"),
+    Schema.Literal("clarify_task"),
+    Schema.Literal("approve_phase"),
   ]).annotate({
     description:
       "pause: take effect immediately — kill in-flight workers/reviewers (uncommitted work discarded, no retry cost; " +
@@ -30,11 +34,18 @@ const ControlParams = Schema.Struct({
       "resume: continue a paused execution — reconciliation re-dispatches from stable states; " +
       "cancel_execution: terminate the whole execution — terminal, cannot be resumed; " +
       "cancel_task: terminate one DAG node permanently (dependents will block until the blueprint changes); " +
-      "retry_task: kill the node's current dispatch and requeue it (counts as rework).",
+      "retry_task: reset the node's retry allowance and requeue it with the supplied clarification. " +
+      "clarify_task: save the user's answer and release a task blocked on needs_input; does not bypass other failures. " +
+      "approve_phase: only after the user explicitly accepts the pending phase checkpoint, approve phase_id at graph_revision. Never infer approval from silence or a prior blueprint approval.",
   }),
   task_id: Schema.optional(Schema.String).annotate({
-    description: "Required by cancel_task and retry_task.",
+    description: "Required by cancel_task, retry_task and clarify_task.",
   }),
+  clarification: Schema.optional(Schema.String).annotate({
+    description: "User's answer or revised requirements. Required by clarify_task; passed to the next worker on retry_task.",
+  }),
+  phase_id: Schema.optional(Schema.Number),
+  graph_revision: Schema.optional(Schema.Number),
   reason: Schema.optional(Schema.String).annotate({
     description:
       "Optional user-facing reason recorded in the execution event log. Required when resume sets allow_unchanged=true.",
@@ -63,8 +74,11 @@ function renderTaskControlResult(action: string, taskID: string, result: Coordin
       "它不会再被自动调度；依赖它的任务将转为 blocked，直到 architect 修改蓝图（移除依赖或发布替代任务）。",
     ].join("\n")
   }
+  if (action === "clarify_task") {
+    return `任务 ${taskID} 已保存用户答复；当前状态：${result.state}。仅等待用户输入的阻塞会解除，其他门禁仍然有效。`
+  }
   return [
-    `任务 ${taskID} 已重置为 waiting（计入返工）${result.killed > 0 ? `，已请求终止 ${result.killed} 个在途 job` : ""}。`,
+    `任务 ${taskID} 已重置为 waiting（自动重试次数已重置）${result.killed > 0 ? `，已请求终止 ${result.killed} 个在途 job` : ""}。`,
     "执行处于 active 时 Reactor 会自动重派；处于 paused 则等 resume 后重派。",
   ].join("\n")
 }
@@ -130,12 +144,23 @@ export const CoordinatorControlTool = Tool.define(
             planning.role === "coordinator"
           return yield* withCoordinatorProcessLock(execution)(
             Effect.gen(function* () {
-              if (params.action === "cancel_task" || params.action === "retry_task") {
+              if (params.action === "approve_phase") {
+                if (!Number.isSafeInteger(params.phase_id) || !Number.isSafeInteger(params.graph_revision)) throw new Error("approve_phase requires phase_id and graph_revision")
+                const result = approveCoordinatorPhase(execution, params.phase_id!, params.graph_revision!)
+                return {
+                  title: `coordinator_control: approve_phase → ${result.ok ? "approved" : "rejected"}`,
+                  metadata: {} as ControlMetadata,
+                  output: result.ok ? `阶段 ${params.phase_id} 已确认，后续调度将继续；原有验收门禁保持有效。` : `阶段确认被拒绝：${result.reason}`,
+                }
+              }
+              if (params.action === "cancel_task" || params.action === "retry_task" || params.action === "clarify_task") {
                 if (!params.task_id) throw new Error(`${params.action} requires task_id`)
                 const result =
                   params.action === "cancel_task"
                     ? cancelCoordinatorTask(execution, params.task_id, params.reason)
-                    : retryCoordinatorTask(execution, params.task_id)
+                    : params.action === "clarify_task"
+                      ? clarifyCoordinatorTask(execution, params.task_id, params.clarification ?? "")
+                      : retryCoordinatorTask(execution, params.task_id, params.clarification)
                 if (result.ok && result.killed > 0) {
                   yield* drainCoordinatorOutbox(execution, background)
                 }

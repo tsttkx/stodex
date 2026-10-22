@@ -21,6 +21,7 @@ import { SessionTable } from "./sql"
 import { SessionStore } from "./store"
 import { TaskIsolation } from "./task-isolation"
 import { isReadOnlyBashCommand } from "../tool/bash-read-only"
+import { isReadOnlyPowerShellCommand, isReadOnlyPowerShellFileRead } from "../tool/powershell-read-only"
 import { parseCommandRaw, PARSE_ABORTED, extractCommandArguments, type Node } from "../tool/bash-ast/parser"
 
 const admission = KeyedMutex.makeUnsafe<SessionSchema.ID>()
@@ -59,7 +60,8 @@ export const make = Effect.gen(function* () {
       if (!session.parentID) return undefined
       const parent = yield* store.get(session.parentID)
       return parent && (!workflow(parent) || (parent.metadata?.dynamicWorkflow && parent.metadata?.taskIsolation))
-        ? yield* protectedState(parent) : undefined
+        ? yield* protectedState(parent)
+        : undefined
     })
   const descendants = (rootID: SessionSchema.ID) =>
     Effect.gen(function* () {
@@ -84,7 +86,7 @@ export const make = Effect.gen(function* () {
       }
       const root = yield* rootFor(session)
       if (workflow(root)) return yield* execute(session)
-      const changes = writable(input.name, input.args, session.location.directory)
+      const changes = yield* writable(input.name, input.args, session.location.directory)
       const token = `${session.id}:${input.callID}`
       return yield* admission
         .withLock(root.id)(
@@ -105,7 +107,8 @@ export const make = Effect.gen(function* () {
               background &&
               !root.metadata?.sessionWorktree &&
               changes &&
-              (moving || (state?.phase === "active" && !prepared.has(root.id)))
+              (moving || (state?.phase === "active" && !prepared.has(root.id))) &&
+              (yield* isolation.canPrepare(root))
             ) {
               if (moving && writes.get(root.id)?.size)
                 return yield* new TaskExecutionError({
@@ -252,7 +255,8 @@ export const make = Effect.gen(function* () {
   const check = (input: { sessionID: SessionSchema.ID; name: string; args: unknown }) =>
     Effect.gen(function* () {
       const session = yield* store.get(input.sessionID)
-      if (!session || (workflow(session) && !(session.metadata?.dynamicWorkflow && session.metadata?.taskIsolation))) return
+      if (!session || (workflow(session) && !(session.metadata?.dynamicWorkflow && session.metadata?.taskIsolation)))
+        return
       const state = yield* protectedState(session)
       const root = yield* rootFor(session)
       const copied = root.metadata?.copiedWorktree
@@ -428,10 +432,21 @@ function workflow(session: SessionSchema.Info) {
 
 function writable(name: string, args: unknown, cwd: string) {
   const tool = name.toLowerCase()
-  if (["write", "edit", "multiedit", "apply_patch", "notebookedit"].includes(tool)) return true
-  if (!["bash", "powershell", "monitor"].includes(tool)) return false
+  if (["write", "edit", "multiedit", "apply_patch", "notebookedit"].includes(tool)) return Effect.succeed(true)
+  if (!["bash", "powershell", "monitor"].includes(tool)) return Effect.succeed(false)
   const command = args && typeof args === "object" && "command" in args ? args.command : undefined
-  return typeof command !== "string" || !isReadOnlyBashCommand(command, cwd)
+  if (typeof command !== "string") return Effect.succeed(true)
+  return usesPowerShell(name).pipe(
+    Effect.map((ps) => !(ps ? isReadOnlyPowerShellCommand(command, cwd) : isReadOnlyBashCommand(command, cwd))),
+  )
+}
+
+function usesPowerShell(name: string) {
+  if (name.toLowerCase() === "powershell") return Effect.succeed(true)
+  return Effect.gen(function* () {
+    const config = Option.getOrUndefined(yield* Effect.serviceOption(Config.Service))
+    return Shell.ps(Shell.acceptable(config ? Config.latest(yield* config.entries(), "shell") : undefined))
+  })
 }
 
 function rejectSourcePath(
@@ -441,6 +456,29 @@ function rejectSourcePath(
   target: string,
   workingDirectory = target,
   protectNested = false,
+) {
+  return Effect.gen(function* () {
+    const command = args && typeof args === "object" && "command" in args ? args.command : undefined
+    // Reading the original files is also allowed by the Read tool. Only verified
+    // PowerShell reads bypass the write-destination check; mixed commands do not.
+    if (
+      ["bash", "powershell", "monitor"].includes(name.toLowerCase()) &&
+      typeof command === "string" &&
+      isReadOnlyPowerShellFileRead(command) &&
+      (yield* usesPowerShell(name))
+    )
+      return
+    yield* rejectWritableSourcePath(name, args, source, target, workingDirectory, protectNested)
+  })
+}
+
+function rejectWritableSourcePath(
+  name: string,
+  args: unknown,
+  source: string,
+  target: string,
+  workingDirectory: string,
+  protectNested: boolean,
 ) {
   if (
     ![

@@ -1,4 +1,4 @@
-import { clampEffort } from "@stodex-ai/omp/runtime"
+import { resolveEffort } from "@stodex-ai/omp/runtime"
 import type { TaskList } from "@stodex-ai/schema/task-list"
 import { Goal } from "@stodex-ai/schema/goal"
 import type { TimestampedHistoryEntry } from "../src-claude/history"
@@ -45,6 +45,7 @@ import type {
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
 import { isStaticWorkflowUnfinished } from "./workflow/status"
+import { createCoordinatorRefresh } from "./workflow/coordinator-refresh"
 import { createSessionRuntime } from "./session-runtime"
 import { completeSessionMetadata } from "./session-metadata"
 import { Identifier } from "./id"
@@ -302,7 +303,7 @@ type AppActions = {
   closeRuntime: () => Promise<void>
   loadSession: (sessionID: string, force?: boolean) => Promise<void>
   clearCompletedTasks: (sessionID: string, listID: string) => Promise<void>
-  getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number }>>
+  getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number; usageKnown?: boolean }>>
   newSession: () => void
   compact: (targetSessionID?: string) => Promise<void>
   send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue", onAdmitted?: () => void) => Promise<void>
@@ -693,7 +694,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     [store, syncSessionPermission],
   )
 
-  const refreshCoordinator = useCallback(
+  const refreshCoordinatorOnce = useCallback(
     async (target = store.getState().sessionID, history?: "include") => {
       if (!target) {
         coordinatorRefreshVersion.current++
@@ -767,6 +768,11 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     },
     [client, store],
   )
+
+  const coalescedCoordinatorRefresh = useMemo(() => createCoordinatorRefresh(refreshCoordinatorOnce), [refreshCoordinatorOnce])
+  const refreshCoordinator = useCallback((target = store.getState().sessionID, history?: "include") =>
+    target ? coalescedCoordinatorRefresh(target, history) : refreshCoordinatorOnce(target, history),
+  [store, coalescedCoordinatorRefresh, refreshCoordinatorOnce])
 
   const refreshDynamicWorkflow = useCallback(() => {
     if (dynamicWorkflowRefresh.current) {
@@ -4201,8 +4207,10 @@ export function selectModel(state: AppState) {
 
 export function supportedVariant(model: ModelChoice | undefined, variant: string | undefined) {
   if (!variant || variant === "default") return variant
-  if (model?.model.thinking && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(variant)) {
-    return clampEffort({ reasoning: model.model.capabilities.reasoning, thinking: model.model.thinking }, variant)
+  if (["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(variant)) {
+    return model?.model.thinking
+      ? resolveEffort({ reasoning: model.model.capabilities.reasoning, thinking: model.model.thinking }, variant) ?? variant
+      : variant
   }
   const variants = model?.model.variants
   const options = variants && Object.hasOwn(variants, variant) ? variants[variant] : undefined

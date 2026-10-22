@@ -14,6 +14,7 @@ import { Global } from "../src/global"
 import { Hook } from "../src/hook"
 import { Location } from "../src/location"
 import { PermissionV2 } from "../src/permission"
+import { AgentPlugin } from "../src/plugin/agent"
 import { Project } from "../src/project"
 import { ProjectTable } from "../src/project/sql"
 import { SessionV2 } from "../src/session"
@@ -35,6 +36,7 @@ import { ToolRegistry } from "../src/tool/registry"
 import type { PermissionV1 } from "../src/v1/permission"
 import { tempLocationLayer } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { agentHost, host } from "./plugin/host"
 
 type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | "dontAsk"
 // Exercise the real UI mode rules without pulling the full terminal type graph
@@ -66,9 +68,23 @@ type Scenario = {
   ruleBeforeMode?: boolean
   legacyMode?: boolean
   omitMode?: boolean
+  builtin?: boolean
+  hostMode?: PermissionMode
 }
 
 const scenarios: Scenario[] = [
+  { name: "auto/builtin-external-read", builtin: true, tool: "read", firstAction: "external_directory", action: "read", resource: "C:/Users/PC/.config/stodex/projects/D--ts5/memory/reference_hot_search_sources.md", count: 1 },
+  { name: "auto/builtin-external-sensitive", builtin: true, tool: "read", firstAction: "external_directory", action: "read", resource: "C:/outside/.env", count: 1 },
+  { name: "auto/builtin-external-edit", builtin: true, tool: "edit", firstAction: "external_directory", action: "edit", count: 1 },
+  { name: "auto/builtin-external-explicit-ask", builtin: true, tool: "read", action: "external_directory", rule: "ask", count: 1 },
+  { name: "auto/builtin-external-explicit-deny", builtin: true, tool: "read", action: "external_directory", rule: "deny", count: 1 },
+  { name: "auto/builtin-external-hook", builtin: true, tool: "read", action: "external_directory", hookAsk: true, count: 1 },
+  { name: "default/builtin-external", builtin: true, tool: "read", action: "external_directory", mode: "default", count: 1 },
+  { name: "acceptEdits/builtin-external", builtin: true, tool: "read", action: "external_directory", mode: "acceptEdits", count: 1 },
+  { name: "auto/builtin-static-external", builtin: true, tool: "read", action: "external_directory", metadata: { staticWorkflow: {} }, count: 1 },
+  { name: "dynamic-child/builtin-external", builtin: true, tool: "read", action: "external_directory", mode: "acceptEdits", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } }, count: 1 },
+  { name: "dynamic-child/auto-host-external", builtin: true, tool: "read", action: "external_directory", mode: "acceptEdits", hostMode: "auto", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } }, count: 1 },
+  { name: "dynamic-child/auto-host-bash", builtin: true, tool: "bash", action: "bash", security: true, mode: "acceptEdits", hostMode: "auto", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } }, count: 3 },
   ...["read", "grep", "glob", "lsp", "skill", "websearch", "webfetch", "mcp__fixture__lookup"].map(tool => ({ name: `auto/${tool}`, tool, action: tool })),
   ...["edit", "write", "apply_patch"].map(tool => ({ name: `auto/${tool}`, tool, action: "edit" })),
   { name: "auto/bash", tool: "bash", action: "bash" },
@@ -111,16 +127,16 @@ const scenarios: Scenario[] = [
   { name: "auto/static-control", tool: "coordinator_control", action: "coordinator_control", rule: "ask" },
   ...["bash", "webfetch", "websearch", "mcp__fixture__lookup", "edit", "external_directory"].map(action => ({
     name: `dynamic-child/${action}${action === "edit" ? "" : "-ask"}`, tool: action === "external_directory" ? "read" : action, action,
-    mode: "acceptEdits" as const, metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "matrix-host", interactive: true } },
+    mode: "acceptEdits" as const, metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } },
     rule: action === "edit" ? "allow" as const : "ask" as const,
   })),
-  { name: "dynamic-child/bash-remember", tool: "bash", action: "bash", mode: "acceptEdits", reply: "always", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "matrix-host", interactive: true } } },
-  { name: "dynamic-child/noninteractive", tool: "bash", action: "bash", mode: "acceptEdits", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "matrix-host", interactive: false } } },
+  { name: "dynamic-child/bash-remember", tool: "bash", action: "bash", mode: "acceptEdits", reply: "always", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } } },
+  { name: "dynamic-child/noninteractive", tool: "bash", action: "bash", mode: "acceptEdits", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: false } } },
   ...["read", "websearch", "webfetch", "mcp__fixture__lookup"].map(action => ({
     name: `dynamic-child/${action}-default`, tool: action, action, mode: "acceptEdits" as const,
-    metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "matrix-host", interactive: true } },
+    metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } },
   })),
-  { name: "dynamic-child/bash-security-remember", tool: "bash", action: "bash", mode: "acceptEdits", security: true, reply: "always", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "matrix-host", interactive: true } } },
+  { name: "dynamic-child/bash-security-remember", tool: "bash", action: "bash", mode: "acceptEdits", security: true, reply: "always", metadata: { dynamicWorkflow: { workflowID: "matrix-workflow", hostSessionID: "ses_matrix_host", interactive: true } } },
   { name: "bypassPermissions/bash-security", tool: "bash", action: "bash", mode: "bypassPermissions", security: true },
   { name: "acceptEdits/external_directory", tool: "read", action: "external_directory", mode: "acceptEdits" },
   { name: "parallel/workflow-launch-remember", tool: "workflow", action: "workflow.start", batch: true, reply: "always" },
@@ -189,13 +205,19 @@ for (const scenario of scenarios) it.effect(`permission frequency: ${scenario.na
   const requests: string[] = []
   const pending = yield* Queue.unbounded<PermissionV2.ID>()
   const executed: string[] = []
+  if (scenario.builtin) yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
   yield* agents.transform(editor => editor.update(AgentV2.ID.make("general"), agent => {
-    agent.permissions = [{ action: "*", resource: "*", effect: "allow" }, ...(scenario.agentRule ? [{ action: scenario.action, resource, effect: scenario.agentRule }] : [])]
+    agent.permissions = [...(scenario.builtin ? agent.permissions : [{ action: "*", resource: "*", effect: "allow" as const }]), ...(scenario.agentRule ? [{ action: scenario.action, resource, effect: scenario.agentRule }] : [])]
   }))
   yield* database.db.insert(ProjectTable).values({ id: Project.ID.global, worktree: location.directory, sandboxes: [] }).onConflictDoNothing().run().pipe(Effect.orDie)
   if (scenario.metadata?.child) yield* database.db.insert(SessionTable).values({
     id: SessionV2.ID.make("ses_matrix_parent"), project_id: Project.ID.global, directory: location.directory,
     slug: "matrix-parent", title: "Isolated parent", version: "test", agent: "general", metadata: { permissionMode: "auto" },
+  }).run().pipe(Effect.orDie)
+  if (scenario.metadata?.dynamicWorkflow) yield* database.db.insert(SessionTable).values({
+    id: SessionV2.ID.make("ses_matrix_host"), project_id: Project.ID.global, directory: location.directory,
+    slug: "matrix-host", title: "Isolated workflow host", version: "test", agent: "general",
+    metadata: { permissionMode: scenario.hostMode ?? scenario.mode ?? "auto" },
   }).run().pipe(Effect.orDie)
   const modeRules = scenario.omitMode ? [] : permissionModeRules(scenario.mode ?? "auto", false).map(rule => scenario.legacyMode
     ? { permission: rule.permission, pattern: rule.pattern, action: rule.action } : rule)
@@ -257,13 +279,26 @@ for (const scenario of scenarios) it.effect(`permission frequency: ${scenario.na
   expect(executed.length + observation.errors).toBe(calls.length)
   expect(yield* permission.list()).toEqual([])
   const expected: Record<string, Partial<typeof observation>> = {
+    "auto/builtin-external-read": { prompts: 0, classifiers: 0, executed: 1 },
+    "auto/builtin-external-sensitive": { prompts: 1, classifiers: 0, executed: 1 },
+    "auto/builtin-external-edit": { prompts: 0, classifiers: 0, executed: 1 },
+    "auto/builtin-external-explicit-ask": { prompts: 0, classifiers: 0, executed: 1 },
+    "auto/builtin-external-explicit-deny": { prompts: 0, classifiers: 0, executed: 0, errors: 1 },
+    "auto/builtin-external-hook": { prompts: 0, classifiers: 0, executed: 1 },
+    "default/builtin-external": { prompts: 1, classifiers: 0, executed: 1 },
+    "acceptEdits/builtin-external": { prompts: 1, classifiers: 0, executed: 1 },
+    "auto/builtin-static-external": { prompts: 0, classifiers: 0, executed: 1 },
+    "dynamic-child/builtin-external": { prompts: 1, classifiers: 0, executed: 1 },
+    "dynamic-child/auto-host-external": { prompts: 0, classifiers: 0, executed: 1 },
+    "dynamic-child/auto-host-bash": { prompts: 0, classifiers: 0, executed: 3 },
+    "dynamic-child/external_directory-ask": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/bash": { prompts: 0, classifiers: 10, executed: 10 },
     "auto/bash-syntax": { prompts: 0, classifiers: 10, executed: 10 },
     "auto/Monitor": { prompts: 0, classifiers: 10, executed: 10 },
     "auto/sensitive-read-ask": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/explicit-ask": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/explicit-ask-remember": { prompts: 1, classifiers: 0, executed: 10 },
-    "auto/external-ask-remember": { prompts: 1, classifiers: 0, executed: 10 },
+    "auto/external-ask-remember": { prompts: 0, classifiers: 0, executed: 10 },
     "auto/webfetch-ask": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/mcp-ask": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/Agent-ask": { prompts: 10, classifiers: 0, executed: 10 },
@@ -275,11 +310,11 @@ for (const scenario of scenarios) it.effect(`permission frequency: ${scenario.na
     "auto/legacy-mode": { prompts: 0, classifiers: 10, executed: 10 },
     "auto/legacy-custom-ask": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/unmarked-ask": { prompts: 10, classifiers: 0, executed: 10 },
-    "auto/deny-after-external-approval": { prompts: 0, classifiers: 10, executed: 0, errors: 10 },
-    "auto/ask-after-external-approval": { prompts: 10, classifiers: 10, executed: 10 },
-    "auto/workflow-launch-once": { prompts: 10, classifiers: 0, executed: 10 },
-    "auto/workflow-launch-remember": { prompts: 1, classifiers: 0, executed: 10 },
-    "auto/workflow-explicit-ask-remember": { prompts: 1, classifiers: 0, executed: 10 },
+    "auto/deny-after-external-approval": { prompts: 0, classifiers: 0, executed: 0, errors: 10 },
+    "auto/ask-after-external-approval": { prompts: 10, classifiers: 0, executed: 10 },
+    "auto/workflow-launch-once": { prompts: 0, classifiers: 0, executed: 10 },
+    "auto/workflow-launch-remember": { prompts: 0, classifiers: 0, executed: 10 },
+    "auto/workflow-explicit-ask-remember": { prompts: 0, classifiers: 0, executed: 10 },
     "auto/static-session": { prompts: 10, classifiers: 0, executed: 10 },
     "auto/static-session-allow": { prompts: 0, classifiers: 0, executed: 10 },
     "auto/classifier-unavailable": { prompts: 0, classifiers: 10, executed: 0, errors: 10 },

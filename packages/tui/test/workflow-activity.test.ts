@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { workflowAgentActivity } from "../src-ink/workflow/activity"
 import { agentTiming } from "../src-ccb/workflow/panel/timing"
+import type { MessageBundle } from "../src-ink/state"
 
 describe("Workflow execution timing", () => {
   test("unions parallel tools and freezes completed durations", () => {
@@ -55,5 +56,63 @@ describe("Workflow execution timing", () => {
     expect(
       workflowAgentActivity({ running: true, permission: false, starting: true, history: [] }).currentActivity,
     ).toEqual({ label: "Waiting for agent startup" })
+  })
+
+  test("unchanged transcripts reuse tool timings while live status and new tool results still update", () => {
+    const history: MessageBundle[] = [
+      {
+        info: {
+          id: "message",
+          role: "assistant",
+          sessionID: "child",
+          parentID: "user",
+          providerID: "provider",
+          modelID: "model",
+          mode: "assistant",
+          agent: "general",
+          path: { cwd: "D:/work", root: "D:/work" },
+          cost: 0,
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: 1 },
+        },
+        parts: [
+          {
+            id: "tool",
+            sessionID: "child",
+            messageID: "message",
+            type: "tool",
+            callID: "call",
+            tool: "bash",
+            state: { status: "running", input: {}, time: { start: 2 } },
+          },
+        ],
+      },
+    ]
+    const first = workflowAgentActivity({ running: true, permission: false, history })
+    const pending = workflowAgentActivity({ running: true, permission: true, history })
+    expect(pending.timing?.tools).toBe(first.timing?.tools)
+    expect(pending.currentActivity).toEqual({ label: "Waiting for permission" })
+    expect(first.timing?.tools).toEqual([{ start: 2 }])
+    const completed: MessageBundle[] = [
+      {
+        ...history[0]!,
+        parts: [
+          {
+            id: "tool",
+            sessionID: "child",
+            messageID: "message",
+            type: "tool",
+            callID: "call",
+            tool: "bash",
+            state: { status: "completed", input: {}, output: "", title: "", metadata: {}, time: { start: 2, end: 9 } },
+          },
+        ],
+      },
+    ]
+    const next = workflowAgentActivity({ running: false, permission: false, history: completed })
+    expect(next.timing?.tools).not.toBe(first.timing?.tools)
+    expect(next.timing?.tools).toEqual([{ start: 2, end: 9 }])
+    expect(first.timing?.tools).toEqual([{ start: 2 }])
+    expect(next.currentActivity).toBeUndefined()
   })
 })

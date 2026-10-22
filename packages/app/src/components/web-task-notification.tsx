@@ -1,4 +1,4 @@
-import { createMemo, createUniqueId, onCleanup } from "solid-js"
+import { createMemo, createUniqueId, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@stodex-ai/ui/icon"
 import { IconButtonV2 } from "@stodex-ai/ui/v2/icon-button-v2"
@@ -7,6 +7,8 @@ import { showToast } from "@/utils/toast"
 import type { webTaskNotification } from "@/utils/web-task-notification"
 import { extractTag } from "@stodex-ai/schema/task-notification-display"
 import { useLanguage } from "@/context/language"
+import { Markdown } from "@stodex-ai/session-ui/markdown"
+import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notification-format"
 
 export function WebTaskNotification(props: { notification: NonNullable<ReturnType<typeof webTaskNotification>> }) {
   const i18n = useI18n()
@@ -27,10 +29,13 @@ export function WebTaskNotification(props: { notification: NonNullable<ReturnTyp
           .replace(/<!--planning-session:[\s\S]*?-->/g, "")
           .trim()
       : result
-    if (!content || content === props.notification.summary || props.notification.summary.endsWith(`\n${content}`))
-      return props.notification.summary
-    return `${props.notification.summary}\n\n${content}`
+    return content || props.notification.summary
   })
+  const formatted = createMemo(() => extractTag(props.notification.text, "task-type") === "local_workflow"
+    ? formatWorkflowNotification(detail()) : detail())
+  // Plain logs/XML remain literal. Structured reports use the shared sanitized
+  // Markdown renderer, mounted only while their disclosure is open.
+  const markdown = () => /(^|\n)(?:#{1,6}\s|```|~~~|\s*\|.*\||[-*]\s|\d+\.\s)|\*\*[^*\n]+\*\*/.test(formatted())
   const status = () => {
     if (props.notification.status === "completed")
       return { icon: "check", text: language.t("web.workflow.status.completed") } as const
@@ -99,7 +104,13 @@ export function WebTaskNotification(props: { notification: NonNullable<ReturnTyp
         />
       </div>
       <div id={detailID} data-slot="notification-detail" hidden={!state.expanded}>
-        <pre data-scrollable>{detail()}</pre>
+        <Show when={state.expanded}>
+          <Show when={markdown()} fallback={<pre data-scrollable>{detail()}</pre>}>
+            <div data-scrollable data-slot="notification-markdown">
+              <Markdown text={formatted()} />
+            </div>
+          </Show>
+        </Show>
       </div>
     </div>
   )

@@ -225,9 +225,14 @@ describe("PermissionV2", () => {
     }),
   )
 
-  for (const action of ["bash", "external_directory", "workflow.start"] as const) {
-    it.effect(`auto mode reuses remembered ${action} approvals without expanding their scope`, () => Effect.gen(function* () {
+  for (const action of ["bash", "workflow.start"] as const) {
+    it.effect(`remembered ${action} approvals retain their scope when manual approval is required`, () => Effect.gen(function* () {
       yield* setupAuto([{ action: "*", resource: "*", effect: "ask" }])
+      if (action === "workflow.start") {
+        const database = yield* Database.Service
+        yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "default" } })
+          .where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run()
+      }
       const service = yield* PermissionV2.Service
       const input = assertion({ action, resources: ["approved/first"], save: ["approved/*"],
         ...(action === "workflow.start" ? { metadata: {
@@ -266,6 +271,62 @@ describe("PermissionV2", () => {
       expect(yield* service.assert(input).pipe(Effect.flip)).toBeInstanceOf(PermissionV2.BlockedError)
     }))
   }
+
+  for (const kind of ["ordinary", "static", "dynamic"] as const) it.effect(`auto directory access follows the live ${kind} owner without prompting`, () => Effect.gen(function* () {
+    yield* setupAuto([{ action: "*", resource: "*", effect: "ask" }])
+    const service = yield* PermissionV2.Service
+    const database = yield* Database.Service
+    const sessionID = kind === "ordinary" ? SessionV2.ID.make("ses_test") : SessionV2.ID.make("ses_static_child")
+    if (kind !== "ordinary") yield* database.db.insert(SessionTable).values({
+      id: sessionID, parent_id: SessionV2.ID.make("ses_test"), project_id: Project.ID.global,
+      slug: "static", directory: "/project", title: "Static", version: "test", agent: "test",
+      metadata: kind === "static" ? { staticWorkflow: { hostSessionID: "ses_test", role: "worker" } }
+        : { dynamicWorkflow: { workflowID: "wf", hostSessionID: "ses_test", interactive: true } },
+    }).run()
+    const input = assertion({ sessionID, action: "external_directory", resources: ["C:/outside/*", "D:/other/*", "/tmp/*"] })
+    expect(yield* service.ask(input)).toMatchObject({ effect: "allow" })
+    expect(yield* service.list()).toEqual([])
+    const command = assertion({ sessionID, action: "bash", resources: ["unapproved command"] })
+    expect(yield* service.ask(command)).toMatchObject({ effect: kind === "dynamic" ? "allow" : "ask" })
+    if (kind !== "dynamic") yield* service.reply({ requestID: command.id, reply: "reject" })
+    yield* setRules([{ action: "external_directory", resource: "*", effect: "deny" }])
+    expect(yield* service.ask(input)).toMatchObject({ effect: "deny" })
+    yield* setRules([{ action: "external_directory", resource: "*", effect: "ask" }])
+    yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "default" } })
+      .where(eq(SessionTable.id, SessionV2.ID.make("ses_test"))).run()
+    expect(yield* service.ask(input)).toMatchObject({ effect: "ask" })
+    yield* service.reply({ requestID: input.id, reply: "reject" })
+  }))
+
+  it.effect("Auto launches workflows and authorizes child commands using the live host, retaining denials and capabilities", () => Effect.gen(function* () {
+    yield* setupAuto([{ action: "*", resource: "*", effect: "ask" }])
+    const service = yield* PermissionV2.Service
+    const database = yield* Database.Service
+    const hostID = SessionV2.ID.make("ses_test")
+    const childID = SessionV2.ID.make("ses_auto_workflow_child")
+    const workflow = { workflowID: "wf-auto", hostSessionID: hostID, interactive: true, allowedTools: ["bash"] }
+    yield* database.db.insert(SessionTable).values({
+      id: childID, parent_id: hostID, project_id: Project.ID.global, slug: "child",
+      directory: "/project", title: "Child", version: "test", agent: "test",
+      metadata: { dynamicWorkflow: workflow },
+    }).run()
+    expect(yield* service.ask(assertion({ action: "workflow.start" }))).toMatchObject({ effect: "allow" })
+    const command = assertion({ sessionID: childID, action: "bash", resources: ["@'\nprint(1)\n'@ | python -"], metadata: { securityCheck: true } })
+    yield* service.assert(command)
+    expect(yield* service.list()).toEqual([])
+    expect(yield* service.ask(assertion({ sessionID: childID, action: "edit" }))).toMatchObject({ effect: "deny" })
+    yield* setRules([{ action: "*", resource: "*", effect: "deny" }])
+    expect(yield* service.ask(command)).toMatchObject({ effect: "deny" })
+    expect(yield* service.ask(assertion({ action: "workflow.start" }))).toMatchObject({ effect: "deny" })
+    yield* setRules([{ action: "*", resource: "*", effect: "ask" }])
+    yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "default" } }).where(eq(SessionTable.id, hostID)).run()
+    expect(yield* service.ask(command)).toMatchObject({ effect: "ask" })
+    yield* service.reply({ requestID: command.id, reply: "reject" })
+    yield* database.db.update(SessionTable).set({ metadata: { permissionMode: "auto" } }).where(eq(SessionTable.id, hostID)).run()
+    yield* database.db.update(SessionTable).set({ metadata: { dynamicWorkflow: { ...workflow, interactive: false } } })
+      .where(eq(SessionTable.id, childID)).run()
+    expect(yield* service.ask(command)).toMatchObject({ effect: "deny" })
+  }))
 
   it.effect("auto mode checks each resource against remembered approvals and explicit asks", () => Effect.gen(function* () {
     yield* setupAuto([

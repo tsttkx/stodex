@@ -1,4 +1,5 @@
 import type { AgentProgress, RunProgress } from '../progress/store.js'
+import type { Theme } from '@anthropic/ink'
 import { formatNumber } from '../../../src-claude/utils/format.js'
 
 /** run status -> dot character (used by top tab). */
@@ -49,7 +50,7 @@ export const PHASE_COLOR: Record<PhaseStatus, string> = {
 }
 
 /** visual for an agent row: mark character + color (running has the mark overridden by a spinner animation in UI). */
-export type AgentVisual = { mark: string; color: string }
+export type AgentVisual = { mark: string; color: keyof Theme }
 
 /**
  * agent status -> visual.
@@ -61,6 +62,8 @@ export function agentVisual(a: AgentProgress): AgentVisual {
   if (a.status === 'running') return { mark: '●', color: 'warning' }
   if (a.status === 'paused') return { mark: 'Ⅱ', color: 'warning' }
   if (a.resultKind === 'dead') return { mark: '✗', color: 'error' }
+  if (a.resultKind === 'unknown') return { mark: '○', color: 'subtle' }
+  if (a.resultKind === 'stopped') return { mark: '■', color: 'subtle' }
   return { mark: '✓', color: 'success' }
 }
 

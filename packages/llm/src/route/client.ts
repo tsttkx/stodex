@@ -11,6 +11,7 @@ import type { Transport, TransportRuntime } from "./transport"
 import { WebSocketExecutor } from "./transport"
 import type { Protocol } from "./protocol"
 import { applyCachePolicy } from "../cache-policy"
+import { DeepSeekToolMarkup } from "../protocols/utils/deepseek-tool-markup"
 import * as ProviderShared from "../protocols/shared"
 import type { LLMError, LLMEvent, PreparedRequestOf, ProtocolID, ProviderOptions } from "../schema"
 import type { RetryObserver } from "./executor"
@@ -405,10 +406,10 @@ const streamRequestWith =
     Stream.unwrap(
       Effect.gen(function* () {
         const compiled = yield* compile(request)
-        return compiled.route.streamPrepared(compiled.prepared, compiled.request, {
+        return DeepSeekToolMarkup.recover(compiled.request, compiled.route.streamPrepared(compiled.prepared, compiled.request, {
           ...runtime,
           onRetry: options?.onRetry,
-        })
+        }))
       }),
     )
 

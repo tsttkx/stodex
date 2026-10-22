@@ -12,6 +12,7 @@ import { LSP } from "@/lsp/lsp"
 import { Instruction } from "@/session/instruction"
 import { MessageID, SessionID } from "@/session/schema"
 import { runCoordinatorTick } from "@/tool/coordinator"
+import { drainCoordinatorMainOutbox } from "@/tool/coordinator-outbox"
 import {
   claimCoordinatorDispatch,
   confirmCoordinatorDispatch,
@@ -51,6 +52,8 @@ const it = testEffect(
 
 for (const [format, lines] of [
   ["short", 8],
+  ["file", 8],
+  ["stale-file", 8],
   ["many-lines", 400],
   ["long-line", 80],
   ["huge-long-line", 500],
@@ -88,19 +91,28 @@ for (const [format, lines] of [
         "审查结论：FAIL",
       ].join(singleLine ? " " : "\n")
       if (format === "many-lines" || format === "huge-long-line") expect(report.length).toBeGreaterThan(60_000)
+      const reply = format === "file" ? "摘要：报告已写入指定文件。审查结论：PASS" : report
+      if (format === "file" || format === "stale-file") {
+        const source = path.join(execution.directory, "plan", "milestone-review-phase-1.md")
+        fs.writeFileSync(source, format === "file" ? report : "OLD REPORT\n审查结论：PASS")
+        const time = format === "file" ? new Date(Date.now() + 100) : new Date(0)
+        fs.utimesSync(source, time, time)
+      }
       expect(finishCoordinatorJob(execution, "review-job", "completed", report, ownership.owner_epoch + 1)).toBe(false)
       expect(listCoordinatorJobs(execution)[0]?.output).toBeUndefined()
-      expect(finishCoordinatorJob(execution, "review-job", "completed", report, ownership.owner_epoch)).toBe(true)
+      expect(finishCoordinatorJob(execution, "review-job", "completed", reply, ownership.owner_epoch)).toBe(true)
       expect(finishCoordinatorJob(execution, "review-job", "completed", "replacement", ownership.owner_epoch)).toBe(
         false,
       )
-      expect(listCoordinatorJobs(execution)[0]?.output).toBe(report)
+      expect(listCoordinatorJobs(execution)[0]?.output).toBe(reply)
       yield* runCoordinatorTick(execution, {}, jobs, "advisory-test")
       const notifications = listCoordinatorOutbox(execution).flatMap((record) =>
         record.payload.kind === "notify_main" ? [record.payload] : [],
       )
       const warning = notifications.find((record) => record.status === "warning")!.text
       const completed = notifications.find((record) => record.status === "completed")!.text
+      expect(notifications.find((record) => record.status === "completed")!.summary).toContain("1 个阶段审查未确认通过")
+      expect(notifications.some(record => record.notification_id.endsWith(":phase:1:completed"))).toBe(false)
       const file = fs
         .readdirSync(path.join(execution.directory, "plan"))
         .find((file) => /^milestone-review-phase-1-[a-f0-9]{64}\.md$/.test(file))!
@@ -110,7 +122,7 @@ for (const [format, lines] of [
       expect(completed).toContain(reportPath)
       expect(warning).toContain("非阻塞")
       expect(completed).toContain("整体完成不代表这些问题已解决")
-      if (format === "short") {
+      if (format === "short" || format === "file" || format === "stale-file") {
         expect(warning).toContain("FINAL-RISK")
         expect(completed).toContain("FINAL-RISK")
       } else {
@@ -149,6 +161,22 @@ for (const [format, lines] of [
         expect(tail.output).not.toContain("line truncated")
       }
       expect(readTaskRuntime(execution, readTaskGraph(execution)!).phases["1"]?.state.kind).toBe("satisfied")
+      expect(readTaskRuntime(execution, readTaskGraph(execution)!).phases["1"]?.review_verdict).toBe("FAIL")
+      expect(readTaskRuntime(execution, readTaskGraph(execution)!).phases["1"]?.review_report?.source).toBe(format === "file" ? "file" : "reply")
+      if (format === "file") {
+        writeTaskRuntime(execution, readTaskRuntime(execution, readTaskGraph(execution)!), undefined, { outbox: [{
+          kind: "notify_main", notification_id: `${execution.id}:phase:1:completed`,
+          message_id: "msg_stale_phase", session_id: execution.root_session_id,
+          status: "running", text: "STALE_PHASE_RUNNING",
+        }] })
+        const delivered: string[] = []
+        yield* drainCoordinatorMainOutbox(execution, jobs, {
+          notify: input => Effect.sync(() => { delivered.push(input.text) }),
+        })
+        expect(delivered.some(text => text.includes("STALE_PHASE_RUNNING"))).toBe(false)
+        expect(delivered.some(text => text.includes("<status>completed</status>"))).toBe(true)
+        return
+      }
       yield* runCoordinatorTick(execution, {}, jobs, "advisory-test")
       expect(listCoordinatorOutbox(execution).filter((record) => record.kind === "notify_main")).toHaveLength(
         notifications.length,
@@ -158,6 +186,35 @@ for (const [format, lines] of [
           .readdirSync(path.join(execution.directory, "plan"))
           .filter((file) => file.startsWith("milestone-review-phase-1-")),
       ).toHaveLength(singleLine ? 2 : 1)
+    }),
+  )
+}
+
+for (const isolated of [false, true]) {
+  it.instance(`later task receives unresolved advisory evidence without contaminating isolated input: ${isolated}`, () =>
+    Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const jobs = yield* BackgroundJob.Service
+      const execution = createCoordinatorExecution({ project_directory: instance.directory, session_id: "ses_findings", mode: "ensure", context_protocol: "capsule_v1" })
+      const graph = {
+        tasks: [
+          { id: "upstream", title: "Research", type: "text", outputs: [], status: "completed" as const, phase: 1 },
+          { id: "next", title: "Delivery", type: "text", outputs: [], phase: 2,
+            ...(isolated ? { constraints: { context_inputs: [] } } : {}) },
+        ],
+        phases: [{ id: 1, name: "Research", milestone_review: true }, { id: 2, name: "Delivery" }],
+      }
+      writeTaskGraph(execution, graph)
+      const runtime = readTaskRuntime(execution, graph)
+      const review = runtime.phases["1"]!
+      review.state = { kind: "satisfied", completed_at: Date.now() }
+      review.review_verdict = "FAIL"
+      review.review_report = { path: path.join(execution.directory, "plan", "review-evidence.md"), sha256: "a".repeat(64), source: "file" }
+      writeTaskRuntime(execution, runtime)
+      yield* runCoordinatorTick(execution, {}, jobs, "findings-test")
+      const prompt = listCoordinatorDispatchActions(execution).find(action => action.task_id === "next")!.prompt
+      expect(prompt.includes("review-evidence.md")).toBe(!isolated)
+      if (!isolated) expect(prompt).toContain("已修复（附验证证据）、用户已接受（附答复依据）与未处理")
     }),
   )
 }

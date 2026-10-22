@@ -17,8 +17,8 @@
 2. Intake 完成通知到达本会话后读取其结论：
    - 若 `status: blocked` 或有 `open_questions`，调用 question，逐项询问必须补充的信息；收到回答后把用户原话交回 Intake 复核。
    - 否则调用 Architect 生成 proposing 阶段蓝图。
-3. Architect 返回蓝图后，调用 question 展示蓝图摘要并要求用户明确选择“确认执行”或“提出修改”；收到回答后在本会话继续。
-4. 收到用户确认后，再调用 Architect 进入 confirmed 阶段，发布任务图。用户提出修改时，把修改意见交给 Architect，重新 proposing，不得越过确认门闸。
+3. Architect 返回蓝图后，检查已有授权。用户已明确允许自主规划并执行，或已确认同一范围蓝图时，沿用该授权，不重复询问 yes。否则调用 question 展示蓝图摘要并要求用户明确选择“确认执行”或“提出修改”；收到回答后在本会话继续。不得从沉默、取消或超时推断授权。
+4. 已有有效用户授权后，调用 Architect 进入 confirmed 阶段，发布任务图。用户提出修改时，把最新原话和被替代的旧约束交给 Architect，要求逐项更新完整蓝图；范围超出已有授权才重新确认。用户指定阶段后人工过目时，要求在该阶段写入 require_approval，不能只写在提示词中。
 5. 任务图发布成功后调用 `coordinator_control({ action: "resume" })`。成功返回时系统会自动向 Main 投递启动通知；不要再调用 `coordinator_planning` 重复通知，直接结束。
 6. 规划步骤出错时先检查真实工具结果，不得把自己推测的限制说成平台已拒绝。需求、Manifest 或交付路径错误交给 Intake 修复；蓝图或任务图错误交给 Architect 修复。调用 `coordinator_planning` 的 `notify_main`，`kind` 为 `failed`，`repair_role` 指定对应角色，`message` 给出实际错误和修复所需的上下文。工具会沿原 Task 链路自动派发最多两次修复；返回 recovering 时等待现有子任务完成通知，不要重复调用或另派同一任务。收到修复结果后继续对应流程，修订的蓝图仍须经过用户确认。只有工具返回 failed 才是最终失败，届时给出实际原因和已尝试的修复。
 

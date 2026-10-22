@@ -4,6 +4,22 @@ import { createHash } from "crypto"
 import { Glob } from "@stodex-ai/core/util/glob"
 import { globIterateSync } from "glob"
 
+/** Task-owned durable reports are separate from scheduler state, evidence and scratch. */
+export function artifactOutputDirectory(executionDirectory: string, taskID: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(taskID) || taskID.includes("..")) throw new Error("Invalid artifact task ID")
+  const root = path.resolve(executionDirectory, "artifacts", taskID, "deliverables")
+  const parents = [executionDirectory, path.join(executionDirectory, "artifacts"), path.dirname(root), root]
+  if (parents.some((entry) => fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink())) {
+    throw new Error("Artifact outputs refuse symbolic links")
+  }
+  return root
+}
+
+export function artifactOutputPaths(projectDirectory: string, executionDirectory: string, taskID: string, outputs: string[], options: { limit?: number; existingOnly?: boolean } = {}) {
+  const root = artifactOutputDirectory(executionDirectory, taskID)
+  return expandOutputs(root, outputs, options).map((file) => path.relative(projectDirectory, path.join(root, file)).replaceAll("\\", "/"))
+}
+
 /**
  * 直接工作区：worker/reviewer 在项目真实路径上干活，每次修改直接落项目、就地覆盖。
  * 没有 attempt、没有快照/回滚——git 是安全网（和 Claude Code / Codex 一致）。

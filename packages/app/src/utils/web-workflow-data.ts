@@ -322,10 +322,10 @@ export function workflowPhases(selected: WorkflowItem) {
         total: tasks.length,
         // A completed worker/reviewer is only an attempt. Acceptance belongs to
         // the durable task state, including blocked tasks after an execution stops.
-        status: tasks.some((task) => task.status === "blocked" || task.status === "failed")
-          ? "failed"
-          : tasks.some((task) => task.status === "running" || task.stateKind.startsWith("reviewer_"))
-            ? "running"
+        status: tasks.some((task) => task.status === "running" || task.stateKind.startsWith("reviewer_"))
+          ? "running"
+          : tasks.some((task) => task.status === "blocked" || task.status === "failed")
+            ? "failed"
             : tasks.some((task) => task.status === "cancelled")
               ? "stopped"
               : done === tasks.length

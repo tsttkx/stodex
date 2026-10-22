@@ -35,7 +35,10 @@ export function webTaskNotification(message: UserMessage, parts: Part[]) {
   const reserved = ["msg_task_notification_", "msg_monitor_", "msg_workflow_notification_"].some((prefix) =>
     message.id.startsWith(prefix),
   )
-  if ((!marked && !reserved) || !/^<task-notification>\s*[\s\S]*<\/task-notification>$/.test(text)) return
+  const workflowContext = message.id.startsWith("msg_workflow_notification_")
+    ? text.replace(/\s*<workflow-user-decisions>[\s\S]*<\/workflow-user-decisions>\s*$/, "")
+    : text
+  if ((!marked && !reserved) || !/^<task-notification>\s*[\s\S]*<\/task-notification>$/.test(workflowContext)) return
   if (!extractTag(text, "task-id")) return
   const summary = taskNotificationSummary(text)
   if (!summary) return

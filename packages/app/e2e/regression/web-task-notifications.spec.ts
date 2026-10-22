@@ -33,6 +33,61 @@ async function setup(page: Page) {
 }
 const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
 
+async function publishWorkflow(page: Page) {
+  // A launch tool/notification is not an authoritative run. The Workflow card
+  // uses its execution API; fixture data must provide that separate boundary.
+  await page.route((url) => url.pathname.endsWith("/dynamic-workflow/state"), (route) =>
+    route.fulfill({ json: { runs: [{
+      runId: "notification-audit", hostSessionID: sessionID, workflowName: "notification-audit",
+      status: "running", agents: [], phases: [], agentCount: 0,
+      startedAt: 1700000000000, updatedAt: 1700000000000,
+    }] } }),
+  )
+}
+
+for (const width of [390, 1280]) {
+  test(`notification Markdown is lazy, readable and safe at ${width}px`, async ({ page }) => {
+    await setup(page)
+    await page.setViewportSize({ width, height: 900 })
+    const messages: SessionMessage[] = [user, {
+      type: "user", id: "msg_monitor_markdown", time: { created: 2 },
+      text: '<task-notification><task-id>checks</task-id><task-type>local_shell</task-type><status>failed</status><summary>Workflow 审查未通过</summary><result>' +
+        '## 审查结果\n\n| 检查项 | 结论 |\n| --- | --- |\n| 原创性核验 | **未通过** |\n| 工具回归 | 通过 |\n\n' +
+        '- 保留已提交的审查证据\n- 修复后再进入交付\n\n`C:\\reports\\result.md`\n\n' +
+        '<img src=x onerror="window.__notificationXss=true">\n<script>window.__notificationXss=true</script>' +
+        '</result></task-notification>',
+    }]
+    await page.route((url) => url.pathname === `/api/session/${sessionID}/message`,
+      (route) => route.fulfill({ json: { data: messages.toReversed(), cursor: {} } }))
+    await page.goto(href)
+    const notice = page.locator('[data-component="web-task-notification"]')
+    const toggle = notice.locator('[data-action="notification-toggle"]')
+    await expect(toggle).toBeVisible()
+    await expect(notice.locator('[data-component="markdown"]')).toHaveCount(0)
+    await toggle.focus()
+    await page.keyboard.press("Enter")
+    const heading = notice.getByRole("heading", { name: "审查结果", exact: true })
+    await expect(heading).toBeVisible()
+    await expect(notice.getByRole("table")).toBeVisible()
+    await expect(notice.getByRole("cell", { name: "未通过", exact: true }).locator("strong")).toBeVisible()
+    await expect(notice.getByText("Workflow 审查未通过", { exact: true })).toHaveCount(1)
+    expect(await heading.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeLessThanOrEqual(14)
+    await expect(notice.locator("li")).toHaveCount(2)
+    expect(await page.evaluate(() => Reflect.get(window, "__notificationXss"))).toBeUndefined()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+    expect(await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color))
+      .not.toBe(await notice.evaluate((element) => getComputedStyle(element).color))
+    expect(await notice.locator('[data-slot="notification-status"] [data-component="icon"]').evaluate((element) => getComputedStyle(element).color))
+      .toBe(await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color))
+    await toggle.click()
+    await expect(notice.locator('[data-component="markdown"]')).toHaveCount(0)
+    await toggle.click()
+    await expect(notice.getByRole("table")).toBeVisible()
+    await toggle.evaluate((element) => element.blur())
+    await notice.screenshot({ path: `.tmp/workflow-notification-${width}.png` })
+  })
+}
+
 for (const kind of ["ordinary task completion", "Team message"] as const)
   test(`${kind} moves to the session card and keeps only the final response footer`, async ({ page }) => {
     await setup(page)
@@ -115,6 +170,7 @@ test("agent notifications stay out of the main timeline and removed activity UI 
   page,
 }) => {
   await setup(page)
+  await publishWorkflow(page)
   const messages: SessionMessage[] = [
     user,
     { type: "user", id: "msg_2000_user_xml", text: killed, time: { created: 2 } },
@@ -238,7 +294,7 @@ for (const width of [1280, 390]) {
     await page.keyboard.press("Enter")
     await expect(toggle).toBeFocused()
     await expect(toggle).toHaveAttribute("aria-expanded", "true")
-    await expect(detail).toHaveText(`Review failed: one required check did not pass\n${result}`)
+    await expect(detail).toHaveText(result)
     const output = detail.locator("pre")
     await output.hover()
     const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport').first()
@@ -274,7 +330,7 @@ for (const width of [1280, 390]) {
     await page.reload()
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
     await toggle.click()
-    await expect(detail).toHaveText(`Review failed: one required check did not pass\n${result}`)
+    await expect(detail).toHaveText(result)
     await expect(page.locator('[data-component="assistant-avatar"]')).toHaveCount(0)
   })
 }
@@ -322,7 +378,7 @@ test("long summary-only failures and Workflow advice retain full readable detail
     const toggle = notice.locator('[data-action="notification-toggle"]')
     await toggle.click()
     await expect(notice.locator('[data-slot="notification-detail"]')).toHaveText(
-      item.result ? `${item.summary}\n\n${item.result}` : item.summary,
+      item.result || item.summary,
     )
     expect(await notice.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     await toggle.click()
@@ -336,6 +392,7 @@ test("removed agent activity UI does not bring orchestration tools back into the
   page,
 }) => {
   await setup(page)
+  await publishWorkflow(page)
   const names = ["task", "TeamCreate", "SendMessage", "TaskUpdate", "workflow", "coordinator_execution"]
   const messages: SessionMessage[] = [
     user,

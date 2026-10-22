@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Fiber, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
@@ -20,6 +21,14 @@ const payload = (text: string) =>
     result: { content: [{ type: "text", text }] },
   })
 const results = (title: string) => JSON.stringify({ results: [{ title, url: "https://example.com/search" }] })
+// Captured from Exa on 2026-10-21: HTTP 200, no isError, and no results field.
+const rateLimited = JSON.stringify({
+  result: {
+    _meta: { "ai.exa/rateLimited": true },
+    content: [{ type: "text", text: "You've hit Exa's free MCP rate limit. To continue using without limits, create your own Exa API key.\n\nFix: Create API key at https://dashboard.exa.ai/api-keys , and then update Exa MCP URL to this https://mcp.exa.ai/mcp?exaApiKey=YOUR_EXA_API_KEY" }],
+  },
+  jsonrpc: "2.0", id: 1,
+})
 const modelText = (query: string, title?: string) =>
   `Web search results for query: "${query}"\n\n${title ? `Links: ${JSON.stringify([{ title, url: "https://example.com/search" }])}` : "No links found."}\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.`
 
@@ -51,6 +60,40 @@ describe("WebSearchTool provider selection", () => {
 })
 
 describe("WebSearchTool MCP response parser", () => {
+  test("recognizes Exa throttling in both JSON and SSE successful envelopes", async () => {
+    for (const body of [rateLimited, `event: message\ndata: ${rateLimited}\n\n`]) {
+      await expect(Effect.runPromise(WebSearchTool.parseResponse(body))).rejects.toThrow("Exa search service rate limit reached")
+    }
+    expect(await Effect.runPromise(WebSearchTool.parseResponse(JSON.stringify({
+      result: { _meta: { "ai.exa/rateLimited": false }, content: [{ type: "text", text: results("OK") }] },
+    })))).toBe(results("OK"))
+  })
+  test("keeps MCP service errors distinct from invalid search results", async () => {
+    for (const response of [
+      { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "quota exceeded" } },
+      { jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: "quota exceeded" }] } },
+    ]) {
+      await expect(Effect.runPromise(WebSearchTool.parseResponse(JSON.stringify(response)))).rejects.toThrow("quota exceeded")
+    }
+  })
+
+  test("uses structured MCP results and ignores non-text content", async () => {
+    expect(await Effect.runPromise(WebSearchTool.parseResponse(JSON.stringify({
+      result: { content: [{ type: "image", data: "ignored" }], structuredContent: { results: [] } },
+    })))).toBe('{"results":[]}')
+  })
+
+  test("retains all text blocks instead of silently dropping later hits", async () => {
+    expect(await Effect.runPromise(WebSearchTool.parseResponse(JSON.stringify({
+      result: { content: [{ type: "text", text: "one" }, { type: "text", text: "two" }] },
+    })))).toBe("one\ntwo")
+  })
+
+  test("an empty or progress-only response is not evidence of zero search results", async () => {
+    for (const response of ["", 'data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n']) {
+      await expect(Effect.runPromise(WebSearchTool.parseResponse(response))).rejects.toThrow("no completed result")
+    }
+  })
   test("parses a UTF-8 BOM before the first SSE data field", async () => {
     expect(await Effect.runPromise(WebSearchTool.parseResponse(`\uFEFFdata:${payload("search results")}\n\n`)))
       .toBe("search results")
@@ -158,6 +201,79 @@ const it = testEffect(
 )
 
 describe("WebSearchTool registration", () => {
+  it.effect("shares one retry budget for HTTP 429 and Exa HTTP 200 throttling", () => Effect.gen(function* () {
+    requests.length = 0
+    assertions.length = 0
+    config = { provider: "exa", enableExa: false, enableParallel: false }
+    makeResponse = () => requests.length === 1
+      ? new Response("limited", { status: 429, headers: { "retry-after": "5" } })
+      : new Response(requests.length === 2 ? `data: ${rateLimited}\n\n` : payload(results("recovered")))
+    const registry = yield* ToolRegistry.Service
+    const fiber = yield* executeTool(registry, {
+      sessionID, ...toolIdentity,
+      call: { type: "tool-call", id: "throttle-recovery", name: "websearch", input: { query: "test" } },
+    }).pipe(Effect.forkChild)
+    yield* TestClock.adjust("4 seconds")
+    expect(requests).toHaveLength(1)
+    yield* TestClock.adjust("1 second")
+    expect(requests).toHaveLength(2)
+    yield* TestClock.adjust("2 seconds")
+    expect(yield* Fiber.join(fiber)).toEqual({ type: "text", value: modelText("test", "recovered") })
+    expect(requests).toHaveLength(3)
+    expect(assertions).toHaveLength(1)
+    expect(requests.every((request) => JSON.stringify(request.body) === JSON.stringify(requests[0]!.body))).toBe(true)
+  }))
+
+  it.effect("reports persistent service throttling after three attempts without exposing upstream text", () => Effect.gen(function* () {
+    requests.length = 0
+    config = { provider: "exa", enableExa: false, enableParallel: false, exaApiKey: "keep-private" }
+    responseBody = rateLimited
+    const registry = yield* ToolRegistry.Service
+    const fiber = yield* executeTool(registry, {
+      sessionID, ...toolIdentity,
+      call: { type: "tool-call", id: "throttle-exhausted", name: "websearch", input: { query: "test" } },
+    }).pipe(Effect.forkChild)
+    yield* TestClock.adjust("10 seconds")
+    const result = yield* Fiber.join(fiber)
+    expect(requests).toHaveLength(3)
+    expect(result.type).toBe("error")
+    expect(result.value).toContain("Exa search service rate limit reached")
+    expect(result.value).not.toContain("Invalid search results")
+    expect(result.value).not.toContain("No links found")
+    expect(result.value).not.toContain("keep-private")
+    expect(result.value).not.toContain("YOUR_EXA_API_KEY")
+  }))
+
+  it.effect("cancels service-throttle backoff without another request", () => Effect.gen(function* () {
+    requests.length = 0
+    config = { provider: "exa", enableExa: false, enableParallel: false }
+    responseBody = rateLimited
+    const registry = yield* ToolRegistry.Service
+    const fiber = yield* executeTool(registry, {
+      sessionID, ...toolIdentity,
+      call: { type: "tool-call", id: "throttle-cancel", name: "websearch", input: { query: "test" } },
+    }).pipe(Effect.forkChild)
+    yield* TestClock.adjust("500 millis")
+    yield* Fiber.interrupt(fiber)
+    yield* TestClock.adjust("1 hour")
+    expect(requests).toHaveLength(1)
+  }))
+
+  it.effect("keeps the 25-second deadline across mixed service and HTTP throttling", () => Effect.gen(function* () {
+    requests.length = 0
+    config = { provider: "exa", enableExa: false, enableParallel: false }
+    makeResponse = () => requests.length === 1 ? new Response(rateLimited)
+      : new Response("limited", { status: 429, headers: { "retry-after": "600" } })
+    const registry = yield* ToolRegistry.Service
+    const fiber = yield* executeTool(registry, {
+      sessionID, ...toolIdentity,
+      call: { type: "tool-call", id: "throttle-deadline", name: "websearch", input: { query: "test" } },
+    }).pipe(Effect.forkChild)
+    yield* TestClock.adjust("25 seconds")
+    expect((yield* Fiber.join(fiber)).value).toContain("request timed out")
+    yield* TestClock.adjust("1 hour")
+    expect(requests).toHaveLength(2)
+  }))
   it.effect("settles an MCP SSE result after progress and multiline data", () => Effect.gen(function* () {
     config = { provider: "exa", enableExa: false, enableParallel: false }
     responseBody = 'data:{"jsonrpc":"2.0","method":"notifications/progress","params":{}}\r\n\r\n' +
@@ -246,6 +362,7 @@ describe("WebSearchTool registration", () => {
   for (const response of ["upstream failure", '{"results":[{"title":"missing URL"}]}', '{"error":"overloaded"}']) {
     it.effect(`rejects malformed search responses instead of treating them as page content: ${response}`, () =>
       Effect.gen(function* () {
+        requests.length = 0
         config = { provider: "parallel", enableExa: false, enableParallel: false }
         responseBody = payload(response)
         const registry = yield* ToolRegistry.Service
@@ -255,6 +372,8 @@ describe("WebSearchTool registration", () => {
         })
         expect(result.type).toBe("error")
         expect(String(result.value)).toContain("Invalid search results")
+        expect(String(result.value)).toContain("parallel")
+        expect(requests).toHaveLength(1)
       }),
     )
   }
@@ -399,11 +518,11 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
-  it.effect("returns the legacy no-results fallback as concise model text", () =>
+  it.effect("returns explicit no-results as concise model text", () =>
     Effect.gen(function* () {
       requests.length = 0
       assertions.length = 0
-      responseBody = ""
+      responseBody = payload('{"results":[]}')
       config = { provider: "exa", enableExa: false, enableParallel: false }
       const registry = yield* ToolRegistry.Service
 

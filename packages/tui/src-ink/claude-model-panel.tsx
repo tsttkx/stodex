@@ -33,7 +33,7 @@ export function ClaudeModelPanel({
   )
   const initialValue = current ? `${current.providerID}/${current.modelID}` : options[0]?.value
   const [focusedValue, setFocusedValue] = useState(initialValue)
-  const [effort, setEffort] = useState<EffortLevel | undefined>(isEffortLevel(variant) ? variant : undefined)
+  const [effort, setEffort] = useState<EffortLevel | undefined>()
   const [hasToggledEffort, setHasToggledEffort] = useState(false)
   const focusedModel = models.find((model) => `${model.providerID}/${model.modelID}` === focusedValue)
   const supportedEfforts = modelEffortLevels(focusedModel)
@@ -59,9 +59,9 @@ export function ClaudeModelPanel({
           ),
         )
       : displayedEffort(focusedModel, variant, providerOptions)
-  const selectedEffort = effort ?? (isEffortLevel(currentEffort) ? currentEffort : focusedDefaultEffort)
-  const displayEffort = effortLevels.includes(selectedEffort ?? "low") ? selectedEffort : focusedDefaultEffort
+  const displayEffort = effort ?? (isEffortLevel(currentEffort) ? currentEffort : focusedDefaultEffort)
   const effortLabel = hasToggledEffort ? displayEffort : currentEffort
+  const unavailable = effortLabel !== undefined && !supportedEfforts.includes(effortLabel)
   const visibleCount = Math.min(10, options.length)
   const hiddenCount = Math.max(0, options.length - visibleCount)
 
@@ -80,8 +80,8 @@ export function ClaudeModelPanel({
           Select model
         </Text>
         <Text dimColor>
-          Switch between Claude models. Applies to this session and future Stodex sessions. For other/previous
-          model names, specify with --model.
+          Switch between Claude models. Applies to this session and future Stodex sessions. For other/previous model
+          names, specify with --model.
         </Text>
       </Box>
 
@@ -91,6 +91,7 @@ export function ClaudeModelPanel({
           defaultFocusValue={initialValue}
           options={options}
           onChange={(value) => {
+            if (unavailable) return
             const model = models.find((candidate) => `${candidate.providerID}/${candidate.modelID}` === value)
             if (model) onSelect(model, hasToggledEffort ? displayEffort : currentEffort)
           }}
@@ -110,7 +111,11 @@ export function ClaudeModelPanel({
       </Box>
 
       <Box marginBottom={1} flexDirection="column">
-        {effortLevels.length > 0 && effortLabel ? (
+        {unavailable ? (
+          <Text color="error">
+            {capitalize(effortLabel)} effort is unavailable for this model. Use ← → to select a supported effort.
+          </Text>
+        ) : effortLevels.length > 0 && effortLabel ? (
           <Text dimColor>
             <Text color="claude">{isEffortLevel(effortLabel) ? effortSymbol(effortLabel) : "○"}</Text>{" "}
             {capitalize(effortLabel)} effort

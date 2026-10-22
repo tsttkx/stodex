@@ -33,25 +33,30 @@ export function useWorkflowUsage(agents: { sessionId?: string; status?: string; 
   const sessions = useAppState((state) => state.sessions)
   const [usage, setUsage] = useState<{
     key: string
-    values: Record<string, { tokenCount: number; toolCount: number }>
+    values: Record<string, { tokenCount: number; toolCount: number; usageKnown?: boolean }>
   }>({ key: "", values: {} })
   const times = new Map(sessions.map((session) => [session.id, session.time.updated]))
   const key = JSON.stringify(agents.flatMap((agent) => agent.sessionId
     ? [[agent.sessionId, times.get(agent.sessionId), agent.status, agent.tokenCount]] : []))
   useEffect(() => {
     let cancelled = false
-    const targets = [...new Set((JSON.parse(key) as [string, ...unknown[]][]).map(([id]) => id))]
-    const timer = setTimeout(() => {
-      void (async () => {
-        for (let offset = 0; offset < targets.length && !cancelled; offset += 100) {
-          const result = await actions.getSessionUsage(targets.slice(offset, offset + 100)).catch(() => undefined)
-          if (result && !cancelled) setUsage((previous) => ({
-            key,
-            values: { ...(previous.key === key ? previous.values : {}), ...result },
-          }))
-        }
-      })()
-    }, 200)
+    const entries = JSON.parse(key) as [string, number | undefined, string | undefined, number | undefined][]
+    const targets = [...new Set(entries.map(([id]) => id))]
+    const active = [...new Set(entries.filter((entry) => entry[2] === "running").map(([id]) => id))]
+    // V2 streaming does not necessarily update session.time.updated. Refresh only
+    // active children, without fetching transcripts or overlapping slow requests.
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = async (targets: string[]) => {
+      for (let offset = 0; offset < targets.length && !cancelled; offset += 100) {
+        const result = await actions.getSessionUsage(targets.slice(offset, offset + 100)).catch(() => undefined)
+        if (result && !cancelled) setUsage((previous) => ({
+          key,
+          values: { ...(previous.key === key ? previous.values : {}), ...result },
+        }))
+      }
+      if (!cancelled && active.length) timer = setTimeout(() => void refresh(active), 2000)
+    }
+    timer = setTimeout(() => void refresh(targets), 200)
     return () => {
       cancelled = true
       clearTimeout(timer)

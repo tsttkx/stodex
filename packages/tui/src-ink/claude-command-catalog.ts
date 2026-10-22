@@ -68,6 +68,7 @@ const COMMANDS: StaticCommand[] = [
   { type: "local-jsx", name: "output-style", description: "Deprecated: use /config to change output style", isHidden: true },
   { type: "local-jsx", name: "plugin", aliases: ["plugins", "marketplace"], description: "Manage Stodex plugins" },
   { type: "local", name: "reload-plugins", description: "Activate pending plugin changes in the current session" },
+  { type: "local", name: "recap", aliases: ["away", "catchup"], description: "Generate a one-line session recap" },
   { type: "local-jsx", name: "rename", description: "Rename the current conversation", argumentHint: "[name]" },
   { type: "local-jsx", name: "resume", aliases: ["continue"], description: "Resume a previous conversation", argumentHint: "[conversation id or search term]" },
   { type: "local-jsx", name: "session", aliases: ["remote"], description: "Show remote session URL and QR code", isHidden: true, enabled: false },

@@ -56,7 +56,11 @@ export interface TaskGraphTask {
    * 以 `/` 结尾表示目录前缀（该目录下全部归本任务），用于文件名事先不确定的场景。
    */
   outputs?: string[]
+  /** Durable internal reports, relative to artifacts/<task-id>/deliverables/. */
+  artifact_outputs?: string[]
   constraints?: {
+    /** Explicit input contract for independent tasks. Omitted preserves normal upstream context. */
+    context_inputs?: string[]
     retry_budget?: number
     /** Worker/Reviewer 的默认工作目录，相对 execution 项目根；省略等价于 "."。 */
     workdir?: string
@@ -83,10 +87,14 @@ export interface TaskGraphTask {
 
 export interface TaskGraph {
   version?: number
+  /** Current approved scope, replacing an execution's original request summary. */
+  description?: string
   tasks: TaskGraphTask[]
   phases?: Array<{
     id: number
     name: string
+    /** Only explicit user-requested checkpoints; independent of advisory milestone review. */
+    require_approval?: boolean
     milestone_review?: boolean
     milestone_review_count?: number
     milestone_satisfied?: boolean
@@ -225,6 +233,9 @@ export interface TaskRuntime {
    * 产出了东西——只查"文件存在"分不清"真产出"和"文件本来就在、一个字没动"。
    */
   output_baseline?: Record<string, string>
+  artifact_baseline?: Record<string, string>
+  /** Scheduler acceptance is distinct from a child process completing or claiming PASS. */
+  job_results?: Record<string, { accepted: boolean; reason?: string }>
   /**
    * 审查分级的不可逆升格标志：任务发生过任何质量类失败（门禁返工/审查 FAIL/生产 job 失败）
    * 即置位，之后无论图里声明什么 review_mode 一律按 full 审查。出过问题的任务不再享受轻审——
@@ -264,6 +275,8 @@ export interface PhaseRuntime {
   review_count: number
   /** Advisory completion alone is not evidence of a passing milestone review. */
   review_verdict?: "PASS" | "FAIL" | "UNKNOWN"
+  review_report?: { path: string; sha256: string; source: "file" | "reply" }
+  approval?: { fingerprint: string; requested_at: number; approved_at?: number }
 }
 
 export interface TaskRuntimeFile {
@@ -274,6 +287,46 @@ export interface TaskRuntimeFile {
   tasks: Record<string, TaskRuntime>
   phases: Record<string, PhaseRuntime>
   architect_dispatch_total: number
+}
+
+/** Approval follows the reviewed phase's contract and accepted artifacts, not unrelated graph edits. */
+export function phaseApprovalFingerprint(graph: TaskGraph, runtime: TaskRuntimeFile, phaseID: number) {
+  return createHash("sha256").update(canonicalJson({
+    phase: graph.phases?.find((phase) => phase.id === phaseID),
+    tasks: graph.tasks.filter((task) => task.phase === phaseID).map((task) => ({
+      id: task.id, spec: taskSpecHash(task),
+      state: runtime.tasks[task.id]?.state,
+      artifact: runtime.tasks[task.id]?.artifact_committed_at,
+    })),
+  })).digest("hex")
+}
+
+export function approveCoordinatorPhase(execution: CoordinatorExecution, phaseID: number, graphRevision: number): CoordinatorTaskControlResult {
+  const result = withDatabase(execution.project_directory, (database) => transaction(database, (): CoordinatorTaskControlResult => {
+    const control = readControlRow(database, execution.id)
+    if (!control || !["active", "paused"].includes(control.status)) return taskControlFailure("当前执行状态不接受阶段确认")
+    const snapshot = database.statement("SELECT revision, data FROM coordinator_task_graph WHERE execution_id = ?")
+      .get<{ revision: number; data: string }>(execution.id)
+    if (!snapshot || snapshot.revision !== graphRevision) return taskControlFailure("蓝图已变更，请按当前修订查看阶段成果后再确认")
+    const graph = JSON.parse(snapshot.data) as TaskGraph
+    const phase = graph.phases?.find((phase) => phase.id === phaseID)
+    const runtime = readRuntimeFile(database, execution)
+    const approval = runtime?.phases[String(phaseID)]?.approval
+    const tasks = graph.tasks.filter((task) => task.phase === phaseID)
+    if (!phase?.require_approval || !runtime || !approval || !tasks.length ||
+      tasks.some((task) => !["completed", "cancelled"].includes(runtime.tasks[task.id]?.state.kind ?? "")) ||
+      approval.fingerprint !== phaseApprovalFingerprint(graph, runtime, phaseID)) {
+      return taskControlFailure("阶段尚未等待确认，或成果已变化；不能提前批准后续执行")
+    }
+    if (approval.approved_at !== undefined) return { ok: true, state: "waiting", killed: 0 }
+    approval.approved_at = Date.now()
+    writeRuntime(database, execution, runtime)
+    persistMutation(database, execution, { events: [{ type: "control", action: "approve_phase", phase_id: phaseID, graph_revision: graphRevision }] })
+    persistWake(database, execution.project_directory, execution.id, "control_approve_phase", Date.now())
+    return { ok: true, state: "waiting", killed: 0 }
+  }))
+  if (result.ok) signalCoordinatorProject(execution.project_directory)
+  return result
 }
 
 export type DispatchView = {
@@ -1399,7 +1452,7 @@ export function finalizeCoordinatorControl(execution: CoordinatorExecution): {
               status: "paused",
               text: [
                 `<coordinator-event execution="${execution.id}" status="paused">`,
-                `执行实例 ${execution.id} 已完成静默，进入 paused：在途任务全部安全落盘，不再派发新任务。`,
+                `执行实例 ${execution.id} 已暂停：未结束的子任务已中断，已提交产物保留，不再派发新任务。尚未提交的任务恢复后会重新派发。`,
                 "现在可以按需求变更派 architect 修改蓝图并用 coordinator_graph 按 revision CAS 发布（发布不会触发执行）。",
                 '确认后调用 coordinator_control({action:"resume"}) 恢复调度。',
                 "</coordinator-event>",
@@ -2597,6 +2650,7 @@ export function publishTaskGraph(
                 before.prompt !== task.prompt ||
                 before.domain_ref !== task.domain_ref ||
                 canonicalJson(before.outputs ?? []) !== canonicalJson(task.outputs ?? []) ||
+                canonicalJson(before.artifact_outputs ?? []) !== canonicalJson(task.artifact_outputs ?? []) ||
                 canonicalJson(before.constraints ?? {}) !== canonicalJson(task.constraints ?? {})
               const revalidate = !productionContractChanged && taskRuntime.artifact_committed_at !== undefined
               if (!revalidate) {
@@ -2613,6 +2667,7 @@ export function publishTaskGraph(
               taskRuntime.clarification = undefined
               taskRuntime.failure_history = undefined
               taskRuntime.output_baseline = undefined
+              taskRuntime.artifact_baseline = undefined
               taskRuntime.review_invalid_count = 0
               taskRuntime.review_failure_count = 0
               taskRuntime.retry_count = 0
@@ -2664,13 +2719,14 @@ export function publishTaskGraph(
         )
         .run(execution.id, next, graphHash, data, requestedAt)
       database
-        .statement("UPDATE coordinator_execution SET graph_revision = ?, graph_hash = ? WHERE id = ?")
-        .run(next, graphHash, execution.id)
+        .statement("UPDATE coordinator_execution SET graph_revision = ?, graph_hash = ?, description = ? WHERE id = ?")
+        .run(next, graphHash, graph.description?.trim() || null, execution.id)
       // System publications only normalize the running graph; they are not new blueprints.
       if (source === "user") {
         const summary = `蓝图已发布：${execution.label ?? execution.id}，修订 ${next}，${graph.tasks.length} 个任务。`
         const text = [
           summary,
+          ...(graph.description ? [`范围：${graph.description.trim()}`] : []),
           `阶段：${graph.phases?.map((phase) => `${phase.id}. ${phase.name}`).join("；") || "未声明"}`,
           `任务：${graph.tasks.map((task) => `${task.id}: ${task.title}${task.phase === undefined ? "" : `（阶段 ${task.phase}）`}`).join("；")}`,
           `执行状态：${readControlRow(database, execution.id)?.status}。蓝图发布本身不变更执行状态。`,
@@ -2713,6 +2769,9 @@ export function publishTaskGraph(
   }
   execution.graph_revision = published.revision
   execution.graph_hash = graphHash
+  // A published graph may replace the original goal. An omitted description is
+  // unknown, not permission to keep presenting the obsolete launch description.
+  execution.description = graph.description?.trim() || undefined
   const cost = estimateTaskGraphCost(graph)
   if (published.changed && execution.context_protocol === "capsule_v1" && cost.warnings.length > 0) {
     recordCoordinatorEvent(execution, {
@@ -2788,6 +2847,9 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
   const rawGraph = graph as unknown
   if (!rawGraph || typeof rawGraph !== "object" || Array.isArray(rawGraph)) {
     return ["任务图必须是 JSON 对象"]
+  }
+  if (graph.description !== undefined && (typeof graph.description !== "string" || !graph.description.trim())) {
+    return ["任务图 description 必须是非空文字"]
   }
   const rawTasks = (rawGraph as { tasks?: unknown }).tasks
   if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
@@ -2884,6 +2946,14 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
     }
     if (constraints && typeof constraints === "object" && !Array.isArray(constraints)) {
       const value = constraints as Record<string, unknown>
+      if (value.context_inputs !== undefined) {
+        if (!Array.isArray(value.context_inputs)) issues.push(`任务 ${id}: constraints.context_inputs 必须是相对项目路径数组`)
+        else for (const input of value.context_inputs) {
+          if (typeof input !== "string" || !input.trim() || unsafeOutputPath(input)) {
+            issues.push(`任务 ${id}: 非法 constraints.context_inputs 路径`)
+          }
+        }
+      }
       if (
         value.retry_budget !== undefined &&
         (typeof value.retry_budget !== "number" || !Number.isSafeInteger(value.retry_budget) || value.retry_budget < 0)
@@ -2927,10 +2997,23 @@ export function validateTaskGraph(graph: TaskGraph, projectDirectory?: string): 
       return reason ? [`任务 ${id}: 非法 outputs 路径「${out}」——${reason}`] : []
     })
   })
+  const artifactIssues = graph.tasks.flatMap((task) => {
+    if (task.artifact_outputs === undefined) return []
+    if (!Array.isArray(task.artifact_outputs)) return [`任务 ${task.id}: artifact_outputs 必须是相对路径数组`]
+    return task.artifact_outputs.flatMap((output) =>
+      typeof output !== "string" || !output.trim() || unsafeOutputPath(output)
+        ? [`任务 ${task.id}: 非法 artifact_outputs 路径（仅允许任务 deliverables 目录内文件）`] : [],
+    )
+  })
   return [
     ...taskContractIssues,
     ...danglingDependencies,
     ...outputIssues,
+    ...artifactIssues,
+    ...(graph.phases ?? []).flatMap((phase) =>
+      phase.require_approval !== undefined && typeof phase.require_approval !== "boolean"
+        ? [`阶段 ${phase.id}: require_approval 必须是布尔值`] : [],
+    ),
     ...taskIDs
       .filter((taskID) => typeof taskID !== "string" || !isSafeTaskID(taskID))
       .map((taskID) => `非法任务 ID: ${taskID}（必须是安全的跨平台 ASCII 路径段）`),
@@ -3285,6 +3368,7 @@ export function taskSpecHash(task: TaskGraphTask): string {
         acceptance_criteria: task.acceptance_criteria,
         // outputs 属于任务规格：改了产出契约要触发复审
         outputs: task.outputs,
+        ...(task.artifact_outputs === undefined ? {} : { artifact_outputs: task.artifact_outputs }),
         constraints: task.constraints,
       }),
     )
@@ -3514,6 +3598,8 @@ export function issuePhaseDispatch(executionID: string, phaseID: number, phase: 
     throw new Error(`Invalid phase transition: ${phase.state.kind} -> architect_issued`)
   }
   phase.review_count++
+  delete phase.review_report
+  delete phase.review_verdict
   const key = `${executionID}/phase-${phaseID}#${phase.review_count}`
   setPhaseState(phase, { kind: "architect_issued", key, issued_at: Date.now() })
   return key

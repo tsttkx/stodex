@@ -1,6 +1,7 @@
 import React, {
   type PropsWithChildren,
   type Ref,
+  useCallback,
   useImperativeHandle,
   useRef,
   useState,
@@ -99,6 +100,12 @@ function ScrollBox({
   ...style
 }: PropsWithChildren<ScrollBoxProps>): React.ReactNode {
   const domRef = useRef<DOMElement>(null)
+  // Child layout effects restore resize anchors through the handle. Keep the
+  // DOM ref attached while those effects run on a parent update.
+  const attach = useCallback((el: DOMElement | null) => {
+    domRef.current = el
+    if (el) el.scrollTop ??= 0
+  }, [])
   // scrollTo/scrollBy bypass React: they mutate scrollTop on the DOM node,
   // mark it dirty, and call the root's throttled scheduleRender directly.
   // The Ink renderer reads scrollTop from the node — no React state needed,
@@ -247,10 +254,7 @@ function ScrollBox({
   // commit, which is too late for the first frame.
   return (
     <ink-box
-      ref={el => {
-        domRef.current = el
-        if (el) el.scrollTop ??= 0
-      }}
+      ref={attach}
       style={{
         flexWrap: 'nowrap',
         flexDirection: style.flexDirection ?? 'row',

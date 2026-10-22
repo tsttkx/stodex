@@ -13,6 +13,7 @@ import type { Frame, FrameEvent } from "../../ink/src/core/frame.js"
 import type { StylePool } from "../../ink/src/core/screen.js"
 import { cellAt } from "../../ink/src/core/screen.js"
 import { finishSelection, getSelectedText, startSelection, updateSelection } from "../../ink/src/core/selection.js"
+import { resetTerminalFocusState } from "../../ink/src/core/terminal-focus-state"
 import { TuiApp } from "../src-ink/app"
 import { TuiRoot } from "../src-ink/index"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
@@ -20,7 +21,7 @@ import { getExternalEditor } from "../src-claude/utils/editor"
 import { TuiConfig } from "../src-ink/config"
 import { useNotifications } from "../src-ink/notifications"
 import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
-import { AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
+import { adaptSessionMessages, AppStateProvider, useAppActions, useAppState } from "../src-ink/state"
 import type { AppState } from "../src-ink/state"
 import { buildTaskViewModel } from "../src-ink/tasks/model"
 import type { PermissionMode } from "../src-ink/permission-mode"
@@ -165,7 +166,7 @@ test("main effort command rejects undeclared inherited variants", async () => {
 })
 
 test.each([false, true])(
-  "Workflow interaction records and one progress response remain visible after reload without internal notification prompts: live=%s",
+  "Workflow interactions show the latest answer and one progress response after reload without stale requests or internal prompts: live=%s",
   async (live) => {
     const current = session("workflow-interaction-history", "Inventory workflow")
     const fallback = agentsFetch()
@@ -291,9 +292,10 @@ test.each([false, true])(
       for (const restored of [false, true]) {
         if (restored) await harness.appActions()!.loadSession(current.id, true)
         const screen = frontScreen(harness)
-        expect(screen).toContain("Blueprint approval requested: inventory modules")
+        expect(screen).not.toContain("Blueprint approval requested: inventory modules")
         expect(screen).toContain("Design is complete. Implementation awaits blueprint approval.")
         expect(screen).toContain("Blueprint approval: user answered Yes")
+        expect(screen).toContain("● Workflow 提问 · 已答复")
         expect(screen).not.toContain("INTERNAL_REPORTING_PROMPT")
         expect(screen.match(/Design is complete/g)).toHaveLength(1)
         expect(harness.appState()?.questions).toEqual([])
@@ -6637,10 +6639,9 @@ test("a new session accepts input after its first plain reply without loading sy
       (frame) => frame.includes("NEXT_INPUT") && frame.includes("你好！有什么需要我帮你处理的吗？"),
     )
     const inputLatency = performance.now() - completed
-    await waitFor(() => recapRequested)
     await waitForFrame(harness, (frame) => frame.includes("Workedfor"))
-    recap.resolve(Response.json("Ready for your next task."))
-    await waitForFrame(harness, (frame) => frame.includes("recap:Readyforyournexttask."))
+    expect(recapRequested).toBe(false)
+    expect(frontScreen(harness)).not.toContain("recap:")
     // The parent starts this case in a fresh process: a warmed module cache
     // would hide the synchronous language-registry initialization regression.
     if (process.env.STODEX_TEST_COLD_REPLY === "1") {
@@ -20068,6 +20069,24 @@ function userMessage(sessionID: string, content: string, suffix = "") {
   }
 }
 
+function recapHistory(sessionID: string, completedAt = Date.now() - 180_001, turns = 3) {
+  return Array.from({ length: turns }, (_, index) => {
+    const user = userMessage(sessionID, `Task ${index}`, `recap-${index}`)
+    const assistant = assistantMessage(sessionID, `Done ${index}`, 100, 10, 0, undefined, `recap-${index}`)
+    user.info.time.created = completedAt - (turns - index) * 1000
+    assistant.info.time = { created: user.info.time.created + 1, completed: user.info.time.created + 2 }
+    return [user, assistant]
+  }).flat()
+}
+
+function publishRecapHistory(emit: (event: GlobalEvent) => void, sessionID: string) {
+  for (const message of recapHistory(sessionID)) {
+    emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+    for (const part of message.parts)
+      emit({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+  }
+}
+
 function permissionAsked(id: string, sessionID: string, pattern: string): GlobalEvent {
   return {
     directory: "D:\\techCode",
@@ -23496,6 +23515,7 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
         payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } },
       })
       await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
+      publishRecapHistory(emit, current.id)
       messages = [
         assistantMessage(
           current.id,
@@ -23505,6 +23525,7 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
           0,
         ),
       ]
+      messages[0]!.info.time = { created: Date.now() - 181_000, completed: Date.now() - 180_001 }
       emit({
         directory: "D:\\techCode",
         payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
@@ -23518,6 +23539,7 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
           directory: "D:\\techCode",
           payload: { type: "message.part.updated", properties: { part } },
         } as GlobalEvent)
+      harness.stdin.write("\u001b[O")
       await waitForFrame(harness, (frame) =>
         recap
           ? frame.includes("recap:Theworkiscomplete.") && frame.includes("disablerecapsin/config")
@@ -23561,6 +23583,7 @@ test.each([80, 120].flatMap((columns) => [true, false].map((recap) => ({ columns
     } finally {
       harness.instance.unmount()
       harness.instance.cleanup()
+      resetTerminalFocusState()
       if (fullscreen === undefined) delete process.env.CLAUDE_CODE_NO_FLICKER
       else process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
     }
@@ -23677,7 +23700,9 @@ for (const enabled of [true, false])
         payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "busy" } } },
       })
       await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
+      publishRecapHistory(emit, current.id)
       messages = [assistantMessage(current.id, "The news review is complete.", 100, 100, 0)]
+      messages[0]!.info.time = { created: Date.now() - 181_000, completed: Date.now() - 180_001 }
       emit({
         directory: "D:\\techCode",
         payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } },
@@ -23692,6 +23717,7 @@ for (const enabled of [true, false])
           payload: { type: "message.part.updated", properties: { part } },
         } as GlobalEvent)
       await waitForFrame(harness, (frame) => frame.includes("Workedfor") && frame.includes("done"))
+      harness.stdin.write("\u001b[O")
       if (enabled) {
         await waitForFrame(
           harness,
@@ -23707,6 +23733,7 @@ for (const enabled of [true, false])
     } finally {
       harness.instance.unmount()
       harness.instance.cleanup()
+      resetTerminalFocusState()
     }
   }, 15000)
 
@@ -23842,7 +23869,9 @@ test("a new turn aborts an unfinished recap without blocking input", async () =>
     await waitFor(() => harness.appState()?.sessionID === current.id && harness.appState()?.showRecaps === true)
     status("busy")
     await waitFor(() => harness.appState()?.status[current.id]?.type === "busy")
+    publishRecapHistory(emit, current.id)
     const message = assistantMessage(current.id, "Finished the first task.", 100, 100, 0)
+    message.info.time = { created: Date.now() - 181_000, completed: Date.now() - 180_001 }
     emit({
       directory: "D:\\techCode",
       payload: { type: "message.updated", properties: { info: message.info } },
@@ -23853,6 +23882,7 @@ test("a new turn aborts an unfinished recap without blocking input", async () =>
         payload: { type: "message.part.updated", properties: { part } },
       } as GlobalEvent)
     status("idle")
+    harness.stdin.write("\u001b[O")
     await waitFor(() => requested)
     status("busy")
     await waitFor(() => aborted)
@@ -23862,8 +23892,447 @@ test("a new turn aborts an unfinished recap without blocking input", async () =>
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
+      resetTerminalFocusState()
   }
 }, 15000)
+
+test("automatic recap waits for background Agents and the host follow-up", async () => {
+  resetTerminalFocusState()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const requests: string[] = []
+  const statuses: Record<string, "busy" | "idle"> = { "footer-root": "idle", "footer-child-0": "busy" }
+  const harness = renderChildAgentApp(1, true, false, {
+    requests, statuses, events: { subscribe: async handler => { emit = handler; return () => {} } },
+  })
+  const status = (sessionID: string, type: "busy" | "idle") => {
+    statuses[sessionID] = type
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID, status: { type } } } })
+  }
+  try {
+    await waitForFrame(harness, frame => frame.includes("CHILD_FOOTER_1"))
+    // Restore an old host turn whose child is still running.
+    for (const message of harness.appState()!.messages[harness.root.id]!) {
+      emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: {
+        ...message.info, time: { created: Date.now() - 190_000, ...(message.info.role === "assistant" ? { completed: Date.now() - 189_000 } : {}) },
+      } } } } as GlobalEvent)
+    }
+    publishRecapHistory(emit, harness.root.id)
+    await waitFor(() => (harness.appState()?.messages[harness.root.id]?.length ?? 0) >= 8)
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(200)
+    expect(requests.filter(path => path.endsWith("/btw"))).toHaveLength(0)
+    status(harness.children[0]!.id, "idle")
+    await Bun.sleep(200)
+    expect(requests.filter(path => path.endsWith("/btw"))).toHaveLength(0)
+    status(harness.root.id, "busy")
+    await waitFor(() => harness.appState()?.status[harness.root.id]?.type === "busy")
+    const final = assistantMessage(harness.root.id, "All child work reviewed.", 100, 20, 0, undefined, "recap-follow-up")
+    final.info.time = { created: Date.now() - 180_010, completed: Date.now() - 180_001 }
+    emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: final.info } } } as GlobalEvent)
+    for (const part of final.parts)
+      emit({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    status(harness.root.id, "idle")
+    await waitFor(() => requests.some(path => path.endsWith("/btw")))
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    resetTerminalFocusState()
+  }
+})
+
+function renderRecapApp(options?: {
+  transport?: (request: Request) => Promise<Response>
+  turns?: number
+  age?: number
+  enabled?: boolean
+  result?: string | null
+  held?: boolean
+  fail?: boolean
+  prepare?: (history: ReturnType<typeof recapHistory>) => void
+}) {
+  resetTerminalFocusState()
+  const current = session("away-recap", "Away recap")
+  const other = session("away-other", "Other session")
+  const completedAt = Date.now() - (options?.age ?? 180_100)
+  const history = recapHistory(current.id, completedAt, options?.turns ?? 3)
+  Object.assign(history.at(-1)!.info.time, { completed: completedAt })
+  options?.prepare?.(history)
+  const histories = { [current.id]: history, [other.id]: recapHistory(other.id, completedAt, 1) }
+  const requests: { path: string; at: number; signal: AbortSignal }[] = []
+  const gate = Promise.withResolvers<Response>()
+  const base = agentsFetch()
+  const serverStatus: AppState["status"] = {}
+  let emit: (event: GlobalEvent) => void = () => {}
+  const publishEvent = (event: GlobalEvent) => {
+    if (event.payload.type === "session.status") serverStatus[event.payload.properties.sessionID] = event.payload.properties.status
+    emit(event)
+  }
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session/status") return Response.json(serverStatus)
+      if (pathname === "/session") return Response.json([current, other])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/session/${other.id}`) return Response.json(other)
+      if (pathname === "/global/config") return Response.json({ showRecaps: options?.enabled ?? true })
+      for (const id of [current.id, other.id]) {
+        if (pathname === `/session/${id}/message`) return Response.json(histories[id])
+        if (pathname === `/session/${id}/goal`) return Response.json(null)
+      }
+      if (pathname.endsWith("/btw")) {
+        requests.push({ path: pathname, at: Date.now(), signal: value.signal })
+        if (options?.transport) return options.transport(value)
+        if (options?.held) return gate.promise.then(response => response.clone())
+        if (options?.fail) return new Response("recap failed", { status: 500 })
+        return Response.json(options?.result === undefined ? "Away recap ready." : options.result)
+      }
+      return base(value)
+    },
+  })
+  return {
+    ...harness, current, other, histories, requests, completedAt, gate,
+    event: publishEvent,
+    ready: () => waitFor(() => harness.appState()?.loading === false &&
+      harness.appState()?.messages[current.id]?.length === history.length),
+    status: (type: "busy" | "idle" | "retry") => publishEvent({ directory: "D:\\techCode", payload: {
+      type: "session.status", properties: { sessionID: current.id, status: type === "retry"
+        ? { type, attempt: 1, message: "Retrying", next: Date.now() + 60_000 } : { type } },
+    } }),
+    publish: (message: ReturnType<typeof userMessage> | ReturnType<typeof assistantMessage>) => {
+      histories[current.id]!.push(message)
+      publishEvent({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+      for (const part of message.parts)
+        publishEvent({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    },
+    close: () => {
+      harness.instance.unmount()
+      harness.instance.cleanup()
+      gate.resolve(Response.json("late recap must be ignored"))
+      resetTerminalFocusState()
+    },
+  }
+}
+
+test.each(["unknown", "focused", "short", "draft", "disabled", "busy", "retry", "synthetic", "error", "unfinished", "tool-calls"])(
+  "automatic recap suppresses ineligible state: %s", async kind => {
+    const harness = renderRecapApp({
+      turns: kind === "short" ? 2 : 3,
+      enabled: kind !== "disabled",
+      prepare: history => {
+        if (kind === "synthetic") Object.assign(history[0]!.parts[0]!, { synthetic: true })
+        if (kind === "error") Object.assign(history.at(-1)!.info, { error: { name: "MessageAbortedError", data: { message: "Aborted" } } })
+        if (kind === "unfinished") Object.assign(history.at(-1)!.info.time, { completed: undefined })
+        if (kind === "tool-calls") Object.assign(history.at(-1)!.info, { finish: "tool-calls" })
+      },
+    })
+    try {
+      await harness.ready()
+      if (kind === "busy" || kind === "retry") {
+        harness.status(kind)
+        await waitFor(() => harness.appState()?.status[harness.current.id]?.type === kind)
+      }
+      if (kind === "draft") {
+        harness.stdin.write("unsent draft")
+        await waitForFrame(harness, frame => frame.includes("unsentdraft"))
+      }
+      if (kind !== "unknown") harness.stdin.write(kind === "focused" ? "\u001b[I" : "\u001b[O")
+      await Bun.sleep(250)
+      expect(harness.requests).toHaveLength(0)
+      expect(frontScreen(harness)).not.toContain("recap:")
+    } finally { harness.close() }
+  },
+)
+
+test.each(["success", "empty", "failure", "disabled", "hanging", "main-error", "killed", "legacy"])("workflow terminal recap works after one request without waiting for blur: %s", async kind => {
+  const harness = renderRecapApp({
+    turns: 1, age: 10, enabled: kind !== "disabled",
+    fail: kind === "failure", result: kind === "empty" || kind === "legacy" ? "" : "执行完成，阶段审查仍有未关闭问题。",
+    held: kind === "hanging",
+    prepare: history => {
+      const notice = userMessage(history[0]!.info.sessionID,
+        `<task-notification><task-type>local_workflow</task-type><status>${kind === "killed" ? "killed" : "completed"}</status><summary>${kind === "legacy" ? 'Workflow "legacy" completed successfully' : "Workflow 执行完成；2 个阶段审查未确认通过"}</summary></task-notification>`, "workflow-terminal")
+      Object.assign(notice.parts[0]!, { metadata: { taskNotification: true, workflowNotification: true } })
+      notice.info.time.created = history[0]!.info.time.created + 0.5
+      history.splice(1, 0, notice)
+      if (kind === "main-error") Object.assign(history.at(-1)!.info, {
+        error: { name: "UnknownError", data: { message: "Invalid provider output" } },
+      })
+    },
+  })
+  try {
+    await harness.ready()
+    if (kind === "disabled") {
+      await Bun.sleep(150)
+      expect(harness.requests).toHaveLength(0)
+      expect(frontScreen(harness)).not.toContain("recap:")
+      return
+    }
+    await waitForFrame(harness, frame => frame.includes("recap:"), kind === "hanging" ? 20_000 : 4000)
+    expect(harness.requests).toHaveLength(kind === "main-error" ? 0 : 1)
+    expect(frontScreen(harness)).toContain(kind === "legacy" ? "质量结论" : kind === "success" || kind === "killed" ? "未关闭问题" : "未确认通过")
+    if (kind === "legacy") expect(frontScreen(harness).split("recap:").at(-1)).not.toContain("successfully")
+    harness.stdin.write("\u001b[I")
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(100)
+    expect(harness.requests).toHaveLength(kind === "main-error" ? 0 : 1)
+  } finally { harness.close() }
+}, 30_000)
+
+test.each(["before", "during", "after"])("workflow recap survives a real memory receipt arriving %s generation", async timing => {
+  const receipt = (sessionID: string) => Object.assign(
+    assistantMessage(sessionID, "Saved 1 memory", 0, 0, 0, undefined, "memory-receipt", "shell", undefined, false),
+    adaptSessionMessages([{
+      type: "synthetic", id: "msg-memory-receipt", sessionID,
+      time: { created: Date.now() },
+      text: "Saved 1 memory",
+      metadata: { modelVisible: false, memorySavedPaths: ["D:/project/memory.md"], memorySavedVerb: "Saved" },
+    }], undefined)[0],
+  )
+  const harness = renderRecapApp({
+    turns: 1, age: 10, held: timing === "during", result: "本轮执行结束，0 题入选。",
+    prepare: history => {
+      const notice = userMessage(history[0]!.info.sessionID,
+        '<task-notification><task-type>local_workflow</task-type><status>completed</status><summary>Workflow exam4 finished</summary></task-notification>', "workflow-terminal")
+      Object.assign(notice.parts[0]!, { metadata: { taskNotification: true, workflowNotification: true } })
+      notice.info.time.created = history[0]!.info.time.created + 0.5
+      history.splice(1, 0, notice)
+      if (timing === "before") history.push(receipt(history[0]!.info.sessionID))
+    },
+  })
+  try {
+    await harness.ready()
+    await waitFor(() => harness.requests.length === 1)
+    if (timing === "during") {
+      harness.publish(receipt(harness.current.id))
+      await Bun.sleep(150)
+      expect(harness.requests[0]!.signal.aborted).toBe(false)
+      expect(harness.requests).toHaveLength(1)
+      harness.gate.resolve(Response.json("本轮执行结束，0 题入选。"))
+    }
+    await waitForFrame(harness, frame => frame.includes("recap:本轮执行结束，0题入选。"))
+    if (timing === "after") harness.publish(receipt(harness.current.id))
+    await Bun.sleep(150)
+    expect(harness.requests).toHaveLength(1)
+    expect(frontScreen(harness).match(/recap:/g)).toHaveLength(1)
+  } finally { harness.close() }
+}, 15_000)
+
+test("automatic recap waits until three minutes after completion and cancels its timer on focus", async () => {
+  const harness = renderRecapApp({ age: 178_000 })
+  try {
+    await harness.ready()
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(100)
+    expect(harness.requests).toHaveLength(0)
+    harness.stdin.write("\u001b[I")
+    await Bun.sleep(Math.max(0, harness.completedAt + 180_050 - Date.now()))
+    expect(harness.requests).toHaveLength(0)
+    harness.stdin.write("\u001b[O")
+    await waitFor(() => harness.requests.length === 1)
+    expect(harness.requests[0]!.at - harness.completedAt).toBeGreaterThanOrEqual(180_000)
+    await waitForFrame(harness, frame => frame.includes("recap:Awayrecapready."))
+  } finally { harness.close() }
+})
+
+test.each([
+  { taskNotification: true },
+  { ordinaryTaskProgress: true },
+  { teamMessage: { from: "worker" } },
+  { origin: { kind: "task-notification" } },
+  { origin: { kind: "agent-message" } },
+  { origin: { kind: "team-message" } },
+  { origin: { kind: "cross-session-message" } },
+  { origin: { kind: "cross-session-status" } },
+])("automatic recap counts real users rather than displayed Agent messages: %j", async metadata => {
+  const h = renderRecapApp({ prepare: history => {
+    // SessionMessageCompat keeps displayed task notifications nonsynthetic.
+    Object.assign(history[0]!.parts[0]!, { synthetic: false, metadata })
+  } })
+  try {
+    await h.ready()
+    h.stdin.write("\u001b[O")
+    await Bun.sleep(200)
+    expect(h.requests).toHaveLength(0)
+  } finally { h.close() }
+})
+
+test("automatic recap does not re-arm when only a displayed Task notification adds a turn", async () => {
+  const h = renderRecapApp()
+  try {
+    await h.ready()
+    h.stdin.write("\u001b[O")
+    await waitForFrame(h, frame => frame.includes("recap:Awayrecapready."))
+    h.status("busy")
+    const report = userMessage(h.current.id, "A background task finished", "displayed-task-report")
+    Object.assign(report.parts[0]!, { synthetic: false, metadata: { taskNotification: true } })
+    h.publish(report)
+    const reply = assistantMessage(h.current.id, "Parent reported the task", 100, 10, 0, undefined, "after-displayed-report")
+    reply.info.time = { created: Date.now(), completed: Date.now() - 180_001 }
+    h.publish(reply)
+    h.status("idle")
+    await Bun.sleep(250)
+    expect(h.requests).toHaveLength(1)
+  } finally { h.close() }
+})
+
+test("automatic recap timer fires while the terminal stays blurred", async () => {
+  const harness = renderRecapApp({ age: 178_500 })
+  try {
+    await harness.ready()
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(100)
+    expect(harness.requests).toHaveLength(0)
+    await waitFor(() => harness.requests.length === 1)
+    expect(harness.requests[0]!.at - harness.completedAt).toBeGreaterThanOrEqual(180_000)
+  } finally { harness.close() }
+})
+
+test("automatic recap is singular across focus, config and session navigation, then re-arms for a new user turn", async () => {
+  const harness = renderRecapApp()
+  try {
+    await harness.ready()
+    harness.stdin.write("\u001b[O")
+    await waitForFrame(harness, frame => frame.includes("recap:Awayrecapready."))
+    harness.stdin.write("\u001b[I")
+    harness.stdin.write("\u001b[O")
+    await harness.appActions()!.updateConfig("global", { showRecaps: false })
+    await harness.appActions()!.updateConfig("global", { showRecaps: true })
+    harness.stdin.write("\u001b[I")
+    await harness.appActions()!.openSession(harness.other.id)
+    await waitFor(() => harness.appState()?.sessionID === harness.other.id)
+    await harness.appActions()!.openSession(harness.current.id)
+    await waitFor(() => harness.appState()?.sessionID === harness.current.id)
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(250)
+    expect(harness.requests).toHaveLength(1)
+    const user = userMessage(harness.current.id, "Next task", "next")
+    const reply = assistantMessage(harness.current.id, "Next done", 100, 20, 0, undefined, "next")
+    user.info.time.created = Date.now() - 180_080
+    reply.info.time = { created: Date.now() - 180_070, completed: Date.now() - 180_060 }
+    harness.publish(user)
+    harness.publish(reply)
+    await waitFor(() => harness.requests.length === 2)
+  } finally { harness.close() }
+})
+
+test.each(["busy", "focus", "draft", "config", "session", "unmount"])(
+  "automatic recap cancels in flight and discards late responses on %s", async kind => {
+    const harness = renderRecapApp({ held: true })
+    let closed = false
+    try {
+      await harness.ready()
+      harness.stdin.write("\u001b[O")
+      await waitFor(() => harness.requests.length === 1)
+      if (kind === "busy") harness.status("busy")
+      if (kind === "focus") harness.stdin.write("\u001b[I")
+      if (kind === "draft") harness.stdin.write("draft")
+      if (kind === "config") await harness.appActions()!.updateConfig("global", { showRecaps: false })
+      if (kind === "session") {
+        await harness.appActions()!.openSession(harness.other.id)
+        await waitFor(() => harness.appState()?.sessionID === harness.other.id)
+      }
+      if (kind === "unmount") { harness.close(); closed = true }
+      await waitFor(() => harness.requests[0]!.signal.aborted)
+      harness.gate.resolve(Response.json("stale-result-sentinel"))
+      await Bun.sleep(150)
+      expect(closed ? stripAnsi(harness.chunks.join("")) : frontScreen(harness)).not.toContain("stale-result-sentinel")
+    } finally { if (!closed) harness.close() }
+  },
+)
+
+test.each(["failure", "empty", "tool"])("automatic recap does not retry an unusable response on focus changes: %s", async kind => {
+  const harness = renderRecapApp({ fail: kind === "failure", result: kind === "tool" ? "(The model tried to call a tool)" : "" })
+  try {
+    await harness.ready()
+    harness.stdin.write("\u001b[O")
+    await waitFor(() => harness.requests.length === 1)
+    await Bun.sleep(100)
+    harness.stdin.write("\u001b[I")
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(150)
+    expect(harness.requests).toHaveLength(1)
+    expect(frontScreen(harness)).not.toContain("recap:")
+  } finally { harness.close() }
+})
+
+test.each(["recap", "away", "catchup"])("manual recap command /%s works before three turns with automatic recaps disabled", async command => {
+  const harness = renderRecapApp({ turns: 1, enabled: false, age: 0 })
+  try {
+    await harness.ready()
+    harness.stdin.write(`/${command}`)
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Awayrecapready."))
+    expect(harness.requests).toHaveLength(1)
+  } finally { harness.close() }
+})
+
+test("manual recap suppresses a subsequent automatic recap for the same user turn", async () => {
+  const harness = renderRecapApp()
+  try {
+    await harness.ready()
+    harness.stdin.write("/recap")
+    await Bun.sleep(100)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Awayrecapready."))
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(250)
+    expect(harness.requests).toHaveLength(1)
+  } finally { harness.close() }
+})
+
+test("automatic recap ignores repeated blur reports while its request is in flight", async () => {
+  const harness = renderRecapApp({ held: true })
+  try {
+    await harness.ready()
+    harness.stdin.write("\u001b[O")
+    await waitFor(() => harness.requests.length === 1)
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(100)
+    expect(harness.requests[0]!.signal.aborted).toBe(false)
+    harness.gate.resolve(Response.json("Repeated blur handled."))
+    await waitForFrame(harness, frame => frame.includes("recap:Repeatedblurhandled."))
+    expect(harness.requests).toHaveLength(1)
+  } finally { harness.close() }
+})
+
+test.each(["admission", "compaction"])("automatic recap timer is cancelled by %s before the deadline", async kind => {
+  const harness = renderRecapApp({ age: 178_500 })
+  try {
+    await harness.ready()
+    harness.stdin.write("\u001b[O")
+    await Bun.sleep(100)
+    harness.event({ directory: "D:\\techCode", payload: kind === "admission" ? {
+      id: "admitted", type: "session.next.prompt.admitted", properties: {
+        sessionID: harness.current.id, messageID: "admitted", timestamp: Date.now(), delivery: "steer", held: false,
+      },
+    } : {
+      id: "compact", type: "session.next.compaction.started", properties: {
+        sessionID: harness.current.id, messageID: "compact", timestamp: Date.now(), reason: "manual",
+      },
+    } } as GlobalEvent)
+    await Bun.sleep(Math.max(0, harness.completedAt + 180_150 - Date.now()))
+    expect(harness.requests).toHaveLength(0)
+  } finally { harness.close() }
+})
+
+test.each([true, false])("recap limits output to 400 Unicode characters, manual=%s", async manual => {
+  const harness = renderRecapApp({ result: "中".repeat(399) + "😀discard-sentinel" })
+  try {
+    await harness.ready()
+    if (manual) {
+      harness.stdin.write("/recap")
+      await Bun.sleep(100)
+      harness.stdin.write("\r")
+    } else harness.stdin.write("\u001b[O")
+    await waitForFrame(harness, frame => frame.includes("😀"))
+    expect(frontScreen(harness)).not.toContain("discard-sentinel")
+    expect(harness.requests).toHaveLength(1)
+  } finally { harness.close() }
+})
 
 for (const fullscreen of ["0", "1"]) {
   for (const pending of ["bootstrap", "history"] as const) {
@@ -23945,3 +24414,619 @@ for (const fullscreen of ["0", "1"]) {
     }, 15_000)
   }
 }
+
+test("automatic recap regression: cancelled recap remains eligible when the user leaves again", async () => {
+  const h = renderRecapApp({ held: true })
+  try {
+    await h.ready()
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    h.stdin.write("\u001b[I")
+    await waitFor(() => h.requests[0]!.signal.aborted)
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 2)
+    h.gate.resolve(Response.json("Cancelled recap retried."))
+    await waitForFrame(h, frame => frame.includes("recap:Cancelledrecapretried."))
+    h.stdin.write("\u001b[I")
+    h.stdin.write("\u001b[O")
+    await Bun.sleep(150)
+    expect(h.requests).toHaveLength(2)
+  } finally { h.close() }
+})
+
+test("automatic recap regression: rewind below three visible turns must suppress recap", async () => {
+  const h = renderRecapApp()
+  try {
+    await h.ready()
+    const boundary = h.histories[h.current.id]![2]!.info.id
+    h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: {
+      ...h.current, revert: { messageID: boundary },
+    } } } } as GlobalEvent)
+    await waitFor(() => h.appState()?.sessions.find(s => s.id === h.current.id)?.revert?.messageID === boundary)
+    h.stdin.write("\u001b[O")
+    await Bun.sleep(300)
+    expect(h.requests).toHaveLength(0)
+  } finally { h.close() }
+})
+
+test("automatic recap regression: agent deferral must not leak into another completed session", async () => {
+  const h = renderRecapApp()
+  try {
+    await h.ready()
+    h.histories[h.other.id] = recapHistory(h.other.id)
+    await h.appActions()!.loadSession(h.other.id)
+    const child = session("review-child", "Background child", h.current.id, { forkTranscript: { querySource: "agent:builtin:explore" } }, "explore")
+    h.event({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: child } } } as GlobalEvent)
+    h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "busy" } } } })
+    await waitFor(() => buildTaskViewModel(h.appState()!, Date.now()).agents.some(agent => agent.id === child.id && agent.status === "running"))
+    await Bun.sleep(100)
+    await h.appActions()!.openSession(h.other.id)
+    await waitFor(() => h.appState()?.sessionID === h.other.id)
+    expect(buildTaskViewModel(h.appState()!, Date.now()).agents.some(agent => agent.status === "running")).toBe(false)
+    h.stdin.write("\u001b[O")
+    await Bun.sleep(300)
+    expect(h.requests).toHaveLength(1)
+  } finally { h.close() }
+})
+
+
+test("automatic recap regression: rewind preserves an eligible visible completion", async () => {
+  const h = renderRecapApp({ turns: 4 })
+  try {
+    await h.ready()
+    const boundary = h.histories[h.current.id]![6]!.info.id
+    h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: {
+      ...h.current, revert: { messageID: boundary },
+    } } } } as GlobalEvent)
+    await waitFor(() => h.appState()?.sessions.find(s => s.id === h.current.id)?.revert?.messageID === boundary)
+    h.stdin.write("\u001b[O")
+    await waitForFrame(h, frame => frame.includes("recap:Awayrecapready."))
+    expect(h.requests).toHaveLength(1)
+  } finally { h.close() }
+})
+
+test.each(["draft", "config", "session", "rewind"])("automatic recap regression: cancelled by %s can retry without a stale response", async kind => {
+  const h = renderRecapApp({ held: true })
+  try {
+    await h.ready()
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    if (kind === "draft") h.stdin.write("unsent")
+    if (kind === "config") await h.appActions()!.updateConfig("global", { showRecaps: false })
+    if (kind === "session") await h.appActions()!.openSession(h.other.id)
+    if (kind === "rewind") h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: {
+      ...h.current, revert: { messageID: h.histories[h.current.id]![2]!.info.id },
+    } } } } as GlobalEvent)
+    await waitFor(() => h.requests[0]!.signal.aborted)
+    if (kind === "draft") {
+      for (let index = 0; index < 6; index++) h.stdin.write("\u007f")
+      await waitForFrame(h, frame => frame.includes("MessageStodex"))
+      // Real keyboard input restores terminal focus; retry only after leaving again.
+      expect(h.requests).toHaveLength(1)
+      h.stdin.write("\u001b[O")
+    }
+    if (kind === "config") await h.appActions()!.updateConfig("global", { showRecaps: true })
+    if (kind === "session") await h.appActions()!.openSession(h.current.id)
+    if (kind === "rewind") h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: h.current } } } as GlobalEvent)
+    await waitFor(() => h.requests.length === 2)
+    h.gate.resolve(Response.json("Only the retried recap."))
+    await waitForFrame(h, frame => frame.includes("recap:Onlytheretriedrecap."))
+    expect(frontScreen(h).match(/recap:/g)).toHaveLength(1)
+    h.stdin.write("\u001b[I")
+    h.stdin.write("\u001b[O")
+    await Bun.sleep(150)
+    expect(h.requests).toHaveLength(2)
+  } finally { h.close() }
+})
+
+
+test.each([
+  { name: "no rewind, pending", reverted: false, settled: false, reuse: false },
+  { name: "same rewind value, pending", reverted: true, settled: false, reuse: false },
+  { name: "same rewind reference control", reverted: true, settled: false, reuse: true },
+  { name: "same rewind value, already displayed", reverted: true, settled: true, reuse: false },
+  { name: "reordered keys and ID sets", reverted: true, settled: false, reuse: false, reordered: true },
+])("automatic recap keeps unchanged rewind metadata: $name", async kind => {
+  const h = renderRecapApp({ turns: 4, held: true })
+  try {
+    await h.ready()
+    const boundary = {
+      messageID: h.histories[h.current.id]![6]!.info.id,
+      boundary: "before" as const,
+      messageIDs: h.histories[h.current.id]!.slice(6).map(message => message.info.id),
+      partIDs: [],
+    }
+    const update = (title: string) => h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: {
+      ...h.current, title, ...(kind.reverted ? { revert: kind.reuse ? boundary
+        : kind.reordered && title !== "Initial title" ? {
+          partIDs: [], messageIDs: [...boundary.messageIDs].reverse(), boundary: "before", messageID: boundary.messageID,
+        } : structuredClone(boundary) } : {}),
+    } } } } as GlobalEvent)
+    update("Initial title")
+    await waitFor(() => h.appState()?.sessions.find(s => s.id === h.current.id)?.title === "Initial title")
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    if (kind.settled) {
+      h.gate.resolve(Response.json("Existing recap stays unique."))
+      await waitForFrame(h, frame => frame.includes("Existingrecapstaysunique."))
+    }
+    update("Title changed remotely")
+    await Bun.sleep(150)
+    update("Second title change")
+    await Bun.sleep(150)
+    expect(h.requests).toHaveLength(1)
+    if (!kind.settled) {
+      expect(h.requests[0]!.signal.aborted).toBe(false)
+      h.gate.resolve(Response.json("Existing recap stays unique."))
+      await waitForFrame(h, frame => frame.includes("Existingrecapstaysunique."))
+    }
+    expect(frontScreen(h).match(/Existing recap stays unique\./g)).toHaveLength(1)
+  } finally { h.close() }
+})
+
+test.each([
+  { name: "same callback", delay: -1, parentBusy: false, unrelated: false },
+  { name: "next microtask", delay: -2, parentBusy: false, unrelated: false },
+  { name: "next timer", delay: 1, parentBusy: false, unrelated: false },
+  { name: "effect settled control", delay: 100, parentBusy: false, unrelated: false },
+  { name: "parent busy control", delay: -1, parentBusy: true, unrelated: false },
+  { name: "unrelated child control", delay: -1, parentBusy: false, unrelated: true },
+])("automatic recap rejects stale child-resume responses: $name", async kind => {
+  const h = renderRecapApp({ held: true })
+  try {
+    await h.ready()
+    const child = {
+      ...session("verify-existing-child", "Existing child", kind.unrelated ? h.other.id : h.current.id,
+        { forkTranscript: { querySource: "agent:builtin:explore" } }, "explore"),
+      time: { created: Date.now() - 240_000, updated: Date.now() - 200_000 },
+    }
+    const emit = (event: GlobalEvent) => h.event(JSON.parse(JSON.stringify(event)))
+    emit({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: child } } } as GlobalEvent)
+    for (const message of recapHistory(child.id, Date.now() - 200_000, 1)) {
+      emit({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+      for (const part of message.parts)
+        emit({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    }
+    await waitFor(() => h.appState()?.messages[child.id]?.length === 2)
+    expect(buildTaskViewModel(h.appState()!, Date.now()).agents.some(a => a.status === "running")).toBe(false)
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    if (kind.parentBusy) h.status("busy")
+    emit({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "busy" } } } })
+    if (kind.delay === -2) await Promise.resolve()
+    if (kind.delay >= 0) await Bun.sleep(kind.delay)
+    h.gate.resolve(Response.json("VERIFY_RESPONSE"))
+    await Bun.sleep(200)
+    const state = h.appState()!
+    const displayed = frontScreen(h).includes("VERIFY_RESPONSE")
+    const running = buildTaskViewModel(state, Date.now()).agents.some(a => a.id === child.id && a.status === "running")
+    expect(running).toBe(!kind.unrelated)
+    expect(displayed).toBe(kind.unrelated)
+  } finally { h.close() }
+})
+
+test.each(["before response", "response arrives", "parent busy control"])(
+  "automatic recap validates live child state with HTTP: %s", async timing => {
+    const gate = Promise.withResolvers<Response>()
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => gate.promise })
+    let resumed = () => {}
+    const h = renderRecapApp({ held: true, transport: async request => {
+      const response = await fetch(server.url, { method: request.method, body: await request.text(), signal: request.signal })
+      if (timing !== "before response") resumed()
+      return response
+    } })
+    try {
+      await h.ready()
+      const child = { ...session("http-existing-child", "Existing child", h.current.id,
+        { forkTranscript: { querySource: "agent:builtin:explore" } }, "explore"),
+        time: { created: Date.now() - 240_000, updated: Date.now() - 200_000 } }
+      h.event({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: child } } } as GlobalEvent)
+      for (const message of recapHistory(child.id, Date.now() - 200_000, 1)) {
+        h.event({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+        for (const part of message.parts)
+          h.event({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+      }
+      await waitFor(() => h.appState()?.messages[child.id]?.length === 2)
+      resumed = () => {
+        if (timing === "parent busy control") h.status("busy")
+        h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "busy" } } } })
+      }
+      h.stdin.write("\u001b[O")
+      await waitFor(() => h.requests.length === 1)
+      if (timing === "before response") resumed()
+      gate.resolve(Response.json("VERIFY_HTTP_RESPONSE"))
+      await Bun.sleep(250)
+      const state = h.appState()!
+      const displayed = frontScreen(h).includes("VERIFY_HTTP_RESPONSE")
+      const running = buildTaskViewModel(state, Date.now()).agents.some(a => a.id === child.id && a.status === "running")
+      expect(running).toBe(true)
+      expect(displayed).toBe(false)
+    } finally { gate.resolve(Response.json("late")); h.close(); await server.stop(true) }
+  },
+)
+
+test.each(["messageIDs", "partIDs"])("automatic recap cancels a changed %s boundary with the same last message", async field => {
+  const h = renderRecapApp({ turns: 4, held: true })
+  try {
+    await h.ready()
+    const history = h.histories[h.current.id]!
+    const boundary = {
+      messageID: history[6]!.info.id,
+      messageIDs: history.slice(6).map(message => message.info.id),
+      partIDs: [] as string[],
+    }
+    h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: {
+      ...h.current, revert: boundary,
+    } } } } as GlobalEvent)
+    await waitFor(() => h.appState()?.sessions.find(s => s.id === h.current.id)?.revert?.messageID === boundary.messageID)
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    h.event({ directory: "D:\\techCode", payload: { type: "session.updated", properties: { info: {
+      ...h.current, revert: { ...boundary, [field]: field === "messageIDs"
+        ? [...boundary.messageIDs, history[0]!.info.id] : [history[0]!.parts[0]!.id] },
+    } } } } as GlobalEvent)
+    h.gate.resolve(Response.json("Outdated boundary recap."))
+    await waitFor(() => h.requests[0]!.signal.aborted)
+    await Bun.sleep(150)
+    expect(frontScreen(h)).not.toContain("Outdated boundary recap.")
+    expect(h.requests).toHaveLength(1)
+  } finally { h.close() }
+})
+
+test("automatic recap rejected during child resume can retry after the parent finishes", async () => {
+  const h = renderRecapApp({ held: true })
+  try {
+    await h.ready()
+    const child = { ...session("recap-resumed-child", "Resumed child", h.current.id,
+      { forkTranscript: { querySource: "agent:builtin:explore" } }, "explore"),
+      time: { created: Date.now() - 240_000, updated: Date.now() - 200_000 } }
+    h.event({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: child } } } as GlobalEvent)
+    for (const message of recapHistory(child.id, Date.now() - 200_000, 1)) {
+      h.event({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+      for (const part of message.parts)
+        h.event({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    }
+    await waitFor(() => h.appState()?.messages[child.id]?.length === 2)
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "busy" } } } })
+    h.gate.resolve(Response.json("Parent recap after child work."))
+    await waitFor(() => h.requests[0]!.signal.aborted)
+    await Bun.sleep(100)
+    expect(frontScreen(h)).not.toContain("Parent recap after child work.")
+    h.status("busy")
+    h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: child.id, status: { type: "idle" } } } })
+    await waitFor(() => h.appState()?.status[h.current.id]?.type === "busy" &&
+      !buildTaskViewModel(h.appState()!, Date.now()).agents.some(agent => agent.status === "running"))
+    const completion = assistantMessage(h.current.id, "Parent integrated the child result", 100, 10, 0, undefined, "after-child")
+    completion.info.time = { created: Date.now() - 180_002, completed: Date.now() - 180_001 }
+    h.publish(completion)
+    h.status("idle")
+    await waitForFrame(h, frame => frame.includes("recap:Parentrecapafterchildwork."))
+    expect(h.requests).toHaveLength(2)
+    expect(frontScreen(h).match(/Parent recap after child work\./g)).toHaveLength(1)
+    h.stdin.write("\u001b[I")
+    h.stdin.write("\u001b[O")
+    await Bun.sleep(150)
+    expect(h.requests).toHaveLength(2)
+  } finally { h.close() }
+})
+
+
+test.each([
+  { name: "direct successful child", nested: false, failed: false },
+  { name: "direct previously failed child", nested: false, failed: true },
+  { name: "nested successful child", nested: true, failed: false },
+  { name: "nested previously failed child", nested: true, failed: true },
+  { name: "nested previously failed child retrying", nested: true, failed: true, retry: true },
+])("automatic recap cancels for resumed Agent history: $name", async kind => {
+  const childID = "review4-child"
+  const parentID = "review4-parent"
+  const response = Promise.withResolvers<Response>()
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => response.promise })
+  const h = renderRecapApp({ held: true, transport: request => fetch(server.url, { signal: request.signal }), prepare: history => {
+    const task = assistantMessage("away-recap", "Child launched", 100, 10, 0, "Child finished", "task-launch", "Task", {
+      run_in_background: true, subagent_type: "explore", description: "Earlier task",
+    })
+    task.info.time = history[1]!.info.time
+    for (const part of task.parts) {
+      if (part.type === "tool") Object.assign(part.state.metadata, { sessionId: kind.nested ? parentID : childID, background: true })
+    }
+    Object.assign(history[1]!, task)
+  } })
+  try {
+    await h.ready()
+    const child = {
+      ...session(childID, "Existing review child", kind.nested ? parentID : h.current.id,
+        { forkTranscript: { querySource: "agent:builtin:explore" } }, "explore"),
+      time: { created: Date.now() - 240_000, updated: Date.now() - 200_000 },
+    }
+    if (kind.nested) {
+      h.event({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: {
+        ...session(parentID, "Earlier parent task", h.current.id,
+          { forkTranscript: { querySource: "agent:builtin:general" } }, "general"),
+        time: { created: Date.now() - 250_000, updated: Date.now() - 200_000 },
+      } } } } as GlobalEvent)
+      h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: parentID, status: { type: "idle" } } } })
+      // The ancestor's transcript is not loaded; its Task completion is in the root history.
+    }
+    h.event({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: child } } } as GlobalEvent)
+    for (const message of recapHistory(child.id, Date.now() - 200_000, 1)) {
+      if (kind.failed && message.info.role === "assistant") Object.assign(message.info, {
+        error: { name: "APIError", data: { message: "Earlier provider failure", isRetryable: false } },
+      })
+      h.event({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+      for (const part of message.parts)
+        h.event({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+    }
+    await waitFor(() => h.appState()?.messages[child.id]?.length === 2)
+    expect(buildTaskViewModel(h.appState()!, Date.now()).agents.some(agent => agent.status === "running")).toBe(false)
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: child.id, status: kind.retry
+      ? { type: "retry", attempt: 1, message: "Retrying", next: Date.now() + 1000 } : { type: "busy" } } } })
+    // Allow the UI to settle: this case must not depend on a same-tick race.
+    await Bun.sleep(150)
+    response.resolve(Response.json("STALE_PARENT_RECAP"))
+    await Bun.sleep(200)
+    const observed = {
+      childStatus: h.appState()?.status[child.id]?.type,
+      running: buildTaskViewModel(h.appState()!, Date.now()).agents.some(agent => agent.id === child.id && agent.status === "running"),
+      recap: frontScreen(h).includes("STALE_PARENT_RECAP"),
+      aborted: h.requests[0]!.signal.aborted,
+    }
+    expect(observed).toEqual({ childStatus: kind.retry ? "retry" : "busy", running: true, recap: false, aborted: true })
+  } finally { response.resolve(Response.json("late")); h.close(); await server.stop(true) }
+})
+
+test.each(["notification", "output"])("automatic recap stays cancelled through repeated Agent recovery with old %s", async source => {
+  const childID = "recap-recovery-child"
+  const response = Promise.withResolvers<Response>()
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => response.promise })
+  const old = Date.now() - 240_000
+  const h = renderRecapApp({ transport: request => fetch(server.url, { signal: request.signal }), prepare: history => {
+    const launch = assistantMessage("away-recap", "Launch recovery task", 100, 10, 0, "Launched", "recovery-launch", "Task", {
+      run_in_background: true, subagent_type: "explore", description: "Recovery task",
+    })
+    launch.info.time = history[1]!.info.time
+    for (const part of launch.parts) if (part.type === "tool") {
+      Object.assign(part.state.metadata, { taskID: "old-recovery-task", agentId: childID, status: "async_launched" })
+      part.state.time = { start: old - 1000, end: old - 1000 }
+    }
+    Object.assign(history[1]!, launch)
+    const report = source === "notification"
+      ? userMessage("away-recap", "Old failure", "old-recovery-report")
+      : assistantMessage("away-recap", "Old poll", 100, 10, 0, "Old failure", "old-recovery-poll", "TaskOutput", { task_id: "old-recovery-task" })
+    report.info.time = { created: old }
+    for (const part of report.parts) {
+      if (part.type === "tool") {
+        Object.assign(part.state.metadata, { retrieval_status: "success",
+          task: { task_id: "old-recovery-task", status: "failed", error: "Old failure", result: "Old partial result" } })
+        part.state.time = { start: old, end: old }
+      }
+      if (source === "notification" && part.type === "text") Object.assign(part, { synthetic: false, metadata: { taskNotification: true },
+        text: "<task-notification><task-id>old-recovery-task</task-id><status>failed</status><summary>Old failure</summary></task-notification>" })
+    }
+    history.splice(2, 0, report)
+  } })
+  const publishChild = (message: ReturnType<typeof assistantMessage>) => {
+    h.event({ directory: "D:\\techCode", payload: { type: "message.updated", properties: { info: message.info } } } as GlobalEvent)
+    for (const part of message.parts) h.event({ directory: "D:\\techCode", payload: { type: "message.part.updated", properties: { part } } } as GlobalEvent)
+  }
+  try {
+    await h.ready()
+    h.event({ directory: "D:\\techCode", payload: { type: "session.created", properties: { info: {
+      ...session(childID, "Recovery task", h.current.id, { forkTranscript: { querySource: "agent:builtin:explore" } }, "explore"),
+      time: { created: old, updated: old },
+    } } } } as GlobalEvent)
+    const failed = assistantMessage(childID, "Earlier failure", 100, 10, 0, undefined, "recovery-old-error")
+    failed.info.time = { created: old, completed: old }
+    Object.assign(failed.info, { error: { name: "APIError", data: { message: "Earlier failure", isRetryable: false } } })
+    publishChild(failed)
+    h.stdin.write("\u001b[O")
+    await waitFor(() => h.requests.length === 1)
+    for (const status of ["completed", "failed"] as const) {
+      h.status("busy")
+      const receipt = assistantMessage(h.current.id, `Continue ${status}`, 100, 10, 0, "Resumed", `resume-${status}`, "SendMessage", {
+        to: childID, message: "Continue the task",
+      })
+      for (const part of receipt.parts) if (part.type === "tool") {
+        Object.assign(part.state.metadata, { success: true, agentId: childID, taskID: `recovery-${status}` })
+        part.state.time = { start: Date.now(), end: Date.now() }
+      }
+      h.publish(receipt)
+      h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: childID,
+        status: status === "completed" ? { type: "busy" } : { type: "retry", attempt: 1, message: "Retry", next: Date.now() + 100 } } } })
+      await waitFor(() => buildTaskViewModel(h.appState()!, Date.now()).agents.some(task => task.id === childID && task.status === "running"))
+      response.resolve(Response.json("OBSOLETE_RECOVERY_RECAP"))
+      await waitFor(() => h.requests[0]!.signal.aborted)
+      const completedAt = Date.now()
+      const latest = assistantMessage(childID, `Recovery ${status}`, 100, 10, 0, undefined, `child-${status}`)
+      latest.info.time = { created: completedAt, completed: completedAt }
+      Object.assign(latest.info, { finish: "stop", ...(status === "failed" ? {
+        error: { name: "APIError", data: { message: "Current failure", isRetryable: false } },
+      } : {}) })
+      publishChild(latest)
+      const report = userMessage(h.current.id,
+        `<task-notification><task-id>recovery-${status}</task-id><status>${status}</status><summary>Recovery ${status}</summary><result>Current ${status} result</result></task-notification>`, `recovery-${status}`)
+      report.info.time.created = completedAt
+      for (const part of report.parts) if (part.type === "text") Object.assign(part, { synthetic: false, metadata: { taskNotification: true } })
+      h.publish(report)
+      h.event({ directory: "D:\\techCode", payload: { type: "session.status", properties: { sessionID: childID, status: { type: "idle" } } } })
+      await waitFor(() => buildTaskViewModel(h.appState()!, Date.now()).agents.some(task => task.id === childID && task.status === status))
+      const task = buildTaskViewModel(h.appState()!, Date.now()).agents.find(task => task.id === childID)
+      expect(task).toMatchObject({ status, result: `Current ${status} result`, endTime: completedAt })
+      h.publish(assistantMessage(h.current.id, `Parent reported ${status}`, 100, 10, 0, undefined, `parent-${status}`))
+      h.status("idle")
+      await Bun.sleep(150)
+      expect(frontScreen(h)).not.toContain("OBSOLETE_RECOVERY_RECAP")
+      expect(h.requests).toHaveLength(1)
+    }
+  } finally { response.resolve(Response.json("late")); h.close(); await server.stop(true) }
+})
+
+test.each(["automatic", "manual", "failed", "cancelled", "new-turn", "host"])(
+  "recap preserves its attempt lifecycle through a real resume round trip: %s", async mode => {
+  resetTerminalFocusState()
+  const first = session("review_recap_first", "REVIEW_FIRST_SESSION")
+  const second = session("review_recap_second", "REVIEW_SECOND_SESSION")
+  const history = recapHistory(first.id, Date.now() - 181_000, 3)
+  const fallback = agentsFetch()
+  const requests: string[] = []
+  const signals: AbortSignal[] = []
+  let choices = [second, first]
+  const respond = async (value: Request) => {
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([first, second])
+      if (pathname === "/experimental/session") return Response.json(choices)
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === "/global/config") return Response.json({ showRecaps: true })
+      if (pathname === `/session/${first.id}`) return Response.json(first)
+      if (pathname === `/session/${second.id}`) return Response.json(second)
+      if (pathname === `/session/${first.id}/message`) return Response.json(history)
+      if (pathname === `/session/${second.id}/message`) return Response.json([userMessage(second.id, "REVIEW_SECOND_HISTORY")])
+      if (pathname.endsWith("/goal")) return Response.json(null)
+      if (pathname.endsWith("/btw")) {
+        requests.push(pathname)
+        signals.push(value.signal)
+        if (mode === "failed" && requests.length === 1) return new Response("Recap failed", { status: 500 })
+        if (mode === "cancelled" && requests.length === 1) {
+          value.signal.throwIfAborted()
+          return new Promise<Response>((resolve, reject) => {
+            value.signal.addEventListener("abort", () => reject(value.signal.reason), { once: true })
+          })
+        }
+        return Response.json("Review recap visible.")
+      }
+      return fallback(value)
+  }
+  const server = mode === "host" ? Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: respond }) : undefined
+  const harness = renderTestApp({
+    root: true,
+    args: { sessionID: first.id },
+    host: server ? { connect: async () => ({ url: server.url.origin, headers: {} }), release: async () => {} } : undefined,
+    fetch: async (request, init) => respond(request instanceof Request ? request : new Request(request, init)),
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("Done2"))
+    if (mode === "manual") {
+      for (const character of "/recap") harness.stdin.write(character)
+      harness.stdin.write("\r")
+    }
+    if (mode !== "manual") harness.stdin.write("\u001b[O")
+    await waitFor(() => requests.length === 1)
+    if (mode !== "failed" && mode !== "cancelled")
+      await waitForFrame(harness, frame => frame.includes("Reviewrecapvisible."))
+    if (mode === "failed") await Bun.sleep(100)
+    expect(requests).toHaveLength(1)
+    // Negative control: repeated focus changes do not make another request.
+    if (mode !== "cancelled") {
+      harness.stdin.write("\u001b[I")
+      harness.stdin.write("\u001b[O")
+      await Bun.sleep(200)
+      expect(requests).toHaveLength(1)
+    }
+    harness.stdin.write("\u001b[I")
+    for (const character of "/resume") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("REVIEW_SECOND_SESSION"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("REVIEW_SECOND_HISTORY"))
+    if (mode === "cancelled") expect(signals[0]!.aborted).toBe(true)
+    if (mode === "new-turn") {
+      const next = recapHistory(first.id, Date.now() - 180_001, 1)
+      for (const message of next) {
+        message.info.id += "-next"
+        for (const part of message.parts) { part.messageID = message.info.id; part.id += "-next" }
+      }
+      history.push(...next)
+    }
+    choices = [first, second]
+    for (const character of "/resume") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("REVIEW_FIRST_SESSION"))
+    harness.stdin.write("\r")
+    await waitForFrame(harness, frame => frame.includes("Done2") && !frame.includes("ResumeSession"))
+    harness.stdin.write("\u001b[O")
+    if (mode === "cancelled" || mode === "new-turn") await waitFor(() => requests.length === 2)
+    await Bun.sleep(350)
+    expect(requests).toHaveLength(mode === "cancelled" || mode === "new-turn" ? 2 : 1)
+    expect(requests.every(path => path.includes(first.id))).toBe(true)
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    resetTerminalFocusState()
+    await server?.stop(true)
+  }
+}, 15000)
+
+test.each(["recovery", "expiry", "delayed-recovery", "old-poll"])("Team footer preserves completion duration for %s from API data", async scenario => {
+  const now = Date.now()
+  const started = now - 600_000
+  const completed = now - 28_000
+  const root = session("verify-team-root", "VERIFY_ROOT", undefined, undefined, "general")
+  const child = { ...session("verify-team-child", "VERIFY_WORKER", root.id,
+    { teamTaskBinding: { leadSessionID: root.id, teamName: "verify-team", listID: "verify-team" } }, "explore"),
+    time: { created: started, updated: started } }
+  const peer = { ...session("verify-team-peer", "VERIFY_PEER", root.id, undefined, "explore"),
+    time: { created: started, updated: started } }
+  const tool = (name: string, id: string, time: number, input: Record<string, unknown>, metadata: Record<string, unknown>) => {
+    const message = assistantMessage(root.id, "", 10, 2, 0, undefined, id)
+    message.info.time = { created: time, completed: time }
+    message.parts = [{ id: `${id}-part`, messageID: message.info.id, sessionID: root.id, type: "tool", tool: name, callID: id,
+      state: { status: "completed", input, metadata, title: name, output: "", time: { start: time, end: time } } }]
+    return message
+  }
+  const report = (id: string, time: number) => {
+    const message = userMessage(root.id,
+      `<task-notification><task-id>${id}</task-id><status>completed</status><summary>Completed</summary><result>RESULT_${id}</result></task-notification>`, id)
+    message.info.time.created = scenario === "delayed-recovery" ? time + 20_000 : time
+    Object.assign(message.parts[0]!, { synthetic: false, metadata: { taskNotification: true,
+      teamTask: { taskID: id, childSessionID: child.id, ...(scenario === "delayed-recovery" ? { completedAt: time } : {}) },
+      origin: { kind: "task-notification", sessionID: child.id, taskID: id } } })
+    return message
+  }
+  const history = [tool("Task", "launch", started,
+    { run_in_background: true, subagent_type: "explore", name: "verify-worker" },
+    { status: "async_launched", teammate: true, agentId: child.id, taskID: child.id }),
+    ...(scenario !== "expiry" ? [report(child.id, started),
+      tool("SendMessage", "send", started + 100_000, { to: "verify-worker", message: "Continue" },
+        { success: true, target: "verify-worker", message: "Message sent to verify-worker's inbox" })] : []),
+    report(scenario === "expiry" ? child.id : "team_msg_followup", completed),
+    ...(scenario === "old-poll" ? [tool("TaskOutput", "late-poll", now, { task_id: child.id },
+      { retrieval_status: "success", task: { task_id: child.id, status: "completed", result: "OLD_TASK_RESULT" } })] : [])]
+  const team = { name: "verify-team", leadSessionID: root.id, leadAgentId: "lead", createdAt: started,
+    members: [child, peer].map(member => ({ name: member.id === child.id ? "verify-worker" : "verify-peer", agentId: member.id,
+      sessionID: member.id, agentType: "explore", cwd: "D:/techCode", joinedAt: started,
+      status: member.id === child.id ? "idle" : "active" })) }
+  const fallback = agentsFetch()
+  const reads: string[] = []
+  const harness = renderTestApp({ args: { sessionID: root.id }, trackState: true, columns: 120,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      reads.push(pathname)
+      if (pathname === "/teams") return Response.json([team])
+      if (pathname === "/session") return Response.json([root, child, peer])
+      if (pathname === `/session/${root.id}`) return Response.json(root)
+      if (pathname === "/session/status") return Response.json({ [root.id]: { type: "idle" }, [child.id]: { type: "idle" }, [peer.id]: { type: "busy" } })
+      if (pathname === `/session/${root.id}/message`) return Response.json(history)
+      if (pathname === "/global/config") return Response.json({ showRecaps: false })
+      return fallback(value)
+    } })
+  try {
+    await waitForFrame(harness, frame => frame.includes("verify-worker"))
+    const before = frontScreen(harness).split("\n").find(line => line.includes("verify-worker") && line.includes("VERIFY_WORKER"))!.trim()
+    expect(harness.appState()?.messages[child.id]?.length ?? 0).toBe(0)
+    expect(reads.some(path => path === `/session/${child.id}/message` || path === `/api/session/${child.id}/message`)).toBe(false)
+    if (scenario === "expiry") {
+      expect(before.replace(/\s/g, "")).toContain("9m32s")
+      await Bun.sleep(Math.max(0, completed + 32_000 - Date.now()))
+    }
+    const after = frontScreen(harness).split("\n").find(line => line.includes("verify-worker") && line.includes("VERIFY_WORKER"))!.trim()
+    expect(after.replace(/\s/g, "")).toContain("9m32s")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)

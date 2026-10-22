@@ -1,7 +1,8 @@
 export * as ModelEffort from "./model-effort"
 
 // Shared unchanged CLI effort precedence, consumed by terminal and Web controls.
-import { clampEffort, modelSwitchEffort, type Thinking } from "@stodex-ai/omp/runtime"
+import { resolveEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
+import type { Thinking } from "@stodex-ai/omp/runtime"
 
 type Model = {
   thinking?: Thinking
@@ -28,14 +29,17 @@ export function displayedEffort(
   providerOptions?: Record<string, unknown>,
 ) {
   const levels = modelEffortLevels(model)
-  if (levels.length === 0) return undefined
+  if (!model) return undefined
   if (model?.thinking && variant && variant !== "default") {
-    return clampEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, variant)
+    return resolveEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, variant) ?? variant
   }
-  if (variant && variant !== "default" && levels.includes(variant)) return variant
+  if (variant && variant !== "default") return variant
   const options = model?.options
   const configured = options?.reasoningEffort ?? options?.effort
-  if (isEffort(configured) && levels.includes(configured)) return configured
+  if (isEffort(configured))
+    return model.thinking
+      ? (resolveEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, configured) ?? configured)
+      : configured
   const inherited = providerOptions?.body
   const body = {
     ...(inherited && typeof inherited === "object" && !Array.isArray(inherited) ? inherited : {}),
@@ -43,8 +47,11 @@ export function displayedEffort(
     ...(options?.outputConfig !== undefined ? { output_config: options.outputConfig } : {}),
   }
   const inheritedEffort = effortFromBody(body)
-  return inheritedEffort && levels.includes(inheritedEffort)
-    ? inheritedEffort
+  return inheritedEffort
+    ? model.thinking
+      ? (resolveEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, inheritedEffort) ??
+        inheritedEffort)
+      : inheritedEffort
     : model?.thinking
       ? modelSwitchEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking })
       : levels.includes("high")
@@ -53,10 +60,9 @@ export function displayedEffort(
 }
 
 export function switchedEffort(model: Model, current?: string) {
-  if (!model.thinking) return displayedEffort(model, undefined)
-  const configured = model.options?.reasoningEffort ?? model.options?.effort ?? effortFromBody(model.options)
-  if (isEffort(configured))
-    return clampEffort({ reasoning: model.capabilities.reasoning, thinking: model.thinking }, configured)
+  if (model.capabilities?.reasoning === false) return undefined
+  if (!model.thinking) return current ?? displayedEffort(model, undefined)
+  if (current === undefined) return displayedEffort(model, undefined)
   return modelSwitchEffort(
     {
       reasoning: model.capabilities.reasoning,
@@ -79,5 +85,7 @@ function effortFromBody(value: unknown) {
 }
 
 function isEffort(value: unknown): value is string {
-  return typeof value === "string" && ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value)
+  return (
+    typeof value === "string" && ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(value)
+  )
 }

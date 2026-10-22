@@ -532,6 +532,18 @@ const layer = Layer.effect(
       if (result.effect === "deny") return result.rules
     })
 
+    const autoDirectoryAccess = EffectRuntime.fnUntraced(function* (input: AssertInput) {
+      if (input.action !== "external_directory" || input.metadata?.securityCheck === true) return false
+      const session = yield* sessions.get(input.sessionID)
+      const workflow = session?.metadata?.staticWorkflow ?? readDynamicWorkflowSessionPermission(session?.metadata)
+      // Workflow children use the host's live mode, not a stale launch snapshot.
+      const owner =
+        workflow && typeof workflow === "object" && "hostSessionID" in workflow && typeof workflow.hostSessionID === "string"
+          ? yield* sessions.get(SessionV2.ID.make(workflow.hostSessionID))
+          : session
+      return owner?.metadata?.permissionMode === "auto"
+    })
+
     const evaluateTask = EffectRuntime.fnUntraced(function* (input: AssertInput, task: SessionAgentTask.Task) {
       const initial = TaskPermission.decode(task.authorization).valueOrUndefined
       if (
@@ -584,6 +596,7 @@ const layer = Layer.effect(
       if (key && promptToolGrants.has(key)) return { effect: "allow" as const, rules }
       if (input.metadata?.securityCheck === true || (key && toolHookDecisions.get(key)?.behavior === "ask"))
         return { effect: "ask" as const, rules }
+      if (yield* autoDirectoryAccess(input)) return { effect: "allow" as const, rules }
       const asks = decisions.filter((item) => item.checks.some((check) => check.effect === "ask") &&
         evaluate(input.action, item.resource, current.saved).effect !== "allow")
       if (!asks.length) return { effect: "allow" as const, rules }
@@ -644,7 +657,15 @@ const layer = Layer.effect(
         })
         if (effect === "deny" || aliasDenied(input, rules) || !dynamicWorkflowToolAllowed(workflow, call?.name ?? input.action))
           return { effect: "deny" as const, rules }
+        const owner = Schema.is(SessionV2.ID)(workflow.hostSessionID)
+          ? yield* sessions.get(workflow.hostSessionID)
+          : undefined
+        // Auto authorizes interactive Workflow tool requests at the live host.
+        // Capability restrictions and explicit denials above remain authoritative.
+        if (workflow.interactive && owner?.metadata?.permissionMode === "auto")
+          return { effect: "allow" as const, rules }
         if (input.metadata?.securityCheck === true) return { effect: workflow.interactive ? "ask" as const : "deny" as const, rules }
+        if (yield* autoDirectoryAccess(input)) return { effect: "allow" as const, rules }
         if (input.resources.every((resource) => evaluate(input.action, resource, grants).effect === "allow"))
           return { effect: "allow" as const, rules }
         return { effect: effect === "ask" && !workflow.interactive ? "deny" as const : effect, rules }
@@ -656,12 +677,14 @@ const layer = Layer.effect(
       // Static Workflow retains its existing programmatic permission ordering.
       const explicit = session?.metadata?.staticWorkflow === undefined ? input.resources.flatMap((resource) => {
         const rule = policy.findLast((rule) => Wildcard.match(input.action, rule.action) && Wildcard.match(resource, rule.resource))
-        return rule ? [{ resource, effect: rule.effect }] : []
+        return rule ? [{ resource, effect: rule.effect, origin: rule.origin }] : []
       }) : []
       if (denied(input, rules) || explicit.some((rule) => rule.effect === "deny")) return { effect: "deny" as const, rules }
+      if (automatic && input.action === "workflow.start") return { effect: "allow" as const, rules }
+      if (yield* autoDirectoryAccess(input)) return { effect: "allow" as const, rules }
       if (input.source?.type === "tool" && promptToolGrants.has(toolCallKey(input.sessionID, input.source.callID)))
         return { effect: "allow" as const, rules: [] }
-      const asks = automatic ? explicit.filter((rule) => rule.effect === "ask") : []
+      const asks = automatic ? explicit.filter((rule) => rule.effect === "ask" && rule.origin !== "default") : []
       const remembered = asks.length ? workflowScope ? grants : yield* savedRules() : undefined
       // A remembered human approval can satisfy an explicit ask for its scope.
       // Classifier grants cannot; security checks must still be evaluated.
@@ -673,6 +696,7 @@ const layer = Layer.effect(
         if (input.resources.every((resource) => grants.some((rule) => rule.action === input.action && rule.resource === resource)))
           return { effect: "allow" as const, rules }
       }
+      if (input.metadata?.securityCheck === true) return { effect: "ask" as const, rules }
       if (workflowScope && input.resources.every((resource) => evaluate(input.action, resource, grants).effect === "allow"))
         return { effect: "allow" as const, rules }
       const hookDecision =

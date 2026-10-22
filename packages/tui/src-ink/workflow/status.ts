@@ -69,6 +69,21 @@ export function staticWorkflowAgentStatus(status: string | undefined, sessionRun
   return "running"
 }
 
+/** A finished provider session is not proof that its deliverable passed the gates. */
+export function staticWorkflowAcceptance(job: { status: string; role: string; acceptance?: string; reviewVerdict?: string; acceptanceReason?: string }) {
+  if (job.status !== "completed") return {}
+  const verdict = job.reviewVerdict?.toUpperCase()
+  return {
+    resultKind: job.acceptance === "accepted" ? "ok" : job.acceptance === "rejected" ? "dead" : "unknown",
+    outcomeLabel: job.acceptance === "accepted"
+      ? job.role === "reviewer" ? "审查已验收" : "产物已接收"
+      : job.acceptance === "rejected" ? `${verdict ? `${verdict} · ` : ""}未验收`
+      : job.acceptance === "unsubmitted" ? "结论未提交"
+      : `${verdict ? `${verdict} · ` : ""}验收未确认`,
+    acceptanceReason: job.acceptanceReason,
+  }
+}
+
 export const STATUS_DOT: Record<DynamicWorkflowRun["status"], string> = {
   running: "●",
   completed: "✓",

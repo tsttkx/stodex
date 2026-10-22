@@ -40,6 +40,56 @@ describe("coordinator Main notifier integration", () => {
     ),
   )
 
+  it.instance("completion carries approved requirement revisions only from its own execution", () => Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const database = yield* Database.Service
+    const notifier = yield* CoordinatorMainNotifier.Service
+    const session = yield* sessions.create({ title: "Amended requirements" })
+    for (const [executionID, text] of [["exe_amended", "用户已答复：将 5 题全黄改为 2 黄 + 3 绿"], ["exe_other", "OTHER_EXECUTION_SECRET"]]) {
+      yield* notifier.notify({
+        notification_id: `${executionID}:answer`, message_id: `msg_${executionID}_answer`,
+        session_id: session.id, status: "running", text, recordOnly: true,
+        interaction: { kind: "question", event: "answered", requestID: "difficulty",
+          sourceSessionID: session.id, executionID, text },
+      })
+    }
+    yield* notifier.notify({
+      notification_id: "exe_amended:completed", message_id: "msg_amended_done",
+      session_id: session.id, status: "completed", text: "Execution completed. Original description: 5 题全黄",
+    })
+    const rows = yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, session.id)).all().pipe(Effect.orDie)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.prompt.text).toContain("将 5 题全黄改为 2 黄 + 3 绿")
+    expect(rows[0]!.prompt.text).not.toContain("OTHER_EXECUTION_SECRET")
+    expect(rows[0]!.prompt.system).toContain("not immutable requirements")
+    expect(rows[0]!.prompt.system).toContain("currently pending request")
+  }))
+
+  for (const event of ["answered", "rejected", "cancelled"] as const) {
+    it.instance(`a ${event} interaction suppresses late requests regardless of model visibility`, () => Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const database = yield* Database.Service
+      const notifier = yield* CoordinatorMainNotifier.Service
+      const session = yield* sessions.create({ title: "Resolved workflow interaction" })
+      const interaction = { kind: "permission" as const, requestID: "directory", sourceSessionID: session.id, executionID: "exe_one" }
+      yield* notifier.notify({
+        notification_id: `resolved-${event}`, message_id: `msg_resolved_${event}`,
+        session_id: session.id, status: "running", text: "Resolved", recordOnly: true,
+        interaction: { ...interaction, event, text: "Already resolved" },
+      })
+      const late = {
+        notification_id: `late-${event}`, message_id: `msg_late_${event}`,
+        session_id: session.id, status: "blocked" as const, text: "Outdated request",
+        interaction: { ...interaction, event: "requested" as const, text: "Allow?" },
+      }
+      yield* Effect.all([notifier.notify(late), notifier.notify(late)], { concurrency: "unbounded" })
+      expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, session.id)).all().pipe(Effect.orDie)).toHaveLength(0)
+      yield* notifier.notify({ ...late, notification_id: `other-${event}`, message_id: `msg_other_${event}`,
+        interaction: { ...late.interaction, executionID: "exe_two" } })
+      expect(yield* database.db.select().from(SessionInputTable).where(eq(SessionInputTable.session_id, session.id)).all().pipe(Effect.orDie)).toHaveLength(1)
+    }))
+  }
+
   for (const status of ["running", "completed", "failed", "blocked", "paused", "cancelled", "warning"] as const)
     for (const legacyFirst of [false, true])
       it.instance(

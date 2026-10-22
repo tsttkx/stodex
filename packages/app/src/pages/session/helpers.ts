@@ -64,6 +64,7 @@ export const createSessionTabs = (input: TabsInput) => {
     if (
       active === "context" ||
       active === "subagents" ||
+      active === "workflows" ||
       active?.startsWith("browser:") ||
       active?.startsWith("terminal:")
     )
@@ -82,6 +83,7 @@ export const createSessionTabs = (input: TabsInput) => {
     const active = activeTab()
     if (
       active === "subagents" ||
+      active === "workflows" ||
       active.startsWith("browser:") ||
       active.startsWith("terminal:") ||
       !openedTabs().includes(active)
@@ -94,6 +96,7 @@ export const createSessionTabs = (input: TabsInput) => {
     if (
       active === "context" ||
       active === "subagents" ||
+      active === "workflows" ||
       active?.startsWith("browser:") ||
       active?.startsWith("terminal:")
     )

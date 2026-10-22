@@ -454,7 +454,7 @@ export interface Interface {
   readonly usage: (
     sessionIDs: readonly SessionID[],
     mode?: "context",
-  ) => Effect.Effect<Record<string, { tokenCount: number; toolCount: number }>>
+  ) => Effect.Effect<Record<string, { tokenCount: number; toolCount: number; usageKnown?: boolean }>>
   readonly list: (input?: ListInput) => Effect.Effect<Info[]>
   readonly listGlobal: (input?: GlobalListInput) => Effect.Effect<GlobalInfo[]>
   readonly create: (input?: {
@@ -672,7 +672,7 @@ const layer: Layer.Layer<
           id: SessionTable.id,
           tokenCount:
             mode === "context"
-              ? sql<number>`coalesce((select
+              ? sql<number | null>`(select
           coalesce(json_extract(recent.data, '$.tokens.input'), 0)
           + coalesce(json_extract(recent.data, '$.tokens.output'), 0)
           + coalesce(json_extract(recent.data, '$.tokens.reasoning'), 0)
@@ -697,7 +697,7 @@ const layer: Layer.Layer<
               + coalesce(json_extract(recent.data, '$.tokens.cache.read'), 0)
               + coalesce(json_extract(recent.data, '$.tokens.cache.write'), 0) > 0
           )
-          order by recent.ordinal desc limit 1), 0)`
+          order by recent.ordinal desc limit 1)`
               : sql<number>`case when exists (
           select 1 from ${SessionMessageTable} where ${SessionMessageTable}."session_id" = ${SessionTable}."id"
         ) then ${SessionTable}."tokens_input" + ${SessionTable}."tokens_output" + ${SessionTable}."tokens_reasoning"
@@ -721,7 +721,11 @@ const layer: Layer.Layer<
         .from(SessionTable)
         .where(and(inArray(SessionTable.id, [...sessionIDs]), eq(SessionTable.project_id, ctx.project.id)))
         .pipe(Effect.orDie)
-      return Object.fromEntries(rows.map((row) => [row.id, { tokenCount: row.tokenCount, toolCount: row.toolCount }]))
+      return Object.fromEntries(rows.map((row) => [row.id, {
+        tokenCount: row.tokenCount ?? 0,
+        toolCount: row.toolCount,
+        ...(row.tokenCount === null ? { usageKnown: false } : {}),
+      }]))
     })
 
     const listGlobal = Effect.fn("Session.listGlobal")(function* (input?: GlobalListInput) {

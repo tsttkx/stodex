@@ -225,7 +225,7 @@
 }
 .web-subagents-error,
 .web-subagent-detail [role="alert"] {
-  color: var(--text-critical-base);
+  color: var(--text-diff-delete-base);
   padding: 10px 20px;
   overflow-wrap: anywhere;
 }
@@ -460,7 +460,7 @@
 }
 .web-session-card [role="alert"] {
   margin-top: 8px;
-  color: var(--text-critical-base);
+  color: var(--text-diff-delete-base);
   font-size: 12px;
 }
 .web-subagents-popover p {

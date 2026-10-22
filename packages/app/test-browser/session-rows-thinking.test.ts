@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { plugin } from "bun"
+import { createRoot } from "solid-js"
+import { createStore } from "solid-js/store"
 import type { AssistantMessage, Part, ReasoningPart, UserMessage } from "@stodex-ai/sdk/v2"
 import { reuseTimelineRows } from "../src/pages/session/timeline/row-reconciliation"
 
@@ -8,10 +10,13 @@ import { reuseTimelineRows } from "../src/pages/session/timeline/row-reconciliat
 await plugin({
   name: "timeline-worker-url-assets",
   setup(build) {
-    build.onResolve({ filter: /^(\.\/markdown-shiki\.worker\.ts|@pierre\/diffs\/worker\/worker\.js)\?worker&url$/ }, (args) => ({
-      path: args.path,
-      namespace: "timeline-worker-url-assets",
-    }))
+    build.onResolve(
+      { filter: /^(\.\/markdown-shiki\.worker\.ts|@pierre\/diffs\/worker\/worker\.js)\?worker&url$/ },
+      (args) => ({
+        path: args.path,
+        namespace: "timeline-worker-url-assets",
+      }),
+    )
     build.onLoad({ filter: /.*/, namespace: "timeline-worker-url-assets" }, (args) => ({
       contents: `export default ${JSON.stringify(args.path)}`,
       loader: "js",
@@ -20,6 +25,7 @@ await plugin({
 })
 
 const { Timeline } = await import("../src/pages/session/timeline/rows")
+const { createTimelineProjection } = await import("../src/pages/session/timeline/projection")
 
 const user: UserMessage = {
   id: "user",
@@ -68,6 +74,56 @@ function rows(
     input.web ?? true,
   )
 }
+
+describe("Web notification timeline order", () => {
+  test("hash IDs never reorder questions and replies, including incremental arrivals", () => {
+    createRoot((dispose) => {
+      const first = assistant("msg_z_requested", 2, 2)
+      const reply = assistant("msg_a_answered", 3, 3)
+      const [state, setState] = createStore({ messages: [reply, first, user] })
+      const projection = createTimelineProjection({
+        messages: () => state.messages,
+        userMessages: () => [user],
+        parts: (messageID) =>
+          messageID === user.id
+            ? []
+            : [
+                {
+                  id: `part_${messageID}`,
+                  messageID,
+                  sessionID: user.sessionID,
+                  type: "text",
+                  text: messageID,
+                },
+              ],
+        status: () => ({ type: "idle" }),
+        showReasoningSummaries: () => false,
+        groupProcess: () => true,
+      })
+      const ids = () =>
+        projection
+          .assistantMessagesByParent()
+          .get(user.id)
+          ?.map((message) => message.id)
+      expect(ids()).toEqual([first.id, reply.id])
+      expect(state.messages.map((message) => message.id)).toEqual([reply.id, first.id, user.id])
+      const published = assistant("msg_0_published", 4, 4)
+      setState("messages", [published, reply, first, user])
+      expect(ids()).toEqual([first.id, reply.id, published.id])
+      expect(
+        projection
+          .rows()
+          .filter((row) => row._tag === "AssistantPart")
+          .map((row) => row.group.key),
+      ).toEqual([first, reply, published].map((message) => `part:${message.id}:part_${message.id}`))
+      // Equal timestamps remain deterministic after a reconnect or reordered SSE delivery.
+      const sameTime = assistant("msg_b_equal_time", 3, 3)
+      setState("messages", [published, reply, sameTime, first, user])
+      expect(ids()).toEqual([first.id, reply.id, sameTime.id, published.id])
+      dispose()
+    })
+  })
+})
 
 describe("Web current reasoning activity", () => {
   test("completed multi-step reasoning does not reuse the first or last historical heading", () => {

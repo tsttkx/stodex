@@ -22,6 +22,24 @@ import { createAssistantMessage, createUserMessage } from "../src-claude/utils/m
 import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
 import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
 import { adaptSessionMessages } from "../src-ink/state"
+
+test("Workflow interactions render their resolved state in the ordinary transcript without a duplicate pending reminder", async () => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([
+    { event: "requested", text: "OLD_PERMISSION_PENDING" },
+    { event: "answered", text: "THIS_REQUEST_ALLOWED" },
+  ].map((item, index) => ({ type: "synthetic" as const, id: `workflow-permission-${index}`, sessionID: "host",
+    text: item.text, time: { created: index + 1 }, metadata: { displayRole: "assistant", workflowInteraction: {
+      kind: "permission", event: item.event, sourceSessionID: "worker", requestID: "permission-1", executionID: "workflow-1",
+    } } })), undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={[]} commands={[]} verbose={false}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="workflow-permission" screen="prompt" streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(output).toContain("已答复")
+  expect(output).toContain("THIS_REQUEST_ALLOWED")
+  expect(output).not.toContain("OLD_PERMISSION_PENDING")
+})
 import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
 import { AssistantToolUseMessage } from "../src-claude/components/messages/AssistantToolUseMessage"

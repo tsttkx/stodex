@@ -1,3 +1,5 @@
+import { ModelEffort } from "@stodex-ai/schema/model-effort"
+
 type AgentModel = {
   providerID: string
   modelID: string
@@ -16,22 +18,22 @@ type VariantInput = {
   variants: string[]
   selected: string | null | undefined
   configured: string | undefined
+  model?: Parameters<typeof ModelEffort.displayedEffort>[0]
 }
 
 export function getConfiguredAgentVariant(input: { agent: Agent | undefined; model: Model | undefined }) {
   if (!input.agent?.variant) return undefined
   if (!input.agent.model) return undefined
-  if (!input.model?.variants) return undefined
+  if (!input.model) return undefined
   if (input.agent.model.providerID !== input.model.providerID) return undefined
   if (input.agent.model.modelID !== input.model.modelID) return undefined
-  if (!(input.agent.variant in input.model.variants)) return undefined
   return input.agent.variant
 }
 
 export function resolveModelVariant(input: VariantInput) {
   if (input.selected === null) return undefined
-  if (input.selected && input.variants.includes(input.selected)) return input.selected
-  if (input.configured && input.variants.includes(input.configured)) return input.configured
+  const explicit = input.selected || input.configured
+  if (explicit) return input.model ? ModelEffort.displayedEffort(input.model, explicit) : explicit
   return undefined
 }
 

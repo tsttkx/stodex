@@ -119,7 +119,15 @@ export const Plugin = define({
             }
             delete model.thinking
             delete model.compat
-            model.thinking = applyModelPolicy(model, catalog.provider.get(item.providerID)!.provider)
+            model.thinking = applyModelPolicy(
+              model,
+              catalog.provider.get(item.providerID)!.provider,
+              true,
+              item.model.thinking && {
+                efforts: item.model.thinking.efforts,
+                toggle: item.model.variants.some((variant) => variant.id === "none"),
+              },
+            )
             const variants = new Map(model.variants.map((variant) => [variant.id, variant]))
             model.variants = (item.config.effort ?? [...variants.keys()]).flatMap((id) =>
               variants.has(id)
@@ -158,6 +166,13 @@ export const Plugin = define({
             }
             for (const [id, config] of models) {
               catalog.model.update(providerID, id, (model) => {
+                const controls =
+                  model.thinking && config.thinking === undefined
+                    ? {
+                        efforts: model.thinking.efforts,
+                        toggle: model.variants.some((variant) => variant.id === "none"),
+                      }
+                    : undefined
                 if (config.family !== undefined) model.family = config.family
                 if (config.name !== undefined) model.name = config.name
                 const inheritedAPIChanged = item.api !== undefined && model.api.type === "native"
@@ -187,7 +202,7 @@ export const Plugin = define({
                   config.thinking !== undefined ||
                   (!model.thinking && model.capabilities.reasoning)
                 ) {
-                  applyModelPolicy(model, catalog.provider.get(providerID)!.provider, false)
+                  applyModelPolicy(model, catalog.provider.get(providerID)!.provider, false, controls)
                 }
                 if (config.request !== undefined) {
                   Object.assign(model.request.headers, config.request.headers)

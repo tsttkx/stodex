@@ -12,6 +12,7 @@ import { LocationMutation } from "../src/location-mutation"
 import { PermissionV2 } from "../src/permission"
 import { PermissionSaved } from "../src/permission/saved"
 import { TaskPermission } from "../src/permission/task"
+import { AgentPlugin } from "../src/plugin/agent"
 import { ProjectTable } from "../src/project/sql"
 import { AbsolutePath } from "../src/schema"
 import { SessionAgentTask } from "../src/session/agent-task"
@@ -29,6 +30,7 @@ import { Project } from "@stodex-ai/schema/project"
 import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
 import { tempLocationLayer } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { agentHost, host } from "./plugin/host"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([
   Database.node, Config.node, EventV2.node, SessionStore.node, SessionProjector.node,
@@ -108,6 +110,30 @@ function assertion(sessionID: SessionSchema.ID, input: Partial<PermissionV2.Asse
 const reason = <A, E>(exit: Exit.Exit<A, E>) => Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "unexpected success"
 
 describe("PermissionV2 ordinary Task boundary", () => {
+  for (const explicit of [false, true]) it.effect(`auto child allows ${explicit ? "explicit" : "default"} external-directory asks without a prompt`, () => Effect.gen(function* () {
+    const ctx = yield* setup({ mode: "auto", inherited: PermissionModeRules.autoRules })
+    yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(ctx.agents) }))
+    const general = yield* ctx.agents.get(childAgent)
+    expect(general).toBeDefined()
+    yield* ctx.agents.transform((draft) => draft.update(parentAgent, (agent) => {
+      agent.permissions = [...general!.permissions, ...(explicit ? [{ action: "external_directory", resource: "*", effect: "ask" as const }] : [])]
+    }))
+    const child = yield* spawn(ctx)
+    const input = assertion(child.task.childID, { action: "external_directory", resources: ["C:/outside/memory/*"],
+      source: { type: "tool", messageID: "msg_external", callID: "external" },
+    })
+    const policies: boolean[] = []
+    yield* ctx.permission.setToolPermissionRequestHook!({ sessionID: child.task.childID, callID: "external", run: (_, policy) =>
+      Effect.sync(() => { policies.push(policy?.explicitAsk === true); return undefined }),
+    })
+    const request = yield* ctx.permission.ask(input)
+    expect(request.effect).toBe("allow")
+    expect(policies).toEqual([])
+    expect(TaskPermission.decode(child.input.guard.snapshot).valueOrUndefined?.principals.flatMap((principal) => principal.agentRules))
+      .toContainEqual({ action: "external_directory", resource: "*", effect: "ask", origin: "default" })
+    expect(yield* ctx.permission.list()).toEqual([])
+  }))
+
   for (const mode of ["default", "acceptEdits"] as const) it.effect(`keeps a ${mode} child's explicit denial above mode defaults`, () => Effect.gen(function* () {
     const ctx = yield* spawn(yield* setup())
     yield* ctx.db.update(SessionTable).set({ metadata: { permissionMode: mode } })

@@ -128,7 +128,10 @@ async function setup(page: Page, planMode = false, drafts: string[] = []) {
   await expect(page.getByRole("button", { name: "Claude Opus 4.6", exact: true })).toBeVisible()
   expect((await opened).status()).toBe(204)
   // Account for page bootstrap separately; every subsequent command mutation remains observable.
-  expect(writes).toEqual([`/api/session/${sessionID}/runtime/open`])
+  expect(writes).toEqual([
+    `/web/session/${sessionID}/connect`,
+    `/api/session/${sessionID}/runtime/open`,
+  ])
   writes.length = 0
   return { original, records, writes, prompts, selections, agents }
 }

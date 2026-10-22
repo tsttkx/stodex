@@ -715,9 +715,13 @@ const lowerEffort = Effect.fn("AnthropicMessages.lowerEffort")(function* (reques
     return process.env.USER_TYPE === "ant" ? { anthropic_internal: { effort_override: request.effort } } : {}
   if (request.effort !== "low" && request.effort !== "medium" && request.effort !== "high" && request.effort !== "max")
     return yield* invalid(`Anthropic Messages does not support effort ${request.effort}`)
+  if (request.effort === "max" && !modelSupportsMaxEffort(request.model))
+    return yield* invalid(
+      "Anthropic Messages does not support effort max for this model; no lower effort was substituted",
+    )
   return {
     output_config: {
-      effort: request.effort === "max" && !modelSupportsMaxEffort(request.model) ? ("high" as const) : request.effort,
+      effort: request.effort,
     },
   }
 })

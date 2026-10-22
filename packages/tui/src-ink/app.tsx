@@ -198,6 +198,7 @@ type TuiAppProps = {
   keybindingWarnings?: KeybindingWarning[]
   onExit: () => void
   onScreenModeChange?: (active: boolean) => void
+  recapAttempts?: Map<string, Set<string>>
 }
 
 export function TuiApp(props: TuiAppProps) {
@@ -211,6 +212,7 @@ function TuiAppView({
   keybindingWarnings = [],
   onExit,
   onScreenModeChange,
+  recapAttempts,
 }: TuiAppProps) {
   const { columns, rows } = useTerminalSize()
   const titleDisabled = useMemo(() => isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE), [])
@@ -281,21 +283,22 @@ function TuiAppView({
   const [pendingTagRemoval, setPendingTagRemoval] = useState<string>()
   const [btwQuestion, setBtwQuestion] = useState<string>()
   const [addDirPath, setAddDirPath] = useState<string>()
-  const taskView = useMemo(
-    () => buildTaskViewModel(
+  const getTaskView = useCallback(
+    (now: number) => buildTaskViewModel(
       store.getState(),
-      taskNow,
+      now,
       stoppedAgentIDs,
       dismissedAgentIDs,
       viewingAgentID ?? footerAgentID,
       teams,
     ),
+    [store, stoppedAgentIDs, dismissedAgentIDs, viewingAgentID, footerAgentID, teams],
+  )
+  const taskView = useMemo(
+    () => getTaskView(taskNow),
     [
-      dismissedAgentIDs,
-      footerAgentID,
+      getTaskView,
       sessionID,
-      stoppedAgentIDs,
-      store,
       taskCoordinator,
       taskDreamSessions,
       taskDynamicWorkflow,
@@ -306,8 +309,6 @@ function TuiAppView({
       taskSessions,
       taskStatus,
       taskInactiveSessions,
-      viewingAgentID,
-      teams,
     ],
   )
   const backgroundDialogTasks = useMemo(
@@ -744,13 +745,16 @@ function TuiAppView({
       ]
     })
   }, [contextSessionID])
-  useTurnRecap(
+  const markManualRecap = useTurnRecap(
     contextSessionID,
     busy,
     loadingStartTimeRef.current,
     setLocalCommandOutputs,
     !viewingAgentID,
     taskView.agents.some((task) => task.status === "running"),
+    prompt.length > 0 || Boolean(userInputOnProcessing),
+    () => getTaskView(Date.now()).agents.some((task) => task.status === "running"),
+    recapAttempts,
   )
   const messageActionCaps: MessageActionCaps = {
     copy: (text) => {
@@ -1290,6 +1294,7 @@ function TuiAppView({
         aliases: ["away", "catchup"],
         description: "Generate a one-line session recap",
         run: () => {
+          markManualRecap()
           const excerpt = currentSessionMessages()
             .slice(-12)
             .flatMap((message) => message.parts
@@ -1303,12 +1308,12 @@ function TuiAppView({
             content: <SystemTextMessage text="Generating session recap…" />,
           }])
           void actions.sideQuestion(
-            `Give a single concise sentence (maximum 40 words) recapping the current coding task, active work, and next step. Do not use markdown.\n\nRecent transcript:\n${excerpt}`,
+            `Give a single concise sentence (maximum 40 words and 400 characters) recapping the current coding task, active work, and next step. Do not use markdown.\n\nRecent transcript:\n${excerpt}`,
             undefined,
             256,
           ).then((result) => {
             setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
-              ? { id: outputID, content: <SystemTextMessage text={result?.trim() || "Nothing to recap yet — send a message first."} /> }
+              ? { id: outputID, content: <SystemTextMessage text={Array.from(result?.trim() ?? "").slice(0, 400).join("") || "Nothing to recap yet — send a message first."} /> }
               : output))
           }).catch((error) => {
             setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
@@ -1679,6 +1684,7 @@ function TuiAppView({
       commands,
       configDirectory,
       currentSessionMessages,
+      markManualRecap,
       input.host,
       input.onSnapshot,
       exit,

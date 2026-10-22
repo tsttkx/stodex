@@ -1,5 +1,6 @@
 import type { AppState, MessageBundle } from "../state"
 import type { AgentProgress } from "../../src-ccb/workflow/progress/store"
+import { workflowHistorySummary } from "./history-summary"
 
 /** Provider/tool/approval state is observed, never inferred from a quiet transcript. */
 export function workflowAgentActivity(input: {
@@ -47,12 +48,7 @@ export function workflowAgentActivity(input: {
       createdAt: input.createdAt,
       startedAt: input.startedAt,
       finishedAt: input.finishedAt,
-      tools: input.history.flatMap((message) =>
-        message.parts.flatMap((part) => {
-          if (part.type !== "tool" || !("time" in part.state)) return []
-          return [{ start: part.state.time.start, ...("end" in part.state.time ? { end: part.state.time.end } : {}) }]
-        }),
-      ),
+      tools: workflowHistorySummary(input.history).toolTimings,
     },
   }
 }

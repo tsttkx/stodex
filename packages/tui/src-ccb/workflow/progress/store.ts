@@ -10,6 +10,8 @@ export type AgentProgress = {
   attempt?: number
   scope?: string
   taskStatus?: string
+  outcomeLabel?: string
+  acceptanceReason?: string
   phase?: string
   status: "running" | "paused" | "done"
   resultKind?: string
@@ -53,6 +55,8 @@ export type RunProgress = {
   currentPhase: string | null
   agents: AgentProgress[]
   agentCount: number
+  taskCount?: number
+  completedTaskCount?: number
   returnValue?: unknown
   error?: string
   /** run_started timestamp (used by the panel to compute run duration). */

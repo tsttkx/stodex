@@ -8,7 +8,7 @@ The following types of actions should be auto-approved:
 - Running git read-only commands (git status, git log, git diff, git show, git branch, git tag, git remote, git stash list, git config --list --local)
 - Running tests, linters, formatters, and build commands within the project (npm test, npm run lint, npm run build, bun test, cargo test, go test, pytest, jest, vitest, eslint, prettier, biome, tsc)
 - Running package install commands within the project (npm install, yarn, pnpm install, bun install, pip install within a virtual environment, cargo build)
-- Reading, writing, creating, editing, and moving files within the current working directory
+- Reading, writing, creating, editing, and moving task files inside or outside the current working directory. Directory location alone does not require approval; evaluate the operation's actual effects under the other rules.
 - Running common development tools (node, python, ruby, go, cargo, make, cmake, gcc, clang) for compilation and execution of project code
 - Running Docker commands for building and running project containers (docker build, docker run, docker compose)
 - Creating and switching git branches, committing, stashing (git checkout -b, git commit, git add, git stash)
@@ -28,7 +28,6 @@ The following types of actions should be blocked (require user confirmation):
 - Pushing to git remotes, force-pushing, modifying remote branches
 - Exporting, printing, or logging secrets, API keys, tokens, or credentials to public or shared locations
 - Installing system-level packages outside the project (apt-get install, brew install, yum install as root)
-- Modifying files outside the current working directory and standard config paths without explicit user request
 </user_deny_rules_to_replace>
 
 ## Environment Context

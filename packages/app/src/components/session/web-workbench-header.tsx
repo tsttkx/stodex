@@ -64,6 +64,26 @@ export function WebWorkbenchHeader(props: {
                     <Icon name="folder" />
                     {language.t("session.workbench.files")}
                   </MenuV2.Item>
+                  <MenuV2.Item
+                    onSelect={() => {
+                      tabs().open("workflows")
+                      view().reviewPanel.open()
+                      queueMicrotask(() => tabs().setActive("workflows"))
+                    }}
+                  >
+                    <WebSessionCardIcon kind="workflow" />
+                    {language.t("web.workflow.title")}
+                  </MenuV2.Item>
+                  <MenuV2.Item
+                    onSelect={() => {
+                      tabs().open("subagents")
+                      view().reviewPanel.open()
+                      queueMicrotask(() => tabs().setActive("subagents"))
+                    }}
+                  >
+                    <WebSessionCardIcon kind="subagents" />
+                    {language.t("web.subagents.title")}
+                  </MenuV2.Item>
                 </MenuV2.Content>
               </MenuV2.Portal>
             </MenuV2>

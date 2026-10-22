@@ -104,21 +104,27 @@ const resolverSession = SessionV2.Info.make({
   location: { directory: AbsolutePath.make("/project") },
 })
 
-it.effect("default effort reaches the native request while explicit model defaults win", () => Effect.gen(function* () {
-  const catalog = model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }, [
-    { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning: { effort: "low" } } },
-    { id: ModelV2.VariantID.make("high"), headers: {}, body: { reasoning: { effort: "high" } } },
-  ])
-  const selected = { ...resolverSession, model: { id: catalog.id, providerID: catalog.providerID } }
-  const resolved = yield* SessionRunnerModel.resolve(selected, catalog)
-  const prepared = yield* LLMClient.prepare<OpenAIResponsesBody>(LLM.request({ model: resolved, prompt: "hello" }))
-  expect(prepared.body.reasoning?.effort).toBe("high")
-  const configured = yield* SessionRunnerModel.resolve(selected, ModelV2.Info.make({ ...catalog,
-    request: { ...catalog.request, body: { reasoning: { effort: "low", summary: "auto" } } },
-  }))
-  const second = yield* LLMClient.prepare<OpenAIResponsesBody>(LLM.request({ model: configured, prompt: "hello" }))
-  expect(second.body.reasoning).toEqual({ effort: "low", summary: "auto" })
-}))
+it.effect("default effort reaches the native request while explicit model defaults win", () =>
+  Effect.gen(function* () {
+    const catalog = model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }, [
+      { id: ModelV2.VariantID.make("low"), headers: {}, body: { reasoning: { effort: "low" } } },
+      { id: ModelV2.VariantID.make("high"), headers: {}, body: { reasoning: { effort: "high" } } },
+    ])
+    const selected = { ...resolverSession, model: { id: catalog.id, providerID: catalog.providerID } }
+    const resolved = yield* SessionRunnerModel.resolve(selected, catalog)
+    const prepared = yield* LLMClient.prepare<OpenAIResponsesBody>(LLM.request({ model: resolved, prompt: "hello" }))
+    expect(prepared.body.reasoning?.effort).toBe("high")
+    const configured = yield* SessionRunnerModel.resolve(
+      selected,
+      ModelV2.Info.make({
+        ...catalog,
+        request: { ...catalog.request, body: { reasoning: { effort: "low", summary: "auto" } } },
+      }),
+    )
+    const second = yield* LLMClient.prepare<OpenAIResponsesBody>(LLM.request({ model: configured, prompt: "hello" }))
+    expect(second.body.reasoning).toEqual({ effort: "low", summary: "auto" })
+  }),
+)
 
 const addResolverModel = (catalog: Catalog.Draft, provider: string, id: string, cost: number) => {
   const providerID = ProviderV2.ID.make(provider)
@@ -189,7 +195,9 @@ describe("SessionRunnerModel", () => {
       })
       const models = yield* SessionRunnerModel.Service
       const resolved = yield* models.resolve(resolverSession)
-      expect(yield* models.cost(resolved, { input: 1_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })).toBe(0.02)
+      expect(
+        yield* models.cost(resolved, { input: 1_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }),
+      ).toBe(0.02)
     }),
   )
 
@@ -328,12 +336,18 @@ describe("SessionRunnerModel", () => {
   for (const pkg of ["@ai-sdk/openai", "@ai-sdk/openai-compatible", "@ai-sdk/anthropic"]) {
     it.effect(`preserves local context settings without leaking them through ${pkg}`, () =>
       Effect.gen(function* () {
-        const resolved = yield* SessionRunnerModel.fromCatalogModel(ModelV2.Info.make({
-          ...model({ type: "aisdk", package: pkg, url: "https://relay.example/v1" }),
-          limit: { context: 200_000, input: 180_000, output: 20_000 },
+        const resolved = yield* SessionRunnerModel.fromCatalogModel(
+          ModelV2.Info.make({
+            ...model({ type: "aisdk", package: pkg, url: "https://relay.example/v1" }),
+            limit: { context: 200_000, input: 180_000, output: 20_000 },
+            autoCompactTokens: 160_000,
+          }),
+        )
+        expect(resolved.route.defaults.limits).toMatchObject({
+          context: 200_000,
+          input: 180_000,
           autoCompactTokens: 160_000,
-        }))
-        expect(resolved.route.defaults.limits).toMatchObject({ context: 200_000, input: 180_000, autoCompactTokens: 160_000 })
+        })
         const prepared = yield* LLMClient.prepare(LLM.request({ model: resolved, prompt: "Hello" }))
         expect(prepared.body).not.toHaveProperty("contextWindow")
         expect(prepared.body).not.toHaveProperty("autoCompactTokens")
@@ -518,7 +532,9 @@ describe("SessionRunnerModel", () => {
         modelID: "test-model",
         variant: "unknown",
       })
-      expect(failure.message).toBe("Variant unavailable for test-provider/test-model: unknown")
+      expect(failure.message).toBe(
+        "Variant unavailable for test-provider/test-model: unknown. Select a supported effort; no lower effort was substituted.",
+      )
     }),
   )
 
@@ -699,7 +715,7 @@ describe("SessionRunnerModel", () => {
         ),
       )
 
-      expect(SessionRunnerModel.runtimeOptions(sonnet).effort).toBe("high")
+      expect(SessionRunnerModel.runtimeOptions(sonnet).effort).toBe("max")
       expect(openai.map((item) => SessionRunnerModel.runtimeOptions(item).effort)).toEqual(["none", "minimal", "xhigh"])
     }),
   )

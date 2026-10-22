@@ -1,5 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test"
 import { Schema } from "effect"
+import { Database } from "bun:sqlite"
+import path from "node:path"
 import {
   cancelCoordinatorExecution,
   createCoordinatorExecution,
@@ -23,6 +25,45 @@ import { CoordinatorState } from "../../src/server/routes/instance/httpapi/group
 import { tmpdir } from "../fixture/fixture"
 
 describe("coordinator HTTP snapshot", () => {
+  test("legacy launch descriptions cannot override a published scope", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "scope-revision", mode: "ensure", description: "5 题全黄" })
+    writeTaskGraph(execution, { ...graph("task", "Delivery"), description: "2 黄 + 3 绿" })
+    const database = new Database(path.join(directory.path, ".stodex", "local", "coordinator.sqlite"))
+    try {
+      // Reproduce a legacy row whose description was never updated.
+      database.query("UPDATE coordinator_execution SET description = ? WHERE id = ?").run("5 题全黄", execution.id)
+      expect(readCoordinatorSnapshot(directory.path, "scope-revision").execution?.description).toBe("2 黄 + 3 绿")
+      writeTaskGraph(execution, graph("task", "Delivery"))
+      database.query("UPDATE coordinator_execution SET description = ? WHERE id = ?").run("5 题全黄", execution.id)
+      expect(readCoordinatorSnapshot(directory.path, "scope-revision").execution?.description).toBeUndefined()
+      expect(database.query("SELECT description FROM coordinator_execution WHERE id = ?").get(execution.id)).toEqual({ description: "5 题全黄" })
+    } finally { database.close() }
+  })
+  test("completed job status does not imply acceptance and durable gate results carry their reason", async () => {
+    await using directory = await tmpdir()
+    const execution = createCoordinatorExecution({ project_directory: directory.path, session_id: "acceptance", mode: "ensure" })
+    const taskGraph = graph("task", "Research")
+    writeTaskGraph(execution, taskGraph)
+    const runtime = readTaskRuntime(execution, taskGraph)
+    const key = issueTaskDispatch(execution.id, "task", runtime.tasks.task!, "worker")
+    writeTaskRuntime(execution, runtime)
+    expect(claimCoordinatorDispatch(directory.path, key, "worker", "acceptance-job").ok).toBe(true)
+    const ownership = registerCoordinatorJob({ execution, id: "acceptance-job", dispatch_key: key, task_id: "task", role: "worker" })
+    confirmCoordinatorDispatch(directory.path, key, "acceptance-job")
+    startCoordinatorJob(execution, "acceptance-job", ownership.owner_epoch)
+    finishCoordinatorJob(execution, "acceptance-job", "completed", "PASS", ownership.owner_epoch)
+    expect(readCoordinatorSnapshot(directory.path, "acceptance").jobs[0]).toMatchObject({ status: "completed", acceptance: "unknown" })
+    const rejected = readTaskRuntime(execution, taskGraph)
+    rejected.tasks.task!.job_results = { "acceptance-job": { accepted: false, reason: "Missing independent evidence" } }
+    writeTaskRuntime(execution, rejected)
+    expect(readCoordinatorSnapshot(directory.path, "acceptance").jobs[0]).toMatchObject({ status: "completed", acceptance: "rejected", acceptanceReason: "Missing independent evidence" })
+    const accepted = readTaskRuntime(execution, taskGraph)
+    accepted.tasks.task!.job_results = { "acceptance-job": { accepted: true } }
+    writeTaskRuntime(execution, accepted)
+    expect(readCoordinatorSnapshot(directory.path, "acceptance").jobs[0]?.acceptance).toBe("accepted")
+  })
+
   test("keeps a cancelling parallel workflow active until its last job has finished", async () => {
     await using directory = await tmpdir()
     const sessionID = "cancelling-visible"
@@ -207,7 +248,7 @@ describe("coordinator HTTP snapshot", () => {
       description: "CSP-S 初赛提题与核验",
       start_paused: true,
     })
-    writeTaskGraph(first, graph("first-task", "初赛任务"))
+    writeTaskGraph(first, { ...graph("first-task", "初赛任务"), description: "CSP-S 初赛提题与核验" })
 
     const second = createCoordinatorExecution({
       project_directory: directory.path,

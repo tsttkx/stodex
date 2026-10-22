@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
-import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises"
+import { appendFile, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@stodex-ai/core/effect/app-node"
@@ -178,8 +178,13 @@ export function manager(options: Options = {}): AgentHost.Interface & {
         await mkdir(target.root, { recursive: true, mode: 0o700 })
         const hostID = randomUUID()
         await write(target.secret, { hostID, password: randomUUID() + randomUUID() })
-        const log = await open(target.log, "a", 0o600)
         const command = await launchCommand()
+        // The file spans many launches. Mark this attempt, and keep its raw
+        // diagnostics out of single-line UI errors such as the resume picker.
+        await appendFile(target.log, `\n${JSON.stringify({
+          event: "session-host-launch", hostID, startedAt: new Date().toISOString(), entry: command[0],
+        })}\n`, { mode: 0o600 })
+        const log = await open(target.log, "a", 0o600)
         const argv = [
           ...command.slice(1),
           "session-host",
@@ -216,12 +221,14 @@ export function manager(options: Options = {}): AgentHost.Interface & {
           const record = await read(sessionID, options)
           const ready = record?.hostID === hostID && (await connection(record, options))
           if (ready) return ready
-          if (exit.error) throw new Error(`${exit.error}\n${(await Bun.file(target.log).text()).slice(-4000)}`)
+          if (exit.error) throw new Error(`${exit.error.replace(/\s+/g, " ")}. Log: ${target.log} (attempt ${hostID})`)
           await Bun.sleep(50)
         }
         // Only the child created by this attempt may be terminated on startup failure.
         child.kill()
-        throw new Error(`Session host did not become ready\n${(await Bun.file(target.log).text()).slice(-4000)}`)
+        throw new Error(
+          `Session host did not become ready within ${(options.readyTimeout ?? 60_000) / 1000}s. Log: ${target.log} (attempt ${hostID})`,
+        )
       }),
     list: () =>
       Effect.tryPromise({

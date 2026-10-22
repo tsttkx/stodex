@@ -62,6 +62,10 @@ export const CoordinatorJobSnapshot = Schema.Struct({
   startedAt: Schema.optional(Schema.Number),
   finishedAt: Schema.optional(Schema.Number),
   error: Schema.optional(Schema.String),
+  /** Reviewer's claim; not scheduler acceptance. */
+  reviewVerdict: Schema.optional(Schema.String),
+  acceptance: Schema.optional(Schema.Literals(["accepted", "rejected", "unsubmitted", "unknown"])),
+  acceptanceReason: Schema.optional(Schema.String),
 }).annotate({ identifier: "CoordinatorJobSnapshot" })
 
 export const CoordinatorExecutionSnapshot = Schema.Struct({

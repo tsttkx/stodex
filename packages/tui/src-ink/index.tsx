@@ -87,6 +87,8 @@ export function TuiRoot({
   const [currentInput, setCurrentInput] = useState(input)
   const [prepared, setPrepared] = useState<PreparedSession>()
   const [screenActive, setScreenActive] = useState(isFullscreenEnvEnabled)
+  // Session navigation remounts TuiApp, but recap attempts belong to this terminal.
+  const recapAttempts = useRef(new Map<string, Set<string>>())
   const current = useRef(input)
   const navigation = useRef(0)
   const releasing = useRef(new Map<string, Promise<void>>())
@@ -240,7 +242,7 @@ export function TuiRoot({
     >
       <ClaudeAppStateProvider settings={{ syntaxHighlightingDisabled: input.config.syntax_highlighting_disabled ?? false }}>
         <AppStateProvider key={`${input.host ? "local" : currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput} prepared={prepared}>
-          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} onScreenModeChange={setScreenActive} />
+          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} onScreenModeChange={setScreenActive} recapAttempts={recapAttempts.current} />
         </AppStateProvider>
       </ClaudeAppStateProvider>
     </KeybindingSetup>

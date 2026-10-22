@@ -1,11 +1,12 @@
 import { useTerminalSize } from "@anthropic/ink"
-import type { CoordinatorRunSnapshot, CoordinatorState, Message, Part } from "@stodex-ai/sdk/v2"
+import type { CoordinatorRunSnapshot, CoordinatorState } from "@stodex-ai/sdk/v2"
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { toolPresentation } from "../tool-message"
 import type { AppState, DynamicWorkflowAgent, DynamicWorkflowRun, MessageBundle } from "../state"
 import { useAppActions, useAppState } from "../state"
-import { staticWorkflowAgentStatus, staticWorkflowPlanningStatus, staticWorkflowStatus } from "./status"
-import { useWorkflowUsage, workflowContextTokens } from "./usage"
+import { staticWorkflowAcceptance, staticWorkflowAgentStatus, staticWorkflowPlanningStatus, staticWorkflowStatus } from "./status"
+import { useWorkflowUsage } from "./usage"
+import { workflowHistorySummary } from "./history-summary"
 import { sessionWorkflowRuns } from "./session"
 import { workflowAgentActivity } from "./activity"
 import type { WorkflowStatus } from "./status"
@@ -20,6 +21,8 @@ type WorkflowItem = {
   status: WorkflowStatus
   agentDone: number
   agentTotal: number
+  taskCount?: number
+  completedTaskCount?: number
   tokens: number
   startedAt: number
   updatedAt: number
@@ -38,6 +41,9 @@ type WorkflowAgent = {
   attempt?: number
   scope?: string
   taskStatus?: string
+  resultKind?: string
+  outcomeLabel?: string
+  acceptanceReason?: string
   status: WorkflowStatus
   state: string
   /** Grouping key: Static phase ID or Dynamic phase title, separate from display names. */
@@ -151,7 +157,7 @@ export function WorkflowPanel({
           if (!persisted) return agent
           return {
             ...agent,
-            tokenCount: persisted.tokenCount,
+            tokenCount: persisted.usageKnown === false ? undefined : persisted.tokenCount,
             toolCount: Math.max(persisted.toolCount, agent.toolCount ?? 0),
           }
         })
@@ -342,6 +348,8 @@ function workflowItems(
         status,
         agentDone: agents.filter((agent) => agent.status === "completed").length,
         agentTotal: agents.length,
+        taskCount: run.tasks.length,
+        completedTaskCount: run.tasks.filter((task) => task.status === "completed").length,
         tokens: agents.reduce((total, agent) => total + (agent.tokenCount ?? 0), 0),
         startedAt: numberValue(run.execution.createdAt),
         updatedAt: run.execution.finishedAt ?? Math.max(
@@ -451,6 +459,8 @@ function toCCBRun(
       attempt: agent.attempt,
       scope: agent.scope,
       taskStatus: agent.taskStatus,
+      outcomeLabel: agent.outcomeLabel,
+      acceptanceReason: agent.acceptanceReason,
       phase: agent.phase,
       status:
         agent.status === "running"
@@ -458,14 +468,14 @@ function toCCBRun(
           : agent.status === "paused" || agent.status === "permission"
             ? "paused"
             : "done",
-      resultKind:
+      resultKind: agent.resultKind ?? (
         agent.status === "completed"
           ? "ok"
           : agent.status === "running"
             ? undefined
             : agent.status === "stopped"
               ? "stopped"
-              : "dead",
+              : "dead"),
       tokenCount: agent.tokenCount,
       toolCount: agent.toolCount,
       model: agent.model,
@@ -494,6 +504,8 @@ function toCCBRun(
       }
     }),
     agentCount: workflow.agentTotal,
+    taskCount: workflow.taskCount,
+    completedTaskCount: workflow.completedTaskCount,
     startedAt: workflow.startedAt,
     updatedAt: workflow.updatedAt,
     description: workflow.description ?? (workflow.kind === "static" ? "Static Workflow" : "Dynamic Workflow"),
@@ -508,18 +520,7 @@ function agentDetails(
 ) {
   const session = agent.sessionId ? sessions.get(agent.sessionId) : undefined
   const history = agent.sessionId ? (messages[agent.sessionId] ?? []) : []
-  const timestamps = history
-    .flatMap((message) => [
-      message.info.time.created,
-      ...(message.info.role === "assistant" ? [message.info.time.completed] : []),
-      ...message.parts.flatMap((part) =>
-        part.type === "tool" && "time" in part.state
-          ? [part.state.time.start, ...("end" in part.state.time ? [part.state.time.end] : [])]
-          : [],
-      ),
-    ])
-    .filter((time): time is number => typeof time === "number" && Number.isFinite(time))
-  const updatedAt = Math.max(session?.time.updated ?? 0, ...timestamps) || undefined
+  const updatedAt = Math.max(session?.time.updated ?? 0, workflowHistorySummary(history).updatedAt) || undefined
   const times = {
     startedAt: agent.startedAt ?? session?.time.created ?? history[0]?.info.time.created,
     finishedAt: agent.status === "running" ? undefined : (agent.finishedAt ?? updatedAt),
@@ -608,6 +609,7 @@ function staticWorkflowAgents(
       taskStatus: task?.status,
       status,
       state: job.status,
+      ...staticWorkflowAcceptance(job),
       // Names may repeat or equal the synthetic "All" selector; only IDs identify Static phases.
       phase: typeof task?.phase === "number" ? String(task.phase) : phase,
       tokenCount: metrics?.tokenCount,
@@ -732,7 +734,9 @@ function dynamicAgent(
     tokenCount: metrics?.tokenCount ?? (sessionID ? undefined : agent.tokenCount),
     toolCount:
       metrics || agent.toolCount !== undefined ? Math.max(metrics?.toolCount ?? 0, agent.toolCount ?? 0) : undefined,
-    model: agent.model ?? metrics?.model ?? session?.model?.id,
+    model: agent.model && session?.model && agent.model.startsWith(`${session.model.providerID}/`)
+      ? agent.model.slice(session.model.providerID.length + 1)
+      : agent.model ?? metrics?.model ?? session?.model?.id,
     sessionId: sessionID,
   }
 }
@@ -786,18 +790,7 @@ function staticWorkflowMetadata(session: AppState["sessions"][number]) {
 function sessionMetrics(sessionID: string, messages: AppState["messages"]) {
   const list = messages[sessionID]
   if (!list) return undefined
-  const assistants = list.filter(
-    (message): message is MessageBundle & { info: Extract<Message, { role: "assistant" }> } =>
-      message.info.role === "assistant",
-  )
-  return {
-    tokenCount: workflowContextTokens(list),
-    model: assistants.at(-1)?.info.modelID,
-    toolCount: list
-      .flatMap((message) => message.parts)
-      .filter((part): part is Extract<Part, { type: "tool" }> => part.type === "tool" && part.tool !== "todowrite")
-      .length,
-  }
+  return workflowHistorySummary(list)
 }
 
 function sessionLabel(title: string) {

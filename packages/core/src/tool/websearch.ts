@@ -14,6 +14,7 @@ import { Tools } from "./tools"
 import { collectBoundedResponseBody } from "./http-body"
 import { checksum } from "../util/encode"
 import { ToolRegistry } from "./registry"
+import { retryWebOperation } from "./http-retry"
 
 export const name = "websearch"
 export const NO_RESULTS = "No search results found. Please try a different query."
@@ -100,11 +101,21 @@ export function selectProvider(
 
 const McpResult = Schema.Struct({
   result: Schema.Struct({
-    content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.String })),
+    content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) })),
+    isError: Schema.optional(Schema.Boolean),
+    structuredContent: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    _meta: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   }),
 })
 const decodeMcpResult = Schema.decodeUnknownEffect(McpResult)
 const decodeMcpMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
+
+class SearchRateLimitError extends Error {
+  constructor() {
+    super("Exa search service rate limit reached (ai.exa/rateLimited); search results are unavailable. Try again later.")
+    this.name = "SearchRateLimitError"
+  }
+}
 
 const parsePayload = (payload: string) =>
   Effect.gen(function* () {
@@ -112,7 +123,15 @@ const parsePayload = (payload: string) =>
     if (!trimmed.startsWith("{")) return undefined
     const message = yield* decodeMcpMessage(trimmed)
     if (message.jsonrpc === "2.0" && typeof message.method === "string") return
-    return (yield* decodeMcpResult(message)).result.content.find((item) => item.text)?.text
+    if (message.error)
+      return yield* Effect.fail(new Error(`Search service returned an MCP error: ${JSON.stringify(message.error).slice(0, 1000)}`))
+    const result = (yield* decodeMcpResult(message)).result
+    // Exa can report throttling in a successful HTTP/MCP envelope without isError.
+    if (result._meta?.["ai.exa/rateLimited"] === true) return yield* Effect.fail(new SearchRateLimitError())
+    const text = result.content.filter((item) => item.type === "text" && item.text).map((item) => item.text).join("\n")
+    if (result.isError)
+      return yield* Effect.fail(new Error(`Search service failed: ${text.slice(0, 1000) || "unspecified MCP tool error"}`))
+    return result.structuredContent ? JSON.stringify(result.structuredContent) : text || undefined
   })
 
 export const parseResponse = Effect.fn("WebSearchTool.parseResponse")(function* (body: string) {
@@ -128,7 +147,7 @@ export const parseResponse = Effect.fn("WebSearchTool.parseResponse")(function* 
     const data = yield* parsePayload(message)
     if (data) return data
   }
-  return undefined
+  return yield* Effect.fail(new Error("Search service returned no completed result"))
 })
 
 const ExaArgs = Schema.Struct({
@@ -177,7 +196,7 @@ const callMcp = <F extends Schema.Struct.Fields>(
         params: { name: tool, arguments: value },
       }),
     )
-    return yield* Effect.gen(function* () {
+    return yield* retryWebOperation(Effect.gen(function* () {
       const response = yield* HttpClient.filterStatusOk(http).execute(request)
       const body = yield* collectBoundedResponseBody(
         response,
@@ -185,7 +204,7 @@ const callMcp = <F extends Schema.Struct.Fields>(
         () => new Error(`${tool} response exceeded ${MAX_RESPONSE_BYTES} bytes`),
       )
       return yield* parseResponse(body.toString("utf8"))
-    }).pipe(
+    }), (error) => error instanceof SearchRateLimitError).pipe(
       Effect.timeoutOrElse({
         duration: Duration.seconds(25),
         orElse: () => Effect.fail(new Error(`${tool} request timed out`)),
@@ -220,7 +239,7 @@ const searchOutput = Effect.fn("WebSearchTool.searchOutput")(function* (
         return url ? [{ title: header.split(/\r?\n/, 1)[0]!, url }] : []
       }) : []
   if (text?.trim() && text.trim() !== NO_RESULTS && Option.isNone(decoded) && hits.length === 0)
-    return yield* Effect.fail(new Error("Invalid search results: expected result titles and URLs"))
+    return yield* Effect.fail(new Error(`Invalid search results from ${provider}: expected result titles and URLs (response characters: ${text.length})`))
   const prefix = `Web search results for query: "${input.query}"\n\n`
   const reminder = "\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks."
   const format = (content: typeof hits) =>

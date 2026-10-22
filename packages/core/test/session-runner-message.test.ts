@@ -17,6 +17,17 @@ const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)
 const model = Model.make({ id: "model", provider: "provider", route: OpenAIChat.route })
 
 describe("toLLMMessages", () => {
+  test.each(["answered", "rejected", "cancelled", "published"])("recovers legacy hidden workflow %s records without editing history", (event) => {
+    const record = SessionMessage.Synthetic.make({
+      id: id(`workflow_interaction_legacy_${event}`), type: "synthetic", sessionID: SessionV2.ID.make("ses_workflow"),
+      text: "The latest user decision", time: { created },
+      metadata: { modelVisible: false, workflowInteraction: { kind: "question", event } },
+    })
+    expect(toLLMMessages([record], model)[0]?.content).toEqual([{ type: "text", text: record.text }])
+    expect(record.metadata?.modelVisible).toBe(false)
+    expect(toLLMMessages([{ ...record, id: id("unrelated_hidden") }], model)).toEqual([])
+    expect(toLLMMessages([{ ...record, metadata: { modelVisible: false, workflowInteraction: { kind: "question", event: "requested" } } }], model)).toEqual([])
+  })
   test.each(["deepseek", "codemao"])("preserves %s reasoning in DeepSeek tool continuation", async (providerID) => {
     const selected = OpenAIResponses.route.with({ provider: "deepseek", endpoint: { baseURL: "https://api.deepseek.com" } })
       .model({ id: "deepseek-flash" })

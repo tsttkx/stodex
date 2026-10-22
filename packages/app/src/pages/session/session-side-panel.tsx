@@ -355,7 +355,12 @@ export function SessionSidePanel(props: {
                 when={tab === SESSION_OPEN_FILE_TAB}
                 fallback={
                   <Show
-                    when={tab === "subagents" || tab.startsWith("browser:") || tab.startsWith("terminal:")}
+                    when={
+                      tab === "subagents" ||
+                      tab === "workflows" ||
+                      tab.startsWith("browser:") ||
+                      tab.startsWith("terminal:")
+                    }
                     fallback={
                       <SortableTab
                         tab={tab}
@@ -367,8 +372,8 @@ export function SessionSidePanel(props: {
                   >
                     <Tabs.Trigger
                       value={tab}
-                      id={tab === "subagents" ? "session-subagents-tab" : undefined}
-                      aria-controls={tab === "subagents" ? "session-subagents-tabpanel" : undefined}
+                      id={tab === "subagents" || tab === "workflows" ? `session-${tab}-tab` : undefined}
+                      aria-controls={tab === "subagents" || tab === "workflows" ? `session-${tab}-tabpanel` : undefined}
                       onMiddleClick={() => closePanelTab(tab)}
                       closeButton={
                         <IconButton
@@ -385,25 +390,25 @@ export function SessionSidePanel(props: {
                       <span class="flex items-center gap-1.5">
                         <WebSessionCardIcon
                           kind={
-                            tab === "subagents"
-                              ? props.subagentsKind === "workflows"
-                                ? "workflow"
-                                : "subagents"
-                              : tab.startsWith("browser:")
-                                ? "preview"
-                                : tab.startsWith("terminal:")
-                                  ? "terminal"
-                                  : "changes"
+                            tab === "workflows"
+                              ? "workflow"
+                              : tab === "subagents"
+                                ? "subagents"
+                                : tab.startsWith("browser:")
+                                  ? "preview"
+                                  : tab.startsWith("terminal:")
+                                    ? "terminal"
+                                    : "changes"
                           }
                         />
                         {tab.startsWith("terminal:")
                           ? terminalLabel(tab)
                           : language.t(
-                              tab === "subagents"
-                                ? props.subagentsKind === "workflows"
-                                  ? "web.workflow.title"
-                                  : "web.subagents.title"
-                                : "session.workbench.browser",
+                              tab === "workflows"
+                                ? "web.workflow.title"
+                                : tab === "subagents"
+                                  ? "web.subagents.title"
+                                  : "session.workbench.browser",
                             )}
                       </span>
                     </Tabs.Trigger>
@@ -531,18 +536,24 @@ export function SessionSidePanel(props: {
                         </div>
                       </Show>
 
-                      <Show when={props.subagentsMount && panelTabs().includes("subagents")}>
+                      <Show
+                        when={
+                          props.subagentsMount && panelTabs().some((tab) => tab === "subagents" || tab === "workflows")
+                        }
+                      >
                         <div
                           ref={(element) => {
                             props.subagentsMount?.(element)
                             onCleanup(() => props.subagentsMount?.(undefined))
                           }}
-                          id="session-subagents-tabpanel"
+                          id={`session-${props.subagentsKind ?? "subagents"}-tabpanel`}
                           role="tabpanel"
-                          aria-labelledby="session-subagents-tab"
+                          aria-labelledby={`session-${props.subagentsKind ?? "subagents"}-tab`}
                           data-slot="tabs-content"
                           class="h-full min-h-0 overflow-hidden"
-                          style={{ display: activeTab() === "subagents" ? "flex" : "none" }}
+                          style={{
+                            display: activeTab() === "subagents" || activeTab() === "workflows" ? "flex" : "none",
+                          }}
                         />
                       </Show>
 

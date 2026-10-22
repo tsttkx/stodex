@@ -333,9 +333,11 @@ export function WorkflowsPanel({
   ])
   const timing = agentTiming(agent?.timing, Date.now())
   const contentLines = agent ? [
-    `${color(agentColor(agent), theme)(agentGlyph(agent))} ${agent.status === "running" ? "Running" : agent.status === "paused" ? "Paused" : agent.resultKind === "ok" ? "Completed" : agent.resultKind === "stopped" ? "Stopped" : "Failed"}${agent.role ? ` · ${agent.role}${agent.attempt ? ` #${agent.attempt}` : ""}` : ""}${agent.model ? ` · ${agent.model}` : ""}`,
+    `${color(agentColor(agent), theme)(agentGlyph(agent))} ${agent.status === "running" ? "Running" : agent.status === "paused" ? "Paused" : agent.resultKind === "dead" ? "Failed" : agent.resultKind === "stopped" ? "Stopped" : "Completed"}${agent.role ? ` · ${agent.role}${agent.attempt ? ` #${agent.attempt}` : ""}` : ""}${agent.model ? ` · ${agent.model}` : ""}`,
     ...(agent.scope ? [`Scope · ${agent.scope}`] : []),
     ...(agent.taskStatus ? [`Task · ${agent.taskStatus.replaceAll("_", " ")}`] : []),
+    ...(agent.outcomeLabel ? [`Acceptance · ${agent.outcomeLabel}`] : []),
+    ...(agent.acceptanceReason ? [`Reason · ${agent.acceptanceReason}`] : []),
     `${tokens(agent.tokenCount)} tok · ${agent.toolCount ?? 0} tool calls${agent.updatedAt ? ` · idle ${duration((agent.finishedAt ?? Date.now()) - agent.updatedAt)}` : ""}`,
     ...(agent.currentActivity ? [`Current · ${agent.currentActivity.label}${agent.currentActivity.retryAt !== undefined ? ` · retry in ${duration(Math.max(0, agent.currentActivity.retryAt - Date.now()))}` : ""}`] : []),
     ...(timing && (timing.startup !== undefined || timing.run !== undefined) ? [
@@ -538,6 +540,7 @@ export function WorkflowsPanel({
         setPhaseIndex(clampSelected(selectedPhase + direction, phases.length))
         setAgentIndex(0)
       } else setAgentIndex(clampSelected(selectedAgent + direction, agents.length))
+      if (view === "detail") setExpanded(false)
       setScroll(0)
       return
     }
@@ -555,7 +558,7 @@ export function WorkflowsPanel({
   )
   const pageRange = expanded
     ? wrapText(
-        `${top + 1}–${Math.min(top + detailRows, contentLines.length)} of ${contentLines.length}${top + detailRows < contentLines.length ? " ↓" : ""}`,
+        `lines ${top + 1}–${Math.min(top + detailRows, contentLines.length)} of ${contentLines.length}${top + detailRows < contentLines.length ? " ↓" : ""}`,
         frameWidth - 6,
         "truncate-end",
       )
@@ -610,7 +613,7 @@ export function WorkflowsPanel({
                   </Text>
                 </Box>
                 <Text dimColor>
-                  {item.agents.filter((agent) => agent.status === "done").length}/{item.agentCount} agents · {item.status === "killed" ? "stopped" : item.status}
+                  {item.agents.filter((agent) => agent.status === "done").length}/{item.agentCount} agents · <Text dimColor={false} color={item.status === "failed" ? "error" : item.status === "paused" || item.status === "permission" || item.status === "killed" ? "warning" : item.status === "completed" ? "success" : "text"}>{item.status === "killed" ? "stopped" : item.status}</Text>
                 </Text>
               </Box>
             </React.Fragment>
@@ -643,12 +646,12 @@ export function WorkflowsPanel({
             <Box flexShrink={0}>
               <Text dimColor>
                 {run
-                  ? `${run.agents.filter((item) => item.status === "done").length}/${run.agentCount} agents · ${duration((activeRunIDs.has(run.runId) ? Date.now() : run.updatedAt) - run.startedAt)}${active ? "" : ` · ${run.status === "killed" ? "stopped" : run.status}`}`
+                  ? `${run.taskCount === undefined ? `${run.agents.filter((item) => item.status === "done").length}/${run.agentCount} agents` : `${run.completedTaskCount ?? 0}/${run.taskCount} tasks · ${run.agentCount} agents`} · ${duration((activeRunIDs.has(run.runId) ? Date.now() : run.updatedAt) - run.startedAt)}${active ? "" : ` · ${run.status === "killed" ? "stopped" : run.status}`}`
                   : history ? "No workflow history" : "No active workflows"}
               </Text>
             </Box>
           </Box>
-          {run?.waiting ? <Text dimColor wrap="truncate-end">{run.waiting}</Text> : null}
+          {run?.waiting ? <Text color="warning" bold wrap="truncate-end">{run.waiting}</Text> : null}
         </Box>
       </Box>
       <Box marginTop={1} marginX={1} flexDirection="column" flexGrow={1} minHeight={0}>
@@ -777,8 +780,8 @@ function duration(ms: number) {
       ? `${Math.floor(seconds / 60)}m${seconds % 60}s`
       : `${Math.floor(seconds / 3600)}h${Math.floor(seconds / 60) % 60}m`
 }
-function tokens(value = 0) {
-  return formatTokens(value)
+function tokens(value?: number) {
+  return value === undefined ? "—" : formatTokens(value)
 }
 function agentLabel(agent: AgentProgress) {
   const label = agent.label ?? `Agent ${agent.id}`
@@ -789,16 +792,12 @@ function agentGlyph(agent: AgentProgress) {
     ? "•"
     : agent.status === "paused"
       ? "Ⅱ"
-      : agent.resultKind === "ok"
-        ? agentVisual(agent).mark
-        : "○"
+      : agentVisual(agent).mark
 }
 function agentColor(agent: AgentProgress) {
   return agent.status === "running"
     ? "subtle"
     : agent.status === "paused"
       ? "warning"
-      : agent.resultKind === "ok"
-        ? "success"
-        : "error"
+      : agentVisual(agent).color
 }

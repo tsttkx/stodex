@@ -183,7 +183,7 @@ export type SystemApiMetricsMessage = SystemMessageBase & {
 }
 export type SystemAwaySummaryMessage = SystemMessageBase & { subtype: 'away_summary'; content: string }
 export type SystemBridgeStatusMessage = SystemMessageBase & { subtype: 'bridge_status'; content: string; url: string; upgradeNudge?: string }
-export type SystemInformationalMessage = SystemMessageBase & { subtype: 'informational'; content: string; preventContinuation?: boolean }
+export type SystemInformationalMessage = SystemMessageBase & { subtype: 'informational'; content: string; preventContinuation?: boolean; workflowInteraction?: { kind: string; event: string; key: string } }
 export type SystemMemorySavedMessage = SystemMessageBase & { subtype: 'memory_saved'; writtenPaths: string[]; verb?: string; teamCount?: number }
 export type SystemMessageLevel = string
 export type SystemMicrocompactBoundaryMessage = SystemMessageBase & {

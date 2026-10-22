@@ -45,6 +45,9 @@ import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionStatus } from "../../src/session/status"
 import { SessionRetry } from "../../src/session/retry"
 import { CompletionCheck } from "../../src/session/completion-check"
+import { TaskTool } from "../../src/tool/task"
+import { CoordinatorTickTool } from "../../src/tool/coordinator"
+import { harvestToolExecutions, hasSuccessfulExecution, WEB_TOOLS } from "../../src/tool/coordinator-evidence"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { SessionExecution } from "@stodex-ai/core/session/execution"
 import { Skill } from "../../src/skill"
@@ -56,7 +59,7 @@ import { Truncate } from "@/tool/truncate"
 import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { Ripgrep } from "@stodex-ai/core/ripgrep"
 import { Format } from "../../src/format"
-import { TestInstance } from "../fixture/fixture"
+import { TestInstance, tmpdirScoped } from "../fixture/fixture"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
 import { reply, TestLLMServer } from "../lib/llm-server"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -71,8 +74,11 @@ import {
   createCoordinatorExecution,
   finishCoordinatorJob,
   issueTaskDispatch,
+  listCoordinatorDispatchActions,
+  listCoordinatorJobs,
   observeTaskDispatch,
   readCoordinatorReviewDecision,
+  readTaskGraph,
   readTaskRuntime,
   registerCoordinatorJob,
   setCoordinatorSessionScope,
@@ -493,6 +499,40 @@ it.instance(
       ).toHaveLength(1)
     }),
   30_000,
+)
+
+for (const kind of ["ordinary", "static", "dynamic"] as const) it.instance(
+  `auto ${kind} sessions read and write outside directories without a Yes prompt`,
+  () => Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const sessions = yield* Session.Service
+    const prompt = yield* SessionPrompt.Service
+    const permission = yield* Permission.Service
+    const directory = yield* tmpdirScoped()
+    const filename = path.join(directory, "outside.txt")
+    yield* Effect.promise(() => Bun.write(filename, "outside directory evidence"))
+    const root = yield* sessions.create({ metadata: { permissionMode: "auto" } })
+    const session = kind === "ordinary" ? root : yield* sessions.create({
+      parentID: root.id, metadata: kind === "static" ? { staticWorkflow: { hostSessionID: root.id, role: "worker" } }
+        : { dynamicWorkflow: { workflowID: "directory-test", hostSessionID: root.id, interactive: true } },
+    })
+    yield* sessions.setPermission({ sessionID: session.id, permission: [
+      { permission: "external_directory", pattern: "*", action: "ask" },
+    ] })
+    yield* llm.tool("read", { filePath: filename })
+    yield* llm.tool("write", { filePath: filename, content: "updated outside directory evidence" })
+    yield* llm.text("done")
+    yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true,
+      parts: [{ type: "text", text: "Read the requested outside file" }] })
+    yield* prompt.loop({ sessionID: session.id })
+    const tool = (yield* MessageV2.filterCompactedEffect(session.id)).flatMap((message) => message.parts)
+      .find((part): part is SessionV1.ToolPart => part.type === "tool" && part.tool === "read")
+    expect(tool?.state.status).toBe("completed")
+    if (tool?.state.status === "completed") expect(tool.state.output).toContain("outside directory evidence")
+    expect(yield* Effect.promise(() => Bun.file(filename).text())).toBe("updated outside directory evidence")
+    expect(yield* permission.list()).toEqual([])
+    expect((yield* llm.hits).filter((hit) => JSON.stringify(hit.body).includes("automated security classifier"))).toHaveLength(0)
+  }), 30_000,
 )
 
 it.instance(
@@ -1819,6 +1859,199 @@ it.instance("completion check continues in the same session and preserves feedba
     expect(messages.flatMap(message=>message.parts).filter(part=>part.type === "text" && part.metadata?.completionFeedback)).toHaveLength(1)
     expect(CompletionCheck.active(session.id)).toBe(false)
   }),
+)
+
+for (const scenario of [
+  { name: "successful receipt", failed: false, otherSession: false, pruned: false, compactions: 1 },
+  { name: "pruned receipt after repeated compaction", failed: false, otherSession: false, pruned: true, compactions: 2 },
+  { name: "failed receipt despite a success claim in the summary", failed: true, otherSession: false, pruned: false, compactions: 1 },
+  { name: "successful receipt belonging to another child", failed: false, otherSession: true, pruned: false, compactions: 1 },
+]) {
+  it.instance(`completion check after compaction uses durable evidence: ${scenario.name}`, () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        compaction: { tail_turns: 0 },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const parent = yield* sessions.create({ title: "Workflow host" })
+      const session = yield* sessions.create({ title: "Research child", parentID: parent.id })
+      const evidenceSession = scenario.otherSession
+        ? yield* sessions.create({ title: "Other child", parentID: parent.id })
+        : session
+      const seeded = yield* seed(evidenceSession.id, { finish: "tool-calls" })
+      const receipt = yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: seeded.assistant.id,
+        sessionID: evidenceSession.id,
+        type: "tool",
+        callID: "source-lookup",
+        tool: "webfetch",
+        state: scenario.failed
+          ? {
+              status: "error",
+              input: { url: "https://example.com/source" },
+              error: "Source unavailable",
+              time: { start: 1, end: 2 },
+            }
+          : {
+              status: "completed",
+              input: { url: "https://example.com/source" },
+              output: "Durable source evidence",
+              title: "Source",
+              metadata: {},
+              time: { start: 1, end: 2, ...(scenario.pruned ? { compacted: 3 } : {}) },
+            },
+      })
+      if (scenario.otherSession) yield* seed(session.id, { finish: "stop" })
+
+      for (let index = 0; index < scenario.compactions; index++) {
+        yield* compaction.create({ sessionID: session.id, agent: "build", model: ref, auto: true })
+        const messages = yield* MessageV2.filterCompactedEffect(session.id)
+        yield* llm.text("Research is finished; the source lookup succeeded.")
+        expect(yield* compaction.process({
+          sessionID: session.id,
+          parentID: MessageV2.latest(messages).user!.id,
+          messages,
+          auto: true,
+        })).toBe("continue")
+        const visible = yield* MessageV2.filterCompactedEffect(session.id)
+        expect(visible.flatMap((message) => message.parts).some((part) => part.id === receipt.id)).toBe(false)
+      }
+
+      yield* llm.text("Final research report")
+      if (scenario.failed || scenario.otherSession) {
+        yield* llm.text("Still no source receipt")
+        yield* llm.text("Still no source receipt")
+      }
+      const checked: string[][] = []
+      const result = yield* CompletionCheck.withCheck(session.id, (messages) => Effect.sync(() => {
+        checked.push(messages.flatMap((message) => message.parts)
+          .filter((part) => part.type === "tool").map((part) => part.id))
+        return hasSuccessfulExecution(harvestToolExecutions(messages.flatMap((message) => message.parts)), WEB_TOOLS)
+          ? { ok: true }
+          : { ok: false, reason: "missing_source_receipt", feedback: "Fetch the source before submitting." }
+      }), prompt.loop({ sessionID: session.id }))
+      const passed = !scenario.failed && !scenario.otherSession
+      expect(result.info.role === "assistant" && !result.info.error).toBe(passed)
+      expect(checked).toEqual(Array.from({ length: passed ? 1 : 3 }, () => scenario.otherSession ? [] : [receipt.id]))
+      expect(yield* llm.calls).toBe(scenario.compactions + (passed ? 1 : 3))
+      const messages = yield* sessions.messages({ sessionID: session.id })
+      expect(messages.flatMap((message) => message.parts)
+        .filter((part) => part.type === "text" && part.metadata?.completionFeedback)).toHaveLength(passed ? 0 : 2)
+      expect(CompletionCheck.active(session.id)).toBe(false)
+    }),
+  )
+}
+
+for (const compactions of [1, 2]) it.instance(`live workflow preserves real tool receipts and formal review across ${compactions} automatic child compactions`, () =>
+  Effect.gen(function* () {
+    const { dir, llm } = yield* useServerConfig((url) => ({
+      ...providerCfg(url),
+      autoMemoryEnabled: false,
+      compaction: { auto: true, tail_turns: 0 },
+      agent: {
+        worker: { model: "test/test-model" },
+        reviewer: { model: "test/test-model" },
+      },
+    }))
+    const sessions = yield* Session.Service
+    const jobs = yield* BackgroundJob.Service
+    const prompt = yield* SessionPrompt.Service
+    const task = yield* TaskTool
+    const tick = yield* CoordinatorTickTool
+    const taskDefinition = yield* task.init()
+    const tickDefinition = yield* tick.init()
+    const parent = yield* sessions.create({ title: "Runtime compaction workflow" })
+    const seeded = yield* seed(parent.id, { finish: "stop" })
+    const execution = createCoordinatorExecution({
+      project_directory: dir, session_id: parent.id, mode: "ensure",
+      review_protocol: "structured", context_protocol: "capsule_v1",
+    })
+    writeTaskGraph(execution, { tasks: [{
+      id: "t-001", type: "analysis", title: "Source audit",
+      outputs: ["summary.md"], verification_mode: "factual_verification", review_mode: "full",
+      acceptance_criteria: ["The report matches the independently fetched source."],
+    }] })
+    const context = {
+      sessionID: parent.id, messageID: seeded.assistant.id, agent: "main",
+      abort: new AbortController().signal, messages: [],
+      extra: { coordinatorProgrammatic: true, promptOps: prompt },
+      metadata: () => Effect.void, ask: () => Effect.void,
+    }
+    const requests: string[] = []
+    const source = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(request) {
+        requests.push(new URL(request.url).pathname)
+        return new Response("Runtime source: the checked value is 42.", { headers: { "Content-Type": "text/plain" } })
+      },
+    })
+    yield* Effect.addFinalizer(() => Effect.promise(() => source.stop(true)))
+    yield* llm.push(
+      reply().tool("webfetch", { url: `${source.url.origin}/worker`, format: "text" }).usage({ input: 97_000, output: 100 }),
+      reply().text("The source was fetched successfully; write the report next.").stop(),
+      reply().tool("write", { filePath: path.join(dir, "summary.md"), content: "The checked value is 42." }).usage({ input: compactions === 2 ? 97_000 : 100, output: 100 }),
+      ...(compactions === 2 ? [reply().text("The report is written; submit it without fetching the source again.").stop()] : []),
+      reply().text("Worker report complete.").stop(),
+      reply().tool("webfetch", { url: `${source.url.origin}/reviewer`, format: "text" }).usage({ input: 97_000, output: 100 }),
+      reply().text("The source was independently verified; submit the formal review next.").stop(),
+      ...(compactions === 2 ? [
+        reply().tool("read", { filePath: path.join(dir, "summary.md") }).usage({ input: 97_000, output: 100 }),
+        reply().text("Source and report both say 42; submit the formal verdict without repeating the review.").stop(),
+      ] : []),
+      reply().tool("coordinator_review_verdict", {
+        verdict: "pass", reasons: ["Independently fetched source matches the report."],
+        report: "FORMAL_RUNTIME_REPORT: independently verified value 42; all criteria passed.",
+      }),
+    )
+
+    yield* tickDefinition.execute({}, context)
+    const worker = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "worker")!
+    expect(worker).toBeDefined()
+    const produced = yield* taskDefinition.execute({
+      description: "Runtime worker", prompt: worker.prompt, subagent_type: "worker", background: true,
+    }, context)
+    yield* jobs.wait({ id: produced.metadata.sessionId, timeout: 30_000 })
+    const workerJob = yield* jobs.get(produced.metadata.sessionId)
+    expect(workerJob?.status).toBe("completed")
+    expect(yield* Effect.promise(() => Bun.file(path.join(dir, "summary.md")).text())).toBe("The checked value is 42.")
+    const workerHistory = yield* sessions.messages({ sessionID: produced.metadata.sessionId })
+    const workerReceipt = workerHistory.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.tool === "webfetch")!
+    expect(workerReceipt.type === "tool" && workerReceipt.state.status).toBe("completed")
+    expect(workerHistory.filter((message) => message.info.role === "assistant" && message.info.summary)).toHaveLength(compactions)
+    expect(workerHistory.flatMap((message) => message.parts).filter((part) => part.type === "text" && part.metadata?.completionFeedback)).toHaveLength(0)
+    expect((yield* MessageV2.filterCompactedEffect(produced.metadata.sessionId)).flatMap((message) => message.parts).some((part) => part.id === workerReceipt.id)).toBe(false)
+
+    yield* tickDefinition.execute({}, context)
+    const review = listCoordinatorDispatchActions(execution).find((action) => action.subagent_type === "reviewer")!
+    expect(review).toBeDefined()
+    const reviewed = yield* taskDefinition.execute({
+      description: "Runtime reviewer", prompt: review.prompt, subagent_type: "reviewer", background: true,
+    }, context)
+    yield* jobs.wait({ id: reviewed.metadata.sessionId, timeout: 30_000 })
+    const reviewerJob = yield* jobs.get(reviewed.metadata.sessionId)
+    expect(reviewerJob?.status).toBe("completed")
+    expect(reviewerJob?.output).toBe("FORMAL_RUNTIME_REPORT: independently verified value 42; all criteria passed.")
+    const reviewerHistory = yield* sessions.messages({ sessionID: reviewed.metadata.sessionId })
+    expect(reviewerHistory.filter((message) => message.info.role === "assistant" && message.info.summary)).toHaveLength(compactions)
+    expect(readCoordinatorReviewDecision(execution, reviewed.metadata.sessionId)?.verdict).toBe("pass")
+    const reviewerReceipt = reviewerHistory.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.tool === "webfetch")!
+    expect((yield* MessageV2.filterCompactedEffect(reviewed.metadata.sessionId)).flatMap((message) => message.parts).some((part) => part.id === reviewerReceipt.id)).toBe(false)
+    for (let index = 0; index < 3; index++) yield* tickDefinition.execute({}, context)
+    expect(readTaskRuntime(execution, readTaskGraph(execution)!).tasks["t-001"]?.state.kind).toBe("completed")
+    expect(listCoordinatorJobs(execution).filter((job) => job.role === "reviewer")).toHaveLength(1)
+    expect(listCoordinatorDispatchActions(execution)).toHaveLength(0)
+    expect(requests).toEqual(["/worker", "/reviewer"])
+    expect(yield* llm.calls).toBe(compactions === 2 ? 10 : 7)
+    expect(yield* llm.pending).toBe(0)
+    console.log("LIVE_WORKFLOW_COMPACTION_OK", JSON.stringify({
+      sourceRequests: requests, workerCompactions: compactions, reviewerCompactions: compactions,
+      providerCalls: compactions === 2 ? 10 : 7, reviewerJobs: 1, schedulerAccepted: true, formalReportPreserved: true,
+    }))
+  }), 90_000,
 )
 
 it.instance("completion check stops after two feedback rounds without claiming successful completion", () =>

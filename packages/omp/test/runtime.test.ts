@@ -1,7 +1,7 @@
 import { Effort } from "../src/catalog/effort"
 import { expect, test } from "bun:test"
 import { buildModel } from "../src/catalog/build"
-import { clampEffort, modelSwitchEffort, wireEffort, wireModelId } from "../src/runtime"
+import { resolveEffort, requireEffort, modelSwitchEffort, wireEffort, wireModelId } from "../src/runtime"
 import { resolveThresholdTokens } from "../src/compaction"
 import { ensureMaxTokensForThinking } from "../src/anthropic-thinking"
 import { generateSummary, summaryInputBudgetTokens } from "../src/summary"
@@ -23,17 +23,18 @@ function model(id: string, api = "openai-completions") {
   })
 }
 
-test("OMP resolves Anthropic transport and clamps the target model's supported efforts", () => {
+test("explicit unsupported efforts never fall back to a lower level", () => {
   const adaptive = model("claude-opus-4-6", "anthropic-messages")
   const budget = model("claude-sonnet-4-5", "anthropic-messages")
   expect(adaptive.thinking?.mode).toBe("anthropic-adaptive")
   expect(budget.thinking?.mode).toBe("budget")
-  expect(clampEffort(adaptive, "xhigh")).toBe(Effort.High)
-  expect(clampEffort(budget, "max")).toBe(Effort.XHigh)
+  expect(resolveEffort(adaptive, "xhigh")).toBeUndefined()
+  expect(resolveEffort(budget, "max")).toBeUndefined()
+  expect(() => requireEffort(budget, "max")).toThrow("no lower effort was substituted")
   expect(modelSwitchEffort({ ...adaptive, thinking: { ...adaptive.thinking!, defaultLevel: "medium" } }, "max")).toBe(
-    Effort.Medium,
+    Effort.Max,
   )
-  expect(clampEffort({ ...budget, reasoning: false }, "high")).toBeUndefined()
+  expect(resolveEffort({ ...budget, reasoning: false }, "high")).toBeUndefined()
 })
 
 test("OMP bakes wire remapping and mandatory reasoning before request construction", () => {
@@ -47,7 +48,8 @@ test("OMP bakes wire remapping and mandatory reasoning before request constructi
     },
     requestModelId: "high-id",
   }
-  expect(clampEffort(routed, "none")).toBe(Effort.High)
+  expect(resolveEffort(routed, "none")).toBeUndefined()
+  expect(() => wireEffort(routed, "none")).toThrow("not supported")
   expect(wireModelId(routed, "low")).toBe("low-id")
 })
 

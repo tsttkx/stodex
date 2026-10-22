@@ -18,6 +18,10 @@ import { AbsolutePath } from "@stodex-ai/core/schema"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { catalogHost, host, integrationHost } from "./host"
+import { LLM } from "@stodex-ai/llm"
+import { LLMClient } from "@stodex-ai/llm/route"
+import { SessionRunnerModel } from "../../src/session/runner/model"
+import { SessionSchema } from "../../src/session/schema"
 
 const locationLayer = Layer.succeed(
   Location.Service,
@@ -29,6 +33,136 @@ const layer = AppNodeBuilder.build(LayerNode.group([Catalog.node, Integration.no
 const it = testEffect(layer)
 
 describe("ModelsDevPlugin", () => {
+  it.effect("online efforts survive aliases, local endpoints, protocol changes and catalog refresh", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const integrations = yield* Integration.Service
+      const pluginHost = host({ catalog: catalogHost(catalog), integration: integrationHost(integrations) })
+      const online = { efforts: ["low", "high", "max"] }
+      const models = ModelsDev.Service.of({
+        get: () =>
+          Effect.succeed({
+            deepseek: {
+              id: "deepseek",
+              name: "DeepSeek",
+              env: [],
+              npm: "@ai-sdk/openai-compatible",
+              api: "https://api.deepseek.com",
+              models: Object.fromEntries(
+                ["deepseek-flash", "future-model-alias"].map((id) => [
+                  id,
+                  {
+                    id,
+                    name: id,
+                    release_date: "2026-10-17",
+                    attachment: false,
+                    reasoning: true,
+                    tool_call: true,
+                    reasoning_options: [
+                      { type: "toggle" as const },
+                      { type: "effort" as const, values: [...online.efforts] },
+                    ],
+                    limit: { context: 1_048_576, output: 131_072 },
+                  },
+                ]),
+              ),
+            },
+          }),
+        refresh: () => Effect.succeed({ status: "not_modified", source: "cache", hash: "test" }),
+        status: () => Effect.succeed({ source: "cache", loadedAt: 0, hash: "test" }),
+      })
+      const formats = ["openai_chat", "openai_responses", "anthropic_messages"] as const
+      const config = Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: Schema.decodeUnknownSync(Config.Info)({
+                models: formats.flatMap((apiFormat) =>
+                  ["deepseek-flash", "future-model-alias"].map((model) => ({
+                    providerName: apiFormat,
+                    catalogProvider: "deepseek",
+                    model,
+                    apiFormat,
+                    baseUrl: "https://api.deepseek.com",
+                    apiKey: "test-only-key",
+                  })),
+                ),
+                providers: {
+                  openai_chat: {
+                    models: {
+                      "future-model-alias": {
+                        api: {
+                          type: "aisdk",
+                          package: "@ai-sdk/openai-compatible",
+                          url: "https://api.deepseek.com/v1",
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
+            }),
+          ]),
+      })
+      yield* ModelsDevPlugin.effect(pluginHost).pipe(Effect.provideService(ModelsDev.Service, models))
+      yield* ConfigProviderPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Config.Service, config))
+      for (const format of formats) {
+        for (const id of ["deepseek-flash", "future-model-alias"]) {
+          const model = (yield* catalog.model.get(ProviderV2.ID.make(format), ModelV2.ID.make(id)))!
+          expect(model.thinking?.efforts).toEqual(["low", "high", "max"])
+          expect(model.variants.map((v) => v.id)).toEqual(
+            ["none", "low", "high", "max"].map((id) => ModelV2.VariantID.make(id)),
+          )
+          for (const [requested, expected] of [
+            ["minimal", "low"],
+            ["low", "low"],
+            ["medium", "high"],
+            ["high", "high"],
+            ["xhigh", "high"],
+            ["max", "max"],
+            ["ultra", "max"],
+          ]) {
+            const resolved = yield* SessionRunnerModel.resolve(
+              {
+                model: { providerID: model.providerID, id: model.id, variant: ModelV2.VariantID.make(requested) },
+              } as SessionSchema.Info,
+              model,
+            )
+            const prepared = yield* LLMClient.prepare<Record<string, unknown>>(
+              LLM.request({
+                model: resolved,
+                prompt: "Check effort",
+                ...SessionRunnerModel.runtimeOptions(resolved),
+              }),
+            )
+            expect(
+              format === "openai_chat"
+                ? prepared.body.reasoning_effort
+                : format === "openai_responses"
+                  ? (prepared.body.reasoning as { effort: string }).effort
+                  : (prepared.body.output_config as { effort: string } | undefined)?.effort,
+            ).toBe(expected)
+          }
+        }
+      }
+      online.efforts = ["low", "max"]
+      yield* catalog.reload()
+      const refreshed = (yield* catalog.model.get(
+        ProviderV2.ID.make("openai_responses"),
+        ModelV2.ID.make("deepseek-flash"),
+      ))!
+      expect(refreshed.thinking?.efforts).toEqual(["low", "max"])
+      const rejected = yield* SessionRunnerModel.resolve(
+        {
+          model: { providerID: refreshed.providerID, id: refreshed.id, variant: ModelV2.VariantID.make("high") },
+        } as SessionSchema.Info,
+        refreshed,
+      ).pipe(Effect.flip)
+      expect(rejected._tag).toBe("SessionRunnerModel.VariantUnavailableError")
+    }),
+  )
+
   it.effect("defers unused models and keeps baseline policy independent of later provider API changes", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
@@ -37,34 +171,47 @@ describe("ModelsDevPlugin", () => {
       const providerID = ProviderV2.ID.make("acme")
       const modelID = ModelV2.ID.make("gpt-5.4")
       const models = ModelsDev.Service.of({
-        get: () => Effect.succeed({
-          acme: {
-            id: "acme", name: "Acme", env: ["UNCONFIGURED_ACME_KEY"],
-            npm: "@ai-sdk/openai", api: "https://api.acme.test/v1",
-            get models() {
-              reads.push("acme")
-              return {
-                "gpt-5.4": {
-                  id: "gpt-5.4", name: "GPT-5.4", release_date: "2026-01-01",
-                  attachment: true, reasoning: true, tool_call: true,
-                  limit: { context: 1_000_000, output: 128_000 },
-                },
-              }
+        get: () =>
+          Effect.succeed({
+            acme: {
+              id: "acme",
+              name: "Acme",
+              env: ["UNCONFIGURED_ACME_KEY"],
+              npm: "@ai-sdk/openai",
+              api: "https://api.acme.test/v1",
+              get models() {
+                reads.push("acme")
+                return {
+                  "gpt-5.4": {
+                    id: "gpt-5.4",
+                    name: "GPT-5.4",
+                    release_date: "2026-01-01",
+                    attachment: true,
+                    reasoning: true,
+                    tool_call: true,
+                    limit: { context: 1_000_000, output: 128_000 },
+                  },
+                }
+              },
             },
-          },
-        }),
+          }),
         refresh: () => Effect.succeed({ status: "not_modified", source: "snapshot", hash: "test" }),
         status: () => Effect.succeed({ source: "snapshot", loadedAt: 0, hash: "test" }),
       })
-      yield* ModelsDevPlugin.effect(host({
-        catalog: catalogHost(catalog), integration: integrationHost(integrations),
-      })).pipe(Effect.provideService(ModelsDev.Service, models))
+      yield* ModelsDevPlugin.effect(
+        host({
+          catalog: catalogHost(catalog),
+          integration: integrationHost(integrations),
+        }),
+      ).pipe(Effect.provideService(ModelsDev.Service, models))
       expect((yield* catalog.provider.all()).length).toBe(1)
       expect(yield* catalog.model.available()).toEqual([])
       expect(reads).toEqual([])
-      yield* catalog.transform((editor) => editor.provider.update(providerID, (provider) => {
-        provider.api = { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://relay.test/v1" }
-      }))
+      yield* catalog.transform((editor) =>
+        editor.provider.update(providerID, (provider) => {
+          provider.api = { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://relay.test/v1" }
+        }),
+      )
       expect(reads).toEqual([])
       const model = yield* catalog.model.get(providerID, modelID)
       expect(model?.variants.find((variant) => variant.id === "high")?.body).toEqual({ reasoning: { effort: "high" } })
@@ -206,9 +353,7 @@ describe("ModelsDevPlugin", () => {
       const base = yield* catalog.model.get(providerID, ModelV2.ID.make("gpt-5.4"))
       const fast = yield* catalog.model.get(providerID, ModelV2.ID.make("gpt-5.4-fast"))
 
-      expect(base?.variants.map((variant) => variant.id)).toEqual(
-        ["none", "low", "medium", "high", "xhigh"].map((id) => ModelV2.VariantID.make(id)),
-      )
+      expect(base?.variants.map((variant) => variant.id)).toEqual(["low"].map((id) => ModelV2.VariantID.make(id)))
       expect(base?.request.body).toEqual({})
       expect(fast).toMatchObject({
         id: "gpt-5.4-fast",
@@ -261,8 +406,12 @@ describe("ModelsDevPlugin", () => {
               env: ["STODEX_API_KEY"],
               models: {
                 "free-model": {
-                  id: "free-model", name: "Free model", release_date: "2026-01-01",
-                  attachment: false, reasoning: false, tool_call: true,
+                  id: "free-model",
+                  name: "Free model",
+                  release_date: "2026-01-01",
+                  attachment: false,
+                  reasoning: false,
+                  tool_call: true,
                   limit: { context: 200_000, output: 32_000 },
                   cost: { input: 0, output: 0 },
                 },

@@ -914,6 +914,51 @@ test("Workflow retry countdown updates while the agent is quiet and timing stays
   }
 })
 
+test.each(["static", "dynamic"] as const)("%s Agent details collapse when the sidebar selection moves", async (kind) => {
+  const run = workflow("Sidebar expansion")
+  run.kind = kind
+  run.declaredPhases = ["Research"]
+  run.agentCount = 2
+  run.agents = [0, 1].map((index) => ({
+    ...run.agents[index]!,
+    phase: "Research",
+    prompt: Array.from({ length: 35 }, (_, line) => `Agent ${index + 1} prompt line ${line + 1}`).join("\n"),
+    outcome: `Agent ${index + 1} outcome`,
+  }))
+  const harness = mount(<WorkflowsPanel onDone={() => {}} adapter={{ runs: [run] }} />, 110, 30)
+  try {
+    await waitFor(harness, (text) => text.includes("Phases"))
+    await press(harness, "\x1b[C")
+    await press(harness, "\x1b[C")
+    expect(harness.frame()).toContain("Agent 1 prompt line 1")
+    expect(harness.frame()).toContain("↵ expand")
+    for (const [key, selected] of [["\x1b[B", 2], ["\x1b[A", 1], ["\x1bOB", 2], ["\x1bOA", 1]] as const) {
+      await press(harness, "\r")
+      expect(harness.frame()).toContain("collapse")
+      await press(harness, "\x1b[6~")
+      const range = harness.frame().match(/lines \d+–\d+ of \d+/)?.[0]
+      expect(range).toBeDefined()
+      expect(range).not.toStartWith("lines 1–")
+      await press(harness, key)
+      expect(harness.frame()).toContain(`Agent ${selected} prompt line 1`)
+      expect(harness.frame()).toContain("↵ expand")
+      expect(harness.frame()).not.toContain("collapse")
+      expect(harness.frame()).not.toContain(`Agent ${selected} prompt line 10`)
+      await press(harness, "\x1b[C")
+      expect(harness.frame()).not.toContain("collapse")
+    }
+    await press(harness, "\r")
+    await press(harness, "\x1b[A")
+    expect(harness.frame()).toContain("↵ expand")
+    expect(harness.frame()).not.toContain("collapse")
+    await press(harness, "\x1b")
+    await waitFor(harness, (text) => !text.includes("Prompt ·"))
+    expect(harness.frame()).not.toContain("Prompt ·")
+  } finally {
+    harness.cleanup()
+  }
+}, 30_000)
+
 test("Workflow expansion bounds tool previews and preserves long CJK outcomes without blocking input", async () => {
   const run = workflow("Large output")
   run.agents = [
@@ -1146,7 +1191,7 @@ test.each(["1", "0"])(
         await press(harness, "\x1b[D")
         expect(harness.frame()).toContain("expand")
         await press(harness, "\x1b")
-        expect(harness.frame()).not.toContain("Prompt ·")
+        await waitFor(harness, (text) => !text.includes("Prompt ·"))
         await press(harness, "\x1b[D")
         expect(harness.frame()).toContain("❯ 1 Phase-1")
       }
@@ -1221,6 +1266,7 @@ test.each([
         await press(harness, "\x1b[6~", 15)
       expect(harness.frame()).toContain("REAL_OUTCOME")
       await press(harness, "\x1b")
+      await waitFor(harness, (text) => text.includes("expand"))
       expect(harness.frame()).toContain("expand")
       await press(harness, "x")
       expect(harness.frame()).toContain("Agent-40")
@@ -1384,6 +1430,7 @@ test.each(["static", "dynamic"] as const)("%s Workflow uses latest context in th
   fixture.input.fetch = async (request, init) => {
     const path = decodeURIComponent(new URL(request instanceof Request ? request.url : request.toString()).pathname)
     if (path === "/session") return Response.json([fixture.root, child])
+    if (path === `/session/${child.id}`) return Response.json(child)
     if (path === "/session/usage") {
       payloads.push(request instanceof Request ? await request.json() : JSON.parse(String(init?.body)))
       if (usageFailure) throw new Error("usage refresh failed")
@@ -1445,6 +1492,68 @@ test.each(["static", "dynamic"] as const)("%s Workflow uses latest context in th
   } finally { harness.cleanup() }
 }, 15000)
 
+test("Dynamic live usage refreshes without session events and preserves the model label across completion", async () => {
+  const fixture = appFixture()
+  const read = fixture.input.fetch!
+  const child = {
+    ...fixture.root, id: "First run-child-1", parentID: fixture.root.id, title: "Inspect", agent: "general",
+    model: { providerID: "deepseek", id: "deepseek-flash" },
+    metadata: { dynamicWorkflow: { workflowID: fixture.run.runId, agentID: 1 } },
+  }
+  fixture.run.agents = [{ ...fixture.run.agents[0]!, label: "Inspect" }]
+  fixture.run.agentCount = 1
+  const snapshot = { tokenCount: 0, toolCount: 0, usageKnown: false }
+  let calls = 0
+  let fail = false
+  fixture.input.fetch = async (request, init) => {
+    const path = new URL(request instanceof Request ? request.url : request.toString()).pathname
+    if (path === "/session") return Response.json([fixture.root, child])
+    if (path === "/session/usage") {
+      calls++
+      if (fail) throw new Error("temporary usage outage")
+      return Response.json({ [child.id]: snapshot })
+    }
+    if (path === `/session/${child.id}`) return Response.json(child)
+    return read(request, init)
+  }
+  const harness = mount(<ClaudeAppStateProvider><AppStateProvider input={fixture.input}>
+    <TuiApp input={fixture.input} onExit={() => {}} />
+  </AppStateProvider></ClaudeAppStateProvider>, 120, 26)
+  try {
+    await waitFor(harness, (text) => text.includes("Message Stodex"))
+    await press(harness, "/workflow")
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("h history"))
+    await press(harness, "\r")
+    await waitFor(harness, (text) => text.includes("deepseek-flash") && text.includes("— tok"))
+    Object.assign(snapshot, { tokenCount: 115800, usageKnown: true })
+    await waitFor(harness, (text) => text.includes("115.8k tok"))
+    fail = true
+    const before = calls
+    await Bun.sleep(2400)
+    expect(calls).toBeGreaterThan(before)
+    expect(harness.frame()).toContain("115.8k tok")
+    fail = false
+    snapshot.tokenCount = 0
+    await waitFor(harness, (text) => text.includes("0 tok") && !text.includes("115.8k tok"))
+    fixture.run.agents[0] = {
+      ...fixture.run.agents[0]!, status: "done", resultKind: "ok", model: "deepseek/deepseek-flash",
+    }
+    fixture.events.emit?.({ directory: fixture.root.directory, payload: {
+      type: "dynamic-workflow.updated", properties: { runs: [fixture.run], named: [] },
+    } } as GlobalEvent)
+    await Bun.sleep(350)
+    expect(harness.frame()).toContain("1/1")
+    expect(harness.frame()).toContain("deepseek-flash")
+    expect(harness.frame()).not.toContain("deepseek/deepseek-flash")
+    expect(fixture.requests.some((path) => path.includes(`${child.id}/message`))).toBe(false)
+  } finally { harness.cleanup() }
+  await Bun.sleep(250)
+  const stopped = calls
+  await Bun.sleep(2200)
+  expect(calls).toBe(stopped)
+}, 20000)
+
 test.each(["static", "dynamic"] as const)("%s terminal Agents stay finished when cached session activity arrives late", async (kind) => {
   const fixture = appFixture()
   const read = fixture.input.fetch!
@@ -1465,8 +1574,8 @@ test.each(["static", "dynamic"] as const)("%s terminal Agents stay finished when
     if (kind === "static" && url.pathname === "/experimental/dynamic-workflow/state") return Response.json({ named: [], runs: [] })
     if (kind === "static" && url.pathname === "/experimental/coordinator/state") return Response.json({
       execution: { id: "terminal-agents", label: "First run", status: "active", graphRevision: 1, createdAt: 1 },
-      tasks: children.map((child, index) => ({ id: `task-${index}`, title: child.title, phase: 1, phaseName: "Review" })),
-      jobs: children.map((child, index) => ({ id: child.id, taskID: `task-${index}`, role: "worker", status: ["completed", "error", "cancelled"][index], createdAt: 1, startedAt: 2, finishedAt: 3 })),
+      tasks: children.map((child, index) => ({ id: `task-${index}`, title: child.title, status: ["completed", "blocked", "cancelled"][index], phase: 1, phaseName: "Review" })),
+      jobs: children.map((child, index) => ({ id: child.id, taskID: `task-${index}`, role: "worker", status: ["completed", "error", "cancelled"][index], acceptance: index === 0 ? "accepted" : undefined, createdAt: 1, startedAt: 2, finishedAt: 3 })),
     })
     return read(request, init)
   }
@@ -1481,7 +1590,7 @@ test.each(["static", "dynamic"] as const)("%s terminal Agents stay finished when
     await press(harness, "\r")
     await waitFor(harness, (text) => text.includes("Phases"))
     expect(harness.frame()).toContain(kind === "static" ? "✓ worker #1 · Completed" : "✓ Completed")
-    expect(harness.frame()).toContain("3/3 agents")
+    expect(harness.frame()).toContain(kind === "static" ? "1/3 tasks · 3 agents" : "3/3 agents")
     await press(harness, "\x1b[C")
     await press(harness, "\r")
     await waitFor(harness, (text) => text.includes("REAL_CHILD_PROMPT"))
@@ -1497,7 +1606,7 @@ test.each(["static", "dynamic"] as const)("%s terminal Agents stay finished when
     await press(harness, "\x1b[B")
     expect(harness.frame()).toContain("Stopped")
     expect(harness.frame()).not.toContain("Running")
-    expect(harness.frame()).toContain("3/3 agents")
+    expect(harness.frame()).toContain(kind === "static" ? "1/3 tasks · 3 agents" : "3/3 agents")
   } finally { harness.cleanup() }
 }, 30000)
 
@@ -1556,9 +1665,10 @@ test("Static Workflow keeps retries and restores counters without loading every 
     expect(harness.frame()).not.toContain("Phases")
     await press(harness, "\r")
     await waitFor(harness, (text) => text.includes("12.5k tok"))
-    expect(harness.frame()).toContain("○ worker #1 · Review")
-    expect(harness.frame()).toContain("○ worker #2 · Review")
-    expect(harness.frame()).toContain("✓ worker #3 · Review")
+    expect(harness.frame()).toContain("✗ worker #1 · Review")
+    expect(harness.frame()).toContain("✗ worker #2 · Review")
+    expect(harness.frame()).toContain("○ worker #3 · Review")
+    expect(harness.frame()).not.toContain("验收未确认")
     expect(harness.frame()).toContain("Release")
     expect(harness.frame()).toContain("Waiting for the previous phase")
     expect(harness.frame()).not.toContain("t-1")

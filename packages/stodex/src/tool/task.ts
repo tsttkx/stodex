@@ -21,7 +21,7 @@ import { Database } from "@stodex-ai/core/database/database"
 import { InstanceState } from "@/effect/instance-state"
 import fs from "fs"
 import path from "path"
-import { harvestToolExecutions, persistToolExecutions } from "./coordinator-evidence"
+import { harvestToolExecutions, persistToolExecutions, hasSuccessfulExecution, WEB_TOOLS } from "./coordinator-evidence"
 import {
   bindCoordinatorSession,
   claimCoordinatorDispatch,
@@ -36,6 +36,8 @@ import {
   heartbeatCoordinatorJob,
   registerCoordinatorJob,
   readCoordinatorAttempt,
+  readTaskGraph,
+  readCoordinatorReviewDecision,
   recordCoordinatorEvent,
   recordCoordinatorJobUsage,
   releaseCoordinatorDispatch,
@@ -834,8 +836,25 @@ export const TaskTool = Tool.define(
             parts,
           }
           const completionCheck = yield* Effect.gen(function* () {
-            if (!flags.experimentalWorkerCompletionPlan || !execution || !dispatch?.ok || dispatch.role !== "worker")
+            if (execution?.review_protocol === "structured" && dispatch?.ok && dispatch.role === "reviewer") {
+              return (() => Effect.sync(() => {
+                const decision = readCoordinatorReviewDecision(execution, nextSession.id)
+                return decision !== null && decision.dispatch_key === dispatchKey && decision.task_id === dispatch.task_id
+                  ? { ok: true as const }
+                  : { ok: false as const, reason: "Reviewer has not submitted its durable verdict",
+                      feedback: "本次审查尚未提交正式结论。保留已经完成的检查和报告，不要重复执行整轮审查。请调用 coordinator_review_verdict，按真实结论提交 verdict、reasons 和完整 report；正文写 PASS/FAIL 不等于提交成功。若工具报错，修正参数后提交，不得编造通过结论。" }
+              })) satisfies CompletionCheck.Check
+            }
+            if (!execution || !dispatch?.ok || dispatch.role !== "worker")
               return undefined
+            const factual = readTaskGraph(execution)?.tasks.find((task) => task.id === dispatch.task_id)?.verification_mode === "factual_verification"
+            const factualCheck: CompletionCheck.Check | undefined = factual ? (messages) => Effect.succeed(
+              hasSuccessfulExecution(harvestToolExecutions(messages.flatMap((message) => message.parts)), WEB_TOOLS)
+                ? { ok: true }
+                : { ok: false, reason: "事实核查缺少成功的 webfetch/websearch 记录",
+                    feedback: "保留本轮产物，在当前会话用 webfetch/websearch 实际查询并核对来源后再提交。Shell HTTP 请求不属于本任务的资料查询证据；不要重写已完成的报告或重复整轮生产。" },
+            ) : undefined
+            if (!flags.experimentalWorkerCompletionPlan) return factualCheck
             const { loadCompletionPlan, checkCompletion } = yield* Effect.promise(() => import("./coordinator-completion"))
             const plan = yield* Effect.tryPromise({
               try: () => loadCompletionPlan(flags.experimentalWorkerCompletionPlan!, {
@@ -843,10 +862,14 @@ export const TaskTool = Tool.define(
               }),
               catch: cause => cause instanceof Error ? cause : new Error(String(cause)),
             })
-            if (!plan) return undefined
-            return ((messages) => Effect.tryPromise({
-              try: () => checkCompletion(plan, messages),
-              catch: cause => cause instanceof Error ? cause : new Error(String(cause)),
+            if (!plan) return factualCheck
+            return ((messages) => Effect.gen(function* () {
+              const factualResult = factualCheck ? yield* factualCheck(messages) : { ok: true as const }
+              if (!factualResult.ok) return factualResult
+              return yield* Effect.tryPromise({
+                try: () => checkCompletion(plan, messages),
+                catch: cause => cause instanceof Error ? cause : new Error(String(cause)),
+              })
             })) satisfies CompletionCheck.Check
           })
           const runPrompt = pipelineController && execution
@@ -981,10 +1004,16 @@ export const TaskTool = Tool.define(
           }
           // 取最后一个非空文本块：子代理最后一步若是工具调用（如写文件），最末文本块可能为空串，
           // 会导致后台 job 完成通知"只有标题没有内容"。
-          // A verdict report can precede trailing text in the same provider turn.
-          // Bind it to the accepted dispatch instead of treating "Done" as the audit.
+          // The submitted report can precede another turn or compaction. Recover
+          // its dispatch-bound receipt from durable history, not a summary or "Done".
+          const reviewParts = dispatch?.ok && dispatch.role === "reviewer"
+            ? [
+                ...(yield* sessions.messages({ sessionID: nextSession.id })).flatMap((message) => message.parts),
+                ...result.parts,
+              ]
+            : result.parts
           const reviewReportPartID = dispatch?.ok && dispatch.role === "reviewer"
-            ? result.parts.flatMap((part) =>
+            ? reviewParts.flatMap((part) =>
                 part.type === "tool" && part.tool === "coordinator_review_verdict" &&
                 part.state.status === "completed" && part.state.metadata?.dispatchKey === dispatchKey &&
                 part.state.metadata?.taskID === dispatch.task_id &&
@@ -993,7 +1022,7 @@ export const TaskTool = Tool.define(
                   : [],
               ).at(-1)
             : undefined
-          const output = result.parts
+          const output = (reviewReportPartID ? reviewParts : result.parts)
             .filter((item) => !reviewReportPartID || item.id === reviewReportPartID)
             .filter((item) => item.type === "text")
             .map((item) => item.text)

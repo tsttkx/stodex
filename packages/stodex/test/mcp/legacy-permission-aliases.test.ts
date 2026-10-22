@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { SessionTools } from "../../src/session/tools"
+import { Session } from "../../src/session/session"
 import { MCP } from "../../src/mcp"
 import { Plugin } from "../../src/plugin"
 import { Provider } from "../../src/provider/provider"
@@ -44,6 +45,7 @@ test("legacy MCP checks both ambiguous and current permission names before dispa
       SessionTools.resolve(input).pipe(
         Effect.provide(
           Layer.mergeAll(
+            Layer.mock(Session.Service, {}),
             Layer.mock(Plugin.Service, {
               trigger: ((_name, _input, output) => Effect.succeed(output)) as Plugin.Interface["trigger"],
             }),
@@ -74,7 +76,7 @@ test("legacy MCP checks both ambiguous and current permission names before dispa
             Layer.mock(Truncate.Service, {
               output: (text) => Effect.succeed({ content: text, truncated: false as const }),
             }),
-          RuntimeFlags.layer({ experimentalCodeMode: false }),
+            RuntimeFlags.layer({ experimentalCodeMode: false }),
           ),
         ),
       ),

@@ -439,6 +439,72 @@ test("resume does not infer work from an unloaded historical fork session", () =
   expect(buildTaskViewModel(state, now).agents).toMatchObject([{ id: child.id, status: "running" }])
 })
 
+test.each(["busy", "retry"] as const)("registered nested Agents override previous failures while %s", type => {
+  const now = Date.now()
+  const parent = session("resume-parent", "Parent", "root", now - 120_000)
+  const child = session("resume-child", "Nested child", parent.id, now - 90_000, {
+    forkTranscript: { querySource: "agent:builtin:explore" },
+  })
+  const state = taskState(now, [], [parent, child])
+  state.messages[child.id] = [{
+    info: {
+      id: "earlier-failure", sessionID: child.id, role: "assistant", finish: "stop",
+      error: { name: "UnknownError", data: { message: "Earlier failure" } },
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: now - 90_000, completed: now - 90_000 },
+    },
+    parts: [{ id: "earlier-result", sessionID: child.id, messageID: "earlier-failure", type: "text", text: "Earlier result" }],
+  } as MessageBundle]
+  state.status[child.id] = type === "retry"
+    ? { type, attempt: 1, message: "Retrying", next: now + 1000 } : { type }
+  const task = buildTaskViewModel(state, now).agents.find(agent => agent.id === child.id)
+  expect(task).toMatchObject({ id: child.id, status: "running", endTime: undefined })
+  expect(task?.error).toBeUndefined()
+  expect(task?.result).toBeUndefined()
+  expect(buildTaskViewModel(state, now, new Set([child.id])).agents.some(agent => agent.status === "running")).toBe(false)
+  expect(buildTaskViewModel(state, now, undefined, new Set([child.id])).agents).toHaveLength(0)
+  state.status[child.id] = { type: "idle" }
+  expect(buildTaskViewModel(state, now - 90_000).agents).toMatchObject([{ id: child.id, status: "failed", error: "Earlier failure" }])
+  expect(buildTaskViewModel(state, now).agents).toHaveLength(0)
+})
+
+test.each(["registered", "projected", "team"])("%s Agent reports the latest completion after an earlier failure", kind => {
+  const now = Date.now()
+  const child = session("recovered-child", "Recovered child", "root", now - 90_000, {
+    forkTranscript: { querySource: "agent:builtin:explore" },
+  })
+  const state = taskState(now, kind === "projected" ? [taskCall("Recovered child", true, child.id, now - 90_000)] : [], [child])
+  const earlier = {
+    info: {
+      id: "earlier-failure", sessionID: child.id, role: "assistant", finish: "stop",
+      error: { name: "UnknownError", data: { message: "Earlier failure" } },
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: now - 90_000, completed: now - 90_000 },
+    }, parts: [],
+  } as MessageBundle
+  const latest = {
+    info: {
+      id: "current-success", sessionID: child.id, role: "assistant", finish: "stop",
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      time: { created: now - 1000, completed: now },
+    },
+    parts: [{ id: "current-result", sessionID: child.id, messageID: "current-success", type: "text", text: "Recovered result" }],
+  } as MessageBundle
+  state.messages[child.id] = [earlier, latest]
+  state.status[child.id] = { type: "idle" }
+  const teams = kind === "team" ? [{
+    name: "recovery-team", leadSessionID: "root", leadAgentId: "lead", createdAt: now,
+    members: [{ name: "recovered", agentId: "recovered", sessionID: child.id, agentType: "explore",
+      cwd: "D:/techCode", joinedAt: now - 90_000, status: "idle" as const }],
+  }] : []
+  const task = buildTaskViewModel(state, now, undefined, undefined, undefined, teams).agents.find(agent => agent.id === child.id)
+  expect(task).toMatchObject({ id: child.id, status: "completed", result: "Recovered result" })
+  expect(task?.error).toBeUndefined()
+  Object.assign(latest.info, { error: { name: "UnknownError", data: { message: "Current failure" } } })
+  expect(buildTaskViewModel(state, now, undefined, undefined, undefined, teams).agents)
+    .toMatchObject([{ id: child.id, status: "failed", error: "Current failure" }])
+})
+
 test("resumed nested Agents use their own parent's completion notification", () => {
   const now = Date.now()
   const parent = session("parent-agent", "Parent", "root", now - 600_000)

@@ -34,10 +34,16 @@ const layer = Layer.effectDiscard(Effect.gen(function* () {
         text: request.action === "workflow.start"
           ? ["待授权操作：启动 Dynamic Workflow", ...(typeof request.metadata?.description === "string" && request.metadata.description.trim()
             ? [`说明：${request.metadata.description}`] : [])].join("\n")
-          : [`待授权操作：${request.action}`, ...request.resources.map((resource) => `- ${resource}`)].join("\n"),
+          : [`待授权操作：${request.action}`, ...request.resources.slice(0, 3).map((resource) =>
+            `- ${resource.includes("\n") || resource.includes("\r")
+              ? `多行命令或内容（${resource.split(/\r?\n/).length} 行；完整内容见对应工具记录）`
+              : resource.length > 160 ? `${resource.slice(0, 157)}…` : resource}`),
+            ...(request.resources.length > 3 ? [`另有 ${request.resources.length - 3} 项，详见权限请求。`] : [])].join("\n"),
       }
       pending.set(`${event.type.startsWith("permission.v2.") ? "v2" : "v1"}:${request.id}`, saved)
-      yield* interactions.record({ ...saved, event: "requested", notify: true,
+      // The native permission dialog and durable notification already present the
+      // request. Static Main must not start a model turn merely to repeat it.
+      yield* interactions.record({ ...saved, event: "requested", notify: !scope.execution,
         text: `${saved.text}\n等待你在权限弹窗选择允许或拒绝。` })
       return
     }
@@ -48,7 +54,7 @@ const layer = Layer.effectDiscard(Effect.gen(function* () {
     if (!saved || saved.sourceSessionID !== reply.sessionID) return
     pending.delete(key)
     yield* interactions.record({ ...saved, event: reply.reply === "reject" ? "rejected" : "answered", notify: false,
-      text: [saved.text, reply.reply === "once" ? "权限结果：本次允许。"
+      text: [saved.text.replace("待授权操作：", "已处理操作："), reply.reply === "once" ? "权限结果：本次允许；本次请求已解除等待。后续新请求按原权限规则处理。"
         : reply.reply === "always" ? "权限结果：按原弹窗的授权范围允许后续匹配操作。"
           : "权限结果：拒绝或取消，未授予权限。"].join("\n") })
   })

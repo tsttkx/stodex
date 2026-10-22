@@ -3,6 +3,8 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Cause, Effect, Exit, Fiber, Schema } from "effect"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
+import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
+import { SessionProjector } from "@stodex-ai/core/session/projector"
 import { CrossSpawnSpawner } from "@stodex-ai/core/cross-spawn-spawner"
 import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
 import { ProviderV2 } from "@stodex-ai/core/provider"
@@ -28,11 +30,12 @@ import { TestConfig } from "../fixture/config"
 import { TestInstance, tmpdirScoped } from "../fixture/fixture"
 
 const it = testEffect(
-  LayerNode.compile(
+  AppNodeBuilder.build(
     LayerNode.group([
       ToolRegistry.node,
       Agent.node,
       Session.node,
+      SessionProjector.node,
       Plugin.node,
       Provider.node,
       Permission.node,

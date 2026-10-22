@@ -9,6 +9,43 @@ const model = {
 }
 
 describe("Web effort CLI semantics", () => {
+  test("online effort aliases, help, and validation share the current catalog", () => {
+    const catalog = {
+      capabilities: { reasoning: true },
+      variants: { low: {}, high: {}, max: {} },
+      thinking: {
+        mode: "effort" as const,
+        efforts: ["low", "high", "max"] as const,
+        defaultLevel: "high" as const,
+        effortMap: { minimal: "low", medium: "high", xhigh: "high", ultra: "max" },
+      },
+    }
+    for (const [requested, variant] of Object.entries({
+      minimal: "low",
+      low: "low",
+      medium: "high",
+      high: "high",
+      xhigh: "high",
+      max: "max",
+      ultra: "max",
+    })) {
+      expect(resolveWebEffort(catalog, undefined, undefined, requested)).toMatchObject({ type: "set", variant })
+    }
+    expect(resolveWebEffort(catalog, undefined, undefined, "help")).toMatchObject({
+      message: "Usage: /effort [low|high|max|auto]\n\nauto: Use the default effort level for your model",
+    })
+    expect(
+      resolveWebEffort(
+        { ...catalog, variants: { ...catalog.variants, max: { disabled: true } } },
+        "high",
+        undefined,
+        "ultra",
+      ),
+    ).toMatchObject({ type: "error" })
+    expect(resolveWebEffort(catalog, undefined, undefined, "constructor")).toMatchObject({ type: "error" })
+    expect(resolveWebEffort(model, "max", undefined, "current")).toMatchObject({ message: "Current effort level: max" })
+  })
+
   test("query and picker use configured provider/model defaults", () => {
     expect(resolveWebEffort(model, undefined, undefined, "")).toEqual({ type: "picker", current: "medium" })
     expect(resolveWebEffort(model, "low", undefined, "CURRENT")).toEqual({
@@ -37,7 +74,7 @@ describe("Web effort CLI semantics", () => {
     })
     expect(
       ModelEffort.displayedEffort(
-        { ...model, thinking: { mode: "effort", efforts: ["low", "high"], defaultLevel: "low" } },
+        { ...model, options: {}, thinking: { mode: "effort", efforts: ["low", "high"], defaultLevel: "low" } },
         undefined,
       ),
     ).toBe("low")

@@ -187,7 +187,7 @@ export type PermissionRule = {
   permission: string
   pattern: string
   action: PermissionAction
-  origin?: "mode"
+  origin?: "mode" | "default"
 }
 
 export type PermissionRuleset = Array<PermissionRule>
@@ -2837,6 +2837,9 @@ export type CoordinatorJobSnapshot = {
   startedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   finishedAt?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   error?: string
+  reviewVerdict?: string
+  acceptance?: "accepted" | "rejected" | "unsubmitted" | "unknown"
+  acceptanceReason?: string
 }
 
 export type CoordinatorRunSnapshot = {
@@ -5854,7 +5857,7 @@ export type PermissionV2Rule = {
   action: string
   resource: string
   effect: PermissionV2Effect
-  origin?: "mode"
+  origin?: "mode" | "default"
 }
 
 export type PermissionV2Ruleset = Array<PermissionV2Rule>
@@ -13964,6 +13967,7 @@ export type SessionUsageResponses = {
     [key: string]: {
       tokenCount: number
       toolCount: number
+      usageKnown?: boolean
     }
   }
 }

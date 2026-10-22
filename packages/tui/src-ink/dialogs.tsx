@@ -481,6 +481,8 @@ function permissionNotification(request: PermissionRequest, tool: string) {
 function shellAlwaysLabel(request: PermissionRequest) {
   const rules = request.always.filter((pattern) => pattern !== "*")
   if (rules.length === 0) return "Yes, and don't ask again for shell commands"
+  if (rules.some((rule) => /[\r\n]/.test(rule)) || rules.join(", ").length > 100)
+    return "Yes, and don't ask again for this exact command"
   return <Text>Yes, and don't ask again for <Text bold>{rules.join(", ")}</Text></Text>
 }
 

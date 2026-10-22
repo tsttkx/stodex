@@ -3,6 +3,37 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { tmpdir } from "../fixture/fixture"
 
+test("compiled entry preserves arguments without relaunching as source", async () => {
+  await using temp = await tmpdir()
+  const executable = path.join(temp.path, process.platform === "win32" ? "stodex.exe" : "stodex")
+  const built = await Bun.build({
+    entrypoints: [path.resolve(import.meta.dir, "../../src/index.ts")],
+    compile: { outfile: executable, execArgv: ["--smol", "--user-agent=stodex/test", "--use-system-ca", "--"] },
+    plugins: [{
+      name: "observe-entry-boundary",
+      setup(build) {
+        build.onLoad({ filter: /[\\/]src[\\/]cli\.ts$/ }, () => ({
+          loader: "ts",
+          contents: 'console.log(JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }))',
+        }))
+      },
+    }],
+  })
+  expect(built.success).toBe(true)
+  for (const mode of [undefined, "production"]) {
+    const child = Bun.spawn([executable, "serve", "--help"], {
+      cwd: temp.path,
+      env: { ...process.env, NODE_ENV: mode, BUN_RUNTIME_TRANSPILER_CACHE_PATH: undefined },
+      stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(10_000),
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    ])
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    expect(JSON.parse(stdout)).toEqual({ pid: child.pid, args: ["serve", "--help"] })
+  }
+}, 30_000)
+
 test.each(["--version", "-v"])("%s returns without loading CLI or configuration services", async (flag) => {
   const child = Bun.spawn({
     cmd: [process.execPath, "-e", `

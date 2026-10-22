@@ -1,4 +1,4 @@
-import { spec, clampEffort, type RuntimeModel } from "./runtime"
+import { spec, requireEffort, type RuntimeModel } from "./runtime"
 import type { Model, ResolvedOpenAICompat } from "./catalog/types"
 import {
   applyChatCompletionsReasoningParams,
@@ -29,7 +29,7 @@ function model(input: Input) {
 
 export function chatThinking(input: Input, selected?: string, toolChoice?: unknown) {
   const current = model(input)
-  const effort = clampEffort(input, selected)
+  const effort = requireEffort(input, selected)
   const params: Omit<OpenAICompletionsParams, "tools"> = {}
   applyChatCompletionsReasoningParams(params, current, current.compat, {
     reasoning: effort === "none" ? undefined : effort,
@@ -41,7 +41,7 @@ export function chatThinking(input: Input, selected?: string, toolChoice?: unkno
 
 export function chatToolChoice<T>(input: Input, selected: string | undefined, choice: T): T | undefined {
   const current = model(input)
-  const effort = clampEffort(input, selected)
+  const effort = requireEffort(input, selected)
   return shouldDropAutoToolChoiceForReasoning(current, current.compat, choice, {
     reasoning: effort === "none" ? undefined : effort,
     disableReasoning: effort === "none",
@@ -51,7 +51,7 @@ export function chatToolChoice<T>(input: Input, selected: string | undefined, ch
 }
 
 export function responsesEffort(input: Input, selected?: string, toolChoice?: unknown) {
-  const effort = clampEffort(input, selected)
+  const effort = requireEffort(input, selected)
   return resolveOpenAICompatPolicy(model(input), {
     endpoint: "responses",
     reasoning: effort === "none" ? undefined : effort,
