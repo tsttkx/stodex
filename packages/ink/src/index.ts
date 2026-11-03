@@ -152,6 +152,7 @@ export { TerminalSizeContext, type TerminalSize } from "./components/TerminalSiz
 export { default as useApp } from "./hooks/use-app.js"
 export { default as useInput } from "./hooks/use-input.js"
 export { useAnimationFrame } from "./hooks/use-animation-frame.js"
+export { useAfterPaint } from "./hooks/use-after-paint.js"
 export { useAnimationTimer, useInterval } from "./hooks/use-interval.js"
 export { useSelection, useHasSelection } from "./hooks/use-selection.js"
 export { default as useStdin } from "./hooks/use-stdin.js"

@@ -240,6 +240,67 @@ function expectSuccess(result: Effect.Success<ReturnType<typeof exercise>>, atte
 }
 
 describe("provider retries through real transport and protocol", () => {
+  it.effect("auto-mode status and partial-stream retries share one finite budget", () =>
+    Effect.gen(function* () {
+      const protocol = protocols[1]!
+      const result = yield* exercise(
+        protocol,
+        [
+          { status: 503 },
+          { chunks: protocol.reasoning, reset: true },
+          { chunks: protocol.tool, reset: true },
+          { chunks: protocol.success },
+        ],
+        { source: "auto_mode", limit: 2 },
+      )
+      expect(Exit.isFailure(result.exit)).toBe(true)
+      expect(result.requests).toHaveLength(3)
+      expect(new Set(result.requests).size).toBe(1)
+      expect(result.notices.map((notice) => notice.attempt)).toEqual([1, 2])
+      expect(result.events).toEqual([])
+    }),
+  )
+
+  it.effect("auto-mode retries partial Responses EOF but not a completed invalid-request error", () =>
+    Effect.gen(function* () {
+      const protocol = protocols[1]!
+      const result = yield* exercise(protocol, [{ chunks: protocol.reasoning }, { chunks: protocol.success }], {
+        source: "auto_mode",
+      })
+      expectSuccess(result, 2)
+      const denied = yield* exercise(
+        protocol,
+        [
+          { chunks: [...protocol.reasoning, protocol.error("invalid_request_error", "Unsupported request")] },
+          { chunks: protocol.success },
+        ],
+        { source: "auto_mode" },
+      )
+      expect(denied.requests).toHaveLength(1)
+      expect(denied.notices).toEqual([])
+      expect(denied.events.filter(LLMEvent.is.providerError)).toHaveLength(1)
+    }),
+  )
+
+  for (const protocol of protocols) {
+    for (const content of ["reasoning", "tool"] as const) {
+      it.effect(`${protocol.name} retries an incomplete auto-mode classification after ${content}`, () =>
+        Effect.gen(function* () {
+          const result = yield* exercise(
+            protocol,
+            [{ chunks: [...protocol.metadata, ...protocol[content]], reset: true }, { chunks: protocol.success }],
+            { source: "auto_mode" },
+          )
+          expectSuccess(result, 2)
+          expect(result.notices.map((notice) => notice.attempt)).toEqual([1])
+          expect(
+            result.events.some((event) => event.type === "reasoning-delta" || event.type === "tool-input-delta"),
+          ).toBe(false)
+        }),
+      )
+    }
+  }
+
   for (const preamble of [false, true]) {
     it.effect(`Responses retries premature EOF before output with preamble=${preamble}`, () =>
       Effect.gen(function* () {
@@ -309,29 +370,44 @@ describe("provider retries through real transport and protocol", () => {
     )
   }
 
-  for (const boundary of ["reading", "backoff"] as const) {
-    it.effect(`Responses cancellation during ${boundary} does not retry premature EOF`, () =>
+  for (const { boundary, source } of (["reading", "backoff"] as const).flatMap((boundary) =>
+    ([undefined, "auto_mode"] as const).map((source) => ({ boundary, source })),
+  )) {
+    it.effect(`Responses ${source ?? "ordinary"} cancellation during ${boundary} does not retry premature EOF`, () =>
       Effect.gen(function* () {
         const reached = yield* Deferred.make<void>()
         const observed = { requests: 0, retries: 0 }
-        const fiber = yield* LLMClient.stream(LLM.request({ model: protocols[1]!.model, prompt: "Say hello." }), {
-          onRetry: () => Effect.sync(() => { observed.retries++ }).pipe(
-            Effect.andThen(Deferred.succeed(reached, undefined)),
-            Effect.asVoid,
-          ),
-        }).pipe(
+        const fiber = yield* LLMClient.stream(
+          LLM.request({ model: protocols[1]!.model, prompt: "Say hello.", querySource: source }),
+          {
+            onRetry: () =>
+              Effect.sync(() => {
+                observed.retries++
+              }).pipe(Effect.andThen(Deferred.succeed(reached, undefined)), Effect.asVoid),
+          },
+        ).pipe(
           Stream.runCollect,
-          Effect.provide(dynamicResponse((input) =>
-            Effect.gen(function* () {
-              observed.requests++
-              if (boundary === "reading") yield* Deferred.succeed(reached, undefined)
-              return input.respond(new ReadableStream<Uint8Array>({
-                start(controller) {
-                  if (boundary === "backoff") controller.close()
-                },
-              }), { headers: { "content-type": "text/event-stream" } })
-            }),
-          )),
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.gen(function* () {
+                observed.requests++
+                if (boundary === "reading") yield* Deferred.succeed(reached, undefined)
+                return input.respond(
+                  new ReadableStream<Uint8Array>({
+                    start(controller) {
+                      if (source === "auto_mode") {
+                        for (const event of protocols[1]!.tool) {
+                          controller.enqueue(new TextEncoder().encode(sseRaw(`data: ${JSON.stringify(event)}`)))
+                        }
+                      }
+                      if (boundary === "backoff") controller.close()
+                    },
+                  }),
+                  { headers: { "content-type": "text/event-stream" } },
+                )
+              }),
+            ),
+          ),
           Effect.provideService(RequestExecutor.RetryLimit, 2),
           Effect.forkChild,
         )

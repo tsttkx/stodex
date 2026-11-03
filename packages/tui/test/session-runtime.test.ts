@@ -2,6 +2,83 @@ import { expect, test } from "bun:test"
 import { createStodexClient } from "@stodex-ai/sdk/v2"
 import { createSessionRuntime } from "../src-ink/session-runtime"
 
+test("adopted pending runtime holds open and exit until its original acknowledgement", async () => {
+  const opening = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const released: string[] = []
+  const server = Bun.serve({ port: 0, fetch(request) {
+    requests.push(new URL(request.url).pathname)
+    return new Response(null, { status: 204 })
+  } })
+  try {
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }), async id => { released.push(id) })
+    runtime.adopt("ses_starting", opening.promise)
+    const pending = runtime.open("ses_starting")
+    expect(runtime.open("ses_starting")).toBe(pending)
+    const closed = runtime.close()
+    await Promise.resolve()
+    expect(requests).toEqual([])
+    expect(released).toEqual([])
+    opening.resolve()
+    await Promise.all([pending, closed])
+    expect(requests).toEqual([])
+    expect(released).toEqual(["ses_starting"])
+  } finally {
+    opening.resolve()
+    await server.stop(true)
+  }
+})
+
+test("a rejected adopted runtime can reopen without repeating a successful open", async () => {
+  const opening = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const server = Bun.serve({ port: 0, fetch(request) {
+    requests.push(new URL(request.url).pathname)
+    return new Response(null, { status: 204 })
+  } })
+  try {
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }))
+    runtime.adopt("ses_retry", opening.promise)
+    const pending = runtime.open("ses_retry")
+    opening.reject(new Error("Runtime initialization failed"))
+    await expect(pending).rejects.toThrow("Runtime initialization failed")
+    await runtime.close()
+    expect(requests).toEqual([])
+    await Promise.all([runtime.open("ses_retry"), runtime.open("ses_retry")])
+    await runtime.close()
+    expect(requests).toEqual(["/api/session/ses_retry/runtime/open", "/api/session/ses_retry/runtime/close"])
+  } finally {
+    opening.resolve()
+    await server.stop(true)
+  }
+})
+
+test.each([true, false])("exit during a failed adopted open settles and retires only the hosted lease: %s", async hosted => {
+  const opening = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const released: string[] = []
+  const server = Bun.serve({ port: 0, fetch(request) {
+    requests.push(new URL(request.url).pathname)
+    return new Response(null, { status: 204 })
+  } })
+  try {
+    const runtime = createSessionRuntime(createStodexClient({ baseUrl: server.url.toString() }),
+      hosted ? async id => { released.push(id) } : undefined)
+    runtime.adopt("ses_failed_exit", opening.promise)
+    const closing = runtime.close()
+    expect(released).toEqual([])
+    opening.reject(new Error("Open failed while exiting"))
+    await closing
+    expect(requests).toEqual([])
+    expect(released).toEqual(hosted ? ["ses_failed_exit"] : [])
+    await runtime.close()
+    expect(released).toHaveLength(hosted ? 1 : 0)
+  } finally {
+    opening.resolve()
+    await server.stop(true)
+  }
+})
+
 test("prepared runtime is adopted without reopening and still participates in exit", async () => {
   const requests: string[] = []
   const server = Bun.serve({ port: 0, fetch(request) {

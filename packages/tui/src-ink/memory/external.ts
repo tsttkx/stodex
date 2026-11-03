@@ -27,9 +27,11 @@ export function editFileInEditor(filePath: string) {
   }
   try {
     const editorCommand = EDITOR_OVERRIDES[editor] ?? editor
+    // Only an editor running inside this terminal may write over the Ink frame.
+    const stdio = useAlternateScreen ? "inherit" : "ignore"
     const result = process.platform === "win32"
-      ? spawnSync(`${editorCommand} "${filePath}"`, { stdio: "inherit", shell: true })
-      : spawnSync(editorCommand.split(" ")[0]!, [...editorCommand.split(" ").slice(1), filePath], { stdio: "inherit" })
+      ? spawnSync(`${editorCommand} "${filePath}"`, { stdio, shell: true })
+      : spawnSync(editorCommand.split(" ")[0]!, [...editorCommand.split(" ").slice(1), filePath], { stdio })
     if (result.error) return { content: null, error: result.error.message }
     if (result.status !== null && result.status !== 0) return { content: null, error: `${editor} exited with code ${result.status}` }
     return { content: readFileSync(filePath, "utf8") }
@@ -55,8 +57,17 @@ export async function openPath(target: string) {
 }
 
 export function classifyGuiEditor(editor: string) {
-  const base = path.basename(editor.split(" ")[0] ?? "")
+  const base = editorName(editor)
   return GUI_EDITORS.find((candidate) => base.includes(candidate))
+}
+
+function editorName(editor: string) {
+  // Windows' default "start /wait notepad" opens a separate window. Keep the
+  // original command for spawning so it still waits for the file to close.
+  const command = editor.trim().replace(/^start\s+(?:""\s+)?\/wait\s+/i, "")
+  const executable = /^(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command)
+  return path.win32.basename(executable?.[1] ?? executable?.[2] ?? executable?.[3] ?? "")
+    .replace(/\.(exe|cmd|bat)$/i, "").toLowerCase()
 }
 
 export function getExternalEditor() {
@@ -71,7 +82,7 @@ export function getExternalEditor() {
 
 export function toIDEDisplayName(editor: string | null) {
   if (!editor) return "IDE"
-  const command = path.basename(editor.split(" ")[0] ?? "").toLowerCase()
+  const command = editorName(editor)
   const names: Record<string, string> = {
     code: "VS Code",
     cursor: "Cursor",

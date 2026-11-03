@@ -58,6 +58,17 @@ export const Api = Schema.Union([
   .annotate({ identifier: "Model.Api" })
 export type Api = typeof Api.Type
 
+export interface EffortInfo extends Schema.Schema.Type<typeof EffortInfo> {}
+export const EffortInfo = Schema.Struct({
+  status: Schema.Literals(["known", "unknown", "unsupported", "disabled"]),
+  source: Schema.Literals(["config", "endpoint", "catalog", "family"]),
+}).annotate({ identifier: "Model.EffortInfo" })
+
+export interface ContextInfo extends Schema.Schema.Type<typeof ContextInfo> {}
+export const ContextInfo = Schema.Struct({
+  source: Schema.Literals(["config", "endpoint", "catalog", "fallback"]),
+}).annotate({ identifier: "Model.ContextInfo" })
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -67,6 +78,8 @@ export const Info = Schema.Struct({
   api: Api,
   capabilities: Capabilities,
   thinking: ModelThinking.Config.pipe(optional),
+  effortInfo: EffortInfo.pipe(optional),
+  contextInfo: ContextInfo.pipe(optional),
   compat: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
   requestModelId: Schema.String.pipe(optional),
   omitMaxOutputTokens: Schema.Boolean.pipe(optional),

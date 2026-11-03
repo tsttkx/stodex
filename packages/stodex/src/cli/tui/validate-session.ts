@@ -1,4 +1,4 @@
-import { createStodexClient } from "@stodex-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { SessionID } from "@stodex-ai/schema/session-id"
 import { Schema } from "effect"
 

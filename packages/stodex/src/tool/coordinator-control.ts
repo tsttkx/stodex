@@ -1,3 +1,4 @@
+import { CoordinatorDefinition, ControlParams } from "./coordinator-definition"
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { InstanceState } from "@/effect/instance-state"
@@ -17,44 +18,6 @@ import {
   type CoordinatorTaskControlResult,
 } from "./coordinator-state"
 import { drainCoordinatorOutbox } from "./coordinator-outbox"
-
-const ControlParams = Schema.Struct({
-  action: Schema.Union([
-    Schema.Literal("pause"),
-    Schema.Literal("resume"),
-    Schema.Literal("cancel_execution"),
-    Schema.Literal("cancel_task"),
-    Schema.Literal("retry_task"),
-    Schema.Literal("clarify_task"),
-    Schema.Literal("approve_phase"),
-  ]).annotate({
-    description:
-      "pause: take effect immediately — kill in-flight workers/reviewers (uncommitted work discarded, no retry cost; " +
-      "committed artifacts kept), then hold for replanning; " +
-      "resume: continue a paused execution — reconciliation re-dispatches from stable states; " +
-      "cancel_execution: terminate the whole execution — terminal, cannot be resumed; " +
-      "cancel_task: terminate one DAG node permanently (dependents will block until the blueprint changes); " +
-      "retry_task: reset the node's retry allowance and requeue it with the supplied clarification. " +
-      "clarify_task: save the user's answer and release a task blocked on needs_input; does not bypass other failures. " +
-      "approve_phase: only after the user explicitly accepts the pending phase checkpoint, approve phase_id at graph_revision. Never infer approval from silence or a prior blueprint approval.",
-  }),
-  task_id: Schema.optional(Schema.String).annotate({
-    description: "Required by cancel_task, retry_task and clarify_task.",
-  }),
-  clarification: Schema.optional(Schema.String).annotate({
-    description: "User's answer or revised requirements. Required by clarify_task; passed to the next worker on retry_task.",
-  }),
-  phase_id: Schema.optional(Schema.Number),
-  graph_revision: Schema.optional(Schema.Number),
-  reason: Schema.optional(Schema.String).annotate({
-    description:
-      "Optional user-facing reason recorded in the execution event log. Required when resume sets allow_unchanged=true.",
-  }),
-  allow_unchanged: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Resume only: explicitly continue the same graph revision. Requires a non-empty reason; otherwise resume requires a newly published revision.",
-  }),
-})
 
 type ControlMetadata = {
   status?: string
@@ -120,12 +83,7 @@ export const CoordinatorControlTool = Tool.define(
   Effect.gen(function* () {
     const background = yield* BackgroundJob.Service
     return {
-      description: [
-        "Execution-level control for the coordinator: pause (immediate — kills in-flight work, keeps committed artifacts, holds for replanning),",
-        "resume (continue from paused only after a new graph revision; unchanged revisions require allow_unchanged=true plus reason), cancel_execution (terminate the whole execution; terminal).",
-        "All transitions are CAS-guarded in SQLite and bump the control epoch, which fences stale dispatches.",
-      ].join(" "),
-      parameters: ControlParams,
+      ...CoordinatorDefinition.Control,
       execute: (params: Schema.Schema.Type<typeof ControlParams>, ctx: Tool.Context<ControlMetadata>) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context

@@ -1,5 +1,6 @@
 import type { ModelMessage, ToolResultPart } from "ai"
-import { mergeDeep, unique } from "remeda"
+import { mergeDeep } from "remeda/operations/mergeDeep"
+import { unique } from "remeda/operations/unique"
 import type { JSONSchema7 } from "@ai-sdk/provider"
 import type * as Provider from "./provider"
 import type * as ModelsDev from "@stodex-ai/core/models-dev"
@@ -1084,6 +1085,9 @@ export function options(input: {
   sessionID: string
   providerOptions?: Record<string, any>
 }): Record<string, any> {
+  if (input.model.thinking?.mode === "effort") {
+    return input.model.api.npm === "@ai-sdk/openai" ? { store: false } : {}
+  }
   const result: Record<string, any> = {}
 
   if (
@@ -1241,6 +1245,9 @@ export function options(input: {
 
 export function smallOptions(model: Provider.Model) {
   const small = Object.values(model.variants ?? {})[0] ?? {}
+  if (model.thinking?.mode === "effort") {
+    return model.api.npm === "@ai-sdk/openai" ? { store: false, ...small } : small
+  }
   if (
     model.providerID === "openai" ||
     model.api.npm === "@ai-sdk/openai" ||

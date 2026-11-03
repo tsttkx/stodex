@@ -12,16 +12,6 @@ import { LSP as LegacyLSP } from "@/lsp/lsp"
 import { Project as LegacyProject } from "@/project/project"
 import { InstanceRef } from "@/effect/instance-ref"
 import type { InstanceContext } from "@/project/instance-context"
-import {
-  formatDocumentSymbolResult,
-  formatFindReferencesResult,
-  formatGoToDefinitionResult,
-  formatHoverResult,
-  formatIncomingCallsResult,
-  formatOutgoingCallsResult,
-  formatPrepareCallHierarchyResult,
-  formatWorkspaceSymbolResult,
-} from "./lsp-formatters"
 
 const operations = [
   "goToDefinition",
@@ -163,6 +153,16 @@ function pathToUri(file: string) {
 }
 
 function formatResult(operation: (typeof operations)[number], raw: unknown, cwd: string) {
+  const {
+    formatDocumentSymbolResult,
+    formatFindReferencesResult,
+    formatGoToDefinitionResult,
+    formatHoverResult,
+    formatIncomingCallsResult,
+    formatOutgoingCallsResult,
+    formatPrepareCallHierarchyResult,
+    formatWorkspaceSymbolResult,
+  } = require("./lsp-formatters") as typeof import("./lsp-formatters")
   switch (operation) {
     case "goToDefinition":
       return formatGoToDefinitionResult(raw, cwd)

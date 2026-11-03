@@ -1,5 +1,19 @@
 import { expect, test } from "bun:test"
+import { ConfigErrorV1 } from "@stodex-ai/core/v1/config/error"
+import { wrapClientError } from "../../sdk/js/src/error-interceptor"
 import { cliErrorMessage, errorData, errorFormat, errorMessage } from "../src-ink/public/util/error"
+import { AbortError, isAbortError } from "../src-claude/utils/errors"
+
+test("abort detection preserves SDK error identity through the narrow export", async () => {
+  const { APIUserAbortError } = await import("@anthropic-ai/sdk")
+  const error = new APIUserAbortError()
+  error.name = "minified-sdk-error"
+  expect(isAbortError(error)).toBe(true)
+  expect(isAbortError(new AbortError())).toBe(true)
+  expect(isAbortError(new DOMException("cancelled", "AbortError"))).toBe(true)
+  expect(isAbortError(new Error("ordinary failure"))).toBe(false)
+  expect(isAbortError({ name: "AbortError" })).toBe(false)
+})
 
 test("CLI formatting terminates a self-referencing transport error", () => {
   const error = new Error("transport failure")
@@ -21,6 +35,20 @@ test("transport formatting preserves recognized nested errors", () => {
       new Error("transport", { cause: { body: { _tag: "AccountServiceError", message: "Sign in again" } } }),
     ),
   ).toBe("Sign in again")
+})
+
+test.each(["wrapped", "direct"] as const)("CLI formatting preserves %s config issues without a summary message", kind => {
+  const invalid = new ConfigErrorV1.InvalidError({
+    path: "D:/fixture/stodex.json",
+    issues: [{ path: ["models", "0", "effort", "0"], message: "Invalid effort value" }],
+  }, { cause: { config: { apiKey: "SECRET_CONFIG_SENTINEL" } } })
+  const error = kind === "direct" ? invalid : wrapClientError(
+    { ...invalid.toObject(), diagnostics: { apiKey: "SECRET_CONFIG_SENTINEL" } },
+    new Response(null, { status: 400 }), new Request("http://fixture.test/config/providers"), { throwOnError: true },
+  )
+  const message = cliErrorMessage(error)
+  expect(message).toBe("Configuration is invalid at D:/fixture/stodex.json\n↳ Invalid effort value models.0.effort.0")
+  expect(message).not.toContain("SECRET_CONFIG_SENTINEL")
 })
 
 test("null-prototype errors preserve their diagnostic fields", () => {

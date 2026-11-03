@@ -4,7 +4,7 @@ import { Session } from "@/session/session"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { nextTuiRequest, submitTuiResponse } from "@/server/shared/tui-control"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { CommandPayload, TuiPublishPayload } from "../groups/tui"
 import * as SessionError from "./session-errors"
 

@@ -1,7 +1,7 @@
 export * as AutoMode from "./auto-mode"
 
 import { Cause, Effect, Schema } from "effect"
-import { LLM, LLMEvent, type LLMClientShape, type Model } from "@stodex-ai/llm"
+import { LLM, LLMError, LLMEvent, type LLMClientShape, type Model } from "@stodex-ai/llm"
 import type { SessionMessage } from "../session/message"
 import BASE_PROMPT from "./auto-mode-classifier.txt"
 import PERMISSIONS_PROMPT from "./auto-mode-permissions.txt"
@@ -98,11 +98,19 @@ export function make(llm: Pick<LLMClientShape, "generate">) {
       }),
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-        return Effect.logWarning("Auto mode classifier unavailable", { error: Cause.pretty(cause) }).pipe(Effect.as(undefined))
+        const error = cause.reasons.find(Cause.isFailReason)?.error
+        const unavailable =
+          error instanceof LLMError && error.reason._tag === "Transport"
+            ? `Auto mode classifier request failed: ${error.reason.message}. The action was not executed.`
+            : undefined
+        return Effect.logWarning("Auto mode classifier unavailable", { error: Cause.pretty(cause) }).pipe(
+          Effect.as(unavailable ? { unavailable } : undefined),
+        )
       }),
     )
     if (!result)
       return { behavior: "deny" as const, message: "Auto mode classifier is unavailable. The action was not executed." }
+    if ("unavailable" in result) return { behavior: "deny" as const, message: result.unavailable }
     if (!result.shouldBlock) {
       recordSuccess(input.sessionID)
       return { behavior: "allow" as const }

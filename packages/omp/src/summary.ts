@@ -140,11 +140,11 @@ export async function generateSummary(input: {
 		const window = pending[0];
 		const text = window.text ?? serializeConversationForSummary(window.messages, dialect);
 		// A budget probe, not a raw count: a window whose bytes already fit needs
-		// neither an exact count nor the clamp, and the bust path hands back the
-		// exact count the proportional clamp needs as its denominator.
+		// neither an exact count nor a split, and the oversized path supplies
+		// the exact count used to size the next segment.
 		const budget = tokenizer.checkTokenBudget(text, window.budgetTokens);
 		// Byte estimates can undercount tokens. Repartition at message boundaries
-		// before clamping so later messages still reach the summarizer.
+		// before splitting a single message so later messages still reach the summarizer.
 		if (!budget.fits && window.messages.length > 1) {
 			const middle = Math.ceil(window.messages.length / 2);
 			pending.splice(0, 1,
@@ -153,8 +153,24 @@ export async function generateSummary(input: {
 			);
 			continue;
 		}
+		if (!budget.fits) {
+			// A single page, log or user message can exceed the entire input
+			// budget. Summarize every segment in order; truncating a prefix here
+			// silently loses late errors, findings and explicit user constraints.
+			let split = Math.min(
+				text.length - 1,
+				Math.max(1, Math.floor(text.length * window.budgetTokens * 0.9 / budget.tokens)),
+			);
+			if (text.charCodeAt(split - 1) >= 0xd800 && text.charCodeAt(split - 1) <= 0xdbff) split--;
+			if (split <= 0) throw new Error("Compaction input cannot fit a single character in the summary window");
+			pending.splice(0, 1,
+				{ messages: [text.slice(0, split)], budgetTokens: window.budgetTokens },
+				{ messages: [text.slice(split)], budgetTokens: window.budgetTokens },
+			);
+			continue;
+		}
 		try {
-			carriedSummary = await input.summarize(budget.fits ? text : clampConversationToBudget(text, window.budgetTokens, budget.tokens, tokenizer), carriedSummary, maxTokens);
+			carriedSummary = await input.summarize(text, carriedSummary, maxTokens);
 		} catch (error) {
 			// The catalog window can overstate what the provider actually accepts:
 			// `claude-sonnet-4-5` advertises 1M but is beta-gated to 200k on OAuth

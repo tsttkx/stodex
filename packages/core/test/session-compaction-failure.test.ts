@@ -316,7 +316,7 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
         if (!committed) expect(after.filter((message) => !message.metadata?.compactionFailure)).toEqual(before)
         expect(JSON.stringify(toLLMMessages(after, model))).not.toContain(error)
         expect(calls.filter((call) => call === "summary")).toHaveLength(mode === "memory-cleanup" ? 0 : 1)
-        if (mode === "memory-cleanup") expect(calls).toEqual(["sessionStart", "reset"])
+        if (mode === "memory-cleanup") expect(calls).toEqual(["preCompact", "sessionStart", "reset"])
 
         yield* database.db.delete(SessionMessageTable).where(eq(SessionMessageTable.session_id, sessionID)).run()
         yield* events.remove(sessionID)

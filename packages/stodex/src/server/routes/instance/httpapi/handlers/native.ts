@@ -3,7 +3,7 @@ import { HttpServerRequest } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { CorsConfig } from "@stodex-ai/server/cors"
 import { NativeDirectoryPicker } from "@/server/native-directory-picker"
-import { RootHttpApi } from "../api"
+import { RootHttpApi } from "../runtime-api"
 import { NativePickerBusy, NativePickerForbidden, NativePickerUnavailable } from "../groups/native"
 
 export const nativeHandlers = HttpApiBuilder.group(RootHttpApi, "native", (handlers) =>

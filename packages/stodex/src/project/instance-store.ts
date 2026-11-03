@@ -8,6 +8,7 @@ import { disposeInstance as runDisposers } from "@/effect/instance-registry"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect"
 import { type InstanceContext } from "./instance-context"
+import type { ProjectV2 } from "@stodex-ai/core/project"
 import { InstanceBootstrap } from "./bootstrap-service"
 import * as Project from "./project"
 
@@ -19,6 +20,9 @@ export interface LoadInput {
 
 export interface Interface {
   readonly load: (input: LoadInput) => Effect.Effect<InstanceContext>
+  readonly placement: (input: LoadInput) => Effect.Effect<InstanceContext>
+  readonly configured: (input: LoadInput) => Effect.Effect<InstanceContext>
+  readonly takeStartupPlacement: (directory: string) => Effect.Effect<ProjectV2.Resolved | undefined>
   readonly reload: (input: LoadInput) => Effect.Effect<InstanceContext>
   readonly dispose: (ctx: InstanceContext) => Effect.Effect<void>
   readonly disposeDirectory: (directory: string) => Effect.Effect<void>
@@ -32,6 +36,9 @@ export const use = serviceUse(Service)
 
 interface Entry {
   readonly deferred: Deferred.Deferred<InstanceContext>
+  readonly placement: Deferred.Deferred<InstanceContext>
+  readonly configured: Deferred.Deferred<InstanceContext>
+  claimed?: boolean
 }
 
 const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Service> = Layer.effect(
@@ -42,7 +49,7 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
     const scope = yield* Scope.Scope
     const cache = new Map<string, Entry>()
 
-    const boot = (input: LoadInput & { directory: string }) =>
+    const boot = (input: LoadInput & { directory: string }, entry: Entry) =>
       Effect.gen(function* () {
         const ctx: InstanceContext =
           input.project && input.worktree
@@ -56,9 +63,16 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
                   directory: input.directory,
                   worktree: result.sandbox,
                   project: result.project,
+                  resolved: result.resolved,
                 })),
               )
-        yield* bootstrap.run.pipe(Effect.provideService(InstanceRef, ctx))
+        // Core-backed compatibility routes only need the resolved placement.
+        // Legacy consumers still await `deferred`, after plugin config hooks and init.
+        yield* Deferred.succeed(entry.placement, ctx)
+        yield* bootstrap.run.pipe(
+          Effect.provideService(InstanceRef, ctx),
+          Effect.provideService(InstanceBootstrap.ConfigurationReady, Deferred.succeed(entry.configured, ctx).pipe(Effect.asVoid)),
+        )
         return ctx
       }).pipe(Effect.withSpan("InstanceStore.boot"))
 
@@ -76,6 +90,9 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
         Effect.gen(function* () {
           const exit = yield* Effect.exit(restore(work))
           if (Exit.isFailure(exit)) yield* removeEntry(directory, entry)
+          // Project resolution and reload cleanup can fail before placement is ready.
+          yield* Deferred.done(entry.placement, exit).pipe(Effect.asVoid)
+          yield* Deferred.done(entry.configured, exit).pipe(Effect.asVoid)
           yield* Deferred.done(entry.deferred, exit).pipe(Effect.asVoid)
         }),
       )
@@ -109,22 +126,26 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
       return true
     })
 
-    const load = (input: LoadInput): Effect.Effect<InstanceContext> => {
+    const load = (input: LoadInput, ready: "deferred" | "placement" | "configured" = "deferred"): Effect.Effect<InstanceContext> => {
       const directory = FSUtil.resolve(input.directory)
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const existing = cache.get(directory)
           if (existing) {
-            return yield* restore(Deferred.await(existing.deferred))
+            return yield* restore(Deferred.await(existing[ready]))
           }
 
-          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
+          const entry: Entry = {
+            deferred: Deferred.makeUnsafe<InstanceContext>(),
+            placement: Deferred.makeUnsafe<InstanceContext>(),
+            configured: Deferred.makeUnsafe<InstanceContext>(),
+          }
           cache.set(directory, entry)
           yield* Effect.gen(function* () {
             yield* Effect.logInfo("creating instance", { directory: directory })
-            yield* completeLoad(directory, entry, boot({ ...input, directory }))
+            yield* completeLoad(directory, entry, boot({ ...input, directory }, entry))
           }).pipe(Effect.forkIn(scope, { startImmediately: true }))
-          return yield* restore(Deferred.await(entry.deferred))
+          return yield* restore(Deferred.await(entry[ready]))
         }),
       ).pipe(Effect.withSpan("InstanceStore.load"))
     }
@@ -134,7 +155,11 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const previous = cache.get(directory)
-          const entry: Entry = { deferred: Deferred.makeUnsafe<InstanceContext>() }
+          const entry: Entry = {
+            deferred: Deferred.makeUnsafe<InstanceContext>(),
+            placement: Deferred.makeUnsafe<InstanceContext>(),
+            configured: Deferred.makeUnsafe<InstanceContext>(),
+          }
           cache.set(directory, entry)
           yield* completeLoad(
             directory,
@@ -146,7 +171,7 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
                 yield* Effect.promise(() => runDisposers(directory))
                 yield* emitDisposed({ directory, project: input.project?.id })
               }
-              return yield* boot({ ...input, directory })
+              return yield* boot({ ...input, directory }, entry)
             }),
           ).pipe(Effect.forkIn(scope, { startImmediately: true }))
           return yield* restore(Deferred.await(entry.deferred))
@@ -199,10 +224,26 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
     const provide = <A, E, R>(input: LoadInput, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
       load(input).pipe(Effect.flatMap((ctx) => effect.pipe(Effect.provideService(InstanceRef, ctx))))
 
+    const takeStartupPlacement = Effect.fn("InstanceStore.takeStartupPlacement")(function* (input: string) {
+      const directory = FSUtil.resolve(input)
+      const entry = cache.get(directory)
+      // A standalone Core request must not start legacy hooks. A later Location
+      // generation must resolve again, even while the legacy instance survives.
+      if (!entry || entry.claimed || (yield* Deferred.isDone(entry.deferred))) return
+      const ctx = yield* Deferred.await(entry.placement)
+      if (yield* Deferred.isDone(entry.deferred)) return
+      if (cache.get(directory) !== entry || entry.claimed || ctx.directory !== directory || !ctx.resolved) return
+      entry.claimed = true
+      return ctx.resolved
+    })
+
     yield* Effect.addFinalizer(() => disposeAll().pipe(Effect.ignore))
 
     return Service.of({
       load,
+      placement: (input) => load(input, "placement"),
+      configured: (input) => load(input, "configured"),
+      takeStartupPlacement,
       reload,
       dispose,
       disposeDirectory,

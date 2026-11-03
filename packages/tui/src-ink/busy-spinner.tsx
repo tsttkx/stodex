@@ -9,6 +9,7 @@ import { TodoList } from "./TaskListV2"
 import type { LocalAgentTask } from "./tasks/types"
 import { getSpinnerVerbs } from "../src-claude/constants/spinnerVerbs"
 import { useSettings } from "../src-claude/stodex/ui-settings"
+import { CompactTip } from "./compact-tip"
 
 const emptyTodos: AppState["todos"][string] = []
 
@@ -24,6 +25,7 @@ export function BusySpinner({
   viewingAgentTaskID,
   showTeammateTree = false,
   completion,
+  onCompactComplete,
 }: {
   mode: SpinnerMode
   showTodos: boolean
@@ -36,6 +38,7 @@ export function BusySpinner({
   viewingAgentTaskID?: string
   showTeammateTree?: boolean
   completion?: CompactionCompletion
+  onCompactComplete?: () => void
 }) {
   const settings = useSettings()
   const fallbackResponseLength = useRef(0)
@@ -178,6 +181,7 @@ export function BusySpinner({
         overrideShimmerColor={compactPresentation ? "claudeBlueShimmer_FOR_SYSTEM_SPINNER" : undefined}
         compactProgressActive={Boolean(completion) || (!completed && (compaction?.phase === "compact" || compaction?.responding === true))}
         compactComplete={Boolean(completion)}
+        onCompactComplete={onCompactComplete}
         isCompacting={compactPresentation}
         verbose={verbose}
         columns={columns}
@@ -191,7 +195,7 @@ export function BusySpinner({
       {compaction && settings.spinnerTipsEnabled ? (
         <Box width="100%" flexDirection="column">
           <MessageResponse>
-            <Text dimColor>Tip: Use /permissions to pre-approve and pre-deny bash, edit, and MCP tools</Text>
+            <CompactTip seed={compaction.messageID ?? target ?? "compact"} rotate />
           </MessageResponse>
         </Box>
       ) : null}

@@ -132,11 +132,11 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
       <ContextTooltipRow name={language.t("context.stats.totalCost")} value={cost()} />
       <ContextTooltipRow
         name={language.t("context.usage.usage")}
-        value={context()?.usage == null ? "—" : `${context()!.usage}%`}
+        value={context()?.usage == null ? "—" : `${context()!.estimated ? "≈ " : ""}${context()!.usage}%`}
       />
       <ContextTooltipRow
         name={language.t("model.tooltip.context.label")}
-        value={`${formatContextTokens(getSessionTokenTotal(context()?.message.tokens))} / ${formatContextTokens(context()?.limit)}`}
+        value={`${context()?.estimated ? "≈ " : ""}${formatContextTokens(context()?.total)} / ${formatContextTokens(context()?.limit)}`}
       />
       <ContextTooltipRow
         name={language.t("context.stats.totalTokens")}

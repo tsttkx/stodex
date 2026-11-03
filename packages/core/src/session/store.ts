@@ -20,6 +20,7 @@ export interface Interface {
   readonly permissions: (sessionID: SessionSchema.ID) => Effect.Effect<PermissionV2.Ruleset>
   readonly setPermissions?: (sessionID: SessionSchema.ID, permissions: PermissionV2.Ruleset) => Effect.Effect<void>
   readonly context: (sessionID: SessionSchema.ID) => Effect.Effect<SessionMessage.Message[], MessageDecodeError>
+  readonly awaitingToolResults?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean, MessageDecodeError>
   readonly runnerContext: (
     sessionID: SessionSchema.ID,
     baselineSeq: number,
@@ -126,6 +127,7 @@ const layer = Layer.effect(
       context: Effect.fn("SessionStore.context")(function* (sessionID) {
         return yield* SessionHistory.load(db, sessionID)
       }),
+      awaitingToolResults: (sessionID) => SessionHistory.awaitingToolResults(db, sessionID),
       runnerContext: Effect.fn("SessionStore.runnerContext")(function* (sessionID, baselineSeq) {
         return yield* SessionHistory.loadForRunner(db, sessionID, baselineSeq)
       }),

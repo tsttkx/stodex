@@ -188,6 +188,17 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@stodex/GitV2") {}
 
+const privateRepositoryConfig = [
+  ["core.autocrlf", "false"],
+  ["core.longpaths", "true"],
+  ["core.symlinks", "true"],
+  ["core.fsmonitor", "false"],
+  ["feature.manyFiles", "true"],
+  ["index.version", "4"],
+  ["index.threads", "true"],
+  ["core.untrackedCache", "true"],
+] as const
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -409,20 +420,12 @@ const layer = Layer.effect(
               ),
             )
             yield* repositoryOperation("create", repository, ["init"])
-            yield* Effect.forEach(
-              [
-                ["core.autocrlf", "false"],
-                ["core.longpaths", "true"],
-                ["core.symlinks", "true"],
-                ["core.fsmonitor", "false"],
-                ["feature.manyFiles", "true"],
-                ["index.version", "4"],
-                ["index.threads", "true"],
-                ["core.untrackedCache", "true"],
-              ],
-              ([key, value]) => repositoryOperation("create", repository, ["config", key, value]),
-              { discard: true },
-            )
+            if (!(yield* configurePrivateRepository(fs, input.gitDirectory)))
+              yield* Effect.forEach(
+                privateRepositoryConfig,
+                ([key, value]) => repositoryOperation("create", repository, ["config", key, value]),
+                { discard: true },
+              )
             if (!input.seed) return repository
             yield* fs.ensureDir(path.join(input.gitDirectory, "objects", "info")).pipe(
               Effect.mapError(
@@ -464,7 +467,7 @@ const layer = Layer.effect(
       exclude: Exclude | undefined,
       operation: "refresh" | "restore",
     ) {
-      if (!exclude) return
+      if (!exclude) return false
       // Inspect the entire index: a seeded or historical entry can be outside today's capture scope.
       const cached = yield* repositoryOperation(operation, repository, [
         "ls-files",
@@ -474,14 +477,29 @@ const layer = Layer.effect(
         ...exclude.pathspecs,
       ])
       const files = cached.text.split("\0").filter((file) => file && exclude.matches(file))
-      if (!files.length) return
+      if (!files.length) return false
       yield* repositoryOperation(
         operation,
         repository,
         ["rm", "--cached", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
         { stdin: files.map((file) => `:(top,literal)${file}`).join("\0") + "\0" },
       )
+      return true
     })
+
+    const listChanges = (input: { repository: Repository; scope: RelativePath }) => {
+      const list = (args: string[]) =>
+        repositoryOperation("refresh", input.repository, args).pipe(
+          Effect.map((result) => result.text.split("\0").filter(Boolean)),
+        )
+      return Effect.all(
+        [
+          list(["diff-files", "--name-only", "-z", "--", input.scope]),
+          list(["ls-files", "--others", "--exclude-standard", "-z", "--", input.scope]),
+        ],
+        { concurrency: 2 },
+      )
+    }
 
     const refresh = Effect.fn("Git.index.refresh")(function* (input: {
       repository: Repository
@@ -489,18 +507,8 @@ const layer = Layer.effect(
       ignores?: Repository
       maximumUntrackedFileBytes?: number
       exclude?: Exclude
-    }) {
-      const list = (args: string[]) =>
-        repositoryOperation("refresh", input.repository, args).pipe(
-          Effect.map((result) => result.text.split("\0").filter(Boolean)),
-        )
-      const [tracked, untracked] = yield* Effect.all(
-        [
-          list(["diff-files", "--name-only", "-z", "--", input.scope]),
-          list(["ls-files", "--others", "--exclude-standard", "-z", "--", input.scope]),
-        ],
-        { concurrency: 2 },
-      )
+    }, listed?: [string[], string[]]) {
+      const [tracked, untracked] = listed ?? (yield* listChanges(input))
       const candidates = Array.from(new Set([...tracked, ...untracked])).filter((file) => !input.exclude?.matches(file))
       if (!candidates.length) return { skipped: [] }
       const ignored = input.ignores
@@ -512,11 +520,11 @@ const layer = Layer.effect(
               .filter(Boolean),
           )
         : new Set<string>()
-      const allowed = candidates.filter((item) => !ignored.has(item))
+      const allowed = new Set(candidates.filter((item) => !ignored.has(item)))
       const maximum = input.maximumUntrackedFileBytes
       const skipped = maximum
         ? (yield* Effect.forEach(
-            untracked.filter((item) => allowed.includes(item)),
+            untracked.filter((item) => allowed.has(item)),
             (item) =>
               fs.stat(path.join(input.repository.worktree, item)).pipe(
                 Effect.map((info) =>
@@ -527,7 +535,8 @@ const layer = Layer.effect(
             { concurrency: 8 },
           )).filter((item): item is RelativePath => item !== undefined)
         : []
-      const stage = allowed.filter((item) => !skipped.includes(RelativePath.make(item)))
+      const oversized = new Set(skipped)
+      const stage = Array.from(allowed).filter((item) => !oversized.has(RelativePath.make(item)))
       const remove = [...ignored, ...skipped]
       if (remove.length)
         yield* repositoryOperation(
@@ -540,7 +549,13 @@ const layer = Layer.effect(
         yield* repositoryOperation(
           "refresh",
           input.repository,
-          ["add", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"],
+          [
+            // On Windows, creating hundreds of loose objects dominates the first project snapshot.
+            // Let Git pack this bounded batch. Its normal add still owns filters, gitlinks and the index.
+            ...(process.platform === "win32" && input.ignores && input.ignores.gitDirectory !== input.repository.gitDirectory &&
+              stage.length >= 256 && stage.length <= 4096 ? ["-c", "core.bigFileThreshold=0"] : []),
+            "add", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul",
+          ],
           { stdin: stage.map((file) => `:(top,literal)${file}`).join("\0") + "\0" },
         )
       return { skipped }
@@ -600,8 +615,19 @@ const layer = Layer.effect(
         locked(
           input.repository,
           Effect.gen(function* () {
-            yield* purge(input.repository, input.exclude, "refresh")
-            yield* Effect.forEach(input.scopes, (scope) => refresh({ ...input, scope }), { discard: true })
+            const first = input.scopes[0]
+            const prepared = input.exclude && first
+              ? yield* Effect.all([
+                  purge(input.repository, input.exclude, "refresh"),
+                  // A read failure must not interrupt purge or replace its error.
+                  listChanges({ repository: input.repository, scope: first }).pipe(Effect.exit),
+                ], { concurrency: 2 })
+              : undefined
+            if (!prepared) yield* purge(input.repository, input.exclude, "refresh")
+            // Removing a gitlink can expose children to ls-files. Re-read after any
+            // index mutation, and never reuse lists across later scope refreshes.
+            const listed = prepared && !prepared[0] ? yield* prepared[1] : undefined
+            yield* Effect.forEach(input.scopes, (scope, index) => refresh({ ...input, scope }, index === 0 ? listed : undefined), { discard: true })
             return yield* writeTree(input.repository)
           }),
         ),
@@ -1053,6 +1079,73 @@ interface Result {
   readonly exitCode: number
   readonly text: string
   readonly stderr: string
+}
+
+/** Only new application-owned repositories use this path; Git remains the parser for custom templates. */
+function configurePrivateRepository(fs: FSUtil.Interface, directory: string) {
+  // Explicit Git configuration sources can change the CLI's read/write target.
+  // Keep Git responsible for these uncommon execution environments.
+  if (["GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"].some(key => process.env[key] !== undefined))
+    return Effect.succeed(false)
+  const config = path.join(directory, "config")
+  const lock = config + ".lock"
+  const published = { value: false }
+  return Effect.acquireUseRelease(
+    fs.writeFileString(lock, "", { flag: "wx" }),
+    () => Effect.gen(function* () {
+      const link = yield* fs.readLink(config).pipe(Effect.match({ onFailure: () => false, onSuccess: () => true }))
+      if (link) return false
+      const info = yield* fs.stat(config)
+      if (info.type !== "File" || info.size > 65_536n) return false
+      const next = simplePrivateConfig(yield* fs.readFileString(config))
+      if (next === undefined) return false
+      yield* fs.writeFileString(lock, next)
+      yield* fs.chmod(lock, info.mode & 0o777)
+      yield* fs.rename(lock, config)
+      published.value = true
+      return true
+    }),
+    // After rename, a new config.lock can belong to another Git process.
+    () => published.value ? Effect.void : fs.remove(lock, { force: true }).pipe(Effect.ignore),
+  ).pipe(
+    // Finish the owned lock transaction before cancellation can release it.
+    Effect.uninterruptible,
+    Effect.catch(() => Effect.succeed(false)),
+  )
+}
+
+function simplePrivateConfig(text: string) {
+  if (/[\u0000\uFEFF\uFFFD]/.test(text)) return
+  const values = new Map(privateRepositoryConfig.map(([key, value]) => [key.toLowerCase(), value]))
+  const missing = new Set(values.keys())
+  const lines = text.match(/[^\n]*(?:\n|$)/g) ?? []
+  let section = ""
+  for (const [index, line] of lines.entries()) {
+    const ending = line.endsWith("\r\n") ? "\r\n" : line.endsWith("\n") ? "\n" : ""
+    const content = ending ? line.slice(0, -ending.length) : line
+    if (/^[ \t]*(?:[#;].*)?$/.test(content)) continue
+    const header = /^[ \t]*\[([a-zA-Z0-9-]+)\][ \t]*(?:[#;].*)?$/.exec(content)
+    if (header) {
+      section = header[1]!.toLowerCase()
+      if (section === "include" || section === "includeif" || section === "extensions") return
+      continue
+    }
+    // Reject subsections, escaped/quoted values and continuations rather than
+    // approximating Git's grammar or changing the order of include directives.
+    const entry = /^([ \t]*)([a-zA-Z][a-zA-Z0-9-]*)([ \t]*=[ \t]*)([^#;\r\n]*)([#;].*)?$/.exec(content)
+    if (!section || !entry || /["\\]/.test(entry[4]!)) return
+    const key = section + "." + entry[2]!.toLowerCase()
+    const value = values.get(key)
+    if (value === undefined) continue
+    if (!missing.delete(key)) return
+    lines[index] = entry[1] + entry[2]! + entry[3]! + value + /[ \t]*$/.exec(entry[4]!)![0] + (entry[5] ?? "") + ending
+  }
+  const newline = text.includes("\r\n") ? "\r\n" : "\n"
+  const additions = ["core", "feature", "index"].flatMap(section => {
+    const entries = privateRepositoryConfig.filter(([key]) => key.startsWith(section + ".") && missing.has(key.toLowerCase()))
+    return entries.length ? [`[${section}]`, ...entries.map(([key, value]) => `\t${key.slice(section.length + 1)} = ${value}`)] : []
+  })
+  return lines.join("") + (text.endsWith("\n") ? "" : newline) + additions.join(newline) + newline
 }
 
 function run(cwd: string, proc: AppProcess.Interface) {

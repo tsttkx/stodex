@@ -1,4 +1,5 @@
 import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notification-format"
+import type { WebCompactionMessage } from "../utils/web-compaction"
 import type {
   Message,
   Part,
@@ -303,7 +304,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
       return [{ info, parts }]
     }
     if (message.type === "compaction") {
-      const info: Message = {
+      const info: WebCompactionMessage = {
         id: message.id,
         sessionID: session?.id ?? "",
         role: "assistant",
@@ -316,6 +317,13 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
         path: { cwd: session?.directory ?? "", root: session?.directory ?? "" },
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        usageKnown: false,
+        webCompaction: {
+          reason: message.reason,
+          summary: message.summary,
+          recent: message.recent ?? "",
+          tokenEstimate: message.tokenEstimate,
+        },
       }
       return [
         {

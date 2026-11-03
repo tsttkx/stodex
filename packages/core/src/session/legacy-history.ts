@@ -8,7 +8,7 @@ import { SessionV1 } from "../v1/session"
 import { MessageDecodeError } from "./error"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
-import { MessageTable, PartTable, SessionMessageTable, SessionTable } from "./sql"
+import { MessageTable, PartTable, SessionMessageTable } from "./sql"
 import { RevertHistory } from "./revert-history"
 import { toLLMMessages } from "./runner/to-llm-message"
 
@@ -62,14 +62,9 @@ export const load = Effect.fn("LegacySessionHistory.load")(function* (
 export const context = Effect.fn("LegacySessionHistory.context")(function* (
   db: Database.Interface["db"],
   sessionID: SessionSchema.ID,
+  projected?: Revert.State | null,
 ) {
-  const session = yield* db
-    .select({ revert: SessionTable.revert })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(Effect.orDie)
-  const revert = yield* RevertHistory.project(db, sessionID, session?.revert ?? null)
+  const revert = projected === undefined ? (yield* RevertHistory.observe(db, sessionID)).projected : projected
   const hidden = new Set<string>(revert?.messageIDs ?? [])
   const parts = new Set(revert?.partIDs ?? [])
   const visible = (yield* load(db, sessionID))

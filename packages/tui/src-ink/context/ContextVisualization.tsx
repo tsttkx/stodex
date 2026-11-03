@@ -91,6 +91,14 @@ export function ContextVisualization({
           <Text dimColor>
             {formatTokens(data.totalTokens)}/{formatTokens(data.rawMaxTokens)} tokens ({data.percentage}%)
           </Text>
+          {data.contextInfo?.source === "fallback" ? (
+            <>
+              <Text dimColor>Local budget</Text>
+              <Text dimColor>Model context limit unknown</Text>
+            </>
+          ) : data.contextInfo ? (
+            <Text dimColor>Context limit source: {data.contextInfo.source}</Text>
+          ) : null}
           {data.cacheHitRate !== undefined && data.cacheThreshold !== undefined ? (
             <Text color={data.cacheHitRate < data.cacheThreshold ? "warning" : undefined}>
               Cache hit rate: {data.cacheHitRate.toFixed(0)}%

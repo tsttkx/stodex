@@ -219,6 +219,42 @@ describe("CatalogV2", () => {
     }).pipe(Effect.provide(localCatalogLayer))
   })
 
+  it.effect("reads credentials once for the provider and model list and observes later removal", () => {
+    const providerID = ProviderV2.ID.make("configured-gateway")
+    const integrationID = Integration.ID.make("configured-gateway")
+    const modelID = ModelV2.ID.make("configured-model")
+    const reads: number[] = []
+    const measured = Layer.effect(Credential.Service, Effect.gen(function* () {
+      const saved = yield* Credential.Service
+      return Credential.Service.of({
+        ...saved,
+        all: () => saved.all().pipe(Effect.tap((rows) => Effect.sync(() => { reads.push(rows.length) }))),
+      })
+    })).pipe(Layer.provide(AppNodeBuilder.build(Credential.node)))
+    const local = AppNodeBuilder.build(LayerNode.group([Catalog.node, Credential.node, Integration.node]), [
+      [Location.node, locationLayer], [Credential.node, measured],
+    ])
+    return Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      yield* integrations.transform((draft) => draft.update(integrationID, () => {}))
+      yield* catalog.transform((draft) => {
+        draft.provider.update(providerID, (provider) => { provider.integrationID = integrationID })
+        draft.model.update(providerID, modelID, (model) => { model.enabled = true })
+      })
+      const key = yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "fixture" }) })
+      const before = reads.length
+      const active = yield* catalog.available()
+      expect(active.providers.map((provider) => provider.id)).toEqual([providerID])
+      expect(active.models.map((model) => model.id)).toEqual([modelID])
+      expect(reads.length - before).toBe(1)
+      yield* credentials.remove(key.id)
+      expect(yield* catalog.available()).toEqual({ providers: [], models: [] })
+      expect(reads.length - before).toBe(2)
+    }).pipe(Effect.provide(Layer.fresh(local)))
+  })
+
   it.effect("derives availability from a provider's integration", () => {
     const integrationID = Integration.ID.make("gateway")
     const providerID = ProviderV2.ID.make("remote")

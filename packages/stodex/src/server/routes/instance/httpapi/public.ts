@@ -1,5 +1,7 @@
 import { SchemaAST, type Schema } from "effect"
+import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
+import { lazy } from "@/util/lazy"
 import { StodexHttpApi } from "./api"
 import { QueryBooleanOpenApi } from "./groups/query"
 
@@ -661,3 +663,6 @@ export const PublicApi = StodexHttpApi.annotateMerge(
     transform: matchLegacyOpenApi,
   }),
 )
+
+// jsonUnsafe serializes immediately. All /doc requests share the serialized body.
+export const docResponse = lazy(() => HttpServerResponse.jsonUnsafe(OpenApi.fromApi(PublicApi)))

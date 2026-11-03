@@ -1,5 +1,5 @@
 import path from "node:path"
-import { ToolResultValue } from "@stodex-ai/llm"
+import { ToolResultValue } from "@stodex-ai/llm/schema"
 import { estimateToolResultTokens, IMAGE_TOKEN_ALLOWANCE } from "./request-token-estimate"
 import { contextBudget } from "@stodex-ai/schema/context-budget"
 import type { Schema } from "effect"
@@ -332,16 +332,16 @@ export async function analyzeContext(input: {
       ? [{ name: "Messages", tokens: messageTokens, color: "purple_FOR_SUBAGENTS_ONLY" as const }]
       : []),
   ]
-  const contextWindow = input.request?.model.context ?? input.model?.limit.context ?? 0
+  // A request snapshot describes the last payload, not the current model's budget.
+  // Keep its token composition while resolving all limits from one current model.
+  const limits = input.model
+    ? { ...input.model.limit, autoCompactTokens: input.model.autoCompactTokens }
+    : input.request?.model
+  const contextWindow = limits?.context ?? 0
   const autoCompactEnabled = input.compaction?.auto !== false
   const autoCompactThreshold =
     contextWindow > 0 && autoCompactEnabled
-      ? contextBudget(
-          contextWindow,
-          input.compaction?.reserved,
-          input.request ? input.request.model.input : input.model?.limit.input,
-          input.request ? input.request.model.autoCompactTokens : input.model?.autoCompactTokens,
-        ).threshold
+      ? contextBudget(contextWindow, input.compaction?.reserved, limits?.input, limits?.autoCompactTokens).threshold
       : undefined
   const reservedTokens = autoCompactThreshold === undefined ? 0 : Math.max(0, contextWindow - autoCompactThreshold)
   if (reservedTokens > 0) {

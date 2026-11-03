@@ -25,7 +25,7 @@ import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
 import { analyzeContext } from "@stodex-ai/core/session/context-analysis"
 import { buildMemoryPanelData } from "@stodex-ai/core/memory/panel-data"
 import { ConflictError } from "@stodex-ai/protocol/errors"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { ContextReportQuery, SessionPlanSave, WebSessionReadError } from "../groups/web-session-context-plan"
 
 const saves = KeyedMutex.makeUnsafe<string>()

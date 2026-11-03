@@ -1160,7 +1160,11 @@ describe.serial("Claude tool hooks", () => {
     return Effect.gen(function* () {
       yield* withHooks(
         [new ConfigHook.Matcher({ matcher: "session_start", hooks: [command("instructions-loaded")] })],
-        instructionsLoaded({ globs: ["src/**"], triggerFilePath: "/repo/src/index.ts" }),
+        Effect.gen(function* () {
+          const hooks = yield* Hook.Service
+          expect(hooks.hasInstructionsLoaded?.(sessionID)).toBeTrue()
+          yield* instructionsLoaded({ globs: ["src/**"], triggerFilePath: "/repo/src/index.ts" })
+        }),
         [{}],
         "InstructionsLoaded",
       )
@@ -1174,6 +1178,19 @@ describe.serial("Claude tool hooks", () => {
       })
     })
   })
+
+  it("observes session InstructionsLoaded registration and removal without caching absence", () =>
+    withHooks([], Effect.gen(function* () {
+      const hooks = yield* Hook.Service
+      const hook = command("instructions-loaded")
+      expect(hooks.hasInstructionsLoaded?.(sessionID)).toBeFalse()
+      yield* hooks.addSession({ sessionID, event: "InstructionsLoaded", hook, matcher: "include" })
+      expect(hooks.hasInstructionsLoaded?.(sessionID)).toBeTrue()
+      expect(hooks.hasInstructionsLoaded?.(SessionV2.ID.make("ses_hook_other"))).toBeFalse()
+      yield* hooks.removeSession({ sessionID, hook })
+      expect(hooks.hasInstructionsLoaded?.(sessionID)).toBeFalse()
+    })),
+  )
 
   it("runs CwdChanged and FileChanged hooks with Claude environment payloads", () => {
     commands.set("cwd-changed", () => Effect.succeed(result()))
@@ -2878,6 +2895,44 @@ describe.serial("Claude registered callback and function Stop hooks", () => {
       }),
     ),
   )
+
+  it("reads prompt history once only for a matched function hook in this Session", () =>
+    withHooks([], Effect.gen(function* () {
+      const hooks = yield* Hook.Service
+      const input = { sessionID, prompt: "inspect history" }
+      const messages = [Schema.decodeUnknownSync(SessionMessage.Message)({
+        id: "msg_prompt_history", type: "system", text: "durable context", time: { created: 0 },
+      })]
+      const observed: ReadonlyArray<SessionMessage.Message>[] = []
+      const reads: string[] = []
+      const history = Effect.sync(() => { reads.push("read"); return messages })
+      expect((yield* hooks.userPromptSubmitWithHistory!(input, history)).executions).toEqual([])
+      const other = SessionV2.ID.make("ses_other_prompt")
+      yield* hooks.addSession({
+        sessionID: other, event: "UserPromptSubmit",
+        hook: { type: "function", callback: () => false, errorMessage: "other Session" },
+      })
+      const callback = yield* hooks.register({
+        event: "UserPromptSubmit", hooks: [{ type: "callback", callback: () => ({}) }],
+      })
+      expect((yield* hooks.userPromptSubmitWithHistory!(input, history)).executions).toHaveLength(1)
+      expect(reads).toEqual([])
+      for (const id of ["allow", "block"]) {
+        yield* hooks.addSession({ sessionID, event: "UserPromptSubmit", hook: {
+          type: "function", id, errorMessage: "blocked",
+          callback: (current) => { observed.push(current); return id === "allow" } },
+        })
+      }
+      const result = yield* hooks.userPromptSubmitWithHistory!(input, history)
+      expect(result.blockingErrors).toContain("blocked")
+      expect(observed).toEqual([messages, messages])
+      expect(reads).toEqual(["read"])
+      yield* hooks.unregister(callback)
+      yield* hooks.clearSession(sessionID)
+      expect((yield* hooks.userPromptSubmitWithHistory!(input, history)).executions).toEqual([])
+      expect(reads).toEqual(["read"])
+      yield* hooks.clearSession(other)
+    })))
 
   it("scopes function hooks by Session, passes messages, and removes them by ID", () => {
     const messages = [

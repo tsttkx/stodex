@@ -24,6 +24,17 @@ async function observe(config: string, directory: string) {
         const global = yield* Global.Service
         const current = yield* Location.Service
         const registry = yield* SystemContextRegistry.Service
+        const maintenancePath = yield* InstructionContext.resolveMemoryPath({
+          fs: {
+            ...filesystem,
+            up: () => Effect.die("Memory destination lookup must not discover instructions"),
+            readFileStringSafe: () => Effect.die("Memory destination lookup must not read instructions"),
+            glob: () => Effect.die("Memory destination lookup must not scan rules"),
+          },
+          config: settings,
+          global,
+          location: current,
+        })
         const resolved = yield* InstructionContext.resolvePaths({
           fs: filesystem,
           config: settings,
@@ -31,6 +42,7 @@ async function observe(config: string, directory: string) {
           location: current,
         })
         const baseline = (yield* SystemContext.initialize(yield* registry.load())).baseline
+        expect(maintenancePath).toBe(resolved.resolvedAutoMemoryPath)
         return { resolved, baseline }
       }).pipe(
         Effect.provide(

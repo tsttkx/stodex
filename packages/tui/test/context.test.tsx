@@ -14,7 +14,7 @@ import type { MessageBundle } from "../src-ink/state"
 import { MessageResponse } from "../src-ink/message-response"
 import { adaptSessionMessages } from "../src-ink/state"
 
-test("context UI uses the model's configured compaction threshold and request snapshot", async () => {
+test("context UI keeps the current model budget while using the request snapshot for usage", async () => {
   const input = {
     messages: [assistantMessage("session", 50_000, 0)],
     model: { ...model(200_000), autoCompactTokens: 160_000 },
@@ -29,8 +29,31 @@ test("context UI uses the model's configured compaction threshold and request sn
     model: { providerID: "old", modelID: "old", context: 100_000, input: 80_000, output: 10_000, autoCompactTokens: 70_000 },
     system: [], messages: [], tools: [], availableTools: [],
   } })
-  expect(snapshot.autoCompactThreshold).toBe(70_000)
+  expect(snapshot.autoCompactThreshold).toBe(160_000)
+  expect(snapshot.rawMaxTokens).toBe(200_000)
   expect((await analyzeContext({ ...input, compaction: { auto: false } })).categories.some((item) => item.name === "Autocompact buffer")).toBe(false)
+})
+
+test.each(["config", "endpoint", "catalog", "fallback"] as const)("context UI explains the %s capacity source", async (source) => {
+  const data = await analyzeContext({
+    messages: [], model: model(65_536), modelName: "Custom model",
+    agents: [], memoryFiles: [], skills: [], tools: [], terminalWidth: 120,
+  })
+  const output = render(<ContextVisualization data={{ ...data, contextInfo: { source } }} />, 120)
+  expect(output.replace(/\s/g, "")).toContain(source === "fallback"
+    ? "Localbudget"
+    : `Contextlimitsource:${source}`)
+  if (source === "fallback") expect(output.replace(/\s/g, "")).toContain("Modelcontextlimitunknown")
+})
+
+test("unknown context capacity stays readable in a narrow terminal", async () => {
+  const data = await analyzeContext({
+    messages: [], model: model(65_536), modelName: "Custom model",
+    agents: [], memoryFiles: [], skills: [], tools: [], terminalWidth: 40,
+  })
+  const output = render(<ContextVisualization data={{ ...data, contextInfo: { source: "fallback" } }} />, 40)
+  expect(output.replace(/\s/g, "")).toContain("Modelcontextlimitunknown")
+  expect(output.replace(/\r/g, "").split("\n").every(line => line.length <= 40)).toBe(true)
 })
 
 test("Grok context uses OMP headroom rather than reserving its entire output limit", async () => {
@@ -407,7 +430,7 @@ test("context analysis uses the final provider request after compaction, replace
     compaction: { auto: true },
   })
 
-  expect(data.rawMaxTokens).toBe(200_000)
+  expect(data.rawMaxTokens).toBe(128_000)
   expect(data.messageBreakdown?.userMessageTokens).toBeLessThan(100)
   expect(data.messageBreakdown?.toolCallsByType).toMatchObject([
     { name: "Read", callTokens: expect.any(Number), resultTokens: expect.any(Number) },

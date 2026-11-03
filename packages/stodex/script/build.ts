@@ -156,16 +156,19 @@ for (const item of targets) {
 
   const workerPath = "./src/cli/tui/worker.ts"
 
-  await Bun.build({
+  const result = await Bun.build({
     conditions: ["bun", "node"],
     tsconfig: "./tsconfig.json",
     external: ["node-gyp"],
     format: "esm",
     minify: true,
     sourcemap: sourcemapsFlag ? "linked" : "none",
-    // Bun 1.3.14 emits calls to an unbound __promiseAll in shared async chunks.
-    // Keep each executable entry self-contained so CLI and worker imports load.
-    splitting: false,
+    // Shared chunks keep cold CLI and Session host launches from parsing every
+    // command and worker. Global setup and the migration registry stay
+    // synchronous: Bun 1.3.14 mislinks shared async modules' __promiseAll helper.
+    splitting: true,
+    // The pinned platform-node patch preserves PTY upgrades under Bun bytecode.
+    bytecode: item.os === "win32",
     naming: { entry: "[name].[ext]" },
     compile: {
       autoloadBunfig: false,
@@ -199,6 +202,8 @@ for (const item of targets) {
     },
   })
 
+  if (!result.success) throw new AggregateError(result.logs, `Build failed for ${name}`)
+
   // Smoke test: only run if binary is for current platform
   if (item.os === process.platform && item.arch === process.arch && !item.abi) {
     const binaryPath = `dist/${name}/bin/stodex`
@@ -221,6 +226,7 @@ for (const item of targets) {
       {
         name,
         version: Script.version,
+        files: ["bin"],
         preferUnplugged: true,
         os: [item.os],
         cpu: [item.arch],

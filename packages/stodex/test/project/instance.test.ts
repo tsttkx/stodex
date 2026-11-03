@@ -5,6 +5,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { InstanceRef } from "../../src/effect/instance-ref"
 import { registerDisposer } from "../../src/effect/instance-registry"
 import { InstanceBootstrap } from "../../src/project/bootstrap"
+import { ConfigurationReady } from "../../src/project/bootstrap-service"
 import { InstanceStore } from "../../src/project/instance-store"
 import { tmpdirScoped } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -39,6 +40,105 @@ const registerDisposerScoped = (disposer: (directory: string) => Promise<void>) 
   )
 
 describe("InstanceStore", () => {
+  it.live("publishes post-plugin configuration once while full bootstrap remains in flight", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const plugin = yield* Deferred.make<void>()
+      const ancillary = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      const stages: string[] = []
+      yield* setBootstrap(Effect.gen(function* () {
+        stages.push("plugin")
+        yield* Deferred.succeed(started, undefined)
+        yield* Deferred.await(plugin)
+        const ready = yield* ConfigurationReady
+        yield* ready
+        stages.push("ancillary")
+        yield* Deferred.await(ancillary)
+        stages.push("done")
+      }))
+      yield* Effect.gen(function* () {
+        const full = yield* store.load({ directory: dir }).pipe(Effect.forkScoped)
+        yield* Deferred.await(started)
+        const placement = yield* store.placement({ directory: dir })
+        const readers = yield* Effect.all([store.configured({ directory: dir }), store.configured({ directory: dir })],
+          { concurrency: "unbounded" }).pipe(Effect.forkScoped)
+        yield* Effect.yieldNow
+        expect(readers.pollUnsafe()).toBeUndefined()
+        yield* Deferred.succeed(plugin, undefined)
+        const contexts = yield* Fiber.join(readers).pipe(Effect.timeout("3 seconds"))
+        expect(contexts[0]).toBe(placement)
+        expect(contexts[1]).toBe(placement)
+        expect(full.pollUnsafe()).toBeUndefined()
+        expect(stages).toEqual(["plugin", "ancillary"])
+        yield* Deferred.succeed(ancillary, undefined)
+        expect(yield* Fiber.join(full)).toBe(placement)
+        expect(stages).toEqual(["plugin", "ancillary", "done"])
+      }).pipe(Effect.ensuring(Effect.all([Deferred.succeed(plugin, undefined), Deferred.succeed(ancillary, undefined)])))
+    }),
+  )
+
+  it.live("shares placement once only while its existing bootstrap is in flight", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const other = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let initialized = 0
+      yield* setBootstrap(Effect.gen(function* () {
+        initialized++
+        yield* Deferred.succeed(started, undefined)
+        yield* Deferred.await(release)
+      }))
+      expect(yield* store.takeStartupPlacement(dir)).toBeUndefined()
+      expect(initialized).toBe(0)
+      const loading = yield* store.load({ directory: dir }).pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      const ctx = yield* store.placement({ directory: dir })
+      expect(yield* store.takeStartupPlacement(other)).toBeUndefined()
+      const donations = yield* Effect.all([store.takeStartupPlacement(dir), store.takeStartupPlacement(dir)], {
+        concurrency: "unbounded",
+      })
+      expect(donations.filter(Boolean)).toEqual([ctx.resolved])
+      expect(String(ctx.resolved?.directory)).toBe(dir)
+      expect(yield* store.takeStartupPlacement(dir)).toBeUndefined()
+      const synthetic = yield* store.placement({ directory: other, project: ctx.project, worktree: other })
+      expect(synthetic.resolved).toBeUndefined()
+      expect(yield* store.takeStartupPlacement(other)).toBeUndefined()
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* Fiber.join(loading)).toBe(ctx)
+      expect(yield* store.load({ directory: other })).toBe(synthetic)
+      expect(yield* store.takeStartupPlacement(dir)).toBeUndefined()
+      expect(initialized).toBe(2)
+    }),
+  )
+
+  it.live("finished bootstraps cannot donate stale placement and reloading creates a new donation", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const first = yield* store.load({ directory: dir })
+      expect(yield* store.takeStartupPlacement(dir)).toBeUndefined()
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* setBootstrap(Effect.gen(function* () {
+        yield* Deferred.succeed(started, undefined)
+        yield* Deferred.await(release)
+      }))
+      const reloading = yield* store.reload({ directory: dir }).pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      const next = yield* store.takeStartupPlacement(dir)
+      expect(next).toBeDefined()
+      expect(next).not.toBe(first.resolved)
+      expect(next?.id).toBe(first.resolved?.id)
+      expect(yield* store.takeStartupPlacement(dir)).toBeUndefined()
+      yield* Deferred.succeed(release, undefined)
+      expect((yield* Fiber.join(reloading)).resolved).toBe(next)
+    }),
+  )
+
   it.live("loads instance context", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped({ git: true })
@@ -149,6 +249,73 @@ describe("InstanceStore", () => {
 
       expect(ctx.directory).toBe(dir)
       expect(attempts).toBe(2)
+    }),
+  )
+
+  it.live("shares placement before bootstrap while legacy loads still wait", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const loaded = yield* Deferred.make<void>()
+      let initialized = 0
+      yield* setBootstrap(
+        Effect.gen(function* () {
+          initialized++
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+        }),
+      )
+      const first = yield* store.load({ directory: dir }).pipe(
+        Effect.tap(() => Deferred.succeed(loaded, undefined)),
+        Effect.forkScoped,
+      )
+      yield* Deferred.await(started)
+      const placement = yield* store.placement({ directory: dir }).pipe(Effect.timeout("2 seconds"))
+      expect(placement.directory).toBe(dir)
+      expect(yield* store.placement({ directory: dir })).toBe(placement)
+      expect(yield* Deferred.isDone(loaded)).toBe(false)
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* Fiber.join(first)).toBe(placement)
+      expect(initialized).toBe(1)
+    }),
+  )
+
+  it.live("retries after bootstrap fails following published placement", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const release = yield* Deferred.make<void>()
+      yield* setBootstrap(
+        Deferred.await(release).pipe(Effect.andThen(Effect.die(new Error("late bootstrap failure")))),
+      )
+      const placement = yield* store.placement({ directory: dir })
+      const failed = yield* store.load({ directory: dir }).pipe(Effect.forkScoped({ startImmediately: true }))
+      yield* Deferred.succeed(release, undefined)
+      expect(Exit.isFailure(yield* Fiber.await(failed))).toBe(true)
+      yield* setBootstrap(Effect.void)
+      const next = yield* store.load({ directory: dir }).pipe(Effect.timeout("2 seconds"))
+      expect(next).not.toBe(placement)
+      expect(yield* store.placement({ directory: dir })).toBe(next)
+    }),
+  )
+
+  it.live("reload publishes new placement without a stale completion replacing it", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const store = yield* InstanceStore.Service
+      const release = yield* Deferred.make<void>()
+      yield* setBootstrap(Deferred.await(release))
+      const previous = yield* store.placement({ directory: dir })
+      yield* setBootstrap(Effect.void)
+      const reload = yield* store.reload({ directory: dir }).pipe(Effect.forkScoped({ startImmediately: true }))
+      const next = yield* store.placement({ directory: dir }).pipe(Effect.forkScoped)
+      yield* Deferred.succeed(release, undefined)
+      const current = yield* Fiber.join(reload)
+      expect(current).not.toBe(previous)
+      expect(yield* Fiber.join(next)).toBe(current)
+      expect(yield* store.load({ directory: dir })).toBe(current)
     }),
   )
 

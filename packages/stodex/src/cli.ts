@@ -1,8 +1,7 @@
 import yargs from "yargs"
 import { hideBin } from "yargs/helpers"
-import { UI } from "./cli/ui"
+import { UI } from "./cli/ui-output"
 import { InstallationVersion } from "@stodex-ai/core/installation/version"
-import { FormatError } from "./cli/error"
 import { TuiThreadCommand } from "./cli/cmd/tui"
 import { EOL } from "os"
 import { errorMessage } from "./util/error"
@@ -175,6 +174,7 @@ try {
     await cli.parse()
   }
 } catch (e) {
+  const { FormatError } = await import("./cli/error")
   const formatted = FormatError(e)
   if (formatted) UI.error(formatted)
   if (formatted === undefined) {

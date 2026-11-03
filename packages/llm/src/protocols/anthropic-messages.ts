@@ -702,7 +702,7 @@ const lowerThinking = Effect.fn("AnthropicMessages.lowerThinking")(function* (re
 const lowerEffort = Effect.fn("AnthropicMessages.lowerEffort")(function* (request: LLMRequest) {
   if (request.model.compatibility?.thinking) {
     const mode = request.model.compatibility.thinking.mode
-    if (mode !== "anthropic-adaptive" && mode !== "anthropic-budget-effort") return {}
+    if (mode !== "anthropic-adaptive" && mode !== "anthropic-budget-effort" && mode !== "effort") return {}
     if (typeof request.effort !== "string") return {}
     const effort = wireEffort(request.model.compatibility, request.effort)
     if (effort === undefined || effort === "none") return {}

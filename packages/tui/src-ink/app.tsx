@@ -38,8 +38,9 @@ import type { PickerItem } from "./picker"
 import { Select } from "./claude/CustomSelect"
 import { permissionModeDisplay, permissionModes, sessionPermissionMode } from "./permission-mode"
 import { PromptInput } from "./prompt"
+import { Identifier } from "./id"
 import { SelectList } from "./select-list"
-import { selectAgent, selectModel, selectSession, useAppActions, useAppState, useAppStateStore } from "./state"
+import { selectAgent, selectModel, selectSession, selectSessionModel, selectVariant, useAppActions, useAppState, useAppStateStore } from "./state"
 import { captureTransientError, clearTransientError, setTransientErrorView } from "./transient-error"
 import type { AppState, MessageBundle } from "./state"
 import { Transcript, messagesForAgentTranscript } from "./transcript"
@@ -58,11 +59,10 @@ import { useSearchInput } from "../src-claude/hooks/useSearchInput"
 import { useShortcutDisplay } from "../src-claude/keybindings/useShortcutDisplay"
 import { useKeybinding } from "../src-claude/keybindings/useKeybinding"
 import { getExternalEditor, openFileInExternalEditor } from "../src-claude/utils/editor"
-import { editFileInEditor } from "../src-claude/utils/promptEditor"
 import type { LocalJSXCommandOnDone } from "../src-claude/types/command"
 import type { StodexCommand, StodexCommandHandler } from "./ccb-bridge"
 import { createClaudeCommandCatalog } from "./claude-command-catalog"
-import type { TuiInput } from "./types"
+import type { PendingPrompt, TuiInput } from "./types"
 import { WorkflowNavigationContext } from "../src-ccb/workflow/panel/navigation"
 import { WorkflowStatusRows } from "./workflow/WorkflowStatusRows"
 import { useWorkflowUsage } from "./workflow/usage"
@@ -91,7 +91,6 @@ import { openClaudeKeybindings } from "./claude-keybindings"
 import { isEnvTruthy } from "../src-claude/utils/envUtils"
 import { CLAUDE_PROMPT_COLORS, normalizeClaudeTag, promptColorArgument, sessionPromptColor, sessionTag, withoutSessionPromptColor, withoutSessionTag } from "./claude-tag"
 import { setupClaudeTerminal } from "./claude-terminal-setup"
-import { generateInsightsUsageReport } from "./claude-insights"
 import { MessageSelector } from "./MessageSelector"
 import {
   MessageActionsBar,
@@ -100,11 +99,10 @@ import {
   userTextOf,
 } from "./message-actions"
 import type { MessageActionCaps, MessageActionsNav, MessageActionsState } from "./message-actions"
-import { displayedEffort } from "./effort-display"
+import { displayedEffort, effortCapabilityMessage, modelEffortLevels, panelEffortLevels, ultracodeEffort, ultracodeEffortMessage } from "./effort-display"
 import { PromptInputNotifications, useNotifications } from "./notifications"
 import { claudeSessionDisplayTitle, claudeFirstPromptTitle, resumePromptText } from "./claude-resume"
 import { getStodexConfigDirectory } from "./stodex-paths"
-import { McpPanel } from "./mcp-panel"
 import { UserTextMessage } from "../src-claude/components/messages/UserTextMessage"
 
 type LocalInterruption = {
@@ -157,6 +155,17 @@ const ClaudeModelPanel = React.lazy(() => import("./claude-model-panel").then(mo
 const EffortPanel = React.lazy(() => import("../src-claude/components/EffortPanel/EffortPanel").then(module => ({ default: module.EffortPanel })))
 const ClaudeResumePanel = React.lazy(() => import("./claude-resume-panel").then(module => ({ default: module.ClaudeResumePanel })))
 
+type CommandPosition = {
+  owner: { sessionID?: string }
+  order: number
+  createdAt: number
+  afterMessageID: string | null
+}
+type LocalOutputSetter = React.Dispatch<React.SetStateAction<TranscriptLocalOutput[]>>
+type PromptCommandHandler = Omit<StodexCommandHandler, "run"> & {
+  run?: (args: string | undefined, write: LocalOutputSetter) => void
+}
+
 type Overlay =
   | "models"
   | "agents"
@@ -197,6 +206,7 @@ type TuiAppProps = {
   input: TuiInput
   keybindingWarnings?: KeybindingWarning[]
   onExit: () => void
+  onStartupCancel?: () => void
   onScreenModeChange?: (active: boolean) => void
   recapAttempts?: Map<string, Set<string>>
 }
@@ -211,6 +221,7 @@ function TuiAppView({
   input,
   keybindingWarnings = [],
   onExit,
+  onStartupCancel,
   onScreenModeChange,
   recapAttempts,
 }: TuiAppProps) {
@@ -230,6 +241,10 @@ function TuiAppView({
     }
     if (exiting.current) return
     exiting.current = true
+    if (store.getState().startupPending) {
+      actions.cancelStartup()
+      onStartupCancel?.()
+    }
     void actions
       .closeRuntime()
       .then(onExit)
@@ -237,7 +252,7 @@ function TuiAppView({
         exiting.current = false
         captureTransientError(store).set(error, "Failed to close agent runtime: ")
       })
-  }, [actions.closeRuntime, input.args.fromAgentView, input.host, onExit, store])
+  }, [actions.closeRuntime, actions.cancelStartup, input.args.fromAgentView, input.host, onExit, onStartupCancel, store])
   const { addNotification } = useNotifications()
   const notifySelectionCopied = useCallback((text: string) => {
     addNotification({ key: "selection-copied", text: `copied ${text.length} chars to clipboard`, color: "suggestion", priority: "immediate", timeoutMs: 2000 })
@@ -277,6 +292,7 @@ function TuiAppView({
   const interruptingSessions = useRef(new Set<string>())
   const localInterruptions = useRef(new Map<number, LocalInterruption>())
   const localOutputSessionRef = useRef(sessionID)
+  const draftOutputOwner = useRef<{ sessionID?: string }>({})
   const [userInputOnProcessing, setUserInputOnProcessing] = useState<{ text: string; baseline: number }>()
   const [exportData, setExportData] = useState<{ content: string; defaultFilename: string }>()
   const [copyData, setCopyData] = useState<{ text: string; age: number }>()
@@ -359,6 +375,7 @@ function TuiAppView({
   const hasTaskSelection = taskView.agents.length > 0 || backgroundDialogTasks.length > 0 || workflowRows.length > 0
   const [selectedWorkflowID, setSelectedWorkflowID] = useState<string>()
   const loading = useAppState((state) => state.loading)
+  const startupPending = useAppState((state) => state.startupPending)
   const startupError = useAppState((state) => state.startupError)
   const error = useAppState((state) => state.error)
   const promptAppend = useAppState((state) => state.promptAppend)
@@ -367,8 +384,11 @@ function TuiAppView({
     [sessionID],
   )
   useLayoutEffect(() => {
+    // Startup already owns its complete history read. Its early projection can
+    // publish the session ID before that read is registered by loadSession.
+    if (startupPending) return
     void Promise.all(rootHistorySessionIDs.map((sessionID) => actions.loadSession(sessionID))).catch(() => undefined)
-  }, [actions, rootHistorySessionIDs])
+  }, [actions, rootHistorySessionIDs, startupPending])
   const promptHistoryLastUser = useAppState((state) =>
     sessionID
       ? state.messages[sessionID]?.findLast((message) => message.info.role === "user")
@@ -410,19 +430,7 @@ function TuiAppView({
     viewingAgentID ? state.sessions.find((candidate) => candidate.id === viewingAgentID) : selectSession(state),
   )
   const compactionCompletion = useAppState((state) => state.compactionCompletion?.[viewingAgentID ?? sessionID ?? ""])
-  const [expiredCompaction, setExpiredCompaction] = useState<string>()
-  const visibleCompactionCompletion = compactionCompletion &&
-    compactionCompletion.messageID !== expiredCompaction && Date.now() < compactionCompletion.finishedAt + 900
-    ? compactionCompletion
-    : undefined
-  useEffect(() => {
-    if (!compactionCompletion) return
-    const remaining = compactionCompletion.finishedAt + 900 - Date.now()
-    if (remaining <= 0) return
-    // This is a presentation tail only; the session can accept work immediately.
-    const timer = setTimeout(() => setExpiredCompaction(compactionCompletion.messageID), remaining)
-    return () => clearTimeout(timer)
-  }, [compactionCompletion])
+  const visibleCompactionCompletion = compactionCompletion?.dismissed ? undefined : compactionCompletion
   const busy = useAppState((state) => {
     const target = viewingAgentID ?? state.sessionID
     const status = target ? state.status[target] : undefined
@@ -457,9 +465,9 @@ function TuiAppView({
     const target = viewingAgentID ?? state.sessionID
     return target ? state.todos[target] : undefined
   })
-  const [prompt, setPromptState] = useState("")
+  const [prompt, setPromptState] = useState(input.args.promptHandoff?.draft ?? "")
   const [vimMode, setVimMode] = useState<"INSERT" | "NORMAL">("INSERT")
-  const [isPromptInputActive, setIsPromptInputActive] = useState(false)
+  const [isPromptInputActive, setIsPromptInputActive] = useState(Boolean(input.args.promptHandoff?.draft.trim()))
   const [overlay, setOverlay] = useState<Overlay | "goal" | undefined>(input.args.agentView ? "agentView" : undefined)
   const [goalArgs, setGoalArgs] = useState("")
   const [goalRevision, setGoalRevision] = useState(0)
@@ -552,7 +560,7 @@ function TuiAppView({
   const [handledSnapshots, setHandledSnapshots] = useState<ReadonlySet<string>>(() => new Set())
   const [snapshotPrompt, setSnapshotPrompt] = useState<string>()
   const nextContextOutputID = useRef(1)
-  const activeCommandRef = useRef<{ name: string; arguments: string } | undefined>(undefined)
+  const activeCommandRef = useRef<{ name: string; arguments: string; position?: CommandPosition } | undefined>(undefined)
   // Claude's REPL mounts prompt and transcript FullscreenLayouts in separate
   // branches. Keep their scroll ownership separate here too: a fresh virtual
   // list must not read the other view's offset, clamp or pending wheel delta.
@@ -615,7 +623,11 @@ function TuiAppView({
     onScrollAway(handle)
   }, [onRepin, onScrollAway])
   const initialPromptSent = useRef(false)
-  const pendingSubmissionRef = useRef<{ text: string; delivery: "steer" | "queue" } | undefined>(undefined)
+  const [pendingSubmissions, setPendingSubmissions] = useState<PendingPrompt[]>(input.args.promptHandoff?.prompts ?? [])
+  const pendingSubmissionRef = useRef(pendingSubmissions)
+  pendingSubmissionRef.current = pendingSubmissions
+  const submitting = useRef(false)
+  const [submissionFailed, setSubmissionFailed] = useState(false)
   const loadingStartTimeRef = useRef(0)
   const turnTimingRef = useRef<TurnTiming | undefined>(undefined)
   const snapshot = agentSnapshot(mainAgent)
@@ -735,16 +747,32 @@ function TuiAppView({
     }),
     [contextSessionID, localCommandOutputs, taskMessages],
   )
-  const setLocalCommandOutputs = useCallback((update: React.SetStateAction<TranscriptLocalOutput[]>) => {
+  const commandPosition = useCallback((): CommandPosition => {
+    const owner = contextSessionID ? { sessionID: contextSessionID } : draftOutputOwner.current
+    const history = messagesForAgentTranscript(
+      contextSessionID ? store.getState().messages[contextSessionID] ?? [] : [],
+      viewingAgentID ? viewedAgentTask?.prompt : undefined,
+    )
+    const { adaptMessageBundles } = require("../src-claude/stodex/message-adapter") as typeof import("../src-claude/stodex/message-adapter")
+    return {
+      owner, order: nextContextOutputID.current++, createdAt: Date.now(),
+      afterMessageID: Array.from(adaptMessageBundles(history).messageIDByUUIDPrefix.values()).at(-1) ?? null,
+    }
+  }, [contextSessionID, store, viewingAgentID, viewedAgentTask?.prompt])
+  const setLocalCommandOutputs = useCallback((update: React.SetStateAction<TranscriptLocalOutput[]>, position = commandPosition()) => {
     setAllLocalCommandOutputs((outputs) => {
-      const current = outputs.filter((output) => output.sessionID === contextSessionID)
+      const sessionID = position.owner.sessionID
+      const current = outputs.filter((output) => output.sessionID === sessionID)
       const next = typeof update === "function" ? update(current) : update
       return [
-        ...outputs.filter((output) => output.sessionID !== contextSessionID),
-        ...next.map((output) => ({ ...output, sessionID: contextSessionID })),
+        ...outputs.filter((output) => output.sessionID !== sessionID),
+        ...next.map(output => output.order !== undefined ? output : {
+          afterMessageID: position.afterMessageID, order: position.order, createdAt: position.createdAt,
+          ...output, sessionID,
+        }),
       ]
     })
-  }, [contextSessionID])
+  }, [commandPosition])
   const markManualRecap = useTurnRecap(
     contextSessionID,
     busy,
@@ -799,13 +827,15 @@ function TuiAppView({
     const previous = localOutputSessionRef.current
     localOutputSessionRef.current = sessionID
     if (previous === sessionID) return
+    if (previous === undefined) draftOutputOwner.current.sessionID = sessionID
+    if (sessionID === undefined) draftOutputOwner.current = {}
     localInterruptions.current.clear()
     // Commands issued before the first prompt belong to the newly created session.
     setAllLocalCommandOutputs((outputs) => previous === undefined && sessionID !== undefined
       ? outputs.map((output) => output.sessionID === undefined ? { ...output, sessionID } : output)
       : [])
   }, [sessionID])
-  const showContext = useCallback((args?: string) => {
+  const showContext = useCallback((args: string | undefined, write: LocalOutputSetter) => {
     const sessionID = contextSessionID
     const rootSessionID = localOutputSessionRef.current
     const messages = messagesForAgentTranscript(
@@ -825,7 +855,7 @@ function TuiAppView({
         content: formatCommandInputTags("context", detailed ? "all" : ""),
         timestamp: new Date(timestamp).toISOString(),
       })
-      setLocalCommandOutputs((current) => [...current, { id, afterMessageID, messages: [command] }])
+      write((current) => [...current, { id, afterMessageID, messages: [command] }])
       const data = await actions.getContextData({ sessionID, terminalWidth: Math.max(0, columns - 5) })
       const { renderToAnsiString } = await import("../src-claude/utils/staticRender")
       const output = await renderToAnsiString(
@@ -849,8 +879,8 @@ function TuiAppView({
         content: <SystemTextMessage error text={`Failed to load context: ${error instanceof Error ? error.message : String(error)}`} />,
       }))
     })
-  }, [actions, columns, contextSessionID, setLocalCommandOutputs, store, viewedAgentTask?.prompt, viewingAgentID])
-  const promptCommandHandlers = useMemo<StodexCommandHandler[]>(
+  }, [actions, columns, contextSessionID, store, viewedAgentTask?.prompt, viewingAgentID])
+  const promptCommandHandlers = useMemo<PromptCommandHandler[]>(
     () => [
       { name: "clear", aliases: ["new", "reset"], description: "Clear conversation and start a new session", run: actions.newSession },
       {
@@ -858,7 +888,7 @@ function TuiAppView({
         aliases: ["models"],
         description: `Set the AI model for Stodex (currently ${model?.model.name ?? "configured default"})`,
         argumentHint: "[model]",
-        run: (args) => {
+        run: (args, write) => {
           const requested = args?.trim()
           if (!requested) {
             setOverlay("models")
@@ -872,14 +902,14 @@ function TuiAppView({
                 model.model.name.toLowerCase() === requested.toLowerCase(),
               )
           if (requested !== "default" && !choice) {
-            setLocalCommandOutputs((current) => [
+            write((current) => [
               ...current,
               { id: Date.now(), content: <SystemTextMessage error text={`Model '${requested}' is not available`} /> },
             ])
             return
           }
           actions.setModel(choice)
-          setLocalCommandOutputs((current) => [
+          write((current) => [
             ...current,
             { id: Date.now(), content: <SystemTextMessage text={choice ? `Set model to ${choice.model.name}` : "Using the configured default model"} /> },
           ])
@@ -889,9 +919,9 @@ function TuiAppView({
       { name: "resume", aliases: ["sessions", "continue"], description: "Resume a previous session", run: () => setOverlay("sessions") },
       { name: "compact", description: "Compact the current conversation", run: () => void actions.compact(viewingAgentID ?? sessionID) },
       { name: "goal", description: "Set, view, or control the persistent session goal", run: (args) => { setGoalArgs(args ?? ""); setOverlay("goal") } },
-      { name: "loop", description: "Run a prompt on a recurring interval", run: (args) => {
+      { name: "loop", description: "Run a prompt on a recurring interval", run: (args, write) => {
         if (!args?.trim()) {
-          setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={USAGE_MESSAGE} /> }])
+          write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={USAGE_MESSAGE} /> }])
           return
         }
         void actions.send(buildPrompt(args.trim()))
@@ -900,16 +930,16 @@ function TuiAppView({
         name: "export",
         description: "Export the current conversation to a file or clipboard",
         argumentHint: "[filename]",
-        run: (args) => {
+        run: (args, write) => {
           const messages = currentSessionMessages()
           const content = renderClaudeMessagesToPlainText(messages)
           const filename = args?.trim()
           if (filename) {
             const target = exportPathForDirectory(input.directory ?? process.cwd(), filename)
             void Bun.write(target, content).then(() => {
-              setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Conversation exported to: ${target}`} /> }])
+              write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Conversation exported to: ${target}`} /> }])
             }).catch((error) => {
-              setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to export conversation: ${error instanceof Error ? error.message : "Unknown error"}`} /> }])
+              write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to export conversation: ${error instanceof Error ? error.message : "Unknown error"}`} /> }])
             })
             return
           }
@@ -921,7 +951,7 @@ function TuiAppView({
         name: "add-dir",
         description: "Add a working directory for this session",
         argumentHint: "<path>",
-        run: (args) => {
+        run: (args, write) => {
           const directory = args?.trim()
           if (!directory) {
             setAddDirPath(undefined)
@@ -932,7 +962,7 @@ function TuiAppView({
             setAddDirPath(absolute)
             setOverlay("addDir")
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to validate working directory: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to validate working directory: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -940,10 +970,10 @@ function TuiAppView({
         name: "copy",
         description: "Copy the latest assistant response to the clipboard",
         argumentHint: "[N]",
-        run: (args) => {
+        run: (args, write) => {
           const selected = selectClaudeCopyText(currentSessionMessages(), args)
           if ("error" in selected) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={selected.error ?? "Copy failed"} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={selected.error ?? "Copy failed"} /> }])
             return
           }
           void actions.getSettingsConfig().catch(() => ({
@@ -956,7 +986,7 @@ function TuiAppView({
               return
             }
             void copyClaudeContent(selected.text).then((result) => {
-              setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={result} /> }])
+              write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={result} /> }])
             })
           })
         },
@@ -986,40 +1016,62 @@ function TuiAppView({
       {
         name: "effort",
         description: "Set model effort",
-        argumentHint: "[low|medium|high|max|auto]",
-        run: (args) => {
+        argumentHint: "[level|ultracode|auto]",
+        run: (args, write) => {
           const requested = args?.trim().toLowerCase() ?? ""
           const current = store.getState()
           const selected = selectModel(current)
-          const currentVariant = displayedEffort(selected, current.variant ?? selectSession(current)?.model?.variant ?? selectAgent(current)?.variant, current.providers.find(provider => provider.id === selected?.providerID)?.options)
+          const currentVariant = displayedEffort(selected, selectVariant(current), current.providers.find(provider => provider.id === selected?.providerID)?.options)
           if (!requested) {
             setOverlay("effort")
             return
           }
           if (requested === "current" || requested === "status") {
-            setLocalCommandOutputs((outputs) => [...outputs, {
+            const capabilityMessage = effortCapabilityMessage(selected)
+            write((outputs) => [...outputs, {
               id: Date.now(),
-              content: <SystemTextMessage text={currentVariant
-                ? `Current effort level: ${currentVariant}`
-                : "Effort not supported"} />,
+              content: <SystemTextMessage text={[
+                currentVariant
+                  ? modelEffortLevels(selected).includes(currentVariant)
+                    ? `Current effort level: ${currentVariant}`
+                    : `${currentVariant} effort is unavailable for this model.`
+                  : capabilityMessage ?? "Effort capability unknown",
+                ...(currentVariant && capabilityMessage ? [capabilityMessage] : []),
+              ].join("\n")} />,
             }])
             return
           }
           if (["help", "-h", "--help"].includes(requested)) {
-            setLocalCommandOutputs((outputs) => [...outputs, {
+            const levels = panelEffortLevels(selected)
+            const working = ultracodeEffort(levels)
+            write((outputs) => [...outputs, {
               id: Date.now(),
-              content: <SystemTextMessage text={"Usage: /effort [low|medium|high|max|auto]\n\nEffort levels:\n- low: Quick, straightforward implementation\n- medium: Balanced approach with standard testing\n- high: Comprehensive implementation with extensive testing\n- max: Maximum capability with deepest reasoning\n- auto: Use the default effort level for your model"} />,
+              content: <SystemTextMessage text={[
+                "Usage: /effort [level|ultracode|auto]",
+                levels.length ? `Supported levels: ${levels.join(", ")}` : effortCapabilityMessage(selected),
+                ...(working ? [`ultracode uses ${working}. Start a workflow with /ultracode followed by your task.`] : []),
+                "auto uses this model's default effort.",
+              ].filter(Boolean).join("\n")} />,
+            }])
+            return
+          }
+          if (requested === "ultracode") {
+            const effort = ultracodeEffort(panelEffortLevels(selected))
+            if (effort) actions.setVariant(effort)
+            write(outputs => [...outputs, {
+              id: Date.now(),
+              content: <SystemTextMessage error={!effort} text={effort ? ultracodeEffortMessage(effort) : "No supported thinking effort for this model."} />,
             }])
             return
           }
           if (requested === "auto" || requested === "unset") {
             actions.setVariant("default")
             const defaultEffort = displayedEffort(selected, undefined, current.providers.find(provider => provider.id === selected?.providerID)?.options)
-            setLocalCommandOutputs((outputs) => [...outputs, {
+            write((outputs) => [...outputs, {
               id: Date.now(),
               content: <SystemTextMessage text={defaultEffort
                 ? `Effort level reset to model default: ${defaultEffort}`
-                : "Effort not supported"} />,
+                : effortCapabilityMessage(selected) ?? "Effort capability unknown"} />,
             }])
             return
           }
@@ -1029,14 +1081,14 @@ function TuiAppView({
             const available = Object.entries(variants)
               .filter(([, value]) => !("disabled" in value) || value.disabled !== true)
               .map(([value]) => value)
-            setLocalCommandOutputs((outputs) => [...outputs, {
+            write((outputs) => [...outputs, {
               id: Date.now(),
               content: <SystemTextMessage error text={`Invalid argument: ${requested}. Valid options are: ${[...available, "auto"].join(", ")}`} />,
             }])
             return
           }
           actions.setVariant(requested)
-          setLocalCommandOutputs((outputs) => [...outputs, {
+          write((outputs) => [...outputs, {
             id: Date.now(),
             content: <SystemTextMessage text={`Set effort level to ${requested}`} />,
           }])
@@ -1045,14 +1097,14 @@ function TuiAppView({
       {
         name: "vim",
         description: "Toggle between Vim and Normal editing modes",
-        run: () => {
+        run: (_args, write) => {
           void actions.toggleEditorMode().then((mode) => {
-            setLocalCommandOutputs((current) => [...current, {
+            write((current) => [...current, {
               id: Date.now(),
               content: <SystemTextMessage text={`Editor mode set to ${mode}. ${mode === "vim" ? "Use Escape key to toggle between INSERT and NORMAL modes." : "Using standard (readline) keyboard bindings."}`} />,
             }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, {
+            write((current) => [...current, {
               id: Date.now(),
               content: <SystemTextMessage error text={`Failed to update editor mode: ${error instanceof Error ? error.message : String(error)}`} />,
             }])
@@ -1063,20 +1115,20 @@ function TuiAppView({
       {
         name: "keybindings",
         description: "Open or create your keybindings configuration file",
-        run: () => {
+        run: (_args, write) => {
           void openClaudeKeybindings(configDirectory).then((message) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={message} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={message} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to open keybindings: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to open keybindings: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
       {
         name: "skills", description: "Manage skill modes",
-        run: () => {
+        run: (_args, write) => {
           setOverlay("skills")
           void actions.refreshSkills().catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to load skills: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to load skills: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1181,55 +1233,56 @@ function TuiAppView({
       {
         name: "heapdump",
         description: "Create heap snapshots for memory diagnostics",
-        run: () => {
+        run: (_args, write) => {
           if (!input.onSnapshot) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text="Failed to create heap dump: Heap snapshot capture is unavailable" /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text="Failed to create heap dump: Heap snapshot capture is unavailable" /> }])
             return
           }
           void input.onSnapshot().then((files) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={files.join("\n")} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={files.join("\n")} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to create heap dump: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to create heap dump: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
       {
         name: "terminal-setup",
         description: "Configure Shift+Enter for multi-line prompts",
-        run: () => {
+        run: (_args, write) => {
           void setupClaudeTerminal().then(async (result) => {
             if (result.markConfigured) {
               await actions.updateConfig("global", { shiftEnterKeyBindingInstalled: true })
             }
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={result.message} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={result.message} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to configure terminal: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to configure terminal: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
       {
         name: "insights",
         description: "Generate a report analyzing your Stodex sessions",
-        run: () => {
+        run: (_args, write) => {
           const outputID = Date.now()
-          setLocalCommandOutputs((current) => [...current, {
+          write((current) => [...current, {
             id: outputID,
             content: <SystemTextMessage text="Analyzing your sessions..." />,
           }])
           void actions.getInsightsHistory().then(async (history) => {
+            const { generateInsightsUsageReport } = await import("./claude-insights")
             const report = await generateInsightsUsageReport({
               ...history,
               query: (prompt, maxOutputTokens) => actions.sideQuestion(prompt, undefined, maxOutputTokens),
             })
             const reportURL = pathToFileURL(report.htmlPath).href
-            setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
+            write((current) => current.map((output) => output.id === outputID
               ? {
                   id: outputID,
                   content: <SystemTextMessage text={`Your shareable insights report is ready:\n${reportURL}\n\nWant to dig into any section or try one of the suggestions?`} />,
                 }
               : output))
           }).catch((error) => {
-            setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
+            write((current) => current.map((output) => output.id === outputID
               ? {
                   id: outputID,
                   content: <SystemTextMessage error text={`Failed to generate insights: ${error instanceof Error ? error.message : String(error)}`} />,
@@ -1255,11 +1308,11 @@ function TuiAppView({
       {
         name: "reload-plugins",
         description: "Activate pending plugin changes in the current session",
-        run: () => {
+        run: (_args, write) => {
           void actions.reloadPlugins().then(() => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Reloaded configured plugins and refreshed commands, skills, and agents" /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Reloaded configured plugins and refreshed commands, skills, and agents" /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to reload plugins: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to reload plugins: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1284,7 +1337,7 @@ function TuiAppView({
       {
         name: "cost",
         description: "Show the total cost and duration of the current session",
-        run: () => setLocalCommandOutputs((current) => [...current, {
+        run: (_args, write) => write((current) => [...current, {
           id: Date.now(),
           content: <SystemTextMessage text={formatClaudeSessionCost(currentSessionMessages(), session)} />,
         }]),
@@ -1293,7 +1346,7 @@ function TuiAppView({
         name: "recap",
         aliases: ["away", "catchup"],
         description: "Generate a one-line session recap",
-        run: () => {
+        run: (_args, write) => {
           markManualRecap()
           const excerpt = currentSessionMessages()
             .slice(-12)
@@ -1303,7 +1356,7 @@ function TuiAppView({
             .join("\n")
             .slice(-12_000)
           const outputID = Date.now()
-          setLocalCommandOutputs((current) => [...current, {
+          write((current) => [...current, {
             id: outputID,
             content: <SystemTextMessage text="Generating session recap…" />,
           }])
@@ -1312,11 +1365,11 @@ function TuiAppView({
             undefined,
             256,
           ).then((result) => {
-            setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
+            write((current) => current.map((output) => output.id === outputID
               ? { id: outputID, content: <SystemTextMessage text={Array.from(result?.trim() ?? "").slice(0, 400).join("") || "Nothing to recap yet — send a message first."} /> }
               : output))
           }).catch((error) => {
-            setLocalCommandOutputs((current) => current.map((output) => output.id === outputID
+            write((current) => current.map((output) => output.id === outputID
               ? { id: outputID, content: <SystemTextMessage error text={`Couldn't generate a recap: ${error instanceof Error ? error.message : String(error)}`} /> }
               : output))
           })
@@ -1339,10 +1392,10 @@ function TuiAppView({
         name: "btw",
         description: "Ask a quick side question without interrupting the main conversation",
         argumentHint: "<question>",
-        run: (args) => {
+        run: (args, write) => {
           const question = args?.trim()
           if (!question) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Usage: /btw <your question>" /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Usage: /btw <your question>" /> }])
             return
           }
           setBtwQuestion(question)
@@ -1353,10 +1406,10 @@ function TuiAppView({
         name: "tag",
         description: "Toggle a searchable tag on the current session",
         argumentHint: "<tag-name>",
-        run: (args) => {
+        run: (args, write) => {
           const tag = normalizeClaudeTag(args?.trim() ?? "")
           if (!tag) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Usage: /tag <tag-name>\n\nRun the same command again to remove the current session tag." /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Usage: /tag <tag-name>\n\nRun the same command again to remove the current session tag." /> }])
             return
           }
           const currentTag = sessionTag(session?.metadata)
@@ -1366,9 +1419,9 @@ function TuiAppView({
             return
           }
           void actions.updateSessionMetadata({ ...(session?.metadata ?? {}), claudeTag: tag }).then(() => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Tagged session with #${tag}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Tagged session with #${tag}`} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to tag session: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to tag session: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1376,15 +1429,15 @@ function TuiAppView({
         name: "color",
         description: "Set the prompt bar color for this session",
         argumentHint: "<color|default>",
-        run: (args) => {
+        run: (args, write) => {
           const raw = args?.trim() ?? ""
           if (!raw) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Please provide a color. Available colors: ${CLAUDE_PROMPT_COLORS.join(", ")}, default`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Please provide a color. Available colors: ${CLAUDE_PROMPT_COLORS.join(", ")}, default`} /> }])
             return
           }
           const color = promptColorArgument(raw)
           if (!color) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Invalid color "${raw.toLowerCase()}". Available colors: ${CLAUDE_PROMPT_COLORS.join(", ")}, default`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Invalid color "${raw.toLowerCase()}". Available colors: ${CLAUDE_PROMPT_COLORS.join(", ")}, default`} /> }])
             return
           }
           const metadata = color === "default"
@@ -1392,14 +1445,14 @@ function TuiAppView({
             : { ...(session?.metadata ?? {}), claudePromptColor: color }
           if (color === "default" && session?.metadata?.claudePromptColor !== undefined) {
             void actions.updateSessionMetadata(metadata).then(() => {
-              setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Session prompt bar color reset to default" /> }])
+              write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Session prompt bar color reset to default" /> }])
             })
             return
           }
           void actions.updateSessionMetadata(metadata).then(() => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Session prompt bar color set to: ${color}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Session prompt bar color set to: ${color}`} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to set session color: ${error instanceof Error ? error.message : String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to set session color: ${error instanceof Error ? error.message : String(error)}`} /> }])
           })
         },
       },
@@ -1407,26 +1460,27 @@ function TuiAppView({
         name: "plan",
         description: "Enter plan mode or view the current plan",
         argumentHint: "[open|description]",
-        run: (args) => {
+        run: (args, write) => {
           const description = args?.trim() ?? ""
           const currentMode = store.getState().permissionMode
           if (currentMode !== "plan") {
             actions.setPermissionMode("plan")
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Enabled plan mode" /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Enabled plan mode" /> }])
             if (description && description !== "open") void actions.send(description)
             return
           }
-          void actions.getPlan().then((data) => {
+          void actions.getPlan().then(async (data) => {
             if (!data?.content) {
-              setLocalCommandOutputs((current) => [...current, {
+              write((current) => [...current, {
                 id: Date.now(),
                 content: <SystemTextMessage text="Already in plan mode. No plan written yet." />,
               }])
               return
             }
             if (description.split(/\s+/)[0] === "open") {
+              const { editFileInEditor } = await import("../src-claude/utils/promptEditor")
               const result = editFileInEditor(data.path)
-              setLocalCommandOutputs((current) => [...current, {
+              write((current) => [...current, {
                 id: Date.now(),
                 content: <SystemTextMessage error={Boolean(result.error)} text={result.error
                   ? `Failed to open plan in editor: ${result.error}`
@@ -1436,7 +1490,7 @@ function TuiAppView({
             }
             const editor = getExternalEditor()
             void (editor ? import("../src-claude/utils/ide").then(({ toIDEDisplayName }) => toIDEDisplayName(editor)) : Promise.resolve(undefined)).then((editorName) => {
-              setLocalCommandOutputs((current) => [...current, {
+              write((current) => [...current, {
                 id: Date.now(),
                 content: <SystemTextMessage text={`Current Plan\n${data.path}\n\n${data.content}${editorName ? `\n\n"/plan open" to edit this plan in ${editorName}` : ""}`} />,
               }])
@@ -1448,16 +1502,16 @@ function TuiAppView({
         name: "rename",
         description: "Rename the current session",
         argumentHint: "name",
-        run: (args) => {
+        run: (args, write) => {
           const title = args?.trim()
           if (!title) {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Usage: /rename <name>" /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Usage: /rename <name>" /> }])
             return
           }
           void actions.renameSession(title).then(() => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Session renamed to: ${title}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={`Session renamed to: ${title}`} /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to rename session: ${String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to rename session: ${String(error)}`} /> }])
           })
         },
       },
@@ -1465,11 +1519,11 @@ function TuiAppView({
         name: "branch",
         description: "Fork the current conversation",
         argumentHint: "title",
-        run: (args) => {
+        run: (args, write) => {
           void actions.branchSession(args).then(() => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Created and opened a conversation branch" /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text="Created and opened a conversation branch" /> }])
           }).catch((error) => {
-            setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to branch conversation: ${String(error)}`} /> }])
+            write((current) => [...current, { id: Date.now(), content: <SystemTextMessage error text={`Failed to branch conversation: ${String(error)}`} /> }])
           })
         },
       },
@@ -1477,7 +1531,7 @@ function TuiAppView({
         name: "fork",
         description: "Fork the current conversation into an independent background session",
         argumentHint: "[task]",
-        run: (args) => {
+        run: (args, write) => {
           const target = store.getState().sessionID
           if (!target) {
             captureTransientError(store).set(new Error("Start a conversation before forking"))
@@ -1486,7 +1540,7 @@ function TuiAppView({
           void (input.host ? actions.agentView.fork(target, args) : actions.forkSubtask(args ?? ""))
             .then((forked) => {
               if (forked)
-                setLocalCommandOutputs((current) => [
+                write((current) => [
                   ...current,
                   {
                     id: Date.now(),
@@ -1524,7 +1578,7 @@ function TuiAppView({
         name: "output-style",
         description: "Deprecated: use /config to change output style",
         isHidden: true,
-        run: () => setLocalCommandOutputs((current) => [
+        run: (_args, write) => write((current) => [
           ...current,
           {
             id: Date.now(),
@@ -1542,7 +1596,7 @@ function TuiAppView({
       {
         name: "files",
         description: "List all files currently in context",
-        run: () => {
+        run: (_args, write) => {
           const root = input.directory ?? process.cwd()
           const files = [...new Set(currentSessionMessages().flatMap((message) => message.parts.flatMap((part) => {
             if (part.type === "file") {
@@ -1556,7 +1610,7 @@ function TuiAppView({
             .map((file) => path.isAbsolute(file) ? path.relative(root, file) || path.basename(file) : file)
             .toSorted((left, right) => left.localeCompare(right))
           const text = files.length > 0 ? `Files in context:\n${files.join("\n")}` : "No files in context"
-          setLocalCommandOutputs((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={text} /> }])
+          write((current) => [...current, { id: Date.now(), content: <SystemTextMessage text={text} /> }])
         },
       },
       {
@@ -1701,12 +1755,13 @@ function TuiAppView({
       run: command.run
         ? (args?: string) => {
             clearTransientError(store)
-            activeCommandRef.current = { name: command.name, arguments: args ?? "" }
-            command.run?.(args)
+            const position = commandPosition()
+            activeCommandRef.current = { name: command.name, arguments: args ?? "", position }
+            command.run?.(args, update => setLocalCommandOutputs(update, position))
           }
         : undefined,
     })),
-    [promptCommandHandlers, store],
+    [promptCommandHandlers, store, commandPosition, setLocalCommandOutputs],
   )
   const promptCommands = useMemo(
     () => createClaudeCommandCatalog(commandHandlers),
@@ -1806,39 +1861,54 @@ function TuiAppView({
     if (!promptAppend) return
     setPrompt(promptRef.current + promptAppend.text)
   }, [promptAppend, setPrompt])
-  const sendPrompt = useCallback((text: string, delivery: "steer" | "queue" = "steer") => {
-    const processing = !viewingAgentID && delivery === "steer" && !text.trimStart().startsWith("/")
-      ? { text, baseline: store.getState().messages[store.getState().sessionID ?? ""]?.length ?? 0 }
+  const sendPrompt = useCallback((text: string, delivery: "steer" | "queue" = "steer", first = false) => {
+    const pending = { text, delivery, targetSessionID: viewingAgentID, submission: { id: Identifier.ascending("message") } }
+    setPendingSubmissions(current => first ? [pending, ...current] : [...current, pending])
+  }, [viewingAgentID])
+  useEffect(() => {
+    if (loading || startupPending || startupError || pendingSnapshot || submissionFailed || submitting.current) return
+    if (!initialPromptSent.current && (input.args.prompt || snapshotPrompt)) return
+    const pending = pendingSubmissions[0]
+    if (!pending) return
+    pending.submission.handoff = () => ({ prompts: pendingSubmissionRef.current, draft: promptRef.current })
+    submitting.current = true
+    const processing = !pending.targetSessionID && pending.delivery === "steer" && !pending.text.trimStart().startsWith("/")
+      ? { text: pending.text, baseline: store.getState().messages[store.getState().sessionID ?? ""]?.length ?? 0 }
       : undefined
     if (processing) {
       if (!busy) loadingStartTimeRef.current = Date.now()
       setUserInputOnProcessing(processing)
     }
-    void actions.send(text, viewingAgentID, delivery, () => {
-      if (!viewingAgentID) return
-      setStoppedAgentIDs((current) => current.has(viewingAgentID)
-        ? new Set([...current].filter(id => id !== viewingAgentID)) : current)
-      setDismissedAgentIDs((current) => current.has(viewingAgentID)
-        ? new Set([...current].filter(id => id !== viewingAgentID)) : current)
+    void actions.send(pending.text, pending.targetSessionID, pending.delivery, () => {
+      if (!pending.targetSessionID) return
+      setStoppedAgentIDs((current) => current.has(pending.targetSessionID!)
+        ? new Set([...current].filter(id => id !== pending.targetSessionID)) : current)
+      setDismissedAgentIDs((current) => current.has(pending.targetSessionID!)
+        ? new Set([...current].filter(id => id !== pending.targetSessionID)) : current)
+    }, pending.submission).then(() => {
+      submitting.current = false
+      setPendingSubmissions(current => current.filter(item => item !== pending))
+    }).catch(() => {
+      submitting.current = false
+      setSubmissionFailed(true)
     }).finally(() => {
       if (processing) setUserInputOnProcessing((current) => current === processing ? undefined : current)
     })
-  }, [actions.send, busy, store, viewingAgentID])
+  }, [actions.send, busy, loading, startupPending, startupError, pendingSnapshot, pendingSubmissions, submissionFailed, store, input.args.prompt, snapshotPrompt])
   useEffect(() => {
-    if (loading || initialPromptSent.current || pendingSnapshot) return
+    if (loading || startupPending || initialPromptSent.current || pendingSnapshot) return
     const initialPrompt = [snapshotPrompt, input.args.prompt].filter((value): value is string => Boolean(value)).join("\n\n")
     if (!initialPrompt) return
     initialPromptSent.current = true
-    sendPrompt(initialPrompt)
-  }, [input.args.prompt, loading, pendingSnapshot, sendPrompt, snapshotPrompt])
-  useEffect(() => {
-    if (loading || pendingSnapshot) return
-    const pending = pendingSubmissionRef.current
-    if (!pending) return
-    pendingSubmissionRef.current = undefined
-    setPrompt("")
-    sendPrompt(pending.text, pending.delivery)
-  }, [loading, pendingSnapshot, sendPrompt, setPrompt])
+    sendPrompt(initialPrompt, "steer", true)
+  }, [input.args.prompt, loading, startupPending, pendingSnapshot, sendPrompt, snapshotPrompt])
+  useInput((_character, key, event) => {
+    if (!key.return || prompt.trim() || dialogOpen) return
+    if (!startupError && !submissionFailed) return
+    event.stopImmediatePropagation()
+    if (startupError) actions.retryStartup()
+    setSubmissionFailed(false)
+  }, { isActive: Boolean(startupError || submissionFailed) })
   // Claude transcript search is a less-style modal pager. This is the
   // REPL.tsx raw-input path: `/` opens incremental search and n/N navigate
   // only after a successful query.
@@ -2115,16 +2185,6 @@ function TuiAppView({
     />
   )
 
-  if (startupError) {
-    return (
-      <Box padding={1} flexDirection="column">
-        {terminalTitle}
-        <Text color="error">Stodex failed</Text>
-        <Text color="error">{startupError}</Text>
-      </Box>
-    )
-  }
-
   if (expanded && !dialogOpen) {
     // Claude Code's REPL only enters the alternate screen for its virtual transcript
     // path. In the external/non-fullscreen path it renders the same transcript
@@ -2295,8 +2355,7 @@ function TuiAppView({
     // Claude suppresses only modal dismissal breadcrumbs in fullscreen.
     // Actual command output, including failures, must remain in the transcript.
     if (message && options?.display !== "skip" && command && !(isFullscreenEnvEnabled() && message.endsWith(" dismissed"))) {
-      const sessionID = contextSessionID
-      const afterMessageID = sessionID ? store.getState().messages[sessionID]?.at(-1)?.info.id ?? null : null
+      const position = command.position ?? commandPosition()
       const id = nextContextOutputID.current++
       void (async () => {
         const { LOCAL_COMMAND_STDOUT_TAG } = await import("../src-claude/constants/xml")
@@ -2308,13 +2367,12 @@ function TuiAppView({
           ...current,
           {
             id,
-            afterMessageID,
             messages: [
               createCommandInputMessage(formatCommandInputTags(command.name, options?.displayArgs ?? command.arguments)),
               createCommandInputMessage(`<${LOCAL_COMMAND_STDOUT_TAG}>${escapeXml(output)}</${LOCAL_COMMAND_STDOUT_TAG}>`),
             ],
           },
-        ])
+        ], position)
         repinTranscript()
       })()
     }
@@ -2519,7 +2577,7 @@ function TuiAppView({
       key={viewingAgentID ?? "main"}
       version={input.version}
       directory={input.directory}
-      webUrl={webUrl({ ...input, directory: session?.directory ?? input.directory ?? process.cwd() }, sessionID)}
+      webUrl={input.startup ? undefined : webUrl({ ...input, directory: session?.directory ?? input.directory ?? process.cwd() }, sessionID)}
       hideLogo={Boolean(viewingAgentID)}
       screen="prompt"
       verbose={false}
@@ -2534,9 +2592,10 @@ function TuiAppView({
       setCursor={setCursor}
       cursorNavRef={cursorNavRef}
     />
-    {!viewingAgentID && !overlay && userInputOnProcessing && (taskMessages[sessionID ?? ""]?.length ?? 0) <= userInputOnProcessing.baseline && (
-      <UserTextMessage param={{ text: userInputOnProcessing.text, type: "text" }} addMargin={true} verbose={false} />
-    )}
+    {!viewingAgentID && !overlay && pendingSubmissions.filter(pending => !pending.targetSessionID && pending.delivery === "steer" &&
+      !taskMessages[sessionID ?? ""]?.some(message => message.info.id === pending.submission.id)).map(pending => (
+      <UserTextMessage key={pending.submission.id} param={{ text: pending.text, type: "text" }} addMargin={true} verbose={false} />
+    ))}
     </>
   )
   const mainBottom = (
@@ -2545,6 +2604,9 @@ function TuiAppView({
         active={foregroundTask && !dialogOpen && !modalOverlayActive}
         onBackground={backgroundTasks}
       />
+      {startupError || submissionFailed ? (
+        <Box paddingX={2}><Text color="error">{startupError ?? "Prompt was not confirmed. Press Enter with an empty prompt to retry."}</Text></Box>
+      ) : null}
       {error ? (
               <Box paddingX={2} height={1} overflow="hidden">
                 <Text color="error" wrap="truncate-end">
@@ -2562,6 +2624,17 @@ function TuiAppView({
                   loadingStartTimeRef={loadingStartTimeRef}
                   sessionID={viewingAgentID}
                   completion={visibleCompactionCompletion}
+                  onCompactComplete={() => {
+                    const target = viewingAgentID ?? sessionID
+                    if (!target || !visibleCompactionCompletion) return
+                    store.setState((state) => {
+                      if (state.compactionCompletion?.[target] !== visibleCompactionCompletion) return state
+                      return { ...state, compactionCompletion: {
+                        ...state.compactionCompletion,
+                        [target]: { ...visibleCompactionCompletion, dismissed: true },
+                      } }
+                    })
+                  }}
                   teammateTasks={taskView.agents}
                   viewingAgentTaskID={viewingAgentID}
                 />
@@ -2585,6 +2658,7 @@ function TuiAppView({
         <PromptInput
           value={prompt}
           active={taskSelection === undefined}
+          starting={startupPending}
           busy={viewedAgentTask ? viewedAgentTask.status === "running" : busy}
           viewingAgentName={viewedAgentTask?.name}
           viewingAgentTitle={viewedAgentTask?.description}
@@ -2646,15 +2720,6 @@ function TuiAppView({
                 repinTranscript()
                 setScreen("prompt")
                 setShowAllInTranscript(false)
-                if (loading) {
-                  pendingSubmissionRef.current = { text: value, delivery }
-                  if (!viewingAgentID && delivery === "steer" && !value.trimStart().startsWith("/")) {
-                    if (!busy) loadingStartTimeRef.current = Date.now()
-                    setUserInputOnProcessing({ text: value, baseline: taskMessages[sessionID ?? ""]?.length ?? 0 })
-                  }
-                  setPrompt("")
-                  return
-                }
                 setPrompt("")
                 sendPrompt(value, delivery)
               }}
@@ -2674,6 +2739,10 @@ function TuiAppView({
             exit()
           }}
           onInterrupt={() => {
+                if (startupPending) {
+                  actions.cancelStartup()
+                  return
+                }
                 void interruptSession(viewingAgentID ?? sessionID)
               }}
           onMessageActionsEnter={enterMessageActions}
@@ -2901,7 +2970,7 @@ export const PromptModelStatus = React.memo(function PromptModelStatus({ session
   const { columns } = useTerminalSize()
   const session = useAppState(selectSession)
   const model = useAppState(selectModel)
-  const variant = useAppState((state) => state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant)
+  const variant = useAppState(selectVariant)
   const providers = useAppState((state) => state.providers)
   const copying = useAppState((state) => state.notifications.current?.key === "selection-copied")
   const effort = displayedEffort(model, variant, providers.find(provider => provider.id === model?.providerID)?.options)
@@ -2934,12 +3003,7 @@ function StatusLineInner({
 }) {
   const { columns } = useTerminalSize()
   const session = useAppState((state) => sessionID ? state.sessions.find((candidate) => candidate.id === sessionID) : selectSession(state))
-  const model = useAppState((state) => {
-    if (!sessionID) return selectModel(state)
-    const target = state.sessions.find((candidate) => candidate.id === sessionID)
-    if (!target?.model) return selectModel(state)
-    return state.models.find((candidate) => candidate.providerID === target.model?.providerID && candidate.modelID === target.model.id) ?? selectModel(state)
-  })
+  const model = useAppState((state) => selectSessionModel(state, sessionID))
   const permissionMode = useAppState((state) =>
     sessionID
       ? sessionPermissionMode(
@@ -3055,7 +3119,7 @@ function StatusLineInner({
         ) : null}
         {parts.length > 0 ? <Text wrap="truncate"><Byline>{parts}</Byline></Text> : <Text> </Text>}
       </Box>
-      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated} />}
+      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated} localBudget={model?.model.contextInfo?.source === "fallback"} />}
     </Box>
   )
 }
@@ -3092,16 +3156,12 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
     return `${message.info.id}:${message.info.tokens.input}:${message.info.tokens.output}:${message.info.tokens.cache.read}:${message.info.tokens.cache.write}`
   })
   const modelKey = useAppState((state) => {
-    const target = sessionID
-      ? state.sessions.find((candidate) => candidate.id === sessionID)
-      : selectSession(state)
-    const selected = target?.model
-      ? state.models.find(
-          (candidate) =>
-            candidate.providerID === target.model?.providerID && candidate.modelID === target.model.id,
-        ) ?? selectModel(state)
-      : selectModel(state)
-    return selected ? `${selected.providerID}/${selected.modelID}/${target?.model?.variant ?? state.variant ?? ""}` : ""
+    const selected = selectSessionModel(state, sessionID)
+    const variant = sessionID && sessionID !== state.sessionID
+      ? state.sessions.find((candidate) => candidate.id === sessionID)?.model?.variant
+      : selectVariant(state)
+    return JSON.stringify([selected?.providerID, selected?.modelID, selected?.model.name, variant,
+      selected?.model.limit.context, selected?.model.contextInfo?.source])
   })
   const [output, setOutput] = useState<{ configured: boolean; text?: string; padding?: number }>({
     configured: false,
@@ -3123,12 +3183,7 @@ const CustomStatusLine = React.memo(function CustomStatusLine({
     const messages = targetSessionID ? (state.messages[targetSessionID] ?? []) : []
     const assistants = messages.filter((message) => message.info.role === "assistant")
     const latest = contextUsageMessage(messages)
-    const selected = session?.model
-      ? state.models.find(
-          (candidate) =>
-            candidate.providerID === session.model?.providerID && candidate.modelID === session.model.id,
-        ) ?? selectModel(state)
-      : selectModel(state)
+    const selected = selectSessionModel(state, sessionID)
     const usage = latest?.info.role === "assistant" && latest.contextSummary === undefined && !latest.info.summary
       ? {
           input_tokens: latest.info.tokens.input,
@@ -3341,9 +3396,7 @@ function OverlayView({
   const session = useAppState(selectSession)
   const model = useAppState(selectModel)
   const permissionMode = useAppState((state) => state.permissionMode)
-  const variant = useAppState(
-    (state) => state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant,
-  )
+  const variant = useAppState(selectVariant)
   if (overlay === "btw") {
     return btwQuestion ? <ClaudeBtwPanel question={btwQuestion} ask={actions.sideQuestion} onDone={close} /> : null
   }
@@ -3388,6 +3441,7 @@ function OverlayView({
     ) : null
   }
   if (overlay === "mcp") {
+    const { McpPanel } = require("./mcp-panel") as typeof import("./mcp-panel")
     return <McpPanel args={mcpArgs} startup={mcpStartup} directory={directory} onDone={onMcpDone} />
   }
   if (overlay === "status") {

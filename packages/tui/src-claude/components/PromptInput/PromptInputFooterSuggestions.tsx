@@ -130,6 +130,7 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0: {
     } else {
       lineContent = `${icon} ${displayText}`;
     }
+    if (isFile) lineContent = (isSelected ? "❯ " : "  ") + lineContent;
     let t2;
     if ($[12] !== dimColor || $[13] !== lineContent || $[14] !== textColor) {
       t2 = <Text color={textColor} dimColor={dimColor} wrap="truncate">{lineContent}</Text>;

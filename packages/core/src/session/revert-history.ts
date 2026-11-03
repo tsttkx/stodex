@@ -159,6 +159,14 @@ export const project = Effect.fn("RevertHistory.project")(function* (
   }
 })
 
+/** Keep the stored summary scope and its visible projection together for one history read. */
+export const observe = Effect.fnUntraced(function* (db: Database.Interface["db"], sessionID: SessionSchema.ID) {
+  const row = yield* db.select({ revert: SessionTable.revert }).from(SessionTable)
+    .where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+  const raw = row?.revert ?? null
+  return { raw, projected: yield* project(db, sessionID, raw) }
+})
+
 /** Freeze imported pre-upgrade boundaries before admitting or projecting new history. */
 export const freeze = Effect.fn("RevertHistory.freeze")(function* (
   db: Database.Interface["db"],

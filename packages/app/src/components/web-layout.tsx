@@ -364,17 +364,20 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
             onNavigate: close,
           }}
         />
-        <main class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-strict">
-          <Suspense
-            fallback={
-              <Show when={currentSessionID()}>
-                <WebSessionLoading />
-              </Show>
-            }
-          >
-            {props.children}
-          </Suspense>
-        </main>
+        <div class="relative flex flex-1 min-h-0 min-w-0">
+          <main class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-strict">
+            <Suspense
+              fallback={
+                <Show when={currentSessionID()}>
+                  <WebSessionLoading />
+                </Show>
+              }
+            >
+              {props.children}
+            </Suspense>
+          </main>
+          <div id="stodex-web-browser-sidebar" />
+        </div>
       </div>
     </div>
   )

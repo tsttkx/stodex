@@ -1,7 +1,7 @@
-import { Box, Byline, getTheme, stringWidth, Text, useAnimationFrame } from "@anthropic/ink"
+import { Box, Byline, getTheme, stringWidth, Text, useAfterPaint, useAnimationFrame } from "@anthropic/ink"
 import type { RGBColor } from "@anthropic/ink"
 import figures from "figures"
-import React, { useMemo, useRef } from "react"
+import React, { useEffect, useMemo, useRef } from "react"
 import { formatDuration, formatNumber } from "../../src-claude/utils/format"
 import { GlimmerMessage } from "../glimmer-message"
 import { SpinnerGlyph } from "../spinner-glyph"
@@ -37,6 +37,7 @@ export function SpinnerAnimationRow({
   overrideShimmerColor,
   compactProgressActive = false,
   compactComplete = false,
+  onCompactComplete,
   isCompacting = compactProgressActive || compactComplete,
 }: {
   mode: SpinnerMode
@@ -57,6 +58,7 @@ export function SpinnerAnimationRow({
   overrideShimmerColor?: keyof Theme
   compactProgressActive?: boolean
   compactComplete?: boolean
+  onCompactComplete?: () => void
   isCompacting?: boolean
 }) {
   const [viewportRef, time] = useAnimationFrame(reducedMotion ? null : 50)
@@ -121,7 +123,7 @@ export function SpinnerAnimationRow({
       : undefined
   const thinkingWidth = thinkingText ? stringWidth(thinkingText) : 0
   const usedAfterThinking = thinkingText ? thinkingWidth + SEP_WIDTH : 0
-  const wantsTimerAndTokens = verbose || hasRunningTeammates || effectiveElapsed > SHOW_TOKENS_AFTER_MS
+  const wantsTimerAndTokens = isCompacting || verbose || hasRunningTeammates || effectiveElapsed > SHOW_TOKENS_AFTER_MS
   const showTimer = wantsTimerAndTokens && availableSpace > usedAfterThinking + stringWidth(timerText)
   const usedAfterTimer = usedAfterThinking + (showTimer ? stringWidth(timerText) + SEP_WIDTH : 0)
   const showTokens = wantsTimerAndTokens && totalTokens > 0 && availableSpace > usedAfterTimer + stringWidth(tokensText)
@@ -162,6 +164,17 @@ export function SpinnerAnimationRow({
   const compactActive = compactProgressActive || compactComplete
   const compactTarget = compactComplete ? 1 : compactProgressActive
     ? Math.min(0.99, 1 - Math.exp(-Math.round(currentResponseLength / 4) / 1200)) : 0
+  const completionDisplay = useMemo(() => ({
+    paintedAt: undefined as number | undefined,
+    timer: undefined as ReturnType<typeof setTimeout> | undefined,
+  }), [compactComplete, responseLengthRef])
+  const currentCompletionDisplay = useRef(completionDisplay)
+  currentCompletionDisplay.current = completionDisplay
+  useEffect(() => () => {
+    clearTimeout(completionDisplay.timer)
+    completionDisplay.timer = undefined
+    completionDisplay.paintedAt = undefined
+  }, [completionDisplay])
   const compactTransition = useRef({
     source: responseLengthRef, length: currentResponseLength, active: false, complete: false,
     from: 0, target: 0, startedAt: time,
@@ -169,7 +182,12 @@ export function SpinnerAnimationRow({
   const previous = compactTransition.current
   const resetCompact = previous.source !== responseLengthRef || currentResponseLength < previous.length ||
     (compactActive && !previous.active) || (previous.complete && !compactComplete)
-  const fraction = Math.min(1, Math.max(0, time - previous.startedAt) / (previous.complete ? 650 : 450))
+  // Completion cannot spend its animation time in a paused renderer or a
+  // buffered stdout write. Normal progress still follows actual output only.
+  const elapsed = previous.complete
+    ? completionDisplay.paintedAt === undefined ? 0 : performance.now() - completionDisplay.paintedAt
+    : time - previous.startedAt
+  const fraction = Math.min(1, Math.max(0, elapsed) / (previous.complete ? 650 : 450))
   const compactRatio = reducedMotion ? compactTarget : resetCompact ? 0
     : previous.from + (previous.target - previous.from) * (1 - (1 - fraction) ** 3)
   const targetChanged = resetCompact || previous.target !== compactTarget
@@ -181,6 +199,16 @@ export function SpinnerAnimationRow({
   }
   const compactBarWidth = Math.max(1, Math.min(40, columns - 10))
   const compactFilledWidth = Math.min(compactComplete ? compactBarWidth : compactBarWidth - 1, Math.round(compactRatio * compactBarWidth))
+  const compactPaintRef = useAfterPaint(() => {
+    if (!compactComplete || currentCompletionDisplay.current !== completionDisplay) return
+    completionDisplay.paintedAt ??= performance.now()
+    if (compactRatio < 1 || completionDisplay.timer !== undefined) return
+    // Keep the completion visible for 900ms from its first paint, including
+    // at least 250ms after the full bar was actually written. This never
+    // delays the backend or admission of the next user input.
+    completionDisplay.timer = setTimeout(() => onCompactComplete?.(),
+      Math.max(250, 900 - (performance.now() - completionDisplay.paintedAt)))
+  })
   const spinnerRow = (
     <Box ref={viewportRef} flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
       <SpinnerGlyph
@@ -201,7 +229,7 @@ export function SpinnerAnimationRow({
           stalledIntensity={overrideColor ? 0 : stalledIntensity}
         />
       </Text>
-      {isCompacting ? null : status}
+      {compactComplete ? null : status}
     </Box>
   )
 
@@ -210,7 +238,7 @@ export function SpinnerAnimationRow({
   return (
     <Box flexDirection="column" width="100%">
       {spinnerRow}
-      <Box flexDirection="row" marginLeft={2}>
+      <Box ref={compactPaintRef} flexDirection="row" marginLeft={2}>
         <Text color="text">{"▰".repeat(compactFilledWidth)}</Text>
         <Text color="inactive">{"▱".repeat(compactBarWidth - compactFilledWidth)}</Text>
         <Text dimColor> {Math.round(compactRatio * 100)}%</Text>

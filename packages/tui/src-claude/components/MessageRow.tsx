@@ -234,7 +234,7 @@ function MessageRowImpl(t0: Props): React.ReactNode {
   }
   let t5;
   if ($[34] !== displayMsg || $[35] !== isTranscriptMode) {
-    t5 = isTranscriptMode && displayMsg.type === "assistant" && displayMsg.message.content.some(_temp) && Boolean(displayMsg.timestamp || typeof displayMsg.message.model === "string" && displayMsg.message.model);
+    t5 = isTranscriptMode && displayMsg.type === "assistant" && !displayMsg.isSynthetic && displayMsg.message.model !== "<synthetic>" && displayMsg.message.content.some(_temp) && Boolean(displayMsg.timestamp || typeof displayMsg.message.model === "string" && displayMsg.message.model);
     $[34] = displayMsg;
     $[35] = isTranscriptMode;
     $[36] = t5;
@@ -307,7 +307,7 @@ function MessageRowImpl(t0: Props): React.ReactNode {
  * Exported for testing.
  */
 function _temp(c: ContentItem) {
-  return c.type === "text";
+  return c.type === "text" && typeof c.text === "string" && Boolean(c.text.trim());
 }
 export function isMessageStreaming(msg: RenderableMessage, streamingToolUseIDs: Set<string>): boolean {
   if (msg.type === 'grouped_tool_use') {

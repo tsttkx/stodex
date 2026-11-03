@@ -2,7 +2,6 @@ export * as Npm from "./npm"
 
 import path from "path"
 import { createHash } from "node:crypto"
-import npa from "npm-package-arg"
 import { Effect, Schema, Context, Layer, Option, FileSystem } from "effect"
 import { FSUtil } from "./fs-util"
 import { Global } from "./global"
@@ -52,6 +51,7 @@ export function sanitize(pkg: string) {
 }
 
 function packageName(pkg: string) {
+  const npa: typeof import("npm-package-arg") = require("npm-package-arg")
   try {
     return npa(pkg).name ?? undefined
   } catch {
@@ -82,6 +82,7 @@ interface ArboristTree {
 }
 
 function dependencySpec(name: string, version: string, directory: string) {
+  const npa: typeof import("npm-package-arg") = require("npm-package-arg")
   try {
     const spec = npa.resolve(name, version, directory)
     return spec.saveSpec ?? spec.rawSpec

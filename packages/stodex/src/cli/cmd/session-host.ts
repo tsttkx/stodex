@@ -1,5 +1,5 @@
 import { cmd } from "./cmd"
-import { SessionSchema } from "@stodex-ai/core/session/schema"
+import { SessionID } from "@stodex-ai/schema/session-id"
 
 export const SessionHostCommand = cmd({
   command: "session-host",
@@ -12,7 +12,7 @@ export const SessionHostCommand = cmd({
   async handler(args) {
     const { SessionHost } = await import("../session-host")
     await SessionHost.run({
-      sessionID: SessionSchema.ID.make(args.session),
+      sessionID: SessionID.make(args.session),
       directory: args.directory,
       hostID: args.hostId,
     })

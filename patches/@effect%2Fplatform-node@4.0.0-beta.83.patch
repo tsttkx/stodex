@@ -1,0 +1,51 @@
+diff --git a/dist/NodeHttpServer.js b/dist/NodeHttpServer.js
+--- a/dist/NodeHttpServer.js
++++ b/dist/NodeHttpServer.js
+@@ -40,7 +40,7 @@
+ import * as NodeHttpPlatform from "./NodeHttpPlatform.js";
+ import * as NodeMultipart from "./NodeMultipart.js";
+ import * as NodeServices from "./NodeServices.js";
+-import { NodeWS } from "./NodeSocket.js";
++import { WebSocketServer } from "ws";
+ /**
+  * Creates a scoped `HttpServer` from a Node `http.Server`, starts listening
+  * with the supplied options, registers request and upgrade handling, and closes
+@@ -82,7 +82,7 @@
+     });
+   });
+   const address = server.address();
+-  const wss = yield* Effect.acquireRelease(Effect.sync(() => new NodeWS.WebSocketServer({
++  const wss = yield* Effect.acquireRelease(Effect.sync(() => new WebSocketServer({
+     noServer: true
+   })), wss => Effect.callback(resume => {
+     wss.close(() => resume(Effect.void));
+diff --git a/src/NodeHttpServer.ts b/src/NodeHttpServer.ts
+--- a/src/NodeHttpServer.ts
++++ b/src/NodeHttpServer.ts
+@@ -60,7 +60,7 @@
+ import * as NodeHttpPlatform from "./NodeHttpPlatform.ts"
+ import * as NodeMultipart from "./NodeMultipart.ts"
+ import * as NodeServices from "./NodeServices.ts"
+-import { NodeWS } from "./NodeSocket.ts"
++import { WebSocketServer } from "ws"
+ 
+ /**
+  * Creates a scoped `HttpServer` from a Node `http.Server`, starts listening
+@@ -116,7 +116,7 @@
+   const address = server.address()!
+ 
+   const wss = yield* Effect.acquireRelease(
+-    Effect.sync(() => new NodeWS.WebSocketServer({ noServer: true })),
++    Effect.sync(() => new WebSocketServer({ noServer: true })),
+     (wss) =>
+       Effect.callback<void>((resume) => {
+         wss.close(() => resume(Effect.void))
+@@ -214,7 +214,7 @@
+   E,
+   App extends Effect.Effect<HttpServerResponse, any, any> = Effect.Effect<HttpServerResponse, E, R>
+ >(
+-  lazyWss: Effect.Effect<NodeWS.WebSocketServer>,
++  lazyWss: Effect.Effect<WebSocketServer>,
+   httpEffect: Effect.Effect<HttpServerResponse, E, R>,
+   options: {
+     readonly scope: Scope.Scope

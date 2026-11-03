@@ -5,7 +5,7 @@ import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { EffectBridge } from "@/effect/bridge"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceState } from "@/effect/instance-state"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { Command } from "@/command"
 
 export const dynamicWorkflowHandlers = HttpApiBuilder.group(InstanceHttpApi, "dynamicWorkflow", (handlers) =>
@@ -55,19 +55,19 @@ export const dynamicWorkflowHandlers = HttpApiBuilder.group(InstanceHttpApi, "dy
       )
       .handle("state", () =>
         Effect.gen(function* () {
-          const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
-          const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
-          return {
-            runs: yield* Effect.promise(() => runtime.listRuns()),
-            named: yield* Effect.promise(() => runtime.listNamed()),
-          }
+          const directory = yield* InstanceState.directory
+          const { getDynamicWorkflowState, listDynamicWorkflowNames } = yield* Effect.promise(() => import("@/dynamic-workflow/state"))
+          return yield* Effect.all({
+            runs: Effect.promise(() => getDynamicWorkflowState(directory).listRuns()),
+            named: Effect.promise(() => listDynamicWorkflowNames(directory)),
+          }, { concurrency: "unbounded" })
         }),
       )
       .handle("named", () =>
         Effect.gen(function* () {
-          const { getDynamicWorkflowRuntime } = yield* Effect.promise(() => import("@/dynamic-workflow/runtime"))
-          const runtime = getDynamicWorkflowRuntime((yield* InstanceState.context).directory)
-          return yield* Effect.promise(() => runtime.listNamed())
+          const directory = yield* InstanceState.directory
+          const { listDynamicWorkflowNames } = yield* Effect.promise(() => import("@/dynamic-workflow/state"))
+          return yield* Effect.promise(() => listDynamicWorkflowNames(directory))
         }),
       )
       .handle("control", (ctx) =>

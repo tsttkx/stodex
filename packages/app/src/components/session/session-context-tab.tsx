@@ -180,7 +180,7 @@ export function SessionContextTab() {
       () => [ctx()?.message.id, ctx()?.input, messages().length, systemPrompt()],
       () => {
         const c = ctx()
-        if (!c?.input) return []
+        if (!c?.input || c.estimated) return []
         return estimateSessionContextBreakdown({
           messages: messages(),
           parts: sync().data.part as Record<string, Part[] | undefined>,
@@ -206,7 +206,7 @@ export function SessionContextTab() {
     { label: "context.stats.model", value: modelLabel },
     { label: "context.stats.limit", value: () => formatContextTokens(ctx()?.limit) },
     { label: "context.stats.totalTokens", value: () => formatContextTokens(getSessionTokenTotal(tokens())) },
-    { label: "context.stats.usage", value: () => formatter().percent(ctx()?.usage) },
+    { label: "context.stats.usage", value: () => `${ctx()?.estimated ? "≈ " : ""}${formatter().percent(ctx()?.usage)}` },
     { label: "context.stats.inputTokens", value: () => formatContextTokens(tokens()?.input) },
     { label: "context.stats.outputTokens", value: () => formatContextTokens(tokens()?.output) },
     { label: "context.stats.reasoningTokens", value: () => formatContextTokens(tokens()?.reasoning) },

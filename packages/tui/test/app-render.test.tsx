@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { PassThrough } from "node:stream"
 import { getTheme, instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
 import type { GlobalEvent, SessionMessage } from "@stodex-ai/sdk/v2"
@@ -1047,7 +1047,7 @@ test("Team panel opens the real member transcript, messages its Session and inte
       .filter((request) => request.method === "PATCH" && request.url.endsWith(`/session/${child.id}`))
       .at(-1)!
       .json()
-    expect(policy.metadata.permissionMode).toBe("plan")
+    expect(policy.permissionMode).toBe("plan")
     expect(policy.permission).toContainEqual({ permission: "bash", pattern: "rm *", action: "deny" })
     expect(policy.permission).toContainEqual({ permission: "edit", pattern: "*", action: "deny", origin: "mode" })
     expect(
@@ -3859,7 +3859,7 @@ test.each(["manual", "auto"].flatMap((reason) => ["0", "1"].map((fullscreen) => 
         },
       })
       emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
-      await waitForFrame(harness, (frame) => frame.includes("✻Conversationcompacted") && frame.includes("~25%"))
+      await waitForFrame(harness, (frame) => frame.includes(reason === "manual" ? "Compacted(" : "✻Conversationcompacted") && frame.includes("~25%"))
       expect(frontScreen(harness)).not.toContain("~60,000")
       expect(frontScreen(harness)).not.toContain("38%")
       await waitFor(() => inputs.at(-1)?.context_window.current_usage === null)
@@ -3956,7 +3956,7 @@ test.each(["manual", "auto"].flatMap((reason) => ["0", "1"].map((fullscreen) => 
         },
       )
       reconnect?.()
-      await waitForFrame(harness, (frame) => /~\d+%/.test(frame) && frame.includes("✻Conversationcompacted"))
+      await waitForFrame(harness, (frame) => /~\d+%/.test(frame) && frame.includes(reason === "manual" ? "Compacted(" : "✻Conversationcompacted"))
       expect(frontScreen(harness)).not.toMatch(/unknown|~25%|20%|38%|0%/)
       await waitFor(() => inputs.at(-1)?.context_window.current_usage === null)
       expect(inputs.at(-1)?.context_window.used_percentage).toBeNull()
@@ -4057,7 +4057,7 @@ test.each([false, true])(
       },
     })
     try {
-      await waitForFrame(harness, (frame) => frame.includes("~17%") && frame.includes("Conversationcompacted"))
+      await waitForFrame(harness, (frame) => frame.includes("~17%") && frame.includes("Compacted("))
       expect(frontScreen(harness)).not.toMatch(/unknown|38%|~0%/)
       await waitFor(() => requests.includes(`/api/session/${current.id}/context`))
       reconnect?.()
@@ -4391,6 +4391,38 @@ test("compact explains when there is no conversation to compact", async () => {
   }
 }, 15_000)
 
+test("compact reports insufficient history directly without a success animation", async () => {
+  const current = session("compact-insufficient", "Compacted session")
+  const fallback = agentsFetch()
+  const message = "Not enough messages to compact. Send a few more messages first, then try again."
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Keep existing context")])
+      if (pathname === `/api/session/${current.id}/compact`) return Response.json({
+        _tag: "ServiceUnavailableError", service: "session.compact", message: `Session compaction failed: ${message}`,
+      }, { status: 503 })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Keepexistingcontext"))
+    harness.stdin.write("/compact\r")
+    await waitFor(() => harness.appState()?.error === message)
+    expect(harness.appState()?.compactionCompletion?.[current.id]).toBeUndefined()
+    await waitForFrame(harness, (frame) => !frame.includes("Compactingconversation"))
+    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+100%/)
+    expect(frontScreen(harness)).not.toContain("Compaction failed:")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
 test("the rename command validates input, reports failures and persists the host session title", async () => {
   const current = session("rename-local-command", "Original session title")
   const fallback = agentsFetch()
@@ -4674,7 +4706,7 @@ test.each([
                     variants: { low: {}, high: { disabled: true } },
                     limit: { context: 10000 },
                   },
-                  plain: { id: "plain", name: "Plain Model", variants: {}, limit: { context: 10000 } },
+                  plain: { id: "plain", name: "Plain Model", capabilities: { reasoning: false }, effortInfo: { status: "unsupported", source: "catalog" }, variants: {}, limit: { context: 10000 } },
                 },
               },
             ],
@@ -4735,6 +4767,12 @@ test.each([
       command("/model")
       await waitForFrame(harness, (frame) => frame.includes("Selectmodel"))
       harness.stdin.write("\u001b[B")
+      await waitForFrame(harness, (frame) => frame.includes("Higheffortisunavailable"))
+      harness.stdin.write("\r")
+      await Bun.sleep(50)
+      expect(harness.appState()?.variant).toBe("high")
+      expect(harness.appState()?.modelID).toBe("test/first")
+      harness.stdin.write("\u001b[D")
       await waitForFrame(harness, (frame) => frame.includes("Loweffort(default)"))
       harness.stdin.write("\r")
       await waitForFrame(harness, (frame) => frame.includes("EffortSecond·low") && !frame.includes("Selectmodel"))
@@ -5176,6 +5214,42 @@ test("the Claude config command uses the upstream output style picker with Stode
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
+  }
+}, 20_000)
+
+test("the prompt loads its external editor on demand and restores editable input", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "stodex-prompt-editor-"))
+  const editor = join(directory, "edit.cjs")
+  await writeFile(editor, 'const fs = require("node:fs"); const file = process.argv.at(-1); fs.appendFileSync(file, " EDITED");')
+  const previousEditor = process.env.EDITOR
+  const previousVisual = process.env.VISUAL
+  process.env.EDITOR = `"${process.execPath}" "${editor}"`
+  delete process.env.VISUAL
+  getExternalEditor.cache.clear()
+  const harness = renderTestApp({ fetch: agentsFetch(), trackState: true })
+  const previousInstance = instances.get(process.stdout)
+  try {
+    await waitFor(() => harness.appState()?.loading === false)
+    const inkInstance = instances.get(harness.stdout as unknown as NodeJS.WriteStream)
+    if (!inkInstance) throw new Error("Missing test Ink instance")
+    instances.set(process.stdout, inkInstance)
+    harness.stdin.write("EDITOR_INPUT")
+    await waitForFrame(harness, frame => frame.includes("EDITOR_INPUT"))
+    harness.stdin.write("\u0007")
+    await waitForFrame(harness, frame => frame.includes("EDITOR_INPUTEDITED"))
+    harness.stdin.write("_AFTER")
+    await waitForFrame(harness, frame => frame.includes("EDITOR_INPUTEDITED_AFTER"))
+  } finally {
+    if (previousInstance) instances.set(process.stdout, previousInstance)
+    else instances.delete(process.stdout)
+    harness.instance.unmount()
+    harness.instance.cleanup()
+    if (previousEditor === undefined) delete process.env.EDITOR
+    else process.env.EDITOR = previousEditor
+    if (previousVisual === undefined) delete process.env.VISUAL
+    else process.env.VISUAL = previousVisual
+    getExternalEditor.cache.clear()
+    await rm(directory, { recursive: true, force: true })
   }
 }, 20_000)
 
@@ -8312,7 +8386,7 @@ test("Exit Plan uses the dedicated CCB approval instead of the question dialog",
     expect(harness.appState()?.permissionMode).toBe("auto")
     expect(sessionUpdates).toContainEqual(
       expect.objectContaining({
-        metadata: { permissionMode: "auto" },
+        permissionMode: "auto",
         permission: expect.arrayContaining([
           { permission: "edit", pattern: "*", action: "allow", origin: "mode" },
           { permission: "bash", pattern: "*", action: "ask", origin: "mode" },
@@ -8521,6 +8595,79 @@ test("Claude custom status line renders after the existing footer and receives t
   }
 })
 
+test("context surfaces follow a local model selection and same-ID catalog capacity updates", async () => {
+  const current = {
+    ...session("context-model-refresh", "Context model refresh"),
+    model: { providerID: "old", id: "model", variant: "high" },
+  }
+  const fallback = agentsFetch()
+  let context = 65_536
+  let source: "fallback" | "endpoint" = "fallback"
+  let emit: (event: GlobalEvent) => void = () => {}
+  const inputs: { model: { id: string; display_name: string }; context_window: { context_window_size: number; used_percentage: number } }[] = []
+  const writes: string[] = []
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true, trackActions: true, columns: 120,
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (value.method !== "GET" && pathname !== "/config/statusline") writes.push(pathname)
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/session/${current.id}/message`) return Response.json([
+        assistantMessage(current.id, "Previous usage", 32_768, 1, 0),
+      ])
+      if (pathname === "/config/providers") return Response.json({ providers: [
+        { id: "old", name: "Previous provider", models: { model: {
+          id: "model", name: "Previous model", limit: { context: 131_072, output: 8192 },
+          variants: { high: {} }, contextInfo: { source: "catalog" },
+        } } },
+        { id: "custom", name: "Custom provider", models: { model: {
+          id: "model", name: "Selected custom model", limit: { context, output: 8192 },
+          variants: { high: {} }, contextInfo: { source },
+        } } },
+      ], default: {} })
+      if (pathname === `/api/session/${current.id}/context/request`) return Response.json({ data: {
+        model: { providerID: "old", modelID: "model", context: 65_536, input: 65_536, output: 8192 },
+        system: [], messages: [], tools: [], availableTools: [],
+      } })
+      if (pathname === "/path") return Response.json({}, { status: 503 })
+      if (pathname === "/api/skill") return Response.json({ data: [] })
+      if (pathname === "/config/statusline") {
+        inputs.push((await value.json()).input)
+        return Response.json({ configured: true, text: "context-status" })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => harness.appState()?.loading === false && inputs.at(-1)?.context_window.context_window_size === 131_072)
+    harness.appActions()!.setModel(harness.appState()!.models.find(model => model.providerID === "custom")!)
+    await waitFor(() => inputs.at(-1)?.model.display_name === "Selected custom model")
+    expect(inputs.at(-1)?.context_window).toMatchObject({ context_window_size: 65_536, used_percentage: 50 })
+    await waitFor(() => frontScreen(harness).includes("50% local budget"))
+    const selected = await harness.appActions()!.getContextData({ sessionID: current.id })
+    expect(selected).toMatchObject({ model: "Selected custom model", rawMaxTokens: 65_536, contextInfo: { source: "fallback" } })
+
+    context = 1_048_576
+    source = "endpoint"
+    emit({ payload: { type: "catalog.updated", properties: {} } })
+    await waitFor(() => inputs.at(-1)?.context_window.context_window_size === 1_048_576)
+    expect(inputs.at(-1)?.context_window.used_percentage).toBe(3)
+    await waitFor(() => !frontScreen(harness).includes("local budget"))
+    const refreshed = await harness.appActions()!.getContextData({ sessionID: current.id })
+    expect(refreshed).toMatchObject({ model: "Selected custom model", rawMaxTokens: 1_048_576, contextInfo: { source: "endpoint" } })
+    expect(harness.appState()?.modelID).toBe("custom/model")
+    expect(harness.appState()?.variant).toBe("high")
+    expect(harness.appState()?.sessions.find(session => session.id === current.id)?.model).toEqual(current.model)
+    expect(writes.filter(path => path.endsWith("/model") || path.endsWith("/prompt"))).toEqual([])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("Claude custom status line debounces permission changes, aborts stale work, and hides in short fullscreen", async () => {
   const previousFullscreen = process.env.CLAUDE_CODE_NO_FLICKER
   process.env.CLAUDE_CODE_NO_FLICKER = "1"
@@ -8669,7 +8816,7 @@ test("the CCB context command renders locally without creating a session or call
     const output = await waitForFrame(harness, (frame) => frame.includes("ContextUsage"))
 
     expect(output).toContain("ContextUsage")
-    expect(output).toContain("❯/context")
+    expect(output).toContain("/context")
     expect(output).toContain("⎿ContextUsage")
     expect(output).toContain("DeepSeekV4Flash(New)")
     expect(output).toContain("model")
@@ -8745,7 +8892,7 @@ for (const fullscreen of ["0", "1"]) {
         for (const character of "/context") harness.stdin.write(character)
         harness.stdin.write("\r")
         await waitFor(() => requested)
-        const waiting = await waitForFrame(harness, (frame) => frame.includes("❯/context"))
+        const waiting = await waitForFrame(harness, (frame) => frame.includes("/context"))
         expect(waiting).not.toContain("ContextUsage")
         pending.resolve(Response.json({ data: null }))
         const output = await waitForFrame(harness, (frame) => frame.includes("ContextUsage"))
@@ -8861,7 +9008,7 @@ test("the CCB context command cannot publish a delayed result into a cleared ses
     pending.resolve(Response.json({ data: null }))
     await Bun.sleep(200)
     expect(await currentFrame(harness)).not.toContain("ContextUsage")
-    expect(await currentFrame(harness)).not.toContain("❯/context")
+    expect(await currentFrame(harness)).not.toContain("/context")
   } finally {
     pending.resolve(Response.json({ data: null }))
     harness.instance.unmount()
@@ -8874,6 +9021,8 @@ test("the CCB context command stays before replies that arrive later", async () 
   const before = assistantMessage(current.id, "BEFORE_CONTEXT_REPLY", 100, 20, 0, undefined, "before-context")
   const history = [before]
   const fallback = agentsFetch()
+  const rename = Promise.withResolvers<Response>()
+  let renaming = false
   let subscribed = false
   let emit: (event: GlobalEvent) => void = () => {}
   const harness = renderTestApp({
@@ -8893,6 +9042,13 @@ test("the CCB context command stays before replies that arrive later", async () 
       const pathname = new URL(value.url).pathname
       if (pathname === "/session") return Response.json([current])
       if (pathname === `/session/${current.id}` && value.method === "GET") return Response.json(current)
+      if (pathname === `/session/${current.id}` && value.method === "PATCH") {
+        if ((await value.json()).title === "FIRST_COMMAND") {
+          renaming = true
+          return rename.promise
+        }
+        return Response.json(current)
+      }
       if (pathname === "/session/status") return Response.json({})
       if (pathname === `/session/${current.id}/todo`) return Response.json([])
       if (pathname === `/api/session/${current.id}/message`) return Response.json([])
@@ -8905,6 +9061,11 @@ test("the CCB context command stays before replies that arrive later", async () 
   try {
     await waitFor(() => subscribed)
     await waitForFrame(harness, (frame) => frame.includes("BEFORE_CONTEXT_REPLY"))
+    for (const character of "/rename FIRST_COMMAND") harness.stdin.write(character)
+    await waitForFrame(harness, frame => frame.includes("/renameFIRST_COMMAND"))
+    harness.stdin.write("\r")
+    await waitFor(() => renaming)
+    await waitForFrame(harness, frame => frame.includes("MessageStodex"))
     for (const character of "/context") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("ContextUsage"))
@@ -8924,14 +9085,18 @@ test("the CCB context command stays before replies that arrive later", async () 
     await waitFor(
       () => harness.appState()?.messages[current.id]?.some((message) => message.info.id === after.info.id) === true,
     )
+    rename.resolve(Response.json({ ...current, title: "FIRST_COMMAND" }))
 
     const frame = await waitForFrame(
       harness,
-      (value) => value.includes("ContextUsage") && value.includes("AFTER_CONTEXT_REPLY"),
+      (value) => value.includes("Sessionrenamedto:FIRST_COMMAND") && value.includes("ContextUsage") && value.includes("AFTER_CONTEXT_REPLY"),
     )
     expect(frame.match(/ContextUsage/g)).toHaveLength(1)
+    expect(frame.indexOf("BEFORE_CONTEXT_REPLY")).toBeLessThan(frame.indexOf("Sessionrenamedto:FIRST_COMMAND"))
+    expect(frame.indexOf("Sessionrenamedto:FIRST_COMMAND")).toBeLessThan(frame.indexOf("ContextUsage"))
     expect(frame.indexOf("ContextUsage")).toBeLessThan(frame.indexOf("AFTER_CONTEXT_REPLY"))
   } finally {
+    rename.resolve(Response.json(current))
     harness.instance.unmount()
     harness.instance.cleanup()
   }
@@ -9045,6 +9210,7 @@ test.each(["yes", "yes_all", "no"] as const)(
 test("the MCP slash command opens configured servers in the real app", async () => {
   const fallback = agentsFetch()
   const harness = renderTestApp({
+    trackState: true,
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       if (new URL(value.url).pathname === "/mcp/inspect")
@@ -9056,11 +9222,21 @@ test("the MCP slash command opens configured servers in the real app", async () 
   })
   try {
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex"))
+    const before = frontScreen(harness).split("\n")
+    const inputRow = before.findIndex(line => line.includes("Message Stodex"))
+    expect(inputRow).toBeGreaterThanOrEqual(0)
     for (const character of "/mcp") harness.stdin.write(character)
     harness.stdin.write("\r")
     await waitForFrame(harness, (frame) => frame.includes("ManageMCPservers") && frame.includes("alpha"))
     harness.stdin.write("\u001b")
     await waitForFrame(harness, (frame) => frame.includes("MessageStodex") && !frame.includes("ManageMCPservers"))
+    expect(harness.appState()?.notifications.current).toBeNull()
+    const after = (await currentScreen(harness)).split("\n")
+    expect(after).toHaveLength(before.length)
+    expect(after[inputRow]).toBe(before[inputRow])
+    expect(after.join("\n")).not.toContain("MCP dialog dismissed")
+    harness.stdin.write("draft")
+    await waitForFrame(harness, frame => frame.includes("draft"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -9621,7 +9797,7 @@ test("the Claude /terminal-setup command uses the source native CSI-u result", a
   process.env.TERM_PROGRAM = "WezTerm"
   delete process.env.CURSOR_TRACE_ID
   delete process.env.VSCODE_GIT_ASKPASS_MAIN
-  const harness = renderTestApp()
+  const harness = renderTestApp({ fetch: agentsFetch(), rows: 75, columns: 120 })
   try {
     await waitFor(() => text(harness.chunks).includes("shift+tabtocycle"))
     for (const character of "/terminal-setup") {
@@ -9633,6 +9809,11 @@ test("the Claude /terminal-setup command uses the source native CSI-u result", a
       harness,
       (frame) => frame.includes("Shift+EnterisnativelysupportedinWezTerm") && frame.includes("Noconfigurationneeded"),
     )
+    for (const character of "/context") harness.stdin.write(character)
+    harness.stdin.write("\r")
+    const combined = await waitForFrame(harness, frame => frame.includes("/context") && (frame.includes("ContextUsage") || frame.includes("Nomodel")))
+    expect(combined.indexOf("Noconfigurationneeded")).toBeGreaterThan(-1)
+    expect(combined.indexOf("Noconfigurationneeded")).toBeLessThan(combined.indexOf("/context"))
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -9643,7 +9824,7 @@ test("the Claude /terminal-setup command uses the source native CSI-u result", a
     if (previousAskpass === undefined) delete process.env.VSCODE_GIT_ASKPASS_MAIN
     else process.env.VSCODE_GIT_ASKPASS_MAIN = previousAskpass
   }
-})
+}, 15_000)
 
 test("the Claude /insights command uses isolated bounded queries and writes the local source report", async () => {
   const config = await mkdtemp(join(tmpdir(), "stodex-insights-app-"))
@@ -9786,14 +9967,16 @@ test("resumed conversation responds to shift+tab while saving and remains usable
       if (current && value.method === "PATCH") {
         const body = (await value.json()) as {
           metadata?: Record<string, unknown>
+          permissionMode?: string
           permission?: typeof current.permission
         }
-        const mode = body.metadata?.permissionMode
+        const mode = body.permissionMode ?? body.metadata?.permissionMode
         if (current.id === selected.id && typeof mode === "string") {
           saves.push(mode)
           if (mode === "acceptEdits") await gate.promise
         }
-        const updated = { ...current, ...body }
+        const updated = { ...current, ...body, metadata: { ...(body.metadata ?? current.metadata),
+          ...(body.permissionMode ? { permissionMode: body.permissionMode } : {}) } }
         sessions.set(current.id, updated)
         return Response.json(updated)
       }
@@ -9862,13 +10045,13 @@ test("the effort slash command opens Claude's model effort control", async () =>
       await Bun.sleep(10)
     }
     harness.stdin.write("\r")
-    await waitForFrame(harness, (frame) => frame.includes("Effortnotsupported")).catch((error) => {
+    await waitForFrame(harness, (frame) => frame.includes("Effortcapabilityunknown")).catch((error) => {
       throw new Error(`${error}\noutput: ${text(harness.chunks).slice(-5000)}`)
     })
 
     const output = frontScreen(harness).replace(/\s/g, "")
     expect(output).toContain("Effort")
-    expect(output).toContain("Effortnotsupported")
+    expect(output).toContain("Effortcapabilityunknown")
     expect(output).not.toContain("Faster")
     expect(output).not.toContain("ultracode")
     expect(output).not.toContain("Effortlevel:auto")
@@ -11243,6 +11426,8 @@ test("switching models clears an effort variant the target model does not suppor
                     id: "plain",
                     providerID: "test",
                     name: "Plain model",
+                    capabilities: { reasoning: false },
+                    effortInfo: { status: "unsupported", source: "catalog" },
                     limit: { context: 128_000, output: 8_192 },
                   },
                 },
@@ -17345,17 +17530,53 @@ test("the real prompt only renders current-directory files and folders after at-
       harness.stdin.write(character)
       await Bun.sleep(10)
     }
-    await waitFor(() => requested.some((path) => path.startsWith("/find/file?query=review"))).catch((error) => {
+    await waitFor(() => requested.some(path => path.startsWith("/find/file?") && path.includes("query=review"))).catch((error) => {
       throw new Error(`${error}\nrequests: ${requested.join(", ")}\noutput: ${text(harness.chunks).slice(-1200)}`)
     })
-    const completion = await waitForFrame(harness, (frame) => frame.includes("docs/"))
-    expect(completion).toContain("docs/")
+    const completion = await waitForFrame(harness, (frame) => frame.includes(`docs${sep}`))
+    expect(completion).toContain(`docs${sep}`)
     expect(completion).not.toContain("AGENT_MUST_NOT_APPEAR_IN_AT_COMPLETION")
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
   }
 })
+
+test("bare at-sign lists the current directory and Enter inserts the highlighted path", async () => {
+  const fallback = agentsFetch()
+  const submitted: string[] = []
+  const harness = renderTestApp({
+    fetch: async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      const url = new URL(request.url)
+      if (url.pathname === "/file" && url.searchParams.get("path") === ".") {
+        return Response.json([".codex", ".claude", ".agents", "with space.md"].map(name => ({
+          name, path: name, absolute: name, type: name.endsWith(".md") ? "file" : "directory", ignored: false,
+        })))
+      }
+      if (request.method === "POST" && /\/session(?:$|\/.*prompt)/.test(url.pathname)) submitted.push(url.pathname)
+      return fallback(request)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("MessageStodex"))
+    harness.stdin.write("@")
+    await waitForFrame(harness, frame => frame.includes(`+.agents${sep}`))
+    const rows = frontScreen(harness).split("\n")
+    expect(rows.findIndex(line => line.includes(".agents"))).toBeLessThan(rows.findIndex(line => line.includes("❯") && line.includes("@")))
+    expect(rows.find(line => line.includes(".agents"))).not.toContain("❯")
+    harness.stdin.write("\u001b[B")
+    await waitForFrame(harness, frame => frame.includes(`❯+.agents${sep}`))
+    harness.stdin.write("\u001b[B\r")
+    await waitForFrame(harness, frame => frame.includes(`@.claude${sep}`) && !frame.includes("+.agents"))
+    harness.stdin.write("next")
+    await waitFor(() => frontScreen(harness).includes(`@.claude${sep} next`))
+    expect(submitted).toEqual([])
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
 
 test("the CCB task footer opens and steers a background agent without switching the host session", async () => {
   const now = Date.now()
@@ -19391,7 +19612,24 @@ function renderChildAgentApp(
       if (options?.statusLine && pathname === "/config/statusline") return options.statusLine(value)
       if (options?.compact && pathname.endsWith("/compact")) return options.compact(value)
       if (pathname === "/session") return Response.json([root, ...children])
-      if (pathname === `/session/${root.id}`) return Response.json(root)
+      const current = [root, ...children].find((item) => pathname === `/session/${item.id}`)
+      if (current) {
+        if (value.method === "PATCH") {
+          const body = await value.json() as {
+            metadata?: Record<string, unknown>
+            permissionMode?: PermissionMode
+            permission?: AppState["sessions"][number]["permission"]
+          }
+          Object.assign(current, {
+            ...(body.permission === undefined ? {} : { permission: body.permission }),
+            metadata: {
+              ...(body.metadata ?? current.metadata),
+              ...(body.permissionMode === undefined ? {} : { permissionMode: body.permissionMode }),
+            },
+          })
+        }
+        return Response.json(current)
+      }
       if (pathname === "/session/status")
         return Response.json(
           Object.fromEntries([
@@ -19744,6 +19982,10 @@ function renderTestApp(options?: {
 const loadBindings = () => ({
   bindings: parseBindings([
     ...DEFAULT_BINDINGS.filter((block) => block.context === "EffortPanel" || block.context === "Task"),
+    {
+      context: "Chat",
+      bindings: { "ctrl+g": "chat:externalEditor" },
+    },
     {
       context: "Global",
       bindings: {
@@ -20365,6 +20607,81 @@ test("compact progress follows Claude phases, system colors and streamed counter
   }
 }, 20_000)
 
+test.each(["instant", "before-paint", "during-finish", "next-turn"])("compact completion waits for painted frames when %s", async (delay) => {
+  const current = session(`compact-paint-${delay}`, "Compact paint")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  const observed = { read: () => "", frames: [] as { at: number; percent: number }[], hiddenAt: 0 }
+  const harness = renderTestApp({
+    args: { sessionID: current.id },
+    trackState: true,
+    onFrame: () => {
+      const screen = observed.read()
+      const progress = screen.match(/[▰▱]+\s+(\d+)%/)
+      if (progress && screen.includes("Conversation compacted")) {
+        observed.frames.push({ at: performance.now(), percent: Number(progress[1]) })
+      }
+      if (!progress && observed.frames.length > 0 && !observed.hiddenAt) observed.hiddenAt = performance.now()
+    },
+    events: { subscribe: async (handler) => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === "/session/status") return Response.json({})
+      if (pathname === `/session/${current.id}/message`) return Response.json([userMessage(current.id, "Paint boundary context")])
+      return fallback(value)
+    },
+  })
+  observed.read = () => frontScreen(harness)
+  const ink = instances.get(harness.stdout as unknown as NodeJS.WriteStream)!
+  const start = () => emit({ payload: { type: "session.next.compaction.started", properties: {
+    timestamp: Date.now(), sessionID: current.id, messageID: "paint-summary", reason: delay === "next-turn" ? "auto" : "manual",
+  } } } as GlobalEvent)
+  const end = () => emit({ payload: { type: "session.next.compaction.ended", properties: {
+    timestamp: Date.now(), sessionID: current.id, messageID: "paint-summary", reason: delay === "next-turn" ? "auto" : "manual", text: "Paint summary", recent: "",
+  } } } as GlobalEvent)
+  try {
+    await waitForFrame(harness, (frame) => frame.includes("Paintboundarycontext"))
+    if (delay === "before-paint" || delay === "next-turn") ink.pause()
+    start()
+    if (delay === "during-finish") {
+      await waitForFrame(harness, (frame) => frame.includes("Compactingconversation"))
+      ink.pause()
+    }
+    end()
+    if (delay === "next-turn") {
+      emit({ payload: { type: "session.next.step.started", properties: {
+        timestamp: Date.now(), sessionID: current.id, assistantMessageID: "after-paint-summary",
+        agent: "general", model: { providerID: "test", id: "model" },
+      } } } as GlobalEvent)
+      await waitFor(() => harness.appState()?.liveActivity[current.id]?.assistantMessageID === "after-paint-summary")
+    }
+    if (delay !== "instant") {
+      await Bun.sleep(1_200)
+      expect(observed.frames).toHaveLength(0)
+      expect(harness.appState()?.compactionCompletion?.[current.id]?.dismissed).not.toBe(true)
+      ink.resume()
+    }
+    await waitFor(() => observed.frames.some((frame) => frame.percent === 100))
+    expect(observed.frames[0]?.percent).toBe(0)
+    expect(observed.frames.some((frame) => frame.percent > 0 && frame.percent < 100)).toBe(true)
+    await waitFor(() => observed.hiddenAt > 0)
+    expect(observed.hiddenAt - observed.frames[0]!.at).toBeGreaterThanOrEqual(900)
+    expect(observed.hiddenAt - observed.frames.find((frame) => frame.percent === 100)!.at).toBeGreaterThanOrEqual(250)
+    expect(harness.appState()?.compactionCompletion?.[current.id]?.dismissed).toBe(true)
+    // Subsequent history/state renders must not replay the completion tail.
+    harness.stdout.emit("resize")
+    await Bun.sleep(150)
+    expect(frontScreen(harness)).not.toMatch(/[▰▱]+\s+\d+%/)
+  } finally {
+    ink.resume()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15_000)
+
 test("compact progress clears on failure and cancellation without leaking across sessions", async () => {
   const current = session("compact-cleanup", "Compact cleanup")
   const fallback = agentsFetch()
@@ -20776,7 +21093,7 @@ test.each(["fast", "streamed"])(
       expect(frontScreen(harness)).not.toContain("esc to interrupt")
       await waitForFrame(harness, (frame) => /[▰▱]+100%/.test(frame))
       await waitForFrame(harness, (frame) => !/[▰▱]+\d+%/.test(frame))
-      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toBe(completion)
+      expect(harness.appState()?.compactionCompletion?.[harness.current.id]).toEqual({ ...completion, dismissed: true })
       expect(harness.requests).toHaveLength(1)
     } finally {
       harness.cleanupCompact()
@@ -20901,8 +21218,9 @@ test("compact completion belongs to its attempt and never replays after new work
         },
       },
     })
-    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id] === undefined)
-    expect(harness.appState()?.liveActivity[harness.current.id]?.assistantMessageID).toBe("completion-next-step")
+    expect(harness.appState()?.compactionCompletion?.[harness.current.id]?.messageID).toBe(harness.properties(2).messageID)
+    await waitFor(() => harness.appState()?.liveActivity[harness.current.id]?.assistantMessageID === "completion-next-step")
+    await waitFor(() => harness.appState()?.compactionCompletion?.[harness.current.id]?.dismissed === true)
     const automatic = {
       ...harness.properties(2),
       messageID: "completion-next-auto",
@@ -22545,8 +22863,9 @@ for (const fullscreen of ["0", "1"])
         (frame) => !frame.includes("RunningPostCompacthooks") && !frame.includes("Compactingconversation"),
       )
       expect(harness.appState()?.compactionProgress?.[current.id]).toBeUndefined()
-      expect(harness.appState()?.compactionCompletion?.[current.id]).toBeUndefined()
+        expect(harness.appState()?.compactionCompletion?.[current.id]?.messageID).toBe(properties.messageID)
       expect(harness.appState()?.liveActivity[current.id]?.mode).toBe("requesting")
+        await waitFor(() => harness.appState()?.compactionCompletion?.[current.id]?.dismissed === true)
       expect(harness.appState()?.error).toBeUndefined()
     } finally {
       harness.instance.unmount()

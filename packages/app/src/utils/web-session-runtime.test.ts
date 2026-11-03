@@ -452,7 +452,27 @@ describe("Web V2 runtime", () => {
       "msg_compact",
     )
     compact.resolve(Response.json({}))
-    await running
+    expect(await running).toBe(false)
+  })
+
+  test("compaction carries exact focus instructions and preserves Grok 4.7 high selection", async () => {
+    using server = await fixture()
+    const customInstructions = "保留约束 & source references\nDo not change model or effort"
+    expect(await server.runtime.compact({ ...prompt("unused", "grok-4.7"), requestID: "msg_focus", customInstructions })).toBe(true)
+    const compact = server.requests.find(request => request.path.endsWith("/compact"))!
+    expect(compact.query.get("customInstructions")).toBe(customInstructions)
+    expect(compact.query.get("requestID")).toBe("msg_focus")
+    expect(server.requests.find(request => request.path.endsWith("/model"))?.body).toMatchObject({ model: { id: "grok-4.7", variant: "high" } })
+    expect(server.requests.some(request => request.path.endsWith("/prompt") || request.path.endsWith("/submit"))).toBe(false)
+  })
+
+  test("failed compaction releases the runtime queue so a later retry can run", async () => {
+    let attempts = 0
+    using server = await fixture(request => request.path.endsWith("/compact") && ++attempts === 1
+      ? Response.json({ message: "Not enough messages to compact." }, { status: 503 }) : undefined)
+    await expect(server.runtime.compact({ ...prompt("unused"), requestID: "first" })).rejects.toBeDefined()
+    expect(await server.runtime.compact({ ...prompt("unused"), requestID: "second" })).toBe(true)
+    expect(attempts).toBe(2)
   })
 
   test("manual shell keeps its existing API and can still be stopped from Web", async () => {

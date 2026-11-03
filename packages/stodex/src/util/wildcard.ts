@@ -1,4 +1,5 @@
-import { sortBy, pipe } from "remeda"
+import { sortBy } from "remeda/operations/sortBy"
+import { pipe } from "remeda/operations/pipe"
 
 export function match(str: string, pattern: string) {
   if (str) str = str.replaceAll("\\", "/")

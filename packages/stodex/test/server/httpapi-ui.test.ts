@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { symlink } from "node:fs/promises"
 import { describe, expect } from "bun:test"
 import { Flag } from "@stodex-ai/core/flag/flag"
@@ -92,88 +93,50 @@ function app(input?: { password?: string; username?: string }) {
   }
 }
 
-function uiApp(input?: {
+const uiApp = Effect.fn("test.uiApp")(function* (input?: {
   password?: string
   username?: string
-  client?: Layer.Layer<HttpClient.HttpClient>
   disableEmbeddedWebUi?: boolean
+  client?: Layer.Layer<HttpClient.HttpClient>
 }) {
-  const handler = HttpRouter.toWebHandler(
-    HttpRouter.use((router) =>
-      Effect.gen(function* () {
-        const fs = yield* FSUtil.Service
-        const client = yield* HttpClient.HttpClient
-        const flags = yield* RuntimeFlags.Service
-        yield* router.add("*", "/*", (request) =>
-          serveUIEffect(request, { fs, client, disableEmbeddedWebUi: flags.disableEmbeddedWebUi }),
-        )
-      }),
-    ).pipe(
-      Layer.provide(uiAuthorizationRouterMiddleware.layer.pipe(Layer.provide(authConfigLayer(input)))),
-      Layer.provide([
-        fsUtilLayer,
-        input?.client ?? httpClient(new Response("ui")),
-        RuntimeFlags.layer({ disableEmbeddedWebUi: input?.disableEmbeddedWebUi ?? false }),
-        HttpServer.layerServices,
-      ]),
-    ),
-    { disableLogger: true },
-  ).handler
-  return {
-    request(input: string | URL | Request, init?: RequestInit) {
-      return Effect.promise(() =>
-        Promise.resolve(
-          handler(
-            input instanceof Request ? input : new Request(new URL(input, "http://localhost"), init),
-            HttpApiApp.context,
-          ),
-        ),
-      )
-    },
+  const directory = yield* tmpdirScoped()
+  const fixtures = {
+    "index.html": "<html><title>Stodex</title></html>",
+    "assets/main.js": "export {}",
+    "assets/main.css": "body {}",
+    "assets/font.woff2": "font",
+    "favicon.svg": "<svg/>",
+    "site.webmanifest": "{}",
   }
-}
-
-function routeOrderingApp() {
-  let proxiedUrl: string | undefined
-  const handler = HttpRouter.toWebHandler(
+  yield* Effect.promise(() => Promise.all(Object.entries(fixtures).map(([name, body]) => Bun.write(path.join(directory, name), body))))
+  const files = yield* Effect.promise(() => localUI(directory))
+  if (!files) throw new Error("Missing local Stodex UI fixture")
+  const server = HttpRouter.toWebHandler(
     HttpRouter.use((router) =>
       Effect.gen(function* () {
         const fs = yield* FSUtil.Service
-        const client = yield* HttpClient.HttpClient
-        const flags = yield* RuntimeFlags.Service
         yield* router.add("GET", "/session/:sessionID", () =>
           Effect.succeed(HttpServerResponse.jsonUnsafe({ error: "Not Found" }, { status: 404 })),
         )
-        yield* router.add("*", "/*", (request) =>
-          serveUIEffect(request, { fs, client, disableEmbeddedWebUi: flags.disableEmbeddedWebUi }),
-        )
+        yield* router.add("*", "/*", (request) => input?.disableEmbeddedWebUi
+          ? serveUIEffect(request, { fs, disableEmbeddedWebUi: true })
+          : serveEmbeddedUIEffect(new URL(request.url, "http://localhost").pathname, fs, files))
       }),
     ).pipe(
-      Layer.provide([
-        fsUtilLayer,
-        RuntimeFlags.layer({ disableEmbeddedWebUi: true }),
-        httpClient(new Response("ui"), (request) => {
-          proxiedUrl = request.url
-        }),
-        HttpServer.layerServices,
-      ]),
+      Layer.provide(uiAuthorizationRouterMiddleware.layer.pipe(Layer.provide(authConfigLayer(input)))),
+      Layer.provide([fsUtilLayer, input?.client ?? Layer.empty, HttpServer.layerServices]),
     ),
     { disableLogger: true },
-  ).handler
+  )
+  yield* Effect.addFinalizer(() => Effect.promise(() => server.dispose()))
   return {
-    proxiedUrl: () => proxiedUrl,
     request(input: string | URL | Request, init?: RequestInit) {
-      return Effect.promise(() =>
-        Promise.resolve(
-          handler(
-            input instanceof Request ? input : new Request(new URL(input, "http://localhost"), init),
-            HttpApiApp.context,
-          ),
-        ),
-      )
+      return Effect.promise(() => Promise.resolve(server.handler(
+        input instanceof Request ? input : new Request(new URL(input, "http://localhost"), init), HttpApiApp.context,
+      )))
     },
   }
-}
+})
 
 function httpClient(response: Response, onRequest?: (request: HttpClientRequest.HttpClientRequest) => void) {
   return Layer.succeed(
@@ -190,176 +153,42 @@ function responseText(response: Response) {
 }
 
 describe("HttpApi UI fallback", () => {
-  it.live("keeps local server credentials out of the public asset proxy", () =>
-    Effect.gen(function* () {
-      const requests: HttpClientRequest.HttpClientRequest[] = []
-      const response = yield* uiApp({
-        password: "local-server-password",
-        disableEmbeddedWebUi: true,
-        client: httpClient(new Response("asset"), (request) => requests.push(request)),
-      }).request("/assets/main.js", {
-        headers: {
-          authorization: `Basic ${btoa("stodex:local-server-password")}`,
-          cookie: "local-session=private",
-          referer: `http://localhost/?auth_token=${btoa("stodex:local-server-password")}`,
-        },
-      })
-      expect(response.status).toBe(200)
-      expect(requests).toHaveLength(1)
-      expect(requests[0]?.headers.authorization).toBeUndefined()
-      expect(requests[0]?.headers.cookie).toBeUndefined()
-      expect(requests[0]?.headers.referer).toBeUndefined()
-    }),
-  )
-
-  it.live("keeps query authentication local while preserving asset query parameters", () =>
+  it.live("a server without Web assets stays local even for a credentialed session link", () =>
     Effect.gen(function* () {
       const requests: string[] = []
-      const token = btoa("stodex:local-server-password")
-      const response = yield* uiApp({
-        password: "local-server-password",
+      const server = yield* uiApp({
         disableEmbeddedWebUi: true,
-        client: httpClient(new Response("asset"), (request) =>
-          requests.push(HttpClientRequest.toUrl(request).pipe(Option.getOrThrow).href),
-        ),
-      }).request(`/assets/main.js?auth_token=${token}&version=2&auth_token=${token}`)
-      expect(response.status).toBe(200)
-      expect(requests).toEqual(["https://app.opencode.ai/assets/main.js?version=2"])
+        client: httpClient(new Response("<title>Foreign site</title>"), request => requests.push(request.url)),
+      })
+      const response = yield* server.request("/?auth_token=private-test-token&directory=private-project&session=ses_example")
+      expect(requests).toEqual([])
+      expect(response.status).toBe(503)
+      expect(yield* responseText(response)).toContain("Stodex Web UI")
     }),
   )
 
-  for (const path of ["//other.invalid/asset.js", "///other.invalid/asset.js", "/assets/main.js?version=2&mode=dark"]) {
-    it.live(`keeps the UI upstream origin and query for ${path}`, () =>
-      Effect.gen(function* () {
-        const requests: string[] = []
-        const response = yield* uiApp({
-          disableEmbeddedWebUi: true,
-          client: httpClient(new Response("asset"), (request) =>
-            requests.push(HttpClientRequest.toUrl(request).pipe(Option.getOrThrow).href),
-          ),
-        }).request(new Request(`http://localhost${path}`))
-        expect(response.status).toBe(200)
-        expect(requests).toEqual([`https://app.opencode.ai${path}`])
-        expect(yield* responseText(response)).toBe("asset")
-      }),
-    )
-  }
-
-  it.live("serves the web UI through the HTTP API app", () =>
+  it.live("a development host discovers a local Web build after an initial miss in the same process", () =>
     Effect.gen(function* () {
-      let proxiedUrl: string | undefined
-
-      const response = yield* uiApp({
-        disableEmbeddedWebUi: true,
-        client: httpClient(
-          new Response("<html>stodex</html>", { headers: { "content-type": "text/html" } }),
-          (request) => {
-            proxiedUrl = request.url
-          },
-        ),
-      }).request("/")
-
-      expect(response.status).toBe(200)
-      expect(response.headers.get("content-type")).toContain("text/html")
-      expect(yield* responseText(response)).toBe("<html>stodex</html>")
-      expect(proxiedUrl).toBe("https://app.opencode.ai/")
+      const directory = yield* tmpdirScoped()
+      // Use the same checkout define as the cached Session host. Each bundle
+      // owns its discovery cache; the real checkout's Web build stays in place.
+      const build = yield* Effect.promise(() => Bun.build({
+        entrypoints: [fileURLToPath(new URL("../../src/server/shared/ui.ts", import.meta.url))],
+        outdir: path.join(directory, "host"),
+        target: "bun",
+        define: { STODEX_SOURCE_CLI: JSON.stringify(path.join(directory, "packages/stodex/src/cli.ts")) },
+      }))
+      if (!build.success) throw new AggregateError(build.logs, "UI discovery fixture failed to build")
+      const host: Pick<typeof import("../../src/server/shared/ui"), "embeddedUI"> = yield* Effect.promise(() =>
+        import(pathToFileURL(build.outputs[0]!.path).href))
+      expect(yield* Effect.promise(() => host.embeddedUI(false))).toBeNull()
+      const index = path.join(directory, "packages/app/dist/index.html")
+      yield* Effect.promise(() => Bun.write(index, "<title>Stodex</title>"))
+      const files = yield* Effect.promise(() => host.embeddedUI(false))
+      expect(files?.["index.html"]).toBe(index)
+      expect(yield* Effect.promise(() => host.embeddedUI(false))).toBe(files)
     }),
   )
-
-  it.live("strips upstream transfer encoding headers from proxied assets", () =>
-    Effect.gen(function* () {
-      let proxiedUrl: string | undefined
-
-      const response = yield* Effect.gen(function* () {
-        const fs = yield* FSUtil.Service
-        const client = yield* HttpClient.HttpClient
-        const flags = yield* RuntimeFlags.Service
-        return yield* serveUIEffect(HttpServerRequest.fromWeb(new Request("http://localhost/assets/app.js")), {
-          fs,
-          client,
-          disableEmbeddedWebUi: flags.disableEmbeddedWebUi,
-        })
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            RuntimeFlags.layer({ disableEmbeddedWebUi: true }),
-            Layer.succeed(
-              HttpClient.HttpClient,
-              HttpClient.make((request) => {
-                proxiedUrl = request.url
-                return Effect.succeed(
-                  HttpClientResponse.fromWeb(
-                    request,
-                    new Response("console.log('ok')", {
-                      headers: {
-                        "content-encoding": "br",
-                        "content-length": "999",
-                        "content-type": "text/javascript",
-                      },
-                    }),
-                  ),
-                )
-              }),
-            ),
-          ),
-        ),
-        Effect.map(HttpServerResponse.toWeb),
-      )
-
-      expect(response.status).toBe(200)
-      expect(proxiedUrl).toBe("https://app.opencode.ai/assets/app.js")
-      expect(response.headers.get("content-encoding")).toBeNull()
-      expect(response.headers.get("content-length")).not.toBe("999")
-      expect(response.headers.get("content-type")).toContain("text/javascript")
-      expect(yield* responseText(response)).toBe("console.log('ok')")
-    }),
-  )
-
-  // Regression for #25698 (Ope): upstream `transfer-encoding: chunked` was
-  // forwarded through the proxy while the proxy itself re-frames the body,
-  // causing browsers to fail with `ERR_INVALID_CHUNKED_ENCODING`.
-  it.live("strips upstream transfer-encoding header from proxied assets", () =>
-    Effect.gen(function* () {
-      const response = yield* Effect.gen(function* () {
-        const fs = yield* FSUtil.Service
-        const client = yield* HttpClient.HttpClient
-        const flags = yield* RuntimeFlags.Service
-        return yield* serveUIEffect(HttpServerRequest.fromWeb(new Request("http://localhost/")), {
-          fs,
-          client,
-          disableEmbeddedWebUi: flags.disableEmbeddedWebUi,
-        })
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            RuntimeFlags.layer({ disableEmbeddedWebUi: true }),
-            Layer.succeed(
-              HttpClient.HttpClient,
-              HttpClient.make((request) =>
-                Effect.succeed(
-                  HttpClientResponse.fromWeb(
-                    request,
-                    new Response("<html>stodex</html>", {
-                      headers: {
-                        "transfer-encoding": "chunked",
-                        "content-type": "text/html",
-                      },
-                    }),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Effect.map(HttpServerResponse.toWeb),
-      )
-
-      expect(response.status).toBe(200)
-      expect(response.headers.get("transfer-encoding")).toBeNull()
-      expect(yield* responseText(response)).toBe("<html>stodex</html>")
-    }),
-  )
-
   it.live("serves embedded UI assets when Bun can read them but access reports missing", () =>
     Effect.gen(function* () {
       let readPath: string | undefined
@@ -482,18 +311,18 @@ describe("HttpApi UI fallback", () => {
 
   it.live("keeps matched API routes ahead of the UI fallback", () =>
     Effect.gen(function* () {
-      const server = routeOrderingApp()
+      const server = yield* uiApp({ disableEmbeddedWebUi: true })
       const response = yield* server.request("/session/ses_nope")
 
       expect(response.status).toBe(404)
-      expect(server.proxiedUrl()).toBeUndefined()
+      expect(yield* Effect.promise(() => response.json())).toEqual({ error: "Not Found" })
     }),
   )
 
   it.live("serves the app shell and assets before the browser can attach API credentials", () =>
     Effect.gen(function* () {
-      const server = uiApp({ password: "secret", disableEmbeddedWebUi: true })
-      for (const path of [
+      const server = yield* uiApp({ password: "secret" })
+      const paths = [
         "/",
         "/assets/main.js",
         "/assets/main.css",
@@ -501,21 +330,21 @@ describe("HttpApi UI fallback", () => {
         "/favicon.svg",
         "/new-session",
         "/server/local/session/ses_existing",
-      ]) {
-        expect((yield* server.request(path)).status).toBe(200)
-        expect((yield* server.request(path, { method: "HEAD" })).status).toBe(200)
+      ]
+      const responses = yield* Effect.all(paths.flatMap(path =>
+        ["GET", "HEAD"].map(method => server.request(path, { method }))
+      ), { concurrency: 4 })
+      for (const response of responses) {
+        expect(response.status).toBe(200)
+        yield* Effect.promise(() => response.arrayBuffer())
       }
     }),
   )
 
   it.live("requires server password for non-read requests to the UI fallback", () =>
     Effect.gen(function* () {
-      const response = yield* uiApp({
-        password: "secret",
-        username: "stodex",
-        disableEmbeddedWebUi: true,
-      }).request("/", { method: "POST" })
-
+      const server = yield* uiApp({ password: "secret", username: "stodex", disableEmbeddedWebUi: true })
+      const response = yield* server.request("/", { method: "POST" })
       expect(response.status).toBe(401)
       expect(response.headers.get("www-authenticate")).toBe('Basic realm="Secure Area"')
     }),
@@ -530,64 +359,29 @@ describe("HttpApi UI fallback", () => {
     }),
   )
 
-  it.live("accepts auth token for the web UI", () =>
+  it.live("accepts auth token for the local web UI", () =>
     Effect.gen(function* () {
-      const response = yield* uiApp({
-        password: "secret",
-        username: "stodex",
-        disableEmbeddedWebUi: true,
-        client: httpClient(new Response("<html>stodex</html>", { headers: { "content-type": "text/html" } })),
-      }).request(`/?auth_token=${btoa("stodex:secret")}`)
-
+      const server = yield* uiApp({ password: "secret", username: "stodex" })
+      const response = yield* server.request(`/?auth_token=${btoa("stodex:secret")}`)
       expect(response.status).toBe(200)
-      expect(yield* responseText(response)).toBe("<html>stodex</html>")
+      expect(yield* responseText(response)).toBe("<html><title>Stodex</title></html>")
     }),
   )
 
-  it.live("accepts basic auth for the web UI", () =>
-    Effect.gen(function* () {
-      const response = yield* uiApp({
-        password: "secret",
-        username: "stodex",
-        disableEmbeddedWebUi: true,
-      }).request("/", {
-        headers: { authorization: `Basic ${btoa("stodex:secret")}` },
-      })
-
+  for (const password of ["secret", "sec:ret"]) {
+    it.live(`accepts basic auth for the web UI with password ${password}`, () => Effect.gen(function* () {
+      const server = yield* uiApp({ password, username: "stodex" })
+      const response = yield* server.request("/", { headers: { authorization: `Basic ${btoa("stodex:" + password)}` } })
       expect(response.status).toBe(200)
-    }),
-  )
+    }))
+  }
 
-  it.live("accepts basic auth passwords containing colons for the web UI", () =>
+  it.live("serves the local PWA manifest without auth even when a server password is set", () =>
     Effect.gen(function* () {
-      const response = yield* uiApp({
-        password: "sec:ret",
-        username: "stodex",
-        disableEmbeddedWebUi: true,
-      }).request("/", {
-        headers: { authorization: `Basic ${btoa("stodex:sec:ret")}` },
-      })
-
+      const server = yield* uiApp({ password: "secret" })
+      const response = yield* server.request("/site.webmanifest")
       expect(response.status).toBe(200)
-    }),
-  )
-
-  // Regression for #25698 (Ope): the browser fetches the PWA manifest and
-  // its icons via flows that don't carry app-managed credentials (the
-  // `<link rel="manifest">` request is not under page-auth control), so the
-  // server returning 401 breaks PWA install. These specific public assets
-  // should bypass auth.
-  it.live("serves the PWA manifest without auth even when a server password is set", () =>
-    Effect.gen(function* () {
-      for (const path of ["/site.webmanifest", "/web-app-manifest-192x192.png", "/web-app-manifest-512x512.png"]) {
-        const response = yield* uiApp({
-          password: "secret",
-          username: "stodex",
-          disableEmbeddedWebUi: true,
-          client: httpClient(new Response("ok")),
-        }).request(path)
-        expect(response.status).not.toBe(401)
-      }
+      expect(yield* responseText(response)).toBe("{}")
     }),
   )
 

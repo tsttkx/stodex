@@ -25,7 +25,8 @@ import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { Project } from "@/project/project"
 import { MessageID, SessionID } from "@/session/schema"
 import type { DynamicWorkflowHost } from "@/dynamic-workflow/runtime"
-import { Parameters, type WorkflowDefinition } from "./workflow"
+import { Parameters } from "./workflow-schema"
+import type { WorkflowDefinition } from "./workflow"
 import DESCRIPTION from "./workflow.txt"
 
 type Input = {

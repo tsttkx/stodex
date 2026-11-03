@@ -113,8 +113,8 @@ const layer = Layer.effect(
       // 会让 worktree / 权限相对路径 / 外部目录边界全部锚定到 D:\ 一类的盘根。
       if (!repo) return { id: ID.global, directory: input, vcs: undefined }
 
-      const previous = yield* cached(repo.commonDirectory)
-      const id = (yield* remote(repo)) ?? previous ?? (yield* root(repo))
+      const [previous, origin] = yield* Effect.all([cached(repo.commonDirectory), remote(repo)], { concurrency: 2 })
+      const id = origin ?? previous ?? (yield* root(repo))
       return {
         previous,
         id: id ?? ID.global,

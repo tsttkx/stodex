@@ -1,6 +1,7 @@
+import { Parameters } from "./workflow-schema"
+export { Parameters } from "./workflow-schema"
 import { DynamicWorkflowEvent } from "@stodex-ai/schema/dynamic-workflow-event"
 import type { WorkflowInput } from "@stodex-ai/workflow-engine"
-import { WORKFLOW_DIR_NAME } from "@stodex-ai/workflow-engine/named"
 import DESCRIPTION from "./workflow.txt"
 import { Cause, Effect, Schema } from "effect"
 import { EffectBridge } from "@/effect/bridge"
@@ -19,23 +20,6 @@ import {
   isDynamicWorkflowInteractive,
 } from "@/dynamic-workflow/permission"
 
-export const Parameters = Schema.Struct({
-  script: Schema.optional(Schema.String).annotate({ description: "Self-contained JavaScript workflow source" }),
-  name: Schema.optional(Schema.String).annotate({
-    description: `Named workflow from ${WORKFLOW_DIR_NAME}`,
-  }),
-  scriptPath: Schema.optional(Schema.String).annotate({ description: "Workflow script path inside the project" }),
-  args: Schema.optional(Schema.Unknown).annotate({ description: "JSON value exposed to the script as args" }),
-  resumeFromRunId: Schema.optional(Schema.String).annotate({ description: "Resume a previous run from its journal" }),
-  description: Schema.optional(Schema.String).annotate({ description: "Short invocation description" }),
-  title: Schema.optional(Schema.String).annotate({
-    description:
-      "English Workflow name for legacy scripts without meta.name. For scripts with meta, use the same name; put the summary in description.",
-  }),
-  maxConcurrency: Schema.optional(Schema.Number).annotate({
-    description: "Maximum concurrent agent calls, from 1 to 16. Defaults to 3",
-  }),
-})
 
 export const WorkflowTool = Tool.define(
   "workflow",

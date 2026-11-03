@@ -1,7 +1,6 @@
 import { dirname, join, resolve as pathResolve } from "path"
 import { realpathSync } from "fs"
 import * as NFS from "fs/promises"
-import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { Glob } from "./util/glob"
@@ -159,19 +158,23 @@ export namespace FSUtil {
       })
 
       const up = Effect.fn("FileSystem.up")(function* (options: { targets: string[]; start: string; stop?: string }) {
-        const result: string[] = []
+        const candidates: string[] = []
         let current = options.start
         while (true) {
-          for (const target of options.targets) {
-            const search = join(current, target)
-            if (yield* fs.exists(search)) result.push(search)
-          }
+          candidates.push(...options.targets.map((target) => join(current, target)))
           if (options.stop === current) break
           const parent = dirname(current)
           if (parent === current) break
           current = parent
         }
-        return result
+        // Discovery order controls config precedence. Check independent paths
+        // concurrently while retaining that order, without caching missing files.
+        const checked = yield* Effect.forEach(
+          candidates,
+          (candidate) => fs.exists(candidate).pipe(Effect.map((exists) => exists ? candidate : undefined)),
+          { concurrency: 16 },
+        )
+        return checked.filter((candidate): candidate is string => candidate !== undefined)
       })
 
       const globUp = Effect.fn("FileSystem.globUp")(function* (pattern: string, start: string, stop?: string) {
@@ -215,6 +218,7 @@ export namespace FSUtil {
 
   // Pure helpers that don't need Effect (path manipulation, sync operations)
   export function mimeType(p: string): string {
+    const { lookup }: typeof import("mime-types") = require("mime-types")
     return lookup(p) || "application/octet-stream"
   }
 

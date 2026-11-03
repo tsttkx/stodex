@@ -34,9 +34,12 @@ export const retryProviderStream = (
                     failure = { error, event }
                     return Effect.fail(error)
                   }
-                  // Buffer only the preamble. Tool input and non-empty reasoning/text
-                  // commit the attempt so a retry cannot duplicate visible work.
-                  if (!committed && pending.length < 64 && isPreamble(event)) {
+                  // Classifier output is consumed only as a complete decision: its
+                  // private reasoning/tool fragments cannot commit an attempt.
+                  // Other streams still commit on visible output to avoid replaying work.
+                  const pendingDecision =
+                    request.querySource === "auto_mode" && !LLMEvent.is.finish(event) && !LLMEvent.is.providerError(event)
+                  if (!committed && (pendingDecision || (pending.length < 64 && isPreamble(event)))) {
                     pending.push(event)
                     return Effect.succeed([])
                   }

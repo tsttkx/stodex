@@ -87,7 +87,9 @@ export interface Interface {
    * fires. Subscription lifetime is tied to the per-instance state scope.
    */
   readonly init: () => Effect.Effect<void>
-  readonly fromDirectory: (directory: string) => Effect.Effect<{ project: Info; sandbox: string }>
+  readonly fromDirectory: (
+    directory: string,
+  ) => Effect.Effect<{ project: Info; sandbox: string; resolved: ProjectV2.Resolved }>
   readonly discover: (input: Info) => Effect.Effect<void>
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: ProjectV2.ID) => Effect.Effect<Info | undefined>
@@ -321,7 +323,7 @@ const layer = Layer.effect(
       if (projectID !== ProjectV2.ID.global && data.vcs?.type === "git") {
         yield* projectV2.commit({ store: data.vcs.store, id: data.id })
       }
-      return { project: saved, sandbox: data.vcs ? data.directory : worktree }
+      return { project: saved, sandbox: data.vcs ? data.directory : worktree, resolved: data }
     })
 
     const discover = Effect.fn("Project.discover")(function* (input: Info) {

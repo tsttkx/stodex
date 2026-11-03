@@ -1,5 +1,4 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import axios from 'axios'
 import { execa } from 'execa'
 import capitalize from 'lodash-es/capitalize.js'
 import memoize from 'lodash-es/memoize.js'
@@ -1421,6 +1420,7 @@ async function installFromArtifactory(command: string): Promise<string> {
     throw new Error('No artifactory auth token found in ~/.npmrc')
   }
 
+  const { default: axios } = await import('axios')
   // Fetch the version from artifactory
   const versionUrl =
     'https://artifactory.infra.ant.dev/artifactory/armorcode-claude-code-internal/claude-vscode-releases/stable'

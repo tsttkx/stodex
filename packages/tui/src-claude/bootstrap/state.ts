@@ -5,7 +5,6 @@ import type { LoggerProvider } from '@opentelemetry/sdk-logs'
 import type { MeterProvider } from '@opentelemetry/sdk-metrics'
 import type { BasicTracerProvider } from '@opentelemetry/sdk-trace-base'
 import { realpathSync } from 'fs'
-import sumBy from 'lodash-es/sumBy.js'
 import { cwd } from 'process'
 import type { HookEvent, ModelUsage } from 'src/entrypoints/agentSdkTypes.js'
 import type { AgentColorName } from 'src/tools/AgentTool/agentColorManager.js'
@@ -702,23 +701,28 @@ export function getTotalLinesRemoved(): number {
 }
 
 export function getTotalInputTokens(): number {
-  return sumBy(Object.values(STATE.modelUsage), 'inputTokens')
+  return totalModelUsage('inputTokens')
 }
 
 export function getTotalOutputTokens(): number {
-  return sumBy(Object.values(STATE.modelUsage), 'outputTokens')
+  return totalModelUsage('outputTokens')
 }
 
 export function getTotalCacheReadInputTokens(): number {
-  return sumBy(Object.values(STATE.modelUsage), 'cacheReadInputTokens')
+  return totalModelUsage('cacheReadInputTokens')
 }
 
 export function getTotalCacheCreationInputTokens(): number {
-  return sumBy(Object.values(STATE.modelUsage), 'cacheCreationInputTokens')
+  return totalModelUsage('cacheCreationInputTokens')
 }
 
 export function getTotalWebSearchRequests(): number {
-  return sumBy(Object.values(STATE.modelUsage), 'webSearchRequests')
+  return totalModelUsage('webSearchRequests')
+}
+
+function totalModelUsage(field: keyof ModelUsage): number {
+  const { default: sumBy } = require('lodash-es/sumBy.js') as typeof import('lodash-es/sumBy.js')
+  return sumBy(Object.values(STATE.modelUsage), field)
 }
 
 let outputTokensAtTurnStart = 0

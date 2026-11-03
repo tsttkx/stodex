@@ -10,6 +10,8 @@
     "migration": "bun run script/migration.ts",
     "models:check": "bun run script/update-models-dev.ts --check",
     "models:update": "bun run script/update-models-dev.ts",
+    "models:validator": "bun run script/models-dev-validator.ts",
+    "models:validator-check": "bun run script/models-dev-validator.ts --check",
     "fix-node-pty": "bun run script/fix-node-pty.ts",
     "test": "bun test --only-failures",
     "typecheck": "tsgo --noEmit"

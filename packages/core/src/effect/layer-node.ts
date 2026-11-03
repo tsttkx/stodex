@@ -1,4 +1,4 @@
-import { Brand, Context, Effect, Layer } from "effect"
+import { Brand, Context, Effect, Fiber, Layer, Option, Scope } from "effect"
 
 type AnyNode = Node<unknown, unknown, any>
 type RuntimeLayer = Layer.Layer<never, unknown, unknown>
@@ -24,6 +24,7 @@ export interface Node<A, E = never, T extends Tag | undefined = undefined> {
   readonly name: string
   readonly service?: Context.Service.Any
   readonly implementation?: Layer.Any
+  readonly deferred?: (compile: (node: AnyNode, bindings?: Context.Context<never>) => Layer.Any) => Layer.Any
   readonly dependencies: readonly AnyNode[]
   readonly tag?: T
   readonly [$OutputType]?: () => A
@@ -102,6 +103,41 @@ export function unbound<R, Shape, const T extends Tag>(service: Context.Key<R, S
     service,
     dependencies: [],
     tag,
+  }
+}
+
+/** Defer an implementation and its dependency graph, retaining the owning graph's replacements and lifetime. */
+export function deferred<R, Shape, E, const Items extends NodeList, T extends Tag | undefined = undefined>(input: {
+  readonly service: Context.Key<R, Shape>
+  readonly load: () => Promise<Node<R, E, T>>
+  readonly proxy: (service: Effect.Effect<Shape, E>) => Shape | Effect.Effect<Shape, never, Scope.Scope>
+  readonly deps: Items
+  readonly tag?: T
+}): Node<R, E | Error<Items[number]>, T> {
+  return {
+    kind: "layer",
+    name: input.service.key,
+    service: input.service,
+    dependencies: input.deps,
+    tag: input.tag,
+    deferred: (compile) =>
+      Layer.fromBuildMemo((memoMap, scope) =>
+        Effect.gen(function* () {
+          const context = yield* Effect.context<never>()
+          const start = yield* Effect.cached(
+            Effect.gen(function* () {
+              const node = yield* Effect.promise(input.load)
+              const built = yield* Layer.buildWithMemoMap(compile(node, context) as Layer.Layer<R, E>, memoMap, scope)
+              return Context.get(built, input.service)
+            }).pipe(Effect.provide(context), Effect.forkIn(scope)),
+          )
+          const proxy = input.proxy(start.pipe(Effect.flatMap(Fiber.join)))
+          return Context.make(
+            input.service,
+            Effect.isEffect(proxy) ? yield* proxy.pipe(Effect.provideService(Scope.Scope, scope)) : proxy,
+          )
+        }),
+      ),
   }
 }
 
@@ -237,7 +273,16 @@ export function hoist<A, E, T extends Tag, const Items extends Replacements = re
       if (node.kind === "unbound") {
         return node
       }
-      return { ...node, dependencies: node.dependencies.map(context.visit) }
+      return {
+        ...node,
+        dependencies: node.dependencies.map(context.visit),
+        ...(node.deferred
+          ? {
+              deferred: (compile: (node: AnyNode, bindings?: Context.Context<never>) => Layer.Any) =>
+                node.deferred!((loaded, bindings) => compile(rewriteReplacementDependencies(loaded, replacementMap, new Map()), bindings)),
+            }
+          : {}),
+      }
     },
     { resolve: (node) => replacementMap.get(node.name) ?? node },
   )
@@ -255,23 +300,29 @@ export function compile<A, E, const Items extends Replacements = readonly []>(
 ): Layer.Layer<A, E> {
   const replacementMap = replacementMapFrom(replacements)
   const cache = new Map<AnyNode, RuntimeLayer>()
-  const compileNode = (node: AnyNode) =>
+  const compileNode = (root: AnyNode, bindings?: Context.Context<never>): RuntimeLayer =>
     walk<RuntimeLayer>(
-      node,
+      root,
       (node, context) => {
+        // Apply replacements before linking existing owners. A replacement must
+        // not undo a binding and reopen a global in a fresh Location memo map.
+        const existing = bindings && node.name !== root.name && node.service
+          ? Context.getOption(bindings, node.service)
+          : Option.none()
+        if (Option.isSome(existing) && node.service) return Layer.succeed(node.service, existing.value)
         if (node.kind === "unbound") {
           if (!options.allowUnbound || !node.service) throw new Error(`Unbound layer node: ${node.name}`)
           return Layer.effect(node.service, Effect.service(node.service))
         }
         const dependencies = node.dependencies.flatMap(flatten).map(context.visit)
-        const implementation = node.implementation! as RuntimeLayer
+        const implementation = (node.deferred ? node.deferred(compileNode) : node.implementation!) as RuntimeLayer
         // Effect memoizes service acquisition, but not Layer.provide's dependency
         // traversal. Memoize the composed node too so shared DAGs stay bounded.
         return dependencies.length === 0
           ? implementation
           : Layer.suspend(() => implementation.pipe(Layer.provide(dependencies as [RuntimeLayer, ...RuntimeLayer[]])))
       },
-      { cache, resolve: (node) => replacementMap.get(node.name) ?? node },
+      { cache: bindings ? new Map() : cache, resolve: (node) => replacementMap.get(node.name) ?? node },
     )
   const layers = flatten(root).map((node) => compileNode(node))
   const layer = layers.reduce<RuntimeLayer>((result, layer) => layer.pipe(Layer.provideMerge(result)), Layer.empty)

@@ -1,4 +1,4 @@
-import { Cause, Effect, JsonSchema, Layer, Schema } from "effect"
+import { Cause, Effect, Fiber, JsonSchema, Layer, Schema, Scope } from "effect"
 import { AgentV2 } from "@stodex-ai/core/agent"
 import { TaskTool } from "@stodex-ai/core/tool/task"
 import { TaskOutputTool } from "@stodex-ai/core/tool/task-output"
@@ -23,10 +23,10 @@ import { Project } from "@/project/project"
 import type { InstanceContext } from "@/project/instance-context"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import * as LegacyTool from "./tool"
-import { CoordinatorExecutionTool, CoordinatorGraphTool, CoordinatorStatusTool } from "./coordinator"
-import { CoordinatorControlTool } from "./coordinator-control"
+import { CoordinatorDefinition } from "./coordinator-definition"
 import { Truncate } from "./truncate"
-import { Parameters, type TaskPromptOps } from "./task"
+import { Parameters } from "./task-schema"
+import type { TaskPromptOps } from "./task"
 import { StaticTaskObserver } from "./static-task-observer"
 import { StaticWorkflowMessages } from "./static-workflow-messages"
 import { Session } from "@/session/session"
@@ -49,7 +49,7 @@ type AdapterInput = {
   readonly staticWorkflow: StaticWorkflow
 }
 
-const inputSchema = (definition: LegacyTool.Def): JsonSchema.JsonSchema => {
+const inputSchema = (definition: Pick<LegacyTool.Def, "parameters" | "jsonSchema">): JsonSchema.JsonSchema => {
   if (definition.jsonSchema) return { ...definition.jsonSchema }
   const document = Schema.toJsonSchemaDocument(definition.parameters)
   return Object.keys(document.definitions).length === 0
@@ -66,23 +66,39 @@ const layer = (input: AdapterInput) =>
       const location = yield* Location.Service
       const projectService = input.project ?? (yield* Project.Service)
 
-      // Coordinator definitions are the existing Stodex implementation. The
-      // legacy wrapper is initialized here so its parameter decoding and output
-      // handling remain unchanged while the V2 registry owns the call boundary.
-      yield* Agent.Service
-      yield* Truncate.Service
-      const executionInfo = yield* CoordinatorExecutionTool
-      const graphInfo = yield* CoordinatorGraphTool
-      const statusInfo = yield* CoordinatorStatusTool.pipe(
-        Effect.provideService(BackgroundJob.Service, input.background),
+      const agents = yield* Agent.Service
+      const truncate = yield* Truncate.Service
+      const scope = yield* Scope.Scope
+      // Tool discovery needs the exact schema and description, not the Static
+      // Workflow dispatcher. Keep its real wrappers owned by this Location and
+      // initialize them only when a coordinator tool is actually executed.
+      const definitions = yield* Effect.cached(
+        Effect.gen(function* () {
+          const { CoordinatorExecutionTool, CoordinatorGraphTool, CoordinatorStatusTool } = yield* Effect.promise(
+            () => import("./coordinator"),
+          )
+          const { CoordinatorControlTool } = yield* Effect.promise(() => import("./coordinator-control"))
+          return {
+            Execution: yield* LegacyTool.init(yield* CoordinatorExecutionTool),
+            Graph: yield* LegacyTool.init(yield* CoordinatorGraphTool),
+            Status: yield* LegacyTool.init(yield* CoordinatorStatusTool),
+            Control: yield* LegacyTool.init(yield* CoordinatorControlTool),
+          }
+        }).pipe(
+          Effect.provideService(Agent.Service, agents),
+          Effect.provideService(Truncate.Service, truncate),
+          Effect.provideService(BackgroundJob.Service, input.background),
+          Effect.forkIn(scope),
+        ),
       )
-      const controlInfo = yield* CoordinatorControlTool.pipe(
-        Effect.provideService(BackgroundJob.Service, input.background),
-      )
-      const execution = yield* LegacyTool.init(executionInfo)
-      const graph = yield* LegacyTool.init(graphInfo)
-      const status = yield* LegacyTool.init(statusInfo)
-      const control = yield* LegacyTool.init(controlInfo)
+      const coordinator = (name: "Execution" | "Graph" | "Status" | "Control") =>
+        makeCoordinatorTool(
+          CoordinatorDefinition[name],
+          definitions.pipe(Effect.flatMap(Fiber.join), Effect.map((tools) => tools[name])),
+          location,
+          projectService,
+          permission,
+        )
       const ordinaryTask = yield* TaskTool.make
       const task = makeStaticTask(input.staticWorkflow, ordinaryTask, location, projectService, permission, sessions)
       const observers = yield* StaticTaskObserver.make({
@@ -102,10 +118,10 @@ const layer = (input: AdapterInput) =>
           task,
           ...observers,
           ...messaging,
-          coordinator_execution: makeCoordinatorTool(execution, location, projectService, permission),
-          coordinator_graph: makeCoordinatorTool(graph, location, projectService, permission),
-          coordinator_status: makeCoordinatorTool(status, location, projectService, permission),
-          coordinator_control: makeCoordinatorTool(control, location, projectService, permission),
+          coordinator_execution: coordinator("Execution"),
+          coordinator_graph: coordinator("Graph"),
+          coordinator_status: coordinator("Status"),
+          coordinator_control: coordinator("Control"),
         })
         .pipe(Effect.orDie)
     }),
@@ -243,7 +259,8 @@ export function makeStaticTask(
 }
 
 function makeCoordinatorTool(
-  definition: LegacyTool.Def,
+  definition: Pick<LegacyTool.Def, "id" | "description" | "parameters" | "jsonSchema">,
+  resolve: Effect.Effect<LegacyTool.Def>,
   location: Location.Info,
   projectService: Project.Interface,
   permission: PermissionV2.Interface,
@@ -305,7 +322,10 @@ function makeCoordinatorTool(
           metadata: () => Effect.void,
           ask: () => Effect.void,
         }
-        return yield* definition.execute(input, legacyContext).pipe(Effect.provideService(InstanceRef, instance))
+        return yield* resolve.pipe(
+          Effect.flatMap((tool) => tool.execute(input, legacyContext)),
+          Effect.provideService(InstanceRef, instance),
+        )
       }),
   })
 }

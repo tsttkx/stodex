@@ -10,7 +10,6 @@ import { ChildProcess } from "effect/unstable/process"
 import { AppProcess } from "@stodex-ai/core/process"
 import path from "path"
 import { makeRuntime } from "@stodex-ai/core/effect/runtime"
-import semver from "semver"
 import { InstallationChannel, InstallationVersion } from "@stodex-ai/core/installation/version"
 import { NpmConfig } from "@stodex-ai/core/npm-config"
 import { InstallationEvent } from "@stodex-ai/schema/installation-event"
@@ -22,6 +21,7 @@ export type ReleaseType = "patch" | "minor" | "major"
 export const Event = InstallationEvent
 
 export function getReleaseType(current: string, latest: string): ReleaseType {
+  const semver: typeof import("semver") = require("semver")
   const currMajor = semver.major(current)
   const currMinor = semver.minor(current)
   const newMajor = semver.major(latest)

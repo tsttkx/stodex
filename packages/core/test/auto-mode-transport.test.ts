@@ -4,7 +4,97 @@ import { FetchHttpClient } from "effect/unstable/http"
 import { LLMClient, Model } from "@stodex-ai/llm"
 import { Auth, RequestExecutor } from "@stodex-ai/llm/route"
 import { OpenAIChat } from "@stodex-ai/llm/protocols/openai-chat"
+import { OpenAIResponses } from "@stodex-ai/llm/protocols/openai-responses"
+import { createServer } from "node:http"
 import { AutoMode } from "../src/permission/auto-mode"
+
+test.each(["allow", "deny", "disconnect"] as const)(
+  "Responses classifier handles real socket interruption: %s",
+  async (verdict) => {
+    const bodies: Record<string, unknown>[] = []
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = []
+      request.on("data", (chunk: Buffer) => chunks.push(chunk))
+      request.on("end", () => {
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString()))
+        const incomplete = bodies.length === 1 || verdict === "disconnect"
+        const args = JSON.stringify({
+          thinking: "Fixture review",
+          shouldBlock: incomplete ? false : verdict === "deny",
+          reason: "Fixture decision",
+        })
+        const item = { type: "function_call", id: "item", call_id: "call", name: "classify_result", arguments: args }
+        response.writeHead(200, { "content-type": "text/event-stream" })
+        for (const event of [
+          { type: "response.created", response: { id: "fixture", status: "in_progress" } },
+          { type: "response.reasoning_summary_text.delta", item_id: "reason", delta: "Reviewing action" },
+          { type: "response.output_item.added", item: { ...item, arguments: "" } },
+          { type: "response.function_call_arguments.delta", item_id: "item", delta: args },
+          { type: "response.output_item.done", item },
+        ])
+          response.write(`data: ${JSON.stringify(event)}\n\n`)
+        if (incomplete) {
+          setTimeout(() => response.destroy(), 40)
+          return
+        }
+        response.end(
+          `data: ${JSON.stringify({ type: "response.completed", response: { id: "fixture", status: "completed" } })}\n\n`,
+        )
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    try {
+      const address = server.address()
+      if (!address || typeof address === "string") throw new Error("Missing server port")
+      const model = Model.make({
+        id: "deepseek-v4.1-flash",
+        provider: "fixture",
+        route: OpenAIResponses.route.with({
+          auth: Auth.none,
+          endpoint: { baseURL: `http://127.0.0.1:${address.port}` },
+          providerOptions: { openai: { reasoningEffort: "high" } },
+        }),
+        compatibility: {
+          reasoning: true,
+          thinking: { mode: "effort", efforts: ["low", "high", "max"], requiresEffort: true },
+        },
+      })
+      const decision = await Effect.runPromise(
+        Effect.gen(function* () {
+          const client = yield* LLMClient.Service
+          return yield* AutoMode.make(client).classify({
+            sessionID: "ses_socket",
+            model,
+            messages: [],
+            tool: "bash",
+            args: { command: "node --version" },
+          })
+        }).pipe(
+          Effect.provide(
+            LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer)))),
+          ),
+          Effect.provideService(RequestExecutor.RetryLimit, 1),
+        ),
+      )
+      expect(bodies).toHaveLength(2)
+      expect(bodies[0]).toEqual(bodies[1])
+      expect(bodies[0]?.model).toBe("deepseek-v4.1-flash")
+      expect(bodies[0]?.reasoning).toMatchObject({ effort: "high" })
+      if (verdict === "allow") expect(decision).toEqual({ behavior: "allow" })
+      if (verdict === "deny")
+        expect(decision).toMatchObject({ behavior: "deny", message: expect.stringContaining("Fixture decision") })
+      if (verdict === "disconnect")
+        expect(decision).toMatchObject({
+          behavior: "deny",
+          message: expect.stringContaining("Failed to read fixture/openai-responses stream"),
+        })
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  },
+  15000,
+)
 
 test.each(["allow", "deny", "invalid", "provider-error"])(
   "Grok high auto mode completes the HTTP classifier round trip: %s",

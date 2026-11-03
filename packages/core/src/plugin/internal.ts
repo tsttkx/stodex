@@ -3,7 +3,7 @@ export * as PluginInternal from "./internal"
 import { makeLocationNode } from "../effect/app-node"
 import { httpClient } from "../effect/app-node-platform"
 import type { PluginContext } from "@stodex-ai/plugin/v2/effect"
-import { Effect, Layer, Scope } from "effect"
+import { Context, Effect, Layer, Scope } from "effect"
 import { AgentV2 } from "../agent"
 import { Catalog } from "../catalog"
 import { CommandV2 } from "../command"
@@ -21,6 +21,7 @@ import { Global } from "../global"
 import { Integration } from "../integration"
 import { Location } from "../location"
 import { ModelsDev } from "../models-dev"
+import { ModelDiscovery } from "../model-discovery"
 import { Npm } from "../npm"
 import { PluginV2 } from "../plugin"
 import { Reference } from "../reference"
@@ -45,6 +46,7 @@ export type Requirements =
   | Integration.Service
   | Location.Service
   | ModelsDev.Service
+  | ModelDiscovery.Service
   | Npm.Service
   | Reference.Service
   | SkillV2.Service
@@ -68,6 +70,7 @@ const layer = Layer.effectDiscard(
     const config = yield* Config.Service
     const location = yield* Location.Service
     const modelsDev = yield* ModelsDev.Service
+    const discovery = yield* ModelDiscovery.Service
     const npm = yield* Npm.Service
     const events = yield* EventV2.Service
     const fs = yield* FSUtil.Service
@@ -76,34 +79,29 @@ const layer = Layer.effectDiscard(
     const http = yield* HttpClient.HttpClient
     const skill = yield* SkillV2.Service
     const reference = yield* Reference.Service
+    // Capture only the location services. Each load still inherits its own
+    // plugin scope and the active State.batch from PluginV2.add.
+    const services = Context.make(Catalog.Service, catalog).pipe(
+      Context.add(CommandV2.Service, commands),
+      Context.add(Integration.Service, integration),
+      Context.add(AgentV2.Service, agents),
+      Context.add(Config.Service, config),
+      Context.add(Location.Service, location),
+      Context.add(ModelsDev.Service, modelsDev),
+      Context.add(ModelDiscovery.Service, discovery),
+      Context.add(Npm.Service, npm),
+      Context.add(EventV2.Service, events),
+      Context.add(FSUtil.Service, fs),
+      Context.add(FileSystem.Service, filesystem),
+      Context.add(Global.Service, global),
+      Context.add(HttpClient.HttpClient, http),
+      Context.add(SkillV2.Service, skill),
+      Context.add(Reference.Service, reference),
+    )
     // Provider definitions import `define` from this module, so load the registry after initialization.
     const { ProviderPlugins } = yield* Effect.promise(() => import("./provider"))
-    const add = <R>(input: Plugin<R>) => {
-      const loaded = {
-        id: input.id,
-        effect: (context: PluginContext) =>
-          input
-            .effect(context)
-            .pipe(
-              Effect.provideService(Catalog.Service, catalog),
-              Effect.provideService(CommandV2.Service, commands),
-              Effect.provideService(Integration.Service, integration),
-              Effect.provideService(AgentV2.Service, agents),
-              Effect.provideService(Config.Service, config),
-              Effect.provideService(Location.Service, location),
-              Effect.provideService(ModelsDev.Service, modelsDev),
-              Effect.provideService(Npm.Service, npm),
-              Effect.provideService(EventV2.Service, events),
-              Effect.provideService(FSUtil.Service, fs),
-              Effect.provideService(FileSystem.Service, filesystem),
-              Effect.provideService(Global.Service, global),
-              Effect.provideService(HttpClient.HttpClient, http),
-              Effect.provideService(SkillV2.Service, skill),
-              Effect.provideService(Reference.Service, reference),
-            ),
-      }
-      return plugin.add(PluginV2.ID.make(loaded.id), loaded.effect)
-    }
+    const add = (input: Plugin<Requirements | Scope.Scope>) =>
+      plugin.add(PluginV2.ID.make(input.id), (context) => Effect.provideContext(input.effect(context), services))
 
     yield* State.batch(
       Effect.gen(function* () {
@@ -140,6 +138,7 @@ export const node = makeLocationNode({
     Config.node,
     Location.node,
     ModelsDev.node,
+    ModelDiscovery.node,
     Npm.node,
     EventV2.node,
     FSUtil.node,

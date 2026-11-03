@@ -5078,6 +5078,7 @@ export class Session3 extends HeyApiClient {
         [key: string]: unknown
       }
       permission?: PermissionRuleset
+      permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan"
       time?: {
         archived?: number
       }
@@ -5095,6 +5096,7 @@ export class Session3 extends HeyApiClient {
             { in: "body", key: "title" },
             { in: "body", key: "metadata" },
             { in: "body", key: "permission" },
+            { in: "body", key: "permissionMode" },
             { in: "body", key: "time" },
           ],
         },
@@ -7975,6 +7977,7 @@ export class Session4 extends HeyApiClient {
     parameters: {
       sessionID: string
       requestID?: string
+      customInstructions?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -7985,6 +7988,7 @@ export class Session4 extends HeyApiClient {
           args: [
             { in: "path", key: "sessionID" },
             { in: "query", key: "requestID" },
+            { in: "query", key: "customInstructions" },
           ],
         },
       ],

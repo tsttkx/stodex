@@ -74,3 +74,14 @@ test("OMP mandatory thinking omits none but preserves stale off selections for v
   expect(modelEffortLevels(choice)).toEqual(["low", "medium", "xhigh"])
   expect(displayedEffort(choice, "none")).toBe("none")
 })
+
+test.each(["unknown", "disabled", "unsupported"] as const)(
+  "%s capability status does not invent effort from provider defaults but retains an explicit choice",
+  status => {
+    const choice = model({}, { reasoningEffort: "high" })
+    choice.model.effortInfo = { status, source: "config" }
+    expect(displayedEffort(choice, undefined, { body: { reasoning: { effort: "low" } } })).toBeUndefined()
+    expect(displayedEffort(choice, "default", { body: { reasoning: { effort: "low" } } })).toBeUndefined()
+    expect(displayedEffort(choice, "max")).toBe("max")
+  },
+)

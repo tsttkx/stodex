@@ -22,7 +22,7 @@ import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { WorkspaceV2 } from "@stodex-ai/core/workspace"
 import { SessionV2 } from "@stodex-ai/core/session"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { ManagedPlugin, PluginInstallInput, PluginManagementError, PluginUninstallInput } from "../groups/plugins"
 import { markAllInstancesForDisposal, markInstanceForDisposal } from "../lifecycle"
 

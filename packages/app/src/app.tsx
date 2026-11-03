@@ -105,6 +105,7 @@ function WebStart() {
 
 const SessionRoute = () => {
   const settings = useSettings()
+  const platform = usePlatform()
   const params = useParams()
   const [search] = useSearchParams<{ draftId?: string; prompt?: string }>()
   const sdk = useSDK()
@@ -133,11 +134,13 @@ const SessionRoute = () => {
   })
 
   return (
-    <SessionRouteErrorBoundary sessionID={params.id}>
-      <WebSessionTransport>
-        <SessionPage />
-      </WebSessionTransport>
-    </SessionRouteErrorBoundary>
+    <Show when={platform.platform !== "web" || !settings.general.newLayoutDesigns() || params.id || search.draftId}>
+      <SessionRouteErrorBoundary sessionID={params.id}>
+        <WebSessionTransport>
+          <SessionPage />
+        </WebSessionTransport>
+      </SessionRouteErrorBoundary>
+    </Show>
   )
 }
 
@@ -669,9 +672,11 @@ function Routes(props: { serverScoped?: JSX.Element }) {
   return (
     <>
       <Route
-        component={(routeProps) => (
-          <LegacyServerLayout serverScoped={props.serverScoped}>{routeProps.children}</LegacyServerLayout>
-        )}
+        component={(routeProps) =>
+          platform.platform === "web" && settings.general.newLayoutDesigns()
+            ? routeProps.children
+            : <LegacyServerLayout serverScoped={props.serverScoped}>{routeProps.children}</LegacyServerLayout>
+        }
       >
         <Show when={!settings.general.newLayoutDesigns()}>
           {

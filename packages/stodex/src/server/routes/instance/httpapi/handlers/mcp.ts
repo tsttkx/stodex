@@ -2,7 +2,7 @@ import { MCP } from "@/mcp"
 import { Config } from "@/config/config"
 import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { McpServerNotFoundError } from "../errors"
 import {
   AddPayload,

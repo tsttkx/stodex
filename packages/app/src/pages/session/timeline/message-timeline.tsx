@@ -62,6 +62,7 @@ import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/
 import { SessionContextUsage } from "@/components/session-context-usage"
 import { WebTaskNotification } from "@/components/web-task-notification"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
+import { WebCompactionNotice } from "@/components/web-compaction"
 import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
 import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
@@ -1207,10 +1208,7 @@ export function MessageTimeline(props: {
                     />
                   }
                 >
-                  <div class="web-compaction-notice">
-                    <WebSessionCardIcon kind="context" />
-                    <span>{language.t("ui.messagePart.compaction")}</span>
-                  </div>
+                  <WebCompactionNotice message={message()} />
                 </Show>
               )
               const tool = createMemo(() => {

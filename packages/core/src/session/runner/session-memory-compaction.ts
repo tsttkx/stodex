@@ -2,6 +2,8 @@ export * as SessionMemoryCompaction from "./session-memory-compaction"
 
 import { Message } from "@stodex-ai/llm"
 import { Token } from "../../util/token"
+import { ToolOutputStore } from "../../tool-output-store"
+import { CompactionToolOutput } from "../compaction-tool-output"
 
 export const DEFAULT_CONFIG = {
   minTokens: 10_000,
@@ -14,17 +16,43 @@ export function prepare(input: {
   readonly lastSummarizedMessageID?: string
 }) {
   if (!input.lastSummarizedMessageID) return
-  const lastSummarizedIndex = input.messages.findIndex((message) => message.id === input.lastSummarizedMessageID)
+  // An assistant turn can project to several API messages with the same ID.
+  const lastSummarizedIndex = input.messages.findLastIndex((message) => message.id === input.lastSummarizedMessageID)
   if (lastSummarizedIndex === -1) return
-  return input.messages
-    .slice(calculateMessagesToKeepIndex(input.messages, lastSummarizedIndex))
+  // The extraction fork inherits budget replacements. A covered message ID
+  // only proves its preview was seen, not the full result. Check the entire
+  // history before selecting recent messages so an older preview cannot vanish.
+  if (input.messages.some((message) => CompactionToolOutput.isReference(message) ||
+    message.content.some((part) => part.type === "tool-result" && CompactionToolOutput.previews(part.result).length > 0))) return
+  // Only the model can decide which facts in an unseen tool result are needed.
+  // Fall back to summarization instead of either retaining the whole result or
+  // clearing it before its contents have reached a summary.
+  if (
+    input.messages
+      .slice(lastSummarizedIndex + 1)
+      .some((message) => message.content.some((part) => part.type === "tool-result"))
+  )
+    return
+  const covered = input.messages.map((message, index) => {
+    if (index > lastSummarizedIndex || !message.content.some((part) => part.type === "tool-result")) return message
+    return Message.make({
+      ...message,
+      content: message.content.map((part) =>
+        part.type === "tool-result"
+          ? { ...part, result: { type: "text" as const, value: ToolOutputStore.TOOL_RESULT_CLEARED_MESSAGE } }
+          : part,
+      ),
+    })
+  })
+  const recent = covered
+    .slice(calculateMessagesToKeepIndex(covered, lastSummarizedIndex))
     .filter((message) => !isCompactBoundary(message))
+  // This is a cache eligibility bound, never a license to truncate unseen text.
+  if (Token.estimate(JSON.stringify(recent)) > DEFAULT_CONFIG.maxTokens) return
+  return recent
 }
 
-export function calculateMessagesToKeepIndex(
-  messages: ReadonlyArray<Message>,
-  lastSummarizedIndex: number,
-) {
+export function calculateMessagesToKeepIndex(messages: ReadonlyArray<Message>, lastSummarizedIndex: number) {
   if (messages.length === 0) return 0
   let startIndex = lastSummarizedIndex >= 0 ? lastSummarizedIndex + 1 : messages.length
   let totalTokens = messages

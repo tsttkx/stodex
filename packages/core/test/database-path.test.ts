@@ -16,18 +16,21 @@ describe("database path", () => {
     )
   })
 
-  test("existing legacy database remains in place until an explicit migration", async () => {
+  test.each([
+    { channel: "prod", disableChannel: false, suffix: "" },
+    { channel: "local", disableChannel: false, suffix: "-local" },
+    { channel: "preview/channel", disableChannel: false, suffix: "-preview-channel" },
+    { channel: "preview", disableChannel: true, suffix: "" },
+  ])("ignores an old database for $channel (disableChannel=$disableChannel)", async ({ channel, disableChannel, suffix }) => {
     await using directory = await tempdir()
-    await Bun.write(path.join(directory.path, "opencode-local.db"), "legacy")
-
-    expect(Database.path({ data: directory.path, channel: "local", configured: "" })).toBe(
-      path.join(directory.path, "opencode-local.db"),
-    )
-
-    await Bun.write(path.join(directory.path, "stodex-local.db"), "current")
-    expect(Database.path({ data: directory.path, channel: "local", configured: "" })).toBe(
-      path.join(directory.path, "stodex-local.db"),
-    )
+    const old = path.join(directory.path, `opencode${suffix}.db`)
+    const current = path.join(directory.path, `stodex${suffix}.db`)
+    await Bun.write(old, "old database")
+    expect(Database.path({ data: directory.path, channel, disableChannel, configured: "" })).toBe(current)
+    expect(await Bun.file(current).exists()).toBe(false)
+    await Bun.write(current, "current database")
+    expect(Database.path({ data: directory.path, channel, disableChannel, configured: "" })).toBe(current)
+    expect(await Bun.file(old).text()).toBe("old database")
   })
 
   test("explicit database paths keep their existing semantics", async () => {

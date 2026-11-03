@@ -1,0 +1,15 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -19,6 +19,11 @@
+     ".": {
+       "import": "./dist/index.js",
+       "require": "./dist/index.cjs"
++    },
++    "./operations/*": {
++      "types": "./dist/*.d.ts",
++      "import": "./dist/*.js",
++      "require": "./dist/*.cjs"
+     }
+   },
+   "files": [

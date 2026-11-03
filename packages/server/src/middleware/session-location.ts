@@ -1,5 +1,5 @@
 import { Database } from "@stodex-ai/core/database/database"
-import { LocationServiceMap } from "@stodex-ai/core/location-services"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { Location } from "@stodex-ai/core/location"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { SessionV2 } from "@stodex-ai/core/session"

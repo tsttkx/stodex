@@ -27,6 +27,8 @@ import { Lifecycle } from "./utils/lifecycle"
 import { ToolSchemaProjection } from "./utils/tool-schema"
 import { ToolStream } from "./utils/tool-stream"
 import { StreamError } from "./utils/stream-error"
+import { usesReasoningText } from "./openai-responses-capabilities"
+export { usesReasoningText } from "./openai-responses-capabilities"
 
 const ADAPTER = "openai-responses"
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -301,11 +303,6 @@ const lowerReasoning = (part: ReasoningPart): OpenAIResponsesReasoningInput | un
     encrypted_content: encryptedContent,
   }
 }
-
-// DeepSeek Responses consumes plain reasoning content, not OpenAI summaries or encrypted state.
-export const usesReasoningText = (model: Model) =>
-  model.route.protocol === ADAPTER &&
-  (model.provider === "deepseek" || /^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(model.route.endpoint.baseURL ?? ""))
 
 const hostedToolItemID = (part: ToolResultPart) => {
   const openai = part.providerMetadata?.openai

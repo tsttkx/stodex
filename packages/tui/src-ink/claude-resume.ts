@@ -1,5 +1,5 @@
 import type { GlobalSession, Session } from "@stodex-ai/sdk/v2"
-import { createStodexClient } from "@stodex-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import type { TuiInput } from "./types"
 
 export type ResumeSessionQuery = { search?: string; cursor?: number; cursorID?: string }

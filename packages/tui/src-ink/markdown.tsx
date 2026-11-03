@@ -19,7 +19,7 @@ const markdownSyntax = /[#*`|[>\-_~]|\n\n|^\d+\. |\n\d+\. /
 const strippedTags = /<(commit_analysis|context|function_analysis|pr_analysis)>.*?<\/\1>\n?/gs
 
 function hasMarkdownSyntax(content: string) {
-  return markdownSyntax.test(content.length > 500 ? content.slice(0, 500) : content)
+  return markdownSyntax.test(content)
 }
 
 function stripPromptXMLTags(content: string) {
@@ -46,24 +46,33 @@ function cachedLexer(content: string) {
 }
 
 export function Markdown(props: Props) {
+  const content = useMemo(() => {
+    configureMarked()
+    const tokens = cachedLexer(stripPromptXMLTags(props.children))
+    let code = false
+    marked.walkTokens(tokens, (token) => { if (token.type === "code") code = true })
+    return { tokens, code }
+  }, [props.children])
+  const plain = <MarkdownBody tokens={content.tokens} dimColor={props.dimColor} highlight={null} />
+  if (!content.code) return plain
   return (
-    <Suspense fallback={<MarkdownBody {...props} highlight={null} />}>
-      <MarkdownWithHighlight {...props} />
+    <Suspense fallback={plain}>
+      <MarkdownWithHighlight tokens={content.tokens} dimColor={props.dimColor} />
     </Suspense>
   )
 }
 
-function MarkdownWithHighlight(props: Props) {
+type TokenProps = { tokens: Token[]; dimColor?: boolean }
+
+function MarkdownWithHighlight(props: TokenProps) {
   const highlight = use(getCliHighlightPromise())
   return <MarkdownBody {...props} highlight={highlight} />
 }
 
-function MarkdownBody({ children, dimColor, highlight }: Props & { highlight: CliHighlight | null }) {
+function MarkdownBody({ tokens, dimColor, highlight }: TokenProps & { highlight: CliHighlight | null }) {
   const [theme] = useTheme()
-  configureMarked()
 
   const elements = useMemo(() => {
-    const tokens = cachedLexer(stripPromptXMLTags(children))
     const elements: React.ReactNode[] = []
     let nonTableContent = ""
 
@@ -88,7 +97,7 @@ function MarkdownBody({ children, dimColor, highlight }: Props & { highlight: Cl
 
     flushNonTableContent()
     return elements
-  }, [children, dimColor, highlight, theme])
+  }, [tokens, dimColor, highlight, theme])
 
   return (
     <Box flexDirection="column" gap={1}>

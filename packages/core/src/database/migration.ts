@@ -3,8 +3,7 @@ export * as DatabaseMigration from "./migration"
 import { sql } from "drizzle-orm"
 import { Effect, Semaphore } from "effect"
 import type { EffectDrizzleSqlite } from "@stodex-ai/effect-drizzle-sqlite"
-import { migrations } from "./migration.gen"
-import schema from "./schema.gen"
+import { migrationIDs } from "./migration-ids.gen"
 
 type Database = EffectDrizzleSqlite.EffectSQLiteDatabase
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0]
@@ -21,17 +20,23 @@ export function apply(db: Database) {
       const tables = yield* db.all<{ name: string }>(
         sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
       )
-      if (tables.some((table) => table.name === "session")) return yield* applyOnly(db, migrations)
+      if (tables.some((table) => table.name === "session")) {
+        const completed = yield* readJournal(db)
+        if (migrationIDs.every((id) => completed.has(id))) return
+        const { migrations } = yield* Effect.promise(() => import("./migration.gen"))
+        return yield* runPending(db, migrations, completed)
+      }
       if (tables.length > 0) return yield* Effect.die("Database is not empty and has no session table")
+      const schema = yield* Effect.promise(() => import("./schema.gen"))
       yield* db.transaction((tx) =>
         Effect.gen(function* () {
-          yield* schema.up(tx)
+          yield* schema.default.up(tx)
           yield* tx.run(
             sql`CREATE TABLE ${sql.identifier("migration")} (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL)`,
           )
-          yield* Effect.forEach(migrations, (migration) =>
+          yield* Effect.forEach(migrationIDs, (id) =>
             tx.run(
-              sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
+              sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${id}, ${Date.now()})`,
             ),
           )
         }),
@@ -41,6 +46,13 @@ export function apply(db: Database) {
 }
 
 export function applyOnly(db: Database, input: Migration[]) {
+  return Effect.gen(function* () {
+    const completed = yield* readJournal(db)
+    yield* runPending(db, input, completed)
+  })
+}
+
+function readJournal(db: Database) {
   return Effect.gen(function* () {
     yield* db.run(
       sql`CREATE TABLE IF NOT EXISTS ${sql.identifier("migration")} (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL)`,
@@ -66,6 +78,12 @@ export function applyOnly(db: Database, input: Migration[]) {
       }
     }
 
+    return completed
+  })
+}
+
+function runPending(db: Database, input: Migration[], completed: Set<string>) {
+  return Effect.gen(function* () {
     for (const migration of input) {
       if (completed.has(migration.id)) continue
       yield* db.transaction((tx) =>

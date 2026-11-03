@@ -1,0 +1,56 @@
+.web-compact-summary-button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.web-compact-summary-button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 3px;
+}
+.web-compact-summary {
+  padding: 16px 24px;
+  overflow: auto;
+  max-height: 75vh;
+  overflow-wrap: anywhere;
+}
+.web-compact-progress {
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--text-weak);
+}
+.web-compact-count {
+  margin-left: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.web-compact-track {
+  margin-top: 6px;
+  height: 3px;
+  overflow: hidden;
+  background: var(--border-weaker-base);
+  border-radius: 3px;
+}
+.web-compact-fill {
+  height: 100%;
+  background: var(--icon-info-active);
+  transform-origin: left;
+}
+.web-compact-indeterminate {
+  animation: web-compact-pulse 1.2s ease-in-out infinite alternate;
+}
+.web-compact-error {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+@keyframes web-compact-pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .web-compact-indeterminate {
+    animation: none;
+  }
+}

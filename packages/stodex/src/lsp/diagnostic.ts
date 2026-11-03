@@ -1,4 +1,4 @@
-import * as LSPClient from "./client"
+import type { LSPClient } from "./client"
 
 const MAX_PER_FILE = 20
 

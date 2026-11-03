@@ -1,7 +1,8 @@
-import { createEffect, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useParams } from "@solidjs/router"
+import { createMediaQuery } from "@solid-primitives/media"
 import { useQueryClient } from "@tanstack/solid-query"
 import { Popover } from "@kobalte/core/popover"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
@@ -21,7 +22,8 @@ import { showToast } from "@/utils/toast"
 import { useTitlebarRightMount } from "./titlebar"
 import { RenameSession } from "./web-session-actions"
 import { WebSessionCardIcon } from "./web-session-card-icon"
-import { webDraftHref } from "@/utils/session-route"
+import { useSessionLayout } from "@/pages/session/session-layout"
+import { WebBrowserSidebar } from "./session/web-workbench-content"
 import "./web-subagents.css"
 import "./web-session-header.css"
 
@@ -36,6 +38,11 @@ export function WebSessionHeader() {
   const dialog = useDialog()
   const queries = useQueryClient()
   const mount = useTitlebarRightMount()
+  const browserMount = useTitlebarRightMount("stodex-web-browser-sidebar")
+  const desktop = createMediaQuery("(min-width: 768px)")
+  const panel = useSessionLayout()
+  const browserTabs = createMemo(() => panel.tabs().all().filter(tab => tab.startsWith("browser:")))
+  const browserOpen = () => browserTabs().length > 0 && panel.view().reviewPanel.opened()
   const context = () => global.ensureServerCtx(server().server)
   const session = () => (params.id ? context().sync.session.get(params.id) : undefined)
   const [state, setState] = createStore({ menu: false, details: false, busy: false, keyboard: false })
@@ -88,14 +95,12 @@ export function WebSessionHeader() {
     }).finally(() => setState("busy", false))
   }
   const copy = (value: string) => void navigator.clipboard.writeText(value).catch(failure)
-  const newTab = () =>
-    window.open(webDraftHref(ServerConnection.key(server().server), sdk().directory), "_blank", "noopener,noreferrer")
   command.register("web-session-header", () => [
     {
       id: "web.tab.new",
       title: language.t("web.header.newTab"),
       keybind: "mod+shift+b",
-      onSelect: newTab,
+      onSelect: panel.openBrowserTab,
     },
     {
       id: "web.session.rename",
@@ -262,13 +267,22 @@ export function WebSessionHeader() {
                 </Popover.Portal>
               </Popover>
             </div>
-            <span class="web-header-divider" aria-hidden="true" />
-            <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("web.tab.new")}`} placement="bottom">
-              <button class="web-header-button" aria-label={language.t("web.header.newTab")} onClick={newTab}>
-                <HeaderIcon kind="new" />
-              </button>
-            </Tooltip>
+            <Show when={!browserOpen()}>
+              <span class="web-header-divider" aria-hidden="true" />
+              <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("web.tab.new")}`} placement="bottom">
+                <button class="web-header-button" aria-label={language.t("web.header.newTab")} onClick={panel.openBrowserTab}>
+                  <HeaderIcon kind="new" />
+                </button>
+              </Tooltip>
+            </Show>
           </div>
+          <Show when={browserOpen() && (!params.id || !desktop()) && browserMount()}>
+            {(slot) => (
+              <Portal mount={slot()}>
+                <WebBrowserSidebar tabs={browserTabs()} />
+              </Portal>
+            )}
+          </Show>
         </Portal>
       )}
     </Show>

@@ -18,10 +18,12 @@ export function ContextProgress({
   used,
   limit,
   estimated = false,
+  localBudget = false,
 }: {
   used: number
   limit: number
   estimated?: boolean
+  localBudget?: boolean
 }) {
   const [themeName] = useTheme()
   const theme = getTheme(themeName)
@@ -44,6 +46,7 @@ export function ContextProgress({
           {" "}
           {estimated ? "~" : ""}
           {percentage}%
+          {localBudget ? " local budget" : ""}
         </Text>
       </Text>
     </Box>

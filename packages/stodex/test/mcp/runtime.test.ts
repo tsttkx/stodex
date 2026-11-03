@@ -82,13 +82,14 @@ describe("Claude MCP deadlines", () => {
 
   test("POST deadlines abort a real stalled request and keep caller cancellation distinct", async () => {
     const received = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<Response>()
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: (request) => {
         if (request.method === "GET") return new Response("ready")
         received.resolve()
-        return new Promise<Response>(() => {})
+        return response.promise
       },
     })
     try {
@@ -104,6 +105,9 @@ describe("Claude MCP deadlines", () => {
         McpRuntime.fetchWithTimeout(30)(server.url, { method: "POST", signal: controller.signal }),
       ).rejects.toBe(reason)
     } finally {
+      // Bun waits for pending fetch handlers even after stop(true) closes their
+      // sockets. Release the fixture's stalled response so teardown can finish.
+      response.resolve(new Response("fixture released"))
       await server.stop(true)
     }
   })

@@ -1,3 +1,5 @@
+import { hasToolCalls } from "./tool-calls"
+export { hasToolCalls } from "./tool-calls"
 import { PermissionV1 } from "@stodex-ai/core/v1/permission"
 import type { Auth } from "@/auth"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
@@ -13,7 +15,7 @@ import { InstallationVersion } from "@stodex-ai/core/installation/version"
 import { Effect } from "effect"
 import { jsonSchema, tool as aiTool, type ModelMessage, type Tool } from "ai"
 import type { Plugin } from "@/plugin"
-import { mergeDeep } from "remeda"
+import { mergeDeep } from "remeda/operations/mergeDeep"
 
 const USER_AGENT = `stodex/${InstallationVersion}`
 
@@ -248,16 +250,6 @@ function resolveTools(input: Pick<PrepareInput, "tools" | "agent" | "permission"
   return Object.fromEntries(
     Object.entries(input.tools).filter(([key]) => input.user.tools?.[key] !== false && !disabled.has(key)),
   )
-}
-
-export function hasToolCalls(messages: ModelMessage[]): boolean {
-  for (const msg of messages) {
-    if (!Array.isArray(msg.content)) continue
-    for (const part of msg.content) {
-      if (part.type === "tool-call" || part.type === "tool-result") return true
-    }
-  }
-  return false
 }
 
 export * as LLMRequestPrep from "./request"

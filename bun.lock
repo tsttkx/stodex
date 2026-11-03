@@ -641,6 +641,7 @@
         "@ai-sdk/openai-compatible": "2.0.41",
         "@ai-sdk/perplexity": "3.0.26",
         "@ai-sdk/provider": "3.0.8",
+        "@ai-sdk/provider-utils": "4.0.23",
         "@ai-sdk/togetherai": "2.0.41",
         "@ai-sdk/vercel": "2.0.39",
         "@ai-sdk/xai": "3.0.102",
@@ -1144,6 +1145,8 @@
     "tree-sitter-bash",
   ],
   "patchedDependencies": {
+    "@effect/platform-node@4.0.0-beta.83": "patches/@effect%2Fplatform-node@4.0.0-beta.83.patch",
+    "opencode-gitlab-auth@2.1.0": "patches/opencode-gitlab-auth@2.1.0.patch",
     "@ai-sdk/provider-utils@4.0.38": "patches/@ai-sdk%2Fprovider-utils@4.0.38.patch",
     "gitlab-ai-provider@6.10.0": "patches/gitlab-ai-provider@6.10.0.patch",
     "@pierre/trees@1.0.0-beta.4": "patches/@pierre%2Ftrees@1.0.0-beta.4.patch",
@@ -1160,6 +1163,7 @@
     "@ai-sdk/google@3.0.73": "patches/@ai-sdk%2Fgoogle@3.0.73.patch",
     "@tanstack/virtual-core@3.17.0": "patches/@tanstack%2Fvirtual-core@3.17.0.patch",
     "pacote@21.5.0": "patches/pacote@21.5.0.patch",
+    "remeda@2.26.0": "patches/remeda@2.26.0.patch",
   },
   "overrides": {
     "@types/bun": "catalog:",

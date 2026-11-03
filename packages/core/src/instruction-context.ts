@@ -42,65 +42,36 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
   readonly global: Global.Interface
   readonly location: Location.Interface
 }) {
-  const start = yield* input.fs.resolve(input.location.directory)
-  const stop = yield* input.fs.resolve(input.location.project.directory)
+  const [start, stop] = yield* input.location.directory === input.location.project.directory
+    ? input.fs.resolve(input.location.directory).pipe(Effect.map((directory) => [directory, directory] as const))
+    : Effect.all([input.fs.resolve(input.location.directory), input.fs.resolve(input.location.project.directory)], {
+        concurrency: "unbounded",
+      })
   const fromProject = relative(stop, start)
   const insideProject =
     fromProject === "" || (fromProject !== ".." && !fromProject.startsWith(`..${sep}`) && !isAbsolute(fromProject))
-  const discovered = new Set(
-    yield* Effect.forEach(
-      Flag.STODEX_DISABLE_PROJECT_CONFIG || !insideProject
-        ? []
-        : yield* input.fs.up({
-            targets: ["STODEX.md", "STODEX.local.md"],
-            start,
-            stop,
-          }),
-      input.fs.resolve,
-    ),
-  )
   const entries = yield* input.config.entries()
-  const discoveredClaude = yield* ClaudeInstructions.discover({ ...input, entries })
+  // These readers share one observation's boundaries and configuration. Keep
+  // their ordered results, but never retain paths or missing files for a later turn.
+  const [discoveredPaths, discoveredClaude, resolvedAutoMemoryPath, configured, globalPath] = yield* Effect.all([
+    (Flag.STODEX_DISABLE_PROJECT_CONFIG || !insideProject
+      ? Effect.succeed([])
+      : input.fs.up({ targets: ["STODEX.md", "STODEX.local.md"], start, stop })
+    ).pipe(Effect.flatMap((paths) => Effect.forEach(paths, input.fs.resolve))),
+    ClaudeInstructions.discover({ ...input, entries, resolvedLocation: { start, stop } }),
+    resolveMemoryPath({ ...input, entries }),
+    resolveConfigured({ fs: input.fs, global: input.global, entries, start, stop: insideProject ? stop : start }),
+    input.fs.resolve(join(input.global.config, "STODEX.md")),
+  ], { concurrency: "unbounded" })
+  const discovered = new Set(discoveredPaths)
   const claude: ReadonlyArray<ClaudeInstructions.File> | typeof SystemContext.unavailable = Array.isArray(
     discoveredClaude,
   )
     ? discoveredClaude
     : SystemContext.unavailable
-  const globalEntries = entries.filter(
-    (entry) =>
-      entry.type === "document" &&
-      entry.path !== undefined &&
-      normalize(relative(input.global.config, entry.path)) !== ".." &&
-      !normalize(relative(input.global.config, entry.path)).startsWith(`..${sep}`),
-  )
-  const autoMemoryEnabled = MemoryPaths.enabled(Config.latest(entries, "autoMemoryEnabled"))
-  const autoMemoryPath = autoMemoryEnabled
-    ? join(
-        validateMemoryPath(process.env.STODEX_MEMORY_PATH_OVERRIDE, input.global.home, false) ??
-          validateMemoryPath(Config.latest(globalEntries, "autoMemoryDirectory"), input.global.home, true) ??
-          join(
-            process.env.STODEX_REMOTE_MEMORY_DIR ??
-              Flag.STODEX_CONFIG_DIR ??
-              Flag.STODEX_CONFIG_DIR ??
-              input.global.config,
-            "projects",
-            MemoryPaths.projectKey(input.location.project.directory),
-            "memory",
-          ),
-        "MEMORY.md",
-      )
-    : undefined
-  const resolvedAutoMemoryPath = autoMemoryPath ? yield* input.fs.resolve(autoMemoryPath) : undefined
-  const configured = yield* resolveConfigured({
-    fs: input.fs,
-    global: input.global,
-    entries,
-    start,
-    stop: insideProject ? stop : start,
-  })
   return {
     paths: Array.dedupe([
-      yield* input.fs.resolve(join(input.global.config, "STODEX.md")),
+      globalPath,
       ...discovered,
       ...(resolvedAutoMemoryPath ? [resolvedAutoMemoryPath] : []),
     ]),
@@ -113,6 +84,39 @@ export const resolvePaths = Effect.fn("InstructionContext.resolvePaths")(functio
       instruction.type === "local" && instruction.paths !== SystemContext.unavailable ? instruction.paths : [],
     ),
   }
+})
+
+// Maintenance needs the configured destination, not another scan of all prompt
+// instructions. Read the current entries each time; never cache missing files.
+export const resolveMemoryPath = Effect.fn("InstructionContext.resolveMemoryPath")(function* (input: {
+  readonly fs: FSUtil.Interface
+  readonly config: Config.Interface
+  readonly global: Global.Interface
+  readonly location: Location.Interface
+  readonly entries?: ReadonlyArray<Config.Entry>
+}) {
+  const entries = input.entries ?? (yield* input.config.entries())
+  if (!MemoryPaths.enabled(Config.latest(entries, "autoMemoryEnabled"))) return undefined
+  const globalEntries = entries.filter(
+    (entry) =>
+      entry.type === "document" &&
+      entry.path !== undefined &&
+      normalize(relative(input.global.config, entry.path)) !== ".." &&
+      !normalize(relative(input.global.config, entry.path)).startsWith(`..${sep}`),
+  )
+  return yield* input.fs.resolve(
+    join(
+      validateMemoryPath(process.env.STODEX_MEMORY_PATH_OVERRIDE, input.global.home, false) ??
+        validateMemoryPath(Config.latest(globalEntries, "autoMemoryDirectory"), input.global.home, true) ??
+        join(
+          process.env.STODEX_REMOTE_MEMORY_DIR ?? Flag.STODEX_CONFIG_DIR ?? input.global.config,
+          "projects",
+          MemoryPaths.projectKey(input.location.project.directory),
+          "memory",
+        ),
+      "MEMORY.md",
+    ),
+  )
 })
 
 const layer = Layer.effectDiscard(

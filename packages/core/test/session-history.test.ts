@@ -18,6 +18,8 @@ import { SessionMessage } from "@stodex-ai/core/session/message"
 import { SessionHistory } from "@stodex-ai/core/session/history"
 import { LegacySessionHistory } from "@stodex-ai/core/session/legacy-history"
 import { SessionV1 } from "@stodex-ai/core/v1/session"
+import { ModelV2 } from "@stodex-ai/core/model"
+import { ProviderV2 } from "@stodex-ai/core/provider"
 import { testEffect } from "./lib/effect"
 
 const projects = Layer.succeed(
@@ -77,6 +79,44 @@ const GapEvent = EventV2.define({
 })
 
 describe("SessionV2.history", () => {
+  it.effect("observes the last visible assistant across legacy history, native turns, undo and compaction", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessions = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const sessionID = (yield* sessions.create({ location })).id
+      const check = Effect.fnUntraced(function* (expected: boolean) {
+        const context = yield* sessions.context(sessionID)
+        expect(context.findLast((message) => message.type === "assistant")?.finish === "tool-calls").toBe(expected)
+        expect(yield* SessionHistory.awaitingToolResults(database.db, sessionID)).toBe(expected)
+      })
+      yield* check(false)
+      yield* seedLegacy(sessionID, true)
+      yield* check(true)
+      const assistantMessageID = SessionMessage.ID.create()
+      const timestamp = yield* DateTime.now
+      yield* events.publish(SessionEvent.Step.Started, {
+        sessionID, assistantMessageID, timestamp, agent: "general",
+        model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("test") },
+      })
+      yield* check(false)
+      yield* events.publish(SessionEvent.Step.Ended, {
+        sessionID, assistantMessageID, timestamp, finish: "stop", cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      yield* events.publish(SessionEvent.RevertEvent.Staged, { sessionID, timestamp,
+        revert: { messageID: assistantMessageID, messageIDs: [assistantMessageID], boundary: "before", revision: "undo", restoreFiles: false },
+      })
+      yield* check(true)
+      yield* events.publish(SessionEvent.RevertEvent.Cleared, { sessionID, timestamp })
+      yield* check(false)
+      yield* events.publish(SessionEvent.Compaction.Ended, { sessionID, timestamp,
+        messageID: SessionMessage.ID.create(), reason: "manual", text: "compacted", recent: "",
+      })
+      yield* check(false)
+    }),
+  )
+
   it.effect("preserves legacy attachments, reasoning and tool states in mixed context without rewriting storage", () =>
     Effect.gen(function* () {
       const session = yield* SessionV2.Service

@@ -328,11 +328,13 @@ type Endpoint5_9Request = Parameters<RawClient["server.session"]["session.compac
 type Endpoint5_9Input = {
   readonly sessionID: Endpoint5_9Request["params"]["sessionID"]
   readonly requestID?: Endpoint5_9Request["query"]["requestID"]
+  readonly customInstructions?: Endpoint5_9Request["query"]["customInstructions"]
 }
 const Endpoint5_9 = (raw: RawClient["server.session"]) => (input: Endpoint5_9Input) =>
-  raw["session.compact"]({ params: { sessionID: input["sessionID"] }, query: { requestID: input["requestID"] } }).pipe(
-    Effect.mapError(mapClientError),
-  )
+  raw["session.compact"]({
+    params: { sessionID: input["sessionID"] },
+    query: { requestID: input["requestID"], customInstructions: input["customInstructions"] },
+  }).pipe(Effect.mapError(mapClientError))
 
 type Endpoint5_10Request = Parameters<RawClient["server.session"]["session.resume"]>[0]
 type Endpoint5_10Input = { readonly sessionID: Endpoint5_10Request["params"]["sessionID"] }

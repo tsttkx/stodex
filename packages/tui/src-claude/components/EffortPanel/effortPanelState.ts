@@ -1,8 +1,9 @@
 import type { EffortValue } from '../../utils/effort.js'
+import { ultracodeEffort, ultracodeEffortMessage } from '../../../src-ink/effort-display.js'
 
 /**
  * 光标在面板上的位置。仅面板内部使用，不进入 AppState / settings / API。
- * 'ultracode' 不是 EffortLevel；它在本面板里仅作视觉占位与文案引导。
+ * ultracode 是面板动作；实际保存和发送的是当前模型支持的推理档位。
  */
 export type PanelPosition =
   | 'low'
@@ -100,7 +101,7 @@ export type ConfirmOutcome =
     }
   | { kind: 'ultracode-hint'; message: string }
 
-export type ApplyFn = (cursor: PanelPosition) => {
+export type ApplyFn = (level: string) => {
   message: string
   effortUpdate?: { value: EffortValue | undefined }
 }
@@ -111,16 +112,18 @@ export const ULTRACODE_HINT =
 export const CANCEL_MESSAGE = 'Effort unchanged.'
 
 export function computeConfirmOutcome(
-  cursor: PanelPosition,
+  cursor: string,
   applyFn: ApplyFn,
+  levels: readonly string[] = [],
 ): ConfirmOutcome {
-  if (isUltracode(cursor)) {
+  const level = cursor === 'ultracode' ? ultracodeEffort(levels) : cursor
+  if (!level) {
     return { kind: 'ultracode-hint', message: ULTRACODE_HINT }
   }
-  const result = applyFn(cursor)
+  const result = applyFn(level)
   return {
     kind: 'apply',
-    message: result.message,
+    message: cursor === 'ultracode' ? ultracodeEffortMessage(level) : result.message,
     effortUpdate: result.effortUpdate,
   }
 }

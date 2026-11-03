@@ -1585,4 +1585,9 @@ export const dict = {
   "web.subagents.status.waiting_permission": "等待权限",
   "web.subagents.status.waiting_question": "等待回答",
   "web.subagents.status.retrying": "重试中",
+  "web.compaction.notEnough": "可压缩的消息不足。请继续对话后再尝试压缩。",
+  "web.compaction.summary": "压缩摘要",
+  "web.compaction.viewSummary": "查看摘要",
+  "web.compaction.running": "正在压缩会话…",
+  "web.compaction.failed": "压缩失败",
 } satisfies Partial<Record<Keys, string>>

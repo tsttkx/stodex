@@ -152,18 +152,22 @@ type Settings = {
   readonly includeExternal: boolean
 }
 
-export const discover: (input: Input) => Effect.Effect<ReadonlyArray<File> | SystemContext.Unavailable> = Effect.fn(
+type DiscoveryInput = Input & {
+  readonly resolvedLocation?: { readonly start: string; readonly stop: string }
+}
+
+export const discover: (input: DiscoveryInput) => Effect.Effect<ReadonlyArray<File> | SystemContext.Unavailable> = Effect.fn(
   "ClaudeInstructions.discover",
 )(
-  function* (input: Input): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
+  function* (input: DiscoveryInput): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {
     if (
       truthy("CLAUDE_CODE_DISABLE_CLAUDE_MDS") ||
       truthy("STODEX_DISABLE_CLAUDE_CODE") ||
       truthy("STODEX_DISABLE_CLAUDE_CODE_PROMPT")
     )
       return []
-    const start = yield* input.fs.resolve(input.location.directory)
-    const stop = yield* input.fs.resolve(input.location.project.directory)
+    const start = input.resolvedLocation?.start ?? (yield* input.fs.resolve(input.location.directory))
+    const stop = input.resolvedLocation?.stop ?? (yield* input.fs.resolve(input.location.project.directory))
     const fromProject = relative(stop, start)
     const insideProject =
       fromProject === "" || (fromProject !== ".." && !fromProject.startsWith(`..${sep}`) && !isAbsolute(fromProject))
@@ -190,26 +194,68 @@ export const discover: (input: Input) => Effect.Effect<ReadonlyArray<File> | Sys
     })
 
     const managed = managedDirectory()
-    yield* addFile(join(managed, "CLAUDE.md"), "Managed", settings.includeExternal)
-    yield* addRules(join(managed, ".stodex", "rules"), "Managed", settings.includeExternal)
-    yield* addFile(join(userDirectory(input.global), "CLAUDE.md"), "User", true)
-    yield* addRules(join(userDirectory(input.global), "rules"), "User", true)
-
-    if (!truthy("STODEX_DISABLE_PROJECT_CONFIG") && insideProject) {
-      for (const directory of directories(start, stop)) {
-        yield* addFile(join(directory, "CLAUDE.md"), "Project", settings.includeExternal)
-        yield* addFile(join(directory, ".stodex", "CLAUDE.md"), "Project", settings.includeExternal)
-        yield* addRules(join(directory, ".stodex", "rules"), "Project", settings.includeExternal)
-        yield* addFile(join(directory, "CLAUDE.local.md"), "Local", settings.includeExternal)
-      }
-    }
-
-    if (truthy("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")) {
-      for (const directory of ConfigClaudeSettings.additionalDirectoriesFromEnvironment()) {
-        yield* addFile(join(directory, "CLAUDE.md"), "Project", settings.includeExternal)
-        yield* addFile(join(directory, ".stodex", "CLAUDE.md"), "Project", settings.includeExternal)
-        yield* addRules(join(directory, ".stodex", "rules"), "Project", settings.includeExternal)
-      }
+    const roots = [
+      { path: join(managed, "CLAUDE.md"), scope: "Managed", rules: false, external: settings.includeExternal },
+      { path: join(managed, ".stodex", "rules"), scope: "Managed", rules: true, external: settings.includeExternal },
+      { path: join(userDirectory(input.global), "CLAUDE.md"), scope: "User", rules: false, external: true },
+      { path: join(userDirectory(input.global), "rules"), scope: "User", rules: true, external: true },
+      ...(!truthy("STODEX_DISABLE_PROJECT_CONFIG") && insideProject ? directories(start, stop) : []).flatMap(
+        (directory) =>
+          [
+            { path: join(directory, "CLAUDE.md"), scope: "Project", rules: false, external: settings.includeExternal },
+            {
+              path: join(directory, ".stodex", "CLAUDE.md"),
+              scope: "Project",
+              rules: false,
+              external: settings.includeExternal,
+            },
+            {
+              path: join(directory, ".stodex", "rules"),
+              scope: "Project",
+              rules: true,
+              external: settings.includeExternal,
+            },
+            {
+              path: join(directory, "CLAUDE.local.md"),
+              scope: "Local",
+              rules: false,
+              external: settings.includeExternal,
+            },
+          ] as const,
+      ),
+      ...(truthy("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+        ? ConfigClaudeSettings.additionalDirectoriesFromEnvironment()
+        : []
+      ).flatMap(
+        (directory) =>
+          [
+            { path: join(directory, "CLAUDE.md"), scope: "Project", rules: false, external: settings.includeExternal },
+            {
+              path: join(directory, ".stodex", "CLAUDE.md"),
+              scope: "Project",
+              rules: false,
+              external: settings.includeExternal,
+            },
+            {
+              path: join(directory, ".stodex", "rules"),
+              scope: "Project",
+              rules: true,
+              external: settings.includeExternal,
+            },
+          ] as const,
+      ),
+    ] as const
+    // Probe independent ambient roots together, then preserve source/include
+    // ordering below. No absence is retained beyond this observation; unknown
+    // filesystem errors still take the normal processing/error path.
+    const present = yield* Effect.forEach(
+      roots,
+      (root) => input.fs.exists(root.path).pipe(Effect.catch(() => Effect.succeed(true))),
+      { concurrency: 16 },
+    )
+    for (const [index, root] of roots.entries()) {
+      if (!present[index]) continue
+      yield* (root.rules ? addRules : addFile)(root.path, root.scope, root.external)
     }
 
     return files
@@ -220,7 +266,9 @@ export const discover: (input: Input) => Effect.Effect<ReadonlyArray<File> | Sys
 
 export const discoverAdditional: (
   input: Input & { readonly directories: ReadonlyArray<string> },
-) => Effect.Effect<ReadonlyArray<File> | SystemContext.Unavailable> = Effect.fn("ClaudeInstructions.discoverAdditional")(
+) => Effect.Effect<ReadonlyArray<File> | SystemContext.Unavailable> = Effect.fn(
+  "ClaudeInstructions.discoverAdditional",
+)(
   function* (
     input: Input & { readonly directories: ReadonlyArray<string> },
   ): Effect.fn.Return<ReadonlyArray<File>, FSUtil.Error> {

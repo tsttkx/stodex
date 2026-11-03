@@ -7,7 +7,10 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsgo --noEmit",
-    "build": "bun ./script/build.ts"
+    "build": "bun ./script/build.ts",
+    "build:dist": "tsc --build --force",
+    "prepare:npm": "bun run script/prepare.ts",
+    "pack:npm": "bun run script/prepare.ts --pack"
   },
   "exports": {
     ".": "./src/index.ts",

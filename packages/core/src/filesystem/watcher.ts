@@ -1,7 +1,5 @@
 export * as Watcher from "./watcher"
 
-// @ts-ignore
-import { createWrapper } from "@parcel/watcher/wrapper"
 import type ParcelWatcher from "@parcel/watcher"
 import { makeLocationNode } from "../effect/app-node"
 import { Cause, Context, Effect, Layer } from "effect"
@@ -33,6 +31,7 @@ const watcher = lazy((): typeof import("@parcel/watcher") | undefined => {
     const binding = require(
       `@parcel/watcher-${process.platform}-${process.arch}${process.platform === "linux" ? `-${libc || "glibc"}` : ""}`,
     )
+    const { createWrapper } = require("@parcel/watcher/wrapper")
     return createWrapper(binding) as typeof import("@parcel/watcher")
   } catch {
     return
@@ -82,10 +81,18 @@ const layer = Layer.effect(
       })
     }
 
-    const w = backend ? watcher() : undefined
-
-    if (w && backend)
-      yield* Effect.logInfo("watcher backend", { directory: location.directory, platform: process.platform, backend })
+    const binding = yield* Effect.cached(
+      Effect.gen(function* () {
+        const w = backend ? watcher() : undefined
+        if (w)
+          yield* Effect.logInfo("watcher backend", {
+            directory: location.directory,
+            platform: process.platform,
+            backend,
+          })
+        return w
+      }),
+    )
     const events = yield* EventV2.Service
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
@@ -144,8 +151,11 @@ const layer = Layer.effect(
     ) => {
       const normalizedFile = path.normalize(file)
       return hookPaths(hookContext).some((pattern) => {
-        const normalizedPattern = path.normalize(path.isAbsolute(pattern) ? pattern : path.join(hookContext.cwd, pattern))
-        if (normalizedFile === normalizedPattern || normalizedFile.startsWith(`${normalizedPattern}${path.sep}`)) return true
+        const normalizedPattern = path.normalize(
+          path.isAbsolute(pattern) ? pattern : path.join(hookContext.cwd, pattern),
+        )
+        if (normalizedFile === normalizedPattern || normalizedFile.startsWith(`${normalizedPattern}${path.sep}`))
+          return true
         return fs.globMatch(normalizedPattern.replaceAll("\\", "/"), normalizedFile.replaceAll("\\", "/"))
       })
     }
@@ -159,8 +169,10 @@ const layer = Layer.effect(
       return before.slice(0, separator) || path.parse(absolute).root
     }
     const subscribeHookRoot = Effect.fnUntraced(function* (root: string) {
-      if (!w || !backend) return
+      if (!backend) return
       if (hookSubscriptions.has(root)) return
+      const w = yield* binding
+      if (!w) return
       const pending = w.subscribe(root, hookCallback, { ignore: [], backend })
       yield* Effect.promise(() => pending).pipe(
         Effect.tap((subscription) =>
@@ -216,7 +228,10 @@ const layer = Layer.effect(
               event: update.type === "create" ? "add" : update.type === "delete" ? "unlink" : "change",
             })
             if (result.executions.length > 0) yield* sessionEnvironment.invalidate(sessionID)
-            if (result.watchPaths.length > 0 || result.executions.some((execution) => execution.watchPaths !== undefined))
+            if (
+              result.watchPaths.length > 0 ||
+              result.executions.some((execution) => execution.watchPaths !== undefined)
+            )
               yield* updateDynamicHookPaths(sessionID, result.watchPaths)
             for (const message of result.systemMessages) yield* Effect.logInfo("FileChanged hook message", { message })
             for (const execution of result.executions) {
@@ -231,7 +246,14 @@ const layer = Layer.effect(
       )
     })
     const hookCallback: ParcelWatcher.SubscribeCallback = (_error, updates) => {
-      for (const update of updates) runFork(runFileChangedHook(update).pipe(Effect.catchCause((cause) => Effect.logError("FileChanged hook execution failed", { cause: Cause.pretty(cause) }))))
+      for (const update of updates)
+        runFork(
+          runFileChangedHook(update).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("FileChanged hook execution failed", { cause: Cause.pretty(cause) }),
+            ),
+          ),
+        )
     }
 
     const initialize = Effect.fn("Watcher.initialize")(function* (input: {
@@ -288,10 +310,16 @@ const layer = Layer.effect(
       }
     })
 
-    const subscribe = (directory: string, ignore: string[], onChange = callback) => {
-      if (!w || !backend) return Effect.void
+    const subscribe = Effect.fnUntraced(function* (
+      directory: string,
+      ignore: string[],
+      onChange: ParcelWatcher.SubscribeCallback = callback,
+    ) {
+      if (!backend) return
+      const w = yield* binding
+      if (!w) return
       const pending = w.subscribe(directory, onChange, { ignore, backend })
-      return Effect.promise(() => pending).pipe(
+      yield* Effect.promise(() => pending).pipe(
         Effect.tap((subscription) => Effect.sync(() => subscriptions.push(subscription))),
         Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
         Effect.catchCause((cause) => {
@@ -299,18 +327,18 @@ const layer = Layer.effect(
           return Effect.logError("failed to subscribe", { directory, cause: Cause.pretty(cause) })
         }),
       )
-    }
+    })
 
     const config = configEntries
       .filter((entry): entry is Config.Document => entry.type === "document")
       .flatMap((item) => item.info.watcher?.ignore ?? [])
-    if (w && backend && location.vcs && (yield* Flag.STODEX_EXPERIMENTAL_FILEWATCHER)) {
+    if (backend && location.vcs && (yield* Flag.STODEX_EXPERIMENTAL_FILEWATCHER)) {
       yield* Effect.forkScoped(
         subscribe(location.directory, [...Ignore.PATTERNS, ...config, ...protecteds(location.directory)]),
       )
     }
 
-    if (w && backend && location.vcs?.type === "git") {
+    if (backend && location.vcs?.type === "git") {
       // Git metadata discovery belongs to the existing background subscription,
       // so it must not delay otherwise-ready Location services.
       yield* Effect.gen(function* () {

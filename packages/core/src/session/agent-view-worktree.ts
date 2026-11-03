@@ -20,9 +20,7 @@ import { SessionSchema } from "./schema"
 import { SessionTable } from "./sql"
 import { SessionStore } from "./store"
 import { TaskIsolation } from "./task-isolation"
-import { isReadOnlyBashCommand } from "../tool/bash-read-only"
-import { isReadOnlyPowerShellCommand, isReadOnlyPowerShellFileRead } from "../tool/powershell-read-only"
-import { parseCommandRaw, PARSE_ABORTED, extractCommandArguments, type Node } from "../tool/bash-ast/parser"
+import type { Node } from "../tool/bash-ast/parser"
 
 const admission = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 const writes = new Map<SessionSchema.ID, Set<string>>()
@@ -436,9 +434,14 @@ function writable(name: string, args: unknown, cwd: string) {
   if (!["bash", "powershell", "monitor"].includes(tool)) return Effect.succeed(false)
   const command = args && typeof args === "object" && "command" in args ? args.command : undefined
   if (typeof command !== "string") return Effect.succeed(true)
-  return usesPowerShell(name).pipe(
-    Effect.map((ps) => !(ps ? isReadOnlyPowerShellCommand(command, cwd) : isReadOnlyBashCommand(command, cwd))),
-  )
+  return Effect.gen(function* () {
+    if (yield* usesPowerShell(name)) {
+      const { isReadOnlyPowerShellCommand } = yield* Effect.promise(() => import("../tool/powershell-read-only"))
+      return !isReadOnlyPowerShellCommand(command, cwd)
+    }
+    const { isReadOnlyBashCommand } = yield* Effect.promise(() => import("../tool/bash-read-only"))
+    return !isReadOnlyBashCommand(command, cwd)
+  })
 }
 
 function usesPowerShell(name: string) {
@@ -463,11 +466,11 @@ function rejectSourcePath(
     // PowerShell reads bypass the write-destination check; mixed commands do not.
     if (
       ["bash", "powershell", "monitor"].includes(name.toLowerCase()) &&
-      typeof command === "string" &&
-      isReadOnlyPowerShellFileRead(command) &&
-      (yield* usesPowerShell(name))
-    )
-      return
+      typeof command === "string"
+    ) {
+      const { isReadOnlyPowerShellFileRead } = yield* Effect.promise(() => import("../tool/powershell-read-only"))
+      if (isReadOnlyPowerShellFileRead(command) && (yield* usesPowerShell(name))) return
+    }
     yield* rejectWritableSourcePath(name, args, source, target, workingDirectory, protectNested)
   })
 }
@@ -581,8 +584,11 @@ function rejectWritableSourcePath(
       return yield* new TaskExecutionError({
         message: "Use a plain shell command whose Git destination can be verified",
       })
+    const { parseCommandRaw, extractCommandArguments } = yield* Effect.promise(
+      () => import("../tool/bash-ast/parser"),
+    )
     const ast = yield* Effect.promise(() => parseCommandRaw(input.command as string))
-    if (!ast || ast === PARSE_ABORTED)
+    if (!ast || typeof ast === "symbol")
       return yield* new TaskExecutionError({
         message: "Cannot verify Git isolation; split this into plain, separate shell commands",
       })

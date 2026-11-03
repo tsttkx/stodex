@@ -14,7 +14,6 @@ import {
   isContextOverflowFailure,
   type ProviderErrorEvent,
 } from "@stodex-ai/llm"
-import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
 import { SessionContext } from "@stodex-ai/schema/session-context"
 import {
   Cause,
@@ -117,15 +116,16 @@ import { ReadState } from "../../tool/read-state"
 import { Hook } from "../../hook"
 import { SessionTranscript } from "../transcript"
 import { SessionFork } from "../fork"
-import { OrdinaryTask } from "../ordinary-task"
+import type { OrdinaryTask } from "../ordinary-task"
 import { SubagentPolicy } from "../subagent-policy"
 import { SessionAgentTask } from "../agent-task"
 import { AgentMessage } from "../agent-message"
 import { TeamStore } from "../../team-store"
-import { TeamTask } from "../team-task"
+import type { TeamTask } from "../team-task"
 import { TeamPlan } from "../team-plan"
 import { ProjectCopy } from "../../project/copy"
 import { TaskNotification } from "../task-notification"
+import { SessionBackgroundTask } from "../background-task"
 import { StructuredOutput } from "../structured-output"
 import { NestedMemory } from "./nested-memory"
 import { generateSessionTitle, isDefaultSessionTitle, isSessionTitlePrompt } from "./session-title"
@@ -762,6 +762,7 @@ const layer = Layer.effect(
       sessionID: SessionSchema.ID,
     ) {
       if (instructionsLoadedSessions.has(sessionID)) return
+      if (!hooks.instructionsLoaded || hooks.hasInstructionsLoaded?.(sessionID) === false) return
       const resolved = yield* InstructionContext.resolvePaths({ fs, config, global, location })
       if (!Array.isArray(resolved.claude)) return
       instructionsLoadedSessions.add(sessionID)
@@ -823,13 +824,11 @@ const layer = Layer.effect(
       const agent = observed ? observed.agent : yield* selectAgent(forkTranscript?.agent ?? session.agent)
       const ordinaryTask = yield* SessionAgentTask.latest(db, session.id)
       const workflow = session.metadata?.staticWorkflow !== undefined || session.metadata?.dynamicWorkflow !== undefined
-      if (
-        !workflow &&
+      const ensured = !workflow &&
         !session.parentID &&
         session.metadata?.interactive === true &&
         SubagentPolicy.resolve(true).teamsEnabled
-      )
-        yield* teams
+        ? yield* teams
           .ensureSession({
             sessionID: session.id,
             agent: agent.id,
@@ -837,7 +836,11 @@ const layer = Layer.effect(
             cwd: session.location.directory,
           })
           .pipe(Effect.mapError((error) => new TaskExecutionError({ message: String(error) })))
-      const team = yield* teams.findBySession(session.id)
+        : undefined
+      // ensureSession has already resolved membership under the session and team locks.
+      const team = ensured?.info.members.some((member) => member.sessionID === session.id)
+        ? ensured.info
+        : yield* teams.findBySession(session.id)
       const teamMember = team !== undefined && team.leadSessionID !== session.id &&
         session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
       const ordinary =
@@ -1136,7 +1139,9 @@ const layer = Layer.effect(
       let toolHookStopReason: string | undefined
       const toolHookStop = yield* Deferred.make<void>()
       let currentStep = step
-      const contextBeforePromotion = promotion ? yield* getContext(sessionID) : []
+      const awaitingTools = promotion && (store.awaitingToolResults
+        ? yield* store.awaitingToolResults(sessionID)
+        : (yield* getContext(sessionID)).findLast((message) => message.type === "assistant")?.finish === "tool-calls")
       const cutoff = promotion ? yield* EventV2.latestSequence(db, sessionID) : 0
       const queuedInput =
         promotion === "queue" ? yield* SessionInput.promoteNextQueuedInput(db, events, sessionID) : undefined
@@ -1153,12 +1158,11 @@ const layer = Layer.effect(
       if (promoted > 0) currentStep = 1
       let blockedPrompts = 0
       for (const promotedInput of promotedInputs) {
-        const result = yield* hooks.userPromptSubmit({
+        const input: Hook.UserPromptSubmitInput = {
           sessionID,
           transcriptPath: yield* transcripts.path(sessionID),
           agentID: querySource.startsWith("agent:") ? querySource.slice("agent:".length) : undefined,
           agentType: observedAgent.id,
-          messages: yield* getContext(sessionID),
           prompt: promotedInput.prompt.text,
           onProgress: (progress) => publishHookProgress(sessionID, "UserPromptSubmit", progress),
           onAsyncComplete: (completion) =>
@@ -1172,7 +1176,10 @@ const layer = Layer.effect(
                   { outcome: completion.execution.outcome, additionalContext: true, async: true },
                 )
             }),
-        })
+        }
+        const result = yield* hooks.userPromptSubmitWithHistory
+          ? hooks.userPromptSubmitWithHistory(input, getContext(sessionID))
+          : hooks.userPromptSubmit({ ...input, messages: yield* getContext(sessionID) })
         for (const execution of result.executions) yield* publishHookExecution(sessionID, "UserPromptSubmit", execution)
         if (result.blockingErrors.length > 0 || result.preventContinuation) {
           blockedPrompts++
@@ -1194,7 +1201,7 @@ const layer = Layer.effect(
       if (
         promoted > 0 &&
         blockedPrompts === promoted &&
-        contextBeforePromotion.findLast((message) => message.type === "assistant")?.finish !== "tool-calls"
+        !awaitingTools
       )
         return {
           needsContinuation: false,
@@ -1223,6 +1230,10 @@ const layer = Layer.effect(
       const permissions = prepared.permissions
       const entries = prepared.entries
       const historyMessages = entries.map((entry) => entry.message)
+      if (manualCompact && !SessionCompaction.hasMessagesToCompact([
+        ...prepared.inheritedMessages,
+        ...toLLMMessages(historyMessages),
+      ])) return yield* new CompactionFailedError({ sessionID, message: SessionCompaction.NOT_ENOUGH_MESSAGES_ERROR })
       const planFileState = yield* Effect.cached(
         Effect.gen(function* () {
           const row = yield* db
@@ -1277,7 +1288,8 @@ const layer = Layer.effect(
               return yield* new TaskExecutionError({
                 message: "Session execution is unavailable for teammate subagents",
               })
-            return yield* ordinaryTasks.start({
+            const ordinary = yield* ordinaryTasks
+            return yield* ordinary.start({
               parent: session,
               spawn: { ...spawn, contextMode: "fresh", runInBackground: false },
               sourceAgents: source.agents,
@@ -1303,7 +1315,8 @@ const layer = Layer.effect(
           ) {
             if (Option.isNone(execution)) return yield* new TaskExecutionError({ message: "Team execution is unavailable" })
             if (!team) return yield* new TaskExecutionError({ message: "Team session was not initialized" })
-            return yield* teamTasks.start({ parent: session, spawn: { ...spawn, contextMode: "fresh" },
+            const teammate = yield* teamTasks
+            return yield* teammate.start({ parent: session, spawn: { ...spawn, contextMode: "fresh" },
               cacheSafeParams, execution: execution.value })
           }
           if (
@@ -1358,7 +1371,8 @@ const layer = Layer.effect(
                 }))
               : cacheSafeParams
             const inheritedModel = SessionRunnerModel.reference(request.model)
-            return yield* ordinaryTasks.start({
+            const ordinary = yield* ordinaryTasks
+            return yield* ordinary.start({
               sourceAgents: source.agents,
               sourceSkills: source.skills,
               sourcePermissions: source.permissions,
@@ -1393,7 +1407,8 @@ const layer = Layer.effect(
               part.type === "text" ? [{ type: "text" as const, text: part.text }] : [],
             )
           }
-          const fork = isolatedFork(
+          const isolate = yield* isolatedFork
+          const fork = isolate(
             {
               id: childID,
               isolation: spawn.isolation,
@@ -1572,7 +1587,7 @@ const layer = Layer.effect(
         if (Option.isNone(execution)) return Effect.fail(new TaskExecutionError({ message: "Team execution is unavailable" }))
         if (input.sender.sessionID !== session.id || input.sender.agent !== cacheSafeParams.toolUseContext.agent)
           return Effect.fail(new TaskExecutionError({ message: "Team sender does not match the current agent" }))
-        return teamTasks.message(input).pipe(Effect.provideService(SessionExecution.Service, execution.value))
+        return teamTasks.pipe(Effect.flatMap((teammates) => teammates.message(input)), Effect.provideService(SessionExecution.Service, execution.value))
       }
       const lastUserIndex = entries.findLastIndex((entry) => entry.message.type === "user")
       const lastUser = lastUserIndex < 0 ? undefined : entries[lastUserIndex]?.message
@@ -1931,11 +1946,16 @@ const layer = Layer.effect(
         lastUser?.type === "user"
           ? (lastUser.execution?.effort ?? cacheSafeParams.toolUseContext.effort)
           : cacheSafeParams.toolUseContext.effort
-      const anthropicBetas = [
-        deferred.enabled ? DeferredTools.TOOL_SEARCH_BETA_HEADER : undefined,
-        AnthropicMessages.effortBetaHeader(model, effort),
-        AnthropicMessages.taskBudgetBetaHeader(model, taskBudget),
-      ].filter((header): header is string => header !== undefined)
+      const anthropicBetas = model.route.protocol === "anthropic-messages"
+        ? yield* Effect.promise(async () => {
+            const { effortBetaHeader, taskBudgetBetaHeader } = await import("@stodex-ai/llm/protocols/anthropic-messages")
+            return [
+              deferred.enabled ? DeferredTools.TOOL_SEARCH_BETA_HEADER : undefined,
+              effortBetaHeader(model, effort),
+              taskBudgetBetaHeader(model, taskBudget),
+            ].filter((header): header is string => header !== undefined)
+          })
+        : []
       const anthropicBeta = anthropicBetas.length > 0 ? DeferredTools.betaHeader(model, anthropicBetas) : undefined
       const toolGuidance = agent.info?.system
         ? undefined
@@ -2007,7 +2027,7 @@ const layer = Layer.effect(
       })
       PromptCacheBreak.record({ request, querySource, trackingID: session.id })
       const restoreFile = toolMaterialization
-        ? (filename: string) =>
+        ? (filename: string, range?: SessionCompaction.FileReadRange) =>
             toolMaterialization
               .settle({
                 sessionID: session.id,
@@ -2017,7 +2037,7 @@ const layer = Layer.effect(
                   type: "tool-call",
                   id: `post-compact-read-${SessionMessage.ID.create()}`,
                   name: "read",
-                  input: { path: filename },
+                  input: { path: filename, ...range },
                 },
                 definitions: toolMaterialization.definitions,
               })
@@ -2523,6 +2543,7 @@ const layer = Layer.effect(
                         metadata: { origin: { kind: "task-notification" }, taskNotification: true },
                       }).pipe(Effect.asVoid),
                             onBackgroundTask: (info) => SessionInput.admit(database.db, events, {
+                        provenance: SessionBackgroundTask.provenance(info, event.id),
                         id: SessionMessage.ID.make(`msg_task_notification_${info.id}`),
                         sessionID: session.id,
                         prompt: Prompt.make({ text: TaskNotification.render({
@@ -3589,9 +3610,28 @@ const layer = Layer.effect(
         return result
       })
 
-    const isolatedFork = yield* SessionFork.makeIsolatedRunner
-    const ordinaryTasks = yield* OrdinaryTask.make({ query, releaseCacheSafeParams, evaluateSubagentStop })
-    const teamTasks = yield* TeamTask.make({ query, cacheSafeParams, releaseCacheSafeParams, evaluateSubagentStop })
+    // Task lifetimes belong to this Location, even when their first call comes
+    // from a short-lived provider turn. Preserve its services and Scope here.
+    const taskContext = yield* Effect.context<
+      Effect.Services<ReturnType<typeof OrdinaryTask.make>> |
+      Effect.Services<ReturnType<typeof TeamTask.make>> |
+      Effect.Services<typeof SessionFork.makeIsolatedRunner>
+    >()
+    // Cache the Location-owned initialization fiber, not the first caller's
+    // interruptible result. Cancelling that caller must not poison later Tasks.
+    const isolatedFork = yield* Effect.cached(SessionFork.makeIsolatedRunner.pipe(
+      Effect.provide(taskContext), Effect.forkIn(layerScope),
+    )).pipe(Effect.map((start) => start.pipe(Effect.flatMap(Fiber.join))))
+    const ordinaryTasks = yield* Effect.cached(Effect.gen(function* () {
+      const { OrdinaryTask } = yield* Effect.promise(() => import("../ordinary-task"))
+      return yield* OrdinaryTask.make({ query, releaseCacheSafeParams, evaluateSubagentStop })
+    }).pipe(Effect.provide(taskContext), Effect.forkIn(layerScope)))
+      .pipe(Effect.map((start) => start.pipe(Effect.flatMap(Fiber.join))))
+    const teamTasks = yield* Effect.cached(Effect.gen(function* () {
+      const { TeamTask } = yield* Effect.promise(() => import("../team-task"))
+      return yield* TeamTask.make({ query, cacheSafeParams, releaseCacheSafeParams, evaluateSubagentStop })
+    }).pipe(Effect.provide(taskContext), Effect.forkIn(layerScope)))
+      .pipe(Effect.map((start) => start.pipe(Effect.flatMap(Fiber.join))))
 
     const messageTask: NonNullable<Tool.Context["sendAgentMessage"]> = (input) =>
       Effect.gen(function* () {
@@ -3647,7 +3687,8 @@ const layer = Layer.effect(
           yield* SessionAgentTask.settle(db, events, { taskID: target.task.taskID })
         }
         const prepared = yield* prepareCacheSafeParams(target.owner.id)
-        const result = yield* ordinaryTasks.start({
+        const ordinary = yield* ordinaryTasks
+        const result = yield* ordinary.start({
           parent: target.owner,
           cacheSafeParams: prepared.cacheSafeParams,
           execution: execution.value,
@@ -3707,7 +3748,7 @@ const layer = Layer.effect(
         if (!input.force) return
         return yield* new TaskExecutionError({ message: "Ordinary Task requires its registered execution owner" })
       }
-      const context = yield* store.context(input.sessionID)
+      const context = !initializedSessions.has(input.sessionID) || input.force ? yield* store.context(input.sessionID) : []
       if (!titleInitializedSessions.has(input.sessionID)) {
         titleInitializedSessions.add(input.sessionID)
         const session = yield* store.get(input.sessionID)
@@ -3762,19 +3803,26 @@ const layer = Layer.effect(
       const execution = yield* Effect.serviceOption(SessionExecution.Service)
           if (Option.isNone(execution))
             return yield* new TaskExecutionError({ message: "Team execution ownership is unavailable" })
-          yield* teamTasks.resume(sessionID, execution.value)
+          const teammates = yield* teamTasks
+          yield* teammates.resume(sessionID, execution.value)
         }).pipe(
           Effect.mapError(
             (error) => new TaskExecutionError({ message: error instanceof Error ? error.message : String(error) }),
           ),
         ),
-      task: (input) => teamTasks.owns(input.sessionID, input.taskID) ? teamTasks.run(input) : ordinaryTasks.run(input),
+      task: (input) => Effect.gen(function* () {
+        const teammates = yield* teamTasks
+        if (teammates.owns(input.sessionID, input.taskID)) return yield* teammates.run(input)
+        const ordinary = yield* ordinaryTasks
+        return yield* ordinary.run(input)
+      }),
       cacheSafeParams,
       contextRequest,
       drainMemoryExtraction,
       interruptMaintenance,
       query,
-      fork: (input) => isolatedFork(input, { query, releaseCacheSafeParams, evaluateSubagentStop }).pipe(
+      fork: (input) => isolatedFork.pipe(
+        Effect.flatMap((isolate) => isolate(input, { query, releaseCacheSafeParams, evaluateSubagentStop })),
         Effect.provideService(AgentV2.Service, agents),
         Effect.provideService(Database.Service, database),
         Effect.provideService(EventV2.Service, events),

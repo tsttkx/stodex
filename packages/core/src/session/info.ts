@@ -22,7 +22,7 @@ export function updateMetadata(
   events: EventV2.Interface,
   sessionID: SessionSchema.ID,
   update: (metadata: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>,
-  display?: { readonly title?: string },
+  display?: { readonly title?: string; readonly updated?: number },
   updatePermissions?: (permissions: PermissionV1.Ruleset, metadata: Readonly<Record<string, unknown>>) => PermissionV1.Ruleset,
 ) {
   return events
@@ -36,6 +36,7 @@ export function updateMetadata(
         if (
           JSON.stringify(metadata) === JSON.stringify(session.metadata ?? {}) &&
           (display?.title === undefined || display.title === session.title) &&
+          (display?.updated === undefined || display.updated === session.time_updated) &&
           JSON.stringify(permission) === JSON.stringify(session.permission)
         )
           return
@@ -75,7 +76,7 @@ export function updateMetadata(
             revert: session.revert ?? undefined,
             time: {
               created: session.time_created,
-              updated: session.time_updated,
+              updated: display?.updated ?? session.time_updated,
               archived: session.time_archived ?? undefined,
               compacting: session.time_compacting ?? undefined,
             },

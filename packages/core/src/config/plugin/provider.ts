@@ -1,18 +1,36 @@
 export * as ConfigProviderPlugin from "./provider"
 
 import { define } from "../../plugin/internal"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { Config } from "../../config"
 import { ConfigModelAPI } from "../model-api"
 import { Integration } from "../../integration"
 import { applyModelPolicy } from "../../model-policy"
 import { ModelV2 } from "../../model"
 import { ProviderV2 } from "../../provider"
+import { ModelDiscovery } from "../../model-discovery"
 
 export const Plugin = define({
   id: "config-provider",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const discovery = yield* ModelDiscovery.Service
+    const discoveryKeys = new Set<string>()
+    yield* discovery.changes.pipe(
+      Stream.filter((key) => discoveryKeys.has(key)),
+      Stream.runForEach(() =>
+        ctx.catalog
+          .reload()
+          .pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning(
+                "Model discovery could not refresh the configured catalog; retaining the current catalog",
+              ),
+            ),
+          ),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     yield* ctx.integration.transform(
       Effect.fn(function* (integrations) {
         const entries = yield* config.entries()
@@ -58,30 +76,38 @@ export const Plugin = define({
           const model = ModelV2.parse(configuredDefault)
           catalog.model.default.set(model.providerID, model.modelID)
         }
-        const materialized = yield* Effect.forEach(modelAPIs, (item) => {
-          const catalogProvider = item.catalogProvider.trim()
-          const modelID = item.model.trim()
-          const source = catalog.provider.get(ProviderV2.ID.make(catalogProvider))
-          const model = source?.models.get(ModelV2.ID.make(modelID))
-          if (!source || !model) {
-            return Effect.logWarning("Skipping model API because its exact catalog model was not found", {
-              catalogProvider,
-              modelID,
-            }).pipe(Effect.as(undefined))
-          }
-          const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
-          if (providerID === ProviderV2.ID.stodex) {
-            return Effect.logWarning("Skipping model API because OpenCode Zen has been removed from Stodex", {
-              catalogProvider,
-              modelID,
-            }).pipe(Effect.as(undefined))
-          }
-          return Effect.succeed({
-            config: item,
-            model: structuredClone(model),
-            providerID,
-          })
-        }).pipe(Effect.map((items) => items.filter((item): item is NonNullable<typeof item> => item !== undefined)))
+        discoveryKeys.clear()
+        modelAPIs.forEach((item) => discoveryKeys.add(ModelDiscovery.key(item)))
+        const materialized = yield* Effect.forEach(
+          modelAPIs,
+          Effect.fn(function* (item) {
+            const catalogProvider = item.catalogProvider.trim()
+            const modelID = item.model.trim()
+            const found = yield* discovery.lookup({ ...item, model: modelID })
+            const source = catalog.provider.get(ProviderV2.ID.make(catalogProvider))
+            const alias = ConfigModelAPI.catalogAlias(item)
+            const model =
+              (found?.canonicalID ? source?.models.get(ModelV2.ID.make(found.canonicalID)) : undefined) ??
+              source?.models.get(ModelV2.ID.make(modelID)) ??
+              (alias ? source?.models.get(ModelV2.ID.make(alias)) : undefined)
+            const providerID = ProviderV2.ID.make(ConfigModelAPI.providerID(item))
+            if (providerID === ProviderV2.ID.stodex) {
+              return yield* Effect.logWarning("Skipping model API because OpenCode Zen has been removed from Stodex", {
+                catalogProvider,
+                modelID,
+              }).pipe(Effect.as(undefined))
+            }
+            return {
+              config: item,
+              found,
+              model: model
+                ? { ...structuredClone(model), id: ModelV2.ID.make(modelID) }
+                : ConfigModelAPI.customModel({ ...item, autoCompactTokens: undefined }),
+              matched: model !== undefined,
+              providerID,
+            }
+          }),
+        ).pipe(Effect.map((items) => items.filter((item): item is NonNullable<typeof item> => item !== undefined)))
 
         for (const providerID of new Set(materialized.map((item) => item.providerID))) {
           catalog.provider.remove(providerID)
@@ -102,7 +128,7 @@ export const Plugin = define({
             model.id = item.model.id
             model.providerID = item.providerID
             model.api = {
-              id: item.model.api.id,
+              id: ModelV2.ID.make(item.config.model.trim()),
               type: "aisdk",
               package: ConfigModelAPI.packageName(item.config.apiFormat),
               url: item.config.baseUrl,
@@ -112,38 +138,27 @@ export const Plugin = define({
               headers: { ...item.model.request.headers },
               body: {
                 ...item.model.request.body,
-                ...ConfigModelAPI.requestBody(item.config.apiFormat),
+                ...(item.matched ? ConfigModelAPI.requestBody(item.config.apiFormat) : {}),
                 apiKey: item.config.apiKey,
               },
               variant: item.model.request.variant,
             }
-            delete model.thinking
-            delete model.compat
-            model.thinking = applyModelPolicy(
-              model,
-              catalog.provider.get(item.providerID)!.provider,
-              true,
-              item.model.thinking && {
-                efforts: item.model.thinking.efforts,
-                toggle: item.model.variants.some((variant) => variant.id === "none"),
-              },
-            )
-            const variants = new Map(model.variants.map((variant) => [variant.id, variant]))
-            model.variants = (item.config.effort ?? [...variants.keys()]).flatMap((id) =>
-              variants.has(id)
-                ? [
-                    {
-                      id: ModelV2.VariantID.make(id),
-                      headers: { ...variants.get(id)?.headers },
-                      body: { ...variants.get(id)?.body },
-                    },
-                  ]
-                : [],
-            )
-            if (model.thinking)
-              model.thinking.efforts = model.thinking.efforts.filter((effort) =>
-                model.variants.some((variant) => variant.id === effort),
+            delete model.requestModelId
+            if (item.matched) {
+              delete model.thinking
+              delete model.compat
+              model.thinking = applyModelPolicy(
+                model,
+                catalog.provider.get(item.providerID)!.provider,
+                true,
+                item.model.thinking && {
+                  efforts: item.model.thinking.efforts,
+                  toggle: item.model.variants.some((variant) => variant.id === "none"),
+                },
               )
+            }
+            if (model.thinking) delete model.thinking.effortRouting
+            ConfigModelAPI.applyMetadata(model, item.config, item.found, item.matched)
           })
         }
 
@@ -222,12 +237,25 @@ export const Plugin = define({
                 }
                 if (config.disabled !== undefined) model.enabled = !config.disabled
                 if (config.limit !== undefined) model.limit = { ...model.limit, ...config.limit }
+                if (config.limit?.context !== undefined) model.contextInfo = { source: "config" }
+                if (
+                  config.thinking !== undefined ||
+                  config.capabilities?.reasoning !== undefined ||
+                  config.variants !== undefined
+                )
+                  model.effortInfo = {
+                    status: config.capabilities?.reasoning === false ? "unsupported" : "known",
+                    source: "config",
+                  }
               })
             }
           }
         }
 
         for (const item of materialized) {
+          catalog.provider.update(item.providerID, (provider) => {
+            delete provider.request.body.model
+          })
           catalog.model.update(item.providerID, item.model.id, (model) => {
             model.limit = ConfigModelAPI.limits(item.config, model.limit)
             model.autoCompactTokens = item.config.autoCompactTokens
@@ -268,6 +296,16 @@ export const Plugin = define({
         const configuredProviders = new Set(
           files.flatMap((file) => Object.keys(file.info.providers ?? {})).map((id) => ProviderV2.ID.make(id)),
         )
+        for (const item of materialized) {
+          catalog.model.update(item.providerID, item.model.id, (model) => {
+            // Metadata and advanced overlays must never rename a configured wire ID.
+            model.api.id = item.config.model.trim()
+            delete model.requestModelId
+            delete model.request.body.model
+            for (const variant of model.variants) delete variant.body.model
+            if (model.thinking) delete model.thinking.effortRouting
+          })
+        }
         const available = new Set([...configuredProviders, ...materialized.map((item) => item.providerID)])
         for (const record of catalog.provider.list()) {
           const providerID = ProviderV2.ID.make(record.provider.id)

@@ -14,6 +14,7 @@ import { Config } from "@/config/config"
 import { Env } from "../../src/env"
 import { Plugin } from "../../src/plugin/index"
 import { Provider } from "@/provider/provider"
+import { ProviderTransform } from "@/provider/transform"
 
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceBootstrap } from "@/project/bootstrap"
@@ -57,6 +58,7 @@ test("catalog models materialize on demand and public configuration stays isolat
   publicProvider.models.probe.limit.context = 50_000
   delete publicProvider.models["probe-fast"]
   expect(provider.models.probe.limit.context).toBe(100_000)
+  expect(provider.models.probe.contextInfo).toEqual({ source: "catalog" })
   expect(provider.models["probe-fast"]).toBeDefined()
   expect(reads).toBe(1)
   expect(structuredClone(provider)).toEqual(provider)
@@ -111,6 +113,32 @@ const languageAuthorization = (language: unknown) =>
 
 const it = testEffect(LayerNode.compile(LayerNode.group([Provider.node, Env.node, Plugin.node, Config.node])))
 const experimentalModels = testEffect(providerLayer({ enableExperimentalModels: true }))
+
+for (const context of [undefined, 123_456]) {
+  it.instance(
+    `legacy context provenance marks generic limit ${context} without inventing capacity`,
+    Effect.gen(function* () {
+      const providers = yield* list
+      const model = providers[ProviderV2.ID.make("context-source")].models.probe
+      expect(model.limit.context).toBe(context ?? 0)
+      expect(model.contextInfo).toEqual({ source: context === undefined ? "fallback" : "config" })
+    }),
+    {
+      config: {
+        provider: {
+          "context-source": {
+            npm: "@ai-sdk/openai-compatible",
+            api: "http://127.0.0.1:1/v1",
+            options: { apiKey: "context-fixture-key" },
+            models: {
+              probe: { name: "Probe", ...(context === undefined ? {} : { limit: { context, output: 4096 } }) },
+            },
+          },
+        },
+      },
+    },
+  )
+}
 
 for (const name of ["constructor", "__proto__"]) {
   it.instance(`rejects an unregistered literal provider name: ${name}`, () =>
@@ -419,6 +447,7 @@ it.instance(
     expect(provider.options.apiKey).toBe("config-api-key")
     expect(provider.models["claude-sonnet-4-6"].capabilities.reasoning).toBe(true)
     expect(provider.models["claude-sonnet-4-6"].limit).toEqual({ context: 1_000_000, output: 64_000 })
+    expect(provider.models["claude-sonnet-4-6"].contextInfo).toEqual({ source: "catalog" })
     expect(Object.keys(provider.models["claude-sonnet-4-6"].variants ?? {})).toEqual(["low", "medium", "high", "max"])
   }),
   { config: { provider: { anthropic: { options: { apiKey: "config-api-key" } } } } },
@@ -455,8 +484,10 @@ it.instance(
     expect(codemaoModel.api.npm).toBe("@ai-sdk/openai")
     expect(rightcodeModel.api.npm).toBe("@ai-sdk/openai")
     expect(codemaoModel.limit.context).toBe(200_000)
+    expect(codemaoModel.contextInfo).toEqual({ source: "config" })
     expect(codemaoModel.autoCompactTokens).toBe(160_000)
     expect(rightcodeModel.limit.context).toBeGreaterThan(0)
+    expect(rightcodeModel.contextInfo).toEqual({ source: "catalog" })
     expect(rightcodeModel.autoCompactTokens).toBeUndefined()
     expect(rightcodeModel.variants).toEqual(codemaoModel.variants)
     const provider = yield* Provider.Service
@@ -547,10 +578,15 @@ for (const restriction of ["none", "disabled", "blacklist", "whitelist"] as cons
 }
 
 it.instance(
-  "model API catalog lookup is exact and does not fall back to fuzzy names",
+  "model API catalog lookup preserves unlisted names without fuzzy matching",
   Effect.gen(function* () {
     const providers = yield* list
-    expect(providers[ProviderV2.ID.make("relay")]).toBeUndefined()
+    const model = providers[ProviderV2.ID.make("relay")]?.models["GPT-5.5"]
+    expect(model?.api.id).toBe("GPT-5.5")
+    expect(model?.name).toBe("GPT-5.5")
+    expect(model?.limit).toMatchObject({ context: 65_536, output: 4_096 })
+    expect(model?.contextInfo).toEqual({ source: "fallback" })
+    expect(model?.variants).toEqual({})
     expect(providers[ProviderV2.ID.stodex]).toBeUndefined()
   }),
   {
@@ -569,6 +605,52 @@ it.instance(
   },
   15_000,
 )
+
+for (const format of ["openai_chat", "openai_responses", "anthropic_messages"] as const) {
+  it.instance(
+    `unlisted ${format} APIs retain explicit efforts without name-based defaults`,
+    Effect.gen(function* () {
+      const providers = yield* list
+      const model = providers[ProviderV2.ID.make("relay")].models["vendor/gpt-5.5-custom"]
+      expect(model.api.id).toBe("vendor/gpt-5.5-custom")
+      expect(model.limit).toMatchObject({ context: 80_000, output: 4_096 })
+      expect(model.autoCompactTokens).toBe(50_000)
+      expect(Object.keys(model.variants ?? {})).toEqual(["max", "low", "none"])
+      expect(model.variants?.max).toEqual(
+        format === "anthropic_messages" ? { effort: "max" } : { reasoningEffort: "max" },
+      )
+      expect(model.options).toMatchObject({
+        baseURL: "https://relay.test/v1",
+        apiKey: "relay-key",
+        ...(format === "anthropic_messages" ? { effort: "max" } : { reasoningEffort: "max" }),
+      })
+      expect(ProviderTransform.options({ model, sessionID: "test" })).toEqual(
+        format === "openai_responses" ? { store: false } : {},
+      )
+      const provider = yield* Provider.Service
+      const language = yield* provider.getLanguage(model)
+      expect(language.modelId).toBe("vendor/gpt-5.5-custom")
+    }),
+    {
+      config: {
+        models: [
+          {
+            providerName: "Relay",
+            catalogProvider: "missing-provider",
+            model: " vendor/gpt-5.5-custom ",
+            apiFormat: format,
+            baseUrl: "https://relay.test/v1",
+            apiKey: "relay-key",
+            effort: ["max", "low", "none"],
+            contextWindow: 80_000,
+            autoCompactTokens: 50_000,
+          },
+        ],
+      },
+    },
+    15_000,
+  )
+}
 
 it.instance(
   "later duplicate model API entries replace earlier Ally identities",

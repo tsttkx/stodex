@@ -1,7 +1,7 @@
 import path from "path"
 import { writeHeapSnapshot } from "node:v8"
-import { Flag } from "@stodex-ai/core/flag/flag"
-import { Global } from "@stodex-ai/core/global"
+import { Flag } from "@stodex-ai/core/flag/values"
+import { GlobalPaths } from "@stodex-ai/core/global-paths"
 const MINUTE = 60_000
 const LIMIT = 2 * 1024 * 1024 * 1024
 
@@ -26,7 +26,7 @@ export function start() {
     lock = true
     armed = false
     const file = path.join(
-      Global.Path.log,
+      GlobalPaths.Path.log,
       `heap-${process.pid}-${new Date().toISOString().replace(/[:.]/g, "")}.heapsnapshot`,
     )
     await Promise.resolve()

@@ -2,8 +2,7 @@ export * as FileSystemSearch from "./search"
 
 import { makeLocationNode } from "../effect/app-node"
 import path from "path"
-import { Context, Effect, Layer, Scope } from "effect"
-import { Fff } from "#fff"
+import { Context, Effect, Fiber, Layer, Scope } from "effect"
 import fuzzysort from "fuzzysort"
 import type { FileSystem } from "../filesystem"
 import { Entry, Match } from "@stodex-ai/schema/filesystem"
@@ -28,25 +27,29 @@ export const ripgrepLayer = Layer.effect(
     const location = yield* Location.Service
     const ripgrep = yield* Ripgrep.Service
     const scope = yield* Scope.Scope
-    const state = {
-      files: [] as string[],
-      directories: [] as string[],
-    }
-    const directories = new Set<string>()
-    yield* ripgrep
-      .find({
-        cwd: location.directory,
-        pattern: "*",
-        limit: location.vcs ? Number.MAX_SAFE_INTEGER : 100_000,
-        onEntry: (entry) =>
-          Effect.sync(() => {
-            state.files.push(entry.path)
+    // File completion needs one complete index. A cancelled query must not
+    // cancel the Location-owned scan that other queries are waiting for.
+    const start = yield* Effect.cached(
+      Effect.suspend(() =>
+        ripgrep.find({
+          cwd: location.directory,
+          pattern: "*",
+          limit: location.vcs ? Number.MAX_SAFE_INTEGER : 100_000,
+        }),
+      ).pipe(
+        Effect.map((entries) => {
+          const directories = new Set<string>()
+          const files = entries.map((entry) => {
             const parts = entry.path.split("/")
             parts.slice(0, -1).forEach((_, index) => directories.add(parts.slice(0, index + 1).join("/") + path.sep))
-            state.directories = Array.from(directories)
-          }),
-      })
-      .pipe(Effect.orDie, Effect.asVoid, Effect.forkIn(scope))
+            return entry.path
+          })
+          return { files, directories: Array.from(directories) }
+        }),
+        Effect.orDie,
+        Effect.forkIn(scope),
+      ),
+    )
     return Service.of({
       glob: (input) =>
         Effect.gen(function* () {
@@ -101,6 +104,7 @@ export const ripgrepLayer = Layer.effect(
         }),
       find: (input) =>
         Effect.gen(function* () {
+          const state = yield* start.pipe(Effect.flatMap(Fiber.join))
           const items =
             input.type === "file"
               ? state.files
@@ -124,6 +128,7 @@ export const fffLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const location = yield* Location.Service
+    const { Fff } = yield* Effect.promise(() => import("#fff"))
     const result = yield* Effect.try({
       try: () =>
         Fff.create({
@@ -143,6 +148,9 @@ export const fffLayer = Layer.effect(
       })
     }
     yield* Effect.addFinalizer(() => Effect.sync(() => result.value.destroy()).pipe(Effect.ignore))
+    // Queries cannot return an empty/partial initial index with no completion
+    // notification for the HTTP caller. Scope closure interrupts this wait.
+    while (result.value.isScanning()) yield* Effect.sleep("50 millis")
     return Service.of({
       glob: (input) =>
         Effect.sync(() => {
@@ -231,7 +239,31 @@ export const fffLayer = Layer.effect(
   }),
 )
 
-const layer = Layer.unwrap(Effect.sync(() => (Flag.STODEX_DISABLE_FFF || !Fff.available() ? ripgrepLayer : fffLayer)))
+const layer = Layer.fromBuildMemo((memoMap, scope) =>
+  Effect.gen(function* () {
+    const context = yield* Effect.context<FSUtil.Service | Location.Service | Ripgrep.Service>()
+    const start = yield* Effect.cached(
+      Effect.gen(function* () {
+        const selected = yield* Effect.gen(function* () {
+          if (Flag.STODEX_DISABLE_FFF) return ripgrepLayer
+          const { Fff } = yield* Effect.promise(() => import("#fff"))
+          return Fff.available() ? fffLayer : ripgrepLayer
+        })
+        const services = yield* Layer.buildWithMemoMap(selected, memoMap, scope)
+        return Context.get(services, Service)
+      }).pipe(Effect.provide(context), Effect.forkIn(scope)),
+    )
+    const service = start.pipe(Effect.flatMap(Fiber.join))
+    return Context.make(
+      Service,
+      Service.of({
+        find: (input) => service.pipe(Effect.flatMap((search) => search.find(input))),
+        glob: (input) => service.pipe(Effect.flatMap((search) => search.glob(input))),
+        grep: (input) => service.pipe(Effect.flatMap((search) => search.grep(input))),
+      }),
+    )
+  }),
+)
 
 export const locationLayer = layer
 

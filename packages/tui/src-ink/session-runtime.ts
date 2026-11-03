@@ -5,9 +5,15 @@ export function createSessionRuntime(client: StodexClient, closeSession?: (sessi
   const opened = new Map<string, Promise<void>>()
   let closing: Promise<void> | undefined
   return {
-    adopt(sessionID: string) {
+    adopt(sessionID: string, pending = Promise.resolve()) {
       if (closing) throw new Error("Session runtime is closing")
-      if (!opened.has(sessionID)) opened.set(sessionID, Promise.resolve())
+      if (opened.has(sessionID)) return
+      const operation = pending.catch((error: unknown) => {
+        if (opened.get(sessionID) === operation) opened.delete(sessionID)
+        throw error
+      })
+      void operation.catch(() => undefined)
+      opened.set(sessionID, operation)
     },
     open(sessionID: string) {
       if (closing) return Promise.reject(new Error("Session runtime is closing"))
@@ -27,9 +33,12 @@ export function createSessionRuntime(client: StodexClient, closeSession?: (sessi
       if (closing) return closing
       closing = Promise.allSettled(
         [...opened].map(async ([sessionID, pending]) => {
-          await pending
+          // A failed open must not trap a requested exit. Hosted sessions still
+          // release this terminal's lease after that attempt has settled.
+          const ready = await pending.then(() => true, () => false)
+          if (!ready && closeSession) opened.set(sessionID, pending)
           if (closeSession) await closeSession(sessionID)
-          if (!closeSession) await client.v2.session.closeRuntime({ sessionID }, { throwOnError: true })
+          if (!closeSession && ready) await client.v2.session.closeRuntime({ sessionID }, { throwOnError: true })
           opened.delete(sessionID)
         }),
       )

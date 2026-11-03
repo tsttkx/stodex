@@ -1,5 +1,6 @@
-import { requireWorkflowRunId, WORKFLOW_RUN_ID_PATTERN, type ProgressEvent } from "@stodex-ai/workflow-engine"
-import { Option, Schema } from "effect"
+import type { ProgressEvent } from "@stodex-ai/workflow-engine"
+import { requireWorkflowRunId, WORKFLOW_RUN_ID_PATTERN } from "@stodex-ai/workflow-engine/paths"
+import { Effect, Option, Schema } from "effect"
 import { mkdir, readdir, rename, rm } from "node:fs/promises"
 import path from "node:path"
 import type { DynamicWorkflowProgressBus, DynamicWorkflowProgressStore, DynamicWorkflowRunProgress } from "./progress"
@@ -59,7 +60,19 @@ export async function writeDynamicWorkflowRun(directory: string, run: DynamicWor
     .then(async () => {
       await mkdir(runDirectory, { recursive: true })
       await Bun.write(temporary, JSON.stringify({ schemaVersion: SCHEMA_VERSION, run }))
-      await rename(temporary, target)
+      // Windows readers can briefly deny replacement. Keep the old snapshot
+      // intact and keep this retry inside the per-run ordered write queue.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(temporary, target)
+          break
+        } catch (error) {
+          if (process.platform !== "win32" || attempt >= 10 ||
+            typeof error !== "object" || error === null || !("code" in error) ||
+            !["EPERM", "EACCES", "EBUSY"].includes(String(error.code))) throw error
+        }
+        await Bun.sleep(Math.min(25 * 2 ** attempt, 250))
+      }
     })
   writes.set(target, pending)
   await pending.finally(() => {
@@ -132,6 +145,6 @@ export function persistDynamicWorkflowRuns(
       .then(() => {
         if (event.type === "run_done") return cleanupDynamicWorkflowRuns(directory, KEEP_MAX_RUNS, isRunning)
       })
-      .catch(() => undefined)
+      .catch(error => Effect.runSync(Effect.logWarning("failed to persist dynamic workflow run", { runId: run.runId, error })))
   })
 }

@@ -16,6 +16,7 @@ import { ConfigAttachments } from "./config/attachments"
 import { ConfigCompaction } from "./config/compaction"
 import { ConfigCommand } from "./config/command"
 import { ConfigDirectory } from "./config/directory"
+import { ConfigUserFile } from "./config/user-file"
 import { ConfigExperimental } from "./config/experimental"
 import { ConfigFormatter } from "./config/formatter"
 import { ConfigHook } from "./config/hook"
@@ -301,12 +302,8 @@ const layer = Layer.effect(
       settingSources === undefined || settingSources.includes(source)
 
     const permissionSourceFile = Effect.fnUntraced(function* (source: PermissionSource) {
-      const directory =
-        source === "userSettings"
-          ? global.config
-          : source === "localSettings"
-            ? path.join(sourceDirectory, ConfigDirectory.primary)
-            : sourceDirectory
+      if (source === "userSettings") return yield* ConfigUserFile.select(fs, global.config, "stodex.json")
+      const directory = source === "localSettings" ? path.join(sourceDirectory, ConfigDirectory.primary) : sourceDirectory
       const candidates = names.map((name) => path.join(directory, name))
       const existing = yield* Effect.filter(candidates, fs.existsSafe)
       return existing.at(-1) ?? candidates[0]

@@ -80,6 +80,7 @@ export function SystemTextMessage(t0: Props): React.ReactNode {
     />
   }
   if (message.subtype === "completed_turn") return <TurnCompletionMessage durationMs={message.durationMs as number} completedAt={message.completedAt as number} />;
+  if (message.subtype === "local_ui") return <MessageResponse><Box flexDirection="column" flexShrink={0}>{message.element}</Box></MessageResponse>;
   if (message.subtype === "turn_recap") return <TurnRecapMessage text={message.content as string} />;
   if (message.subtype === "goal_completed") return <GoalCompletionMessage completion={message.goalCompletion as GoalCompletion} addMargin={addMargin} verbose={verbose} />;
   if (message.subtype === "turn_duration") {

@@ -208,6 +208,7 @@ export default class Ink {
   // Fired alongside the terminal repaint whenever the selection mutates
   // so UI (e.g. footer hints) can react to selection appearing/clearing.
   private readonly selectionListeners = new Set<() => void>()
+  private readonly paintListeners = new Set<{ element: dom.DOMElement; capture: () => () => void }>()
   // DOM nodes currently under the pointer (mode-1003 motion). Held here
   // so App.tsx's handleMouseEvent is stateless — dispatchHover diffs
   // against this set and mutates it in place.
@@ -479,12 +480,13 @@ export default class Ink {
    * returns, fullscreen scroll is dead.
    */
   exitAlternateScreen(): void {
+    // Reset the physical cursor in the buffer we will actually paint. Leaving
+    // the alt buffer restores the previously saved main-screen cursor.
     this.options.stdout.write(
-      (this.altScreenActive ? ENTER_ALT_SCREEN : '') + // re-enter alt — vim's rmcup dropped us to main
-        '\x1b[2J' + // clear screen (now alt if fullscreen)
-        '\x1b[H' + // cursor home
+      (this.altScreenActive ? ENTER_ALT_SCREEN : EXIT_ALT_SCREEN) +
+        ERASE_SCREEN +
+        CURSOR_HOME +
         (this.altScreenMouseTracking ? ENABLE_MOUSE_TRACKING : '') + // re-enable mouse (skip if CLAUDE_CODE_DISABLE_MOUSE)
-        (this.altScreenActive ? '' : '\x1b[?1049l') + // exit alt (non-fullscreen only)
         '\x1b[?25l', // hide cursor (Ink manages)
     )
     this.resumeStdin()
@@ -786,10 +788,17 @@ export default class Ink {
     }
 
     const tWrite = performance.now()
+    const painted = this.capturePaintListeners(frame)
     writeDiffToTerminal(
       this.terminal,
       optimized,
       this.altScreenActive && !SYNC_OUTPUT_SUPPORTED,
+      painted.length > 0 ? (error) => {
+        if (error || this.isUnmounted) return
+        for (const paint of painted) {
+          if (this.paintListeners.has(paint.listener)) paint.notify()
+        }
+      } : undefined,
     )
     const writeMs = performance.now() - tWrite
 
@@ -1354,6 +1363,52 @@ export default class Ink {
     return () => this.selectionListeners.delete(cb)
   }
 
+  /** Capture component state with the frame, then acknowledge its stdout write. */
+  subscribeToPaint(element: dom.DOMElement, capture: () => () => void): () => void {
+    const listener = { element, capture }
+    this.paintListeners.add(listener)
+    return () => { this.paintListeners.delete(listener) }
+  }
+
+  requestPaint(): void {
+    this.scheduleRender()
+  }
+
+  private capturePaintListeners(frame: Frame) {
+    const viewportTop = this.altScreenActive ? 0
+      : Math.max(0, frame.screen.height - frame.viewport.height) + (frame.screen.height > frame.viewport.height ? 1 : 0)
+    return Array.from(this.paintListeners).flatMap((listener) => {
+      const bounds = nodeCache.get(listener.element)
+      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return []
+      let left = Math.max(0, bounds.x)
+      let top = Math.max(viewportTop, bounds.y)
+      let right = Math.min(frame.viewport.width, bounds.x + bounds.width)
+      let bottom = Math.min(viewportTop + frame.viewport.height, bounds.y + bounds.height)
+      let node: dom.DOMElement | undefined = listener.element
+      while (node) {
+        if (node.isHidden || node.style.display === 'none') return []
+        if (node !== listener.element) {
+          const clip = nodeCache.get(node)
+          const overflowX = node.style.overflowX ?? node.style.overflow
+          const overflowY = node.style.overflowY ?? node.style.overflow
+          if (clip && (overflowX === 'hidden' || overflowX === 'scroll')) {
+            left = Math.max(left, clip.x)
+            right = Math.min(right, clip.x + clip.width)
+          }
+          if (clip && (overflowY === 'hidden' || overflowY === 'scroll')) {
+            top = Math.max(top, node.scrollViewportTop ?? clip.y)
+            bottom = Math.min(bottom, (node.scrollViewportTop ?? clip.y) + (node.scrollViewportHeight ?? clip.height))
+          }
+        }
+        if (node === this.rootNode) {
+          return right > left && bottom > top ? [{ listener, notify: listener.capture() }] : []
+        }
+        node = node.parentNode
+      }
+      return []
+    })
+  }
+
   private notifySelectionChange(): void {
     this.onRender()
     for (const cb of this.selectionListeners) cb()
@@ -1624,6 +1679,7 @@ export default class Ink {
 
     cleanup(this.onRender)
     this.isUnmounted = true
+    this.paintListeners.clear()
     cleanup(this.unsubscribeExit)
 
     if (typeof this.restoreConsole === 'function') {

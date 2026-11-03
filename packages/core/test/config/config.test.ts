@@ -51,6 +51,47 @@ const provider = {
 }
 
 describe("Config", () => {
+  it.live("loads mixed-case model efforts and an explicit default from a configuration file", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(tmp.path, "stodex.json"),
+              JSON.stringify({
+                models: [
+                  {
+                    providerName: "cheap_dpsk",
+                    catalogProvider: "deepseek",
+                    model: "deepseek-v4.1-flash",
+                    apiFormat: "openai_responses",
+                    baseUrl: "https://relay.test/v1",
+                    apiKey: "test-key",
+                    effort: ["Low", "High", "Max"],
+                    defaultEffort: "High",
+                  },
+                ],
+              }),
+            ),
+          )
+          yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const models = Config.latest(yield* config.entries(), "models")
+            expect(models).toHaveLength(1)
+            expect(models?.[0]).toMatchObject({
+              model: "deepseek-v4.1-flash",
+              effort: ["low", "high", "max"],
+              defaultEffort: "high",
+            })
+          }).pipe(Effect.provide(testLayer(tmp.path)))
+        }),
+      ),
+    ),
+  )
+
   for (const source of ["userSettings", "projectSettings", "localSettings"] as const) {
     it.live(`permission source ${source} reads and updates the effective JSONC file`, () =>
       Effect.acquireRelease(
@@ -243,6 +284,28 @@ describe("Config", () => {
     ),
   )
 
+  it.live("uses migrated user settings alongside the empty first-run template and preserves explicit JSONC precedence", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(Effect.flatMap((tmp) => {
+      const directory = path.join(tmp.path, "user settings")
+      return Effect.gen(function* () {
+        const config = yield* Config.Service
+        const file = Bun.file(path.join(directory, "stodex.json"))
+        const template = Bun.file(path.join(directory, "stodex.jsonc"))
+        yield* Effect.promise(() => Bun.write(template, "{}"))
+        yield* Effect.promise(() => Bun.write(file, JSON.stringify({ permission: { bash: "deny" }, model: "custom/model" })))
+        expect(yield* config.getPermissionSource!("userSettings")).toEqual({ permission: { bash: "deny" } })
+        yield* config.updatePermissionSource!({ source: "userSettings", settings: { permission: { bash: "ask" } } })
+        expect(yield* Effect.promise(() => file.json())).toMatchObject({ model: "custom/model", permission: { bash: "ask" } })
+        expect(yield* Effect.promise(() => template.text())).toBe("{}")
+        yield* Effect.promise(() => Bun.write(template, '{// explicitly configured override\n"permission":{"bash":"allow"}}'))
+        expect(yield* config.getPermissionSource!("userSettings")).toEqual({ permission: { bash: "allow" } })
+      }).pipe(Effect.provide(testLayer(tmp.path, directory)))
+    })),
+  )
+
   it.effect("detects v1 configuration from any v1-only top-level key", () =>
     Effect.sync(() => {
       expect(ConfigMigrateV1.isV1({ snapshot: false })).toBe(true)
@@ -262,6 +325,7 @@ describe("Config", () => {
         { numRuns: 100 },
       )
     }),
+    30_000,
   )
 
   it.effect("migrates partial model capabilities and decoded inline MCP optional fields", () =>

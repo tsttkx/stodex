@@ -13,7 +13,7 @@ export function build<A, E>(root: LayerNode.Node<A, E, any>, replacements: Layer
   ) {
     const locationMap = Layer.unwrap(
       Effect.promise(async () => {
-        const { buildLocationServiceMap } = await import("../location-services")
+        const { buildLocationServiceMap } = await import("../location-service-layer")
         return buildLocationServiceMap(replacements)
       }),
     )

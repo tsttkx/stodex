@@ -46,6 +46,12 @@ try {
   await waitFor("Message Stodex")
   stdin.write("STARTUP_INPUT")
   await waitFor("STARTUP_INPUT")
+  const optional = Object.keys(require.cache).map(file => file.replaceAll("\\", "/")).filter(file =>
+    /(?:\/lodash-es\/(?:pickBy|cloneDeep|sumBy)\.js|\/src-ink\/mcp-panel\.tsx)$/.test(file))
+  if (optional.length) throw new Error(`Ordinary input loaded optional operations: ${optional.join(", ")}`)
+  const specialized = Object.keys(require.cache).map(file => file.replaceAll("\\", "/")).filter(file =>
+    /\/src-claude\/components\/(?:CompactSummary|messages\/(?:AdvisorMessage|AssistantRedactedThinkingMessage|AssistantToolUseMessage|AttachmentMessage|CollapsedReadSearchContent|CompactBoundaryMessage|GroupedToolUseContent|SystemTextMessage|UserImageMessage|UserToolResultMessage\/UserToolResultMessage))\.tsx$/.test(file))
+  if (specialized.length) throw new Error(`Ordinary input loaded specialized message views: ${specialized.join(", ")}`)
   await import("../../src-ink/claude-mcp-panel")
   await import("../../src-ink/claude-help-panel")
   await import("../../src-ink/workflow/WorkflowsPanel")
@@ -53,6 +59,10 @@ try {
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => /src-(claude|ccb)\/(?:utils\/(?:messages|permissions\/permissionSetup)\.ts|services\/api\.ts|tools\/(?:AgentTool\/AgentTool|BashTool\/BashTool)\.tsx|components\/LogoV2\/LogoV2\.tsx)$/.test(file))
   if (executionModules.length) throw new Error(`Startup loaded execution modules: ${executionModules.join(", ")}`)
+  const providers = Object.keys(require.cache)
+    .map(file => file.replaceAll("\\", "/"))
+    .filter(file => /packages\/llm\/src\/(?:route|providers|protocols)\//.test(file))
+  if (providers.length) throw new Error(`UI startup loaded model execution: ${providers.join(", ")}`)
 } finally {
   instance.unmount()
   instance.cleanup()

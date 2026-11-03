@@ -168,7 +168,8 @@ function isAlreadyCompacted(part: ToolResultPart) {
   return (
     part.result.type === "text" &&
     typeof part.result.value === "string" &&
-    part.result.value.startsWith(ToolOutputStore.PERSISTED_OUTPUT_TAG)
+    (part.result.value === ToolOutputStore.TOOL_RESULT_CLEARED_MESSAGE ||
+      part.result.value.startsWith(ToolOutputStore.PERSISTED_OUTPUT_TAG))
   )
 }
 

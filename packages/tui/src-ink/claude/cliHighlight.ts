@@ -6,7 +6,6 @@
 /// <reference lib="dom" />
 
 import { extname } from 'path'
-import hljs from 'highlight.js'
 
 export type CliHighlight = {
   highlight: typeof import('cli-highlight').highlight
@@ -25,11 +24,8 @@ async function loadCliHighlight(): Promise<CliHighlight | null> {
   try {
     const cliHighlight = await import('cli-highlight')
     // cache hit — cli-highlight already loaded highlight.js
-    const hljsMod = hljs as {
-      getLanguage?: typeof loadedGetLanguage
-      default?: typeof hljs
-    }
-    loadedGetLanguage = hljsMod.getLanguage ?? hljsMod.default?.getLanguage
+    const { default: hljs } = await import('highlight.js')
+    loadedGetLanguage = hljs.getLanguage
     return {
       highlight: cliHighlight.highlight,
       supportsLanguage: cliHighlight.supportsLanguage,

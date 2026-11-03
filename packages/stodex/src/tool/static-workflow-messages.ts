@@ -12,13 +12,6 @@ import { SendMessageTool } from "@stodex-ai/core/tool/send-message"
 import { Tool } from "@stodex-ai/core/tool/tool"
 import { Session } from "@/session/session"
 import { SessionID } from "@/session/schema"
-import {
-  coordinatorControlSessionIDs,
-  coordinatorSessionCanControl,
-  coordinatorSessionScope,
-  getCoordinatorExecution,
-  listCoordinatorExecutions,
-} from "./coordinator-state"
 
 const Output = Schema.Struct({
   structured: Schema.Unknown,
@@ -65,6 +58,8 @@ export const make = Effect.fn("StaticWorkflowMessages.make")(function* (input: {
             resources: ["*"],
             source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
           })
+          const { coordinatorSessionScope, getCoordinatorExecution, coordinatorSessionCanControl } =
+            yield* Effect.promise(() => import("./coordinator-state"))
           const scoped = coordinatorSessionScope(input.location.directory, child.id)
           const execution = scoped ? getCoordinatorExecution(input.location.directory, scoped.execution_id) : undefined
           if (
@@ -152,6 +147,8 @@ export const make = Effect.fn("StaticWorkflowMessages.make")(function* (input: {
           const ordinary = yield* Schema.decodeUnknownEffect(ListAgentsTool.Output)(result.structured).pipe(
             Effect.mapError((error) => new Tool.Failure({ message: error.message })),
           )
+          const { listCoordinatorExecutions, coordinatorSessionCanControl, coordinatorControlSessionIDs, coordinatorSessionScope } =
+            yield* Effect.promise(() => import("./coordinator-state"))
           const workflows = yield* Effect.forEach(
             listCoordinatorExecutions(input.location.directory, context.sessionID).filter(
               (execution) =>

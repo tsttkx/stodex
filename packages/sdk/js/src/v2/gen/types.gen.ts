@@ -2713,6 +2713,8 @@ export type Model = {
         }
   }
   thinking?: ModelThinkingConfig
+  effortInfo?: ModelEffortInfo
+  contextInfo?: ModelContextInfo
   requestModelId?: string
   omitMaxOutputTokens?: boolean
   autoCompactTokens?: number
@@ -5693,7 +5695,8 @@ export type ConfigModelApi = {
   apiFormat: "openai_chat" | "openai_responses" | "anthropic_messages"
   baseUrl: string
   apiKey: string
-  effort?: Array<"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">
+  effort?: Array<string>
+  defaultEffort?: string
   contextWindow?: number
   autoCompactTokens?: number
 }
@@ -5724,6 +5727,15 @@ export type SessionInputAdmitted = {
   agentTaskID?: string
   cancelledSeq?: number
   held?: boolean
+}
+
+export type ModelEffortInfo = {
+  status: "known" | "unknown" | "unsupported" | "disabled"
+  source: "config" | "endpoint" | "catalog" | "family"
+}
+
+export type ModelContextInfo = {
+  source: "config" | "endpoint" | "catalog" | "fallback"
 }
 
 export type ConfigOutputStyleInfo = {
@@ -7274,6 +7286,8 @@ export type ModelV2Info = {
   api: ModelApi
   capabilities: ModelCapabilities
   thinking?: ModelThinkingConfig
+  effortInfo?: ModelEffortInfo
+  contextInfo?: ModelContextInfo
   compat?: {
     [key: string]: unknown
   }
@@ -14049,6 +14063,7 @@ export type SessionUpdateData = {
       [key: string]: unknown
     }
     permission?: PermissionRuleset
+    permissionMode?: "default" | "acceptEdits" | "auto" | "dontAsk" | "bypassPermissions" | "plan"
     time?: {
       archived?: number
     }
@@ -17013,6 +17028,7 @@ export type V2SessionCompactData = {
   }
   query?: {
     requestID?: string
+    customInstructions?: string
   }
   url: "/api/session/{sessionID}/compact"
 }

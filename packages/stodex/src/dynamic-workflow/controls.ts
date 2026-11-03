@@ -1,4 +1,4 @@
-import { WorkflowAbortedError } from "@stodex-ai/workflow-engine"
+import { WorkflowAbortedError } from "@stodex-ai/workflow-engine/errors"
 
 /** Keeps pause/restart requests with the live run, independent of the TUI connection. */
 export function createWorkflowControls() {

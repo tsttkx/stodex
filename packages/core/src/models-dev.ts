@@ -1,6 +1,7 @@
 import path from "path"
 import { fileURLToPath } from "url"
 import { Context, Duration, Effect, Layer, Option, Ref, Result, Schedule, Schema } from "effect"
+import { badArgument } from "effect/PlatformError"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { ModelsDev } from "@stodex-ai/schema/models-dev"
 import { Global } from "./global"
@@ -13,120 +14,13 @@ import { EventV2 } from "./event"
 import { makeGlobalNode } from "./effect/app-node"
 import { httpClient } from "./effect/app-node-platform"
 
-export const CatalogModelStatus = Schema.Literals(["alpha", "beta", "deprecated"])
-export type CatalogModelStatus = typeof CatalogModelStatus.Type
+import { Catalog, Provider } from "./models-dev/schema"
+import { isCatalog } from "./models-dev/validator.js"
+
+export { CatalogModelStatus, Model, Provider } from "./models-dev/schema"
+export type { Catalog } from "./models-dev/schema"
 
 const USER_AGENT = `stodex/${InstallationChannel}/${InstallationVersion}/${Flag.STODEX_CLIENT}`
-
-const CostTier = Schema.Struct({
-  input: Schema.Finite,
-  output: Schema.Finite,
-  cache_read: Schema.optional(Schema.Finite),
-  cache_write: Schema.optional(Schema.Finite),
-  tier: Schema.Struct({
-    type: Schema.Literal("context"),
-    size: Schema.Finite,
-  }),
-})
-
-const Cost = Schema.Struct({
-  input: Schema.Finite,
-  output: Schema.Finite,
-  cache_read: Schema.optional(Schema.Finite),
-  cache_write: Schema.optional(Schema.Finite),
-  tiers: Schema.optional(Schema.Array(CostTier)),
-  context_over_200k: Schema.optional(
-    Schema.Struct({
-      input: Schema.Finite,
-      output: Schema.Finite,
-      cache_read: Schema.optional(Schema.Finite),
-      cache_write: Schema.optional(Schema.Finite),
-    }),
-  ),
-})
-
-export const Model = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  family: Schema.optional(Schema.String),
-  release_date: Schema.String,
-  attachment: Schema.Boolean,
-  reasoning: Schema.Boolean,
-  reasoning_options: Schema.optional(
-    Schema.Array(
-      Schema.Union([
-        Schema.Struct({ type: Schema.Literal("toggle") }),
-        Schema.Struct({ type: Schema.Literal("effort"), values: Schema.Array(Schema.NullOr(Schema.String)) }),
-        Schema.Struct({
-          type: Schema.Literal("budget_tokens"),
-          min: Schema.optional(Schema.Finite),
-          max: Schema.optional(Schema.Finite),
-        }),
-      ]),
-    ),
-  ),
-  temperature: Schema.optional(Schema.Boolean),
-  tool_call: Schema.Boolean,
-  interleaved: Schema.optional(
-    Schema.Union([
-      Schema.Literal(true),
-      Schema.Struct({
-        field: Schema.Literals(["reasoning", "reasoning_content", "reasoning_details"]),
-      }),
-    ]),
-  ),
-  cost: Schema.optional(Cost),
-  limit: Schema.Struct({
-    context: Schema.Finite,
-    input: Schema.optional(Schema.Finite),
-    output: Schema.Finite,
-  }),
-  modalities: Schema.optional(
-    Schema.Struct({
-      input: Schema.Array(Schema.Literals(["text", "audio", "image", "video", "pdf"])),
-      output: Schema.Array(Schema.Literals(["text", "audio", "image", "video", "pdf"])),
-    }),
-  ),
-  experimental: Schema.optional(
-    Schema.Struct({
-      modes: Schema.optional(
-        Schema.Record(
-          Schema.String,
-          Schema.Struct({
-            cost: Schema.optional(Cost),
-            provider: Schema.optional(
-              Schema.Struct({
-                body: Schema.optional(Schema.Record(Schema.String, Schema.MutableJson)),
-                headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-              }),
-            ),
-          }),
-        ),
-      ),
-    }),
-  ),
-  status: Schema.optional(CatalogModelStatus),
-  provider: Schema.optional(
-    Schema.Struct({ npm: Schema.optional(Schema.String), api: Schema.optional(Schema.String) }),
-  ),
-})
-export type Model = Schema.Schema.Type<typeof Model>
-
-export const Provider = Schema.Struct({
-  api: Schema.optional(Schema.String),
-  name: Schema.String,
-  env: Schema.Array(Schema.String),
-  id: Schema.String,
-  npm: Schema.optional(Schema.String),
-  models: Schema.Record(Schema.String, Model),
-})
-
-export type Provider = Schema.Schema.Type<typeof Provider>
-
-const Catalog = Schema.Record(Schema.String, Provider)
-const isCatalog = Schema.is(Catalog)
-
-export type Catalog = Record<string, Provider>
 
 export type CatalogSource = "path" | "cache" | "snapshot" | "empty"
 
@@ -188,6 +82,9 @@ const layer = Layer.effect(
     const ttl = Duration.minutes(5)
     const lockKey = `models-dev:${filepath}`
     const state = yield* Ref.make<CatalogStatus | undefined>(undefined)
+    let verifiedCache: { path: string; rawHash: string; hash: string } | undefined
+    type Validated = { catalog: Catalog; rawHash: string; hash: string }
+    let refreshing: Validated | undefined
 
     const fresh = Effect.fnUntraced(function* () {
       const stat = yield* fs.stat(filepath).pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -206,8 +103,8 @@ const layer = Layer.effect(
     })
 
     const validate = Effect.fn("ModelsDev.validate")(function* (input: unknown) {
-      // This catalog contains no decoding transforms. Validate the original
-      // rows directly; retain the decoder's detailed issue on malformed data.
+      // The guard is generated from the same schema at build time. Validate
+      // all rows and retain the decoder's detailed issue on malformed data.
       const decoded = isCatalog(input) ? input : yield* Schema.decodeUnknownEffect(Catalog)(input)
       const providers = Object.entries(decoded)
       if (providers.length === 0) {
@@ -233,30 +130,58 @@ const layer = Layer.effect(
     })
 
     const parse = Effect.fn("ModelsDev.parse")(function* (text: string) {
-      return yield* validate(yield* Schema.decodeUnknownEffect(Schema.UnknownFromJsonString)(text))
+      const decoded = yield* Schema.decodeUnknownEffect(Schema.UnknownFromJsonString)(text)
+      return yield* validate(decoded)
     })
 
-    const load = Effect.fn("ModelsDev.load")(function* (filename: string) {
-      return yield* validate(yield* fs.readJson(filename))
+    const readCache = Effect.fnUntraced(function* () {
+      const bytes = yield* fs.readFile(filepath)
+      return {
+        rawHash: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
+        text: Effect.try({
+          try: () => new TextDecoder().decode(bytes),
+          catch: (cause) => badArgument({ module: "FileSystem", method: "readFileString", description: "invalid encoding", cause }),
+        }),
+      }
     })
 
-    const activate = Effect.fnUntraced(function* (catalog: Catalog, catalogSource: CatalogSource, filename?: string) {
+    const load = Effect.fn("ModelsDev.load")(function* (filename: string, catalogSource: CatalogSource) {
+      if (filename !== filepath) return { catalog: yield* parse(yield* fs.readFileString(filename)) }
+      const file = yield* readCache().pipe(Effect.catch((error) => Effect.gen(function* () {
+        // A present but unreadable cache emits the same warning as malformed input.
+        if (catalogSource === "cache" && !(yield* fs.existsSafe(filename))) return undefined
+        return yield* Effect.fail(error)
+      })))
+      if (!file) return undefined
+      // Another writer may replace the file between validation and adoption.
+      // Reuse the decoded catalog only after rereading and matching its exact bytes.
+      if (refreshing?.rawHash === file.rawHash) return refreshing
+      return { catalog: yield* parse(yield* file.text), rawHash: file.rawHash }
+    })
+
+    const activate = Effect.fnUntraced(function* (catalog: Catalog, catalogSource: CatalogSource, filename?: string, rawHash?: string, normalizedHash?: string) {
       const current = yield* Ref.get(state)
+      const hash = normalizedHash ?? Hash.sha256(JSON.stringify(catalog))
       yield* Ref.set(state, {
         source: catalogSource,
         ...(filename ? { path: filename } : {}),
         loadedAt: Date.now(),
-        hash: Hash.sha256(JSON.stringify(catalog)),
+        hash,
         ...(current?.refreshedAt ? { refreshedAt: current.refreshedAt } : {}),
       })
+      verifiedCache = catalogSource === "cache" && filename && rawHash ? { path: filename, rawHash, hash } : undefined
       return catalog
     })
 
     const attemptLoad = Effect.fnUntraced(function* (filename: string, catalogSource: CatalogSource) {
-      if (!(yield* fs.existsSafe(filename))) return undefined
-      const result = yield* load(filename).pipe(Effect.result)
-      if (Result.isSuccess(result)) return yield* activate(result.success, catalogSource, filename)
-      yield* Effect.logWarning("Failed to load models.dev catalog", { filename, cause: result.failure })
+      if (catalogSource !== "cache" && !(yield* fs.existsSafe(filename))) return undefined
+      const result = yield* load(filename, catalogSource).pipe(Effect.result)
+      if (Result.isFailure(result)) {
+        yield* Effect.logWarning("Failed to load models.dev catalog", { filename, cause: result.failure })
+        return undefined
+      }
+      if (result.success) return yield* activate(result.success.catalog, catalogSource, filename,
+        result.success.rawHash, "hash" in result.success ? result.success.hash : undefined)
       return undefined
     })
 
@@ -303,19 +228,38 @@ const layer = Layer.effect(
       return (yield* Ref.get(state)) as CatalogStatus
     })
 
+    // refresh holds the cache-file lock. Keep the validated object only for this
+    // reload; later reads still observe the configured path and normal fallbacks.
+    const adopt = (value: Validated) => Effect.acquireUseRelease(
+      Effect.sync(() => { refreshing = value }),
+      () => Effect.gen(function* () {
+        yield* invalidate
+        yield* get()
+        const active = yield* Ref.updateAndGet(state, (status) => ({ ...(status as CatalogStatus), refreshedAt: Date.now() }))
+        yield* events.publish(Event.Refreshed, {})
+        return active!.hash
+      }),
+      () => Effect.sync(() => { refreshing = undefined }),
+    )
+
     const adoptFreshCache = Effect.fnUntraced(function* (current: CatalogStatus) {
       if (!(yield* fresh())) return undefined
-      const disk = yield* load(filepath).pipe(Effect.result)
+      const disk = yield* Effect.gen(function* () {
+        const file = yield* readCache()
+        // The public hash normalizes JSON (e.g. overflowing numbers become null).
+        // Only identical bytes from the active, validated cache can skip decoding.
+        if (
+          current.source === "cache" && current.path === filepath && verifiedCache?.path === filepath &&
+          verifiedCache.hash === current.hash && file.rawHash === verifiedCache.rawHash
+        ) return undefined
+        const catalog = yield* parse(yield* file.text)
+        return { catalog, rawHash: file.rawHash, hash: Hash.sha256(JSON.stringify(catalog)) }
+      }).pipe(Effect.withSpan("ModelsDev.load"), Effect.result)
       if (Result.isFailure(disk)) return undefined
-      const hash = Hash.sha256(JSON.stringify(disk.success))
-      if (hash === current.hash) {
-        return { status: "not_modified" as const, source: current.source, hash }
+      if (!disk.success || disk.success.hash === current.hash) {
+        return { status: "not_modified" as const, source: current.source, hash: current.hash }
       }
-      yield* invalidate
-      yield* get()
-      yield* Ref.update(state, (status) => ({ ...(status as CatalogStatus), refreshedAt: Date.now() }))
-      yield* events.publish(Event.Refreshed, {})
-      return { status: "updated" as const, source: "cache" as const, hash }
+      return { status: "updated" as const, source: "cache" as const, hash: yield* adopt(disk.success) }
     })
 
     const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
@@ -367,17 +311,16 @@ const layer = Layer.effect(
               message: errorMessage(written.failure),
             }
           }
-          yield* invalidate
-          yield* get()
-          yield* Ref.update(state, (status) => ({
-            ...(status as CatalogStatus),
-            refreshedAt: Date.now(),
-          }))
           if (hash === active.hash) {
+            // Renew the on-disk TTL and clear refresh errors without reading
+            // and validating the identical catalog a second time.
+            const now = Date.now()
+            yield* Ref.set(state, { source: "cache", path: filepath, loadedAt: now, hash, refreshedAt: now })
+            verifiedCache = { path: filepath, rawHash: Hash.sha256(response.success), hash }
             return { status: "not_modified" as const, source: "cache" as const, hash }
           }
-          yield* events.publish(Event.Refreshed, {})
-          return { status: "updated" as const, source: "network" as const, hash }
+          const adopted = yield* adopt({ catalog: parsed.success, rawHash: Hash.sha256(response.success), hash })
+          return { status: "updated" as const, source: "network" as const, hash: adopted }
         }),
       )
       if (result.status === "updated" || result.status === "not_modified") return result

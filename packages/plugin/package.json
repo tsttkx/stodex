@@ -6,7 +6,9 @@
   "license": "MIT",
   "scripts": {
     "typecheck": "tsgo --noEmit",
-    "build": "tsc"
+    "build": "tsc",
+    "prepare:npm": "bun run script/prepare.ts",
+    "pack:npm": "bun run script/prepare.ts --pack"
   },
   "exports": {
     ".": "./src/index.ts",

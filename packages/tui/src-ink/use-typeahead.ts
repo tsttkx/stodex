@@ -1,6 +1,6 @@
 import { stringWidth } from "@anthropic/ink"
 import type { Key } from "@anthropic/ink"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   applyCommandSuggestion,
   generateCommandSuggestions,
@@ -32,26 +32,27 @@ export function useTypeahead({
 }) {
   const context = useMemo(() => completionContext(input, cursorOffset), [cursorOffset, input])
   const mentionQuery = context?.kind === "mention" ? context.query : undefined
-  const [files, setFiles] = useState<string[]>([])
-  const [selected, setSelected] = useState(0)
+  const [result, setResult] = useState<{ query: string; files: string[] }>()
+  const [selection, setSelection] = useState<{ input: string; index: number }>()
+  const pending = useRef(selection)
   const [dismissed, setDismissed] = useState<string>()
 
   useEffect(() => {
     if (mentionQuery === undefined) {
-      setFiles([])
+      setResult(undefined)
       return
     }
     let cancelled = false
     const timer = setTimeout(() => {
       void searchFiles(mentionQuery).then(
         (items) => {
-          if (!cancelled) setFiles(items.slice(0, 30))
+          if (!cancelled) setResult({ query: mentionQuery, files: items.slice(0, 30) })
         },
         () => {
-          if (!cancelled) setFiles([])
+          if (!cancelled) setResult({ query: mentionQuery, files: [] })
         },
       )
-    }, 60)
+    }, mentionQuery ? 60 : 0)
     return () => {
       cancelled = true
       clearTimeout(timer)
@@ -69,21 +70,27 @@ export function useTypeahead({
           : item.displayText.slice(1),
       }))
     }
-    return files.map((file): SuggestionItem => ({
+    if (result?.query !== context.query) return []
+    return result.files.map((file): SuggestionItem => ({
       id: `file-${file}`,
       displayText: file,
-      description: "file",
-      kind: "file",
+      kind: /[\\/]$/.test(file) ? "directory" : "file",
       value: file,
     })).slice(0, 30)
-  }, [commands, context, files])
+  }, [commands, context, result])
   const suggestions = dismissed === input ? [] : all
-  const selectedSuggestion = suggestions.length === 0 ? 0 : Math.min(selected, suggestions.length - 1)
+  const initial = context?.kind === "mention" ? -1 : 0
+  const selectedSuggestion = Math.min(selection?.input === input ? selection.index : initial, suggestions.length - 1)
+  useEffect(() => {
+    if (dismissed !== input) setDismissed(undefined)
+    if (pending.current?.input !== input) {
+      pending.current = undefined
+      setSelection(undefined)
+    }
+  }, [input, dismissed])
 
-  useEffect(() => setSelected(0), [context?.kind, context?.query])
-
-  const accept = useCallback((execute: boolean) => {
-    const suggestion = suggestions[selectedSuggestion]
+  const accept = useCallback((index: number, execute: boolean) => {
+    const suggestion = suggestions[index]
     if (!suggestion || !context) return
     if (suggestion.kind === "command") {
       applyCommandSuggestion(
@@ -98,40 +105,51 @@ export function useTypeahead({
     }
 
     if (context.kind !== "mention") return
-    const mention = suggestion.value.includes(" ") ? `@\"${suggestion.value}\" ` : `@${suggestion.value} `
+    const mention = /\s/.test(suggestion.value) ? `@"${suggestion.value}" ` : `@${suggestion.value} `
     const value = input.slice(0, context.start) + mention + input.slice(cursorOffset)
     onChange(value)
     setCursorOffset(context.start + mention.length)
-  }, [context, cursorOffset, input, onChange, onSubmit, selectedSuggestion, setCursorOffset, suggestions])
+  }, [context, cursorOffset, input, onChange, onSubmit, setCursorOffset, suggestions])
 
   const onKeypress = useCallback((character: string, key: Key) => {
-    if (suggestions.length === 0) return false
+    if (suggestions.length === 0) {
+      if (context?.kind !== "mention" || dismissed === input || result?.query === context.query) return false
+      if (key.escape) setDismissed(input)
+      return key.escape || (key.return && !key.shift && !key.meta)
+    }
+    const index = Math.min(pending.current?.input === input ? pending.current.index : initial, suggestions.length - 1)
+    const select = (index: number) => {
+      pending.current = { input, index }
+      setSelection(pending.current)
+    }
     if (key.upArrow || (key.ctrl && character === "p")) {
-      setSelected((value) => value <= 0 ? suggestions.length - 1 : value - 1)
+      select(index <= 0 ? suggestions.length - 1 : index - 1)
       return true
     }
     if (key.downArrow || (key.ctrl && character === "n")) {
-      setSelected((value) => value >= suggestions.length - 1 ? 0 : value + 1)
+      select(index >= suggestions.length - 1 ? 0 : index + 1)
       return true
     }
     if (key.tab || key.rightArrow) {
-      accept(false)
+      accept(Math.max(0, index), false)
       return true
     }
     if (key.return && !key.shift && !key.meta) {
-      accept(true)
+      accept(Math.max(0, index), true)
       return true
     }
     if (key.escape) {
       setDismissed(input)
-      setSelected(0)
+      pending.current = undefined
+      setSelection(undefined)
       return true
     }
     return false
-  }, [accept, input, suggestions.length])
+  }, [accept, context, dismissed, initial, input, result, suggestions.length])
 
   return {
     suggestions,
+    mentioning: context?.kind === "mention",
     selectedSuggestion,
     onKeypress,
     maxColumnWidth: suggestions.reduce((width, item) => Math.max(width, stringWidth(item.displayText) + 5), 0),
@@ -142,11 +160,11 @@ function completionContext(input: string, cursorOffset: number): CompletionConte
   const before = input.slice(0, cursorOffset)
   const command = before.match(/^\/([^\s]*)$/)
   if (command) return { kind: "command", query: command[1] ?? "" }
-  const mention = before.match(/(^|\s)@([^\s"]*)$/)
+  const mention = before.match(/(^|\s)@(?:"([^"]*)|([^\s"]*))$/)
   if (!mention || mention.index === undefined) return
   return {
     kind: "mention",
-    query: mention[2] ?? "",
+    query: mention[2] ?? mention[3] ?? "",
     start: mention.index + (mention[1]?.length ?? 0),
   }
 }

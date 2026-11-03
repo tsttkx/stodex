@@ -263,7 +263,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.post("session.compact", "/api/session/:sessionID/compact", {
         params: { sessionID: Session.ID },
-        query: { requestID: Schema.String.pipe(optional) },
+        query: { requestID: Schema.String.pipe(optional), customInstructions: Schema.String.pipe(optional) },
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, ServiceUnavailableError],
       })

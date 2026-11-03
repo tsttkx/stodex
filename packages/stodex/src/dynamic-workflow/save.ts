@@ -2,7 +2,8 @@ import path from "node:path"
 import { lstat, mkdir, open } from "node:fs/promises"
 import { Global } from "@stodex-ai/core/global"
 import { Flock } from "@stodex-ai/core/util/flock"
-import { parseScript, requireWorkflowRunId, WORKFLOW_SCRIPT_EXTENSIONS } from "@stodex-ai/workflow-engine"
+import { WORKFLOW_SCRIPT_EXTENSIONS } from "@stodex-ai/workflow-engine/constants"
+import { requireWorkflowRunId } from "@stodex-ai/workflow-engine/paths"
 import { dynamicWorkflowRunsDirectory } from "./persistence"
 
 export type WorkflowSaveInput = {
@@ -79,6 +80,7 @@ async function requireAvailableName(directory: string, input: WorkflowSaveInput)
 }
 
 async function readScript(directory: string, runId: string) {
+  const { parseScript } = await import("@stodex-ai/workflow-engine")
   const source = await Bun.file(
     path.join(dynamicWorkflowRunsDirectory(directory), requireWorkflowRunId(runId), "script.js"),
   ).text()

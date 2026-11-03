@@ -1,7 +1,6 @@
 import path from "path"
 import { fileURLToPath, pathToFileURL } from "url"
-import npa from "npm-package-arg"
-import semver from "semver"
+import type { AliasResult } from "npm-package-arg"
 import { Filesystem } from "@/util/filesystem"
 import { isRecord } from "@/util/record"
 import { Npm } from "@stodex-ai/core/npm"
@@ -12,11 +11,12 @@ export const DEPRECATED_PLUGIN_PACKAGES = ["opencode-openai-codex-auth", "openco
 export function isDeprecatedPlugin(spec: string) {
   if (isPathPluginSpec(spec)) return false
   const hit = parse(spec)
-  const name = hit?.type === "alias" ? (hit as npa.AliasResult).subSpec?.name : hit?.name
+  const name = hit?.type === "alias" ? (hit as AliasResult).subSpec?.name : hit?.name
   return !!name && DEPRECATED_PLUGIN_PACKAGES.includes(name)
 }
 
 function parse(spec: string) {
+  const npa: typeof import("npm-package-arg") = require("npm-package-arg")
   try {
     return npa(spec)
   } catch {}
@@ -25,7 +25,7 @@ function parse(spec: string) {
 export function parsePluginSpecifier(spec: string) {
   const hit = parse(spec)
   if (hit?.type === "alias" && !hit.name) {
-    const sub = (hit as npa.AliasResult).subSpec
+    const sub = (hit as AliasResult).subSpec
     if (sub?.name) {
       const version = !sub.rawSpec || sub.rawSpec === "*" ? "latest" : sub.rawSpec
       return { pkg: sub.name, version }
@@ -195,6 +195,7 @@ export async function resolvePathPluginTarget(spec: string) {
 }
 
 export async function checkPluginCompatibility(target: string, stodexVersion: string, pkg?: PluginPackage) {
+  const { default: semver } = await import("semver")
   if (!semver.valid(stodexVersion) || semver.major(stodexVersion) === 0) return
   const hit = pkg ?? (await readPluginPackage(target).catch(() => undefined))
   if (!hit) return

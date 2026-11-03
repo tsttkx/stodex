@@ -1,9 +1,8 @@
-import { resolveEffort } from "@stodex-ai/omp/runtime"
 import type { TaskList } from "@stodex-ai/schema/task-list"
 import { Goal } from "@stodex-ai/schema/goal"
 import type { TimestampedHistoryEntry } from "../src-claude/history"
-import { switchedEffort } from "./effort-display"
-import { createStodexClient } from "@stodex-ai/sdk/v2"
+import { panelEffortLevels, switchedEffort, ultracodeEffort } from "./effort-display"
+import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import { visibleSessionMessages } from "./session-revert"
 import { Buffer } from "node:buffer"
 import path from "node:path"
@@ -44,6 +43,7 @@ import type {
 } from "@stodex-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
+import { cliErrorMessage } from "./public/util/error"
 import { isStaticWorkflowUnfinished } from "./workflow/status"
 import { createCoordinatorRefresh } from "./workflow/coordinator-refresh"
 import { createSessionRuntime } from "./session-runtime"
@@ -60,7 +60,8 @@ import { permissionModeSystemPrompt } from "./permission-mode-prompts"
 import { createStore } from "./store"
 import { captureTransientError, clearTransientError, isTransientErrorSession, setTransientErrorView } from "./transient-error"
 import type { Store } from "./store"
-import type { TuiInput } from "./types"
+import type { PromptSubmission, TuiInput } from "./types"
+export type { PendingPrompt, PromptHandoff, PromptSubmission } from "./types"
 import { buildMemoryPanelData, resolveAutoMemoryEnabled } from "./memory/data"
 import type { MemoryPanelData } from "./memory/types"
 import { analyzeContext } from "./context/data"
@@ -89,6 +90,7 @@ export type MessageBundle = {
   info: Message
   parts: Part[]
   contextSummary?: string
+  contextTranscriptPath?: string
   contextRecent?: string
   contextTokenEstimate?: { before: number; after: number }
 }
@@ -137,7 +139,10 @@ export type CompactionCompletion = {
   finishedAt: number
   startedAt: number
   responseLengthRef: { current: number }
+  dismissed?: boolean
 }
+
+type StartupRead = { signal: AbortSignal; ready: Promise<void> }
 
 type CompactionRequest = {
   requestID: string
@@ -221,6 +226,7 @@ export type DynamicWorkflowViewState = {
 
 export type AppState = {
   loading: boolean
+  startupPending?: boolean
   error?: string
   startupError?: string
   commandError?: string
@@ -267,6 +273,8 @@ export type AppState = {
 }
 
 type AppActions = {
+  retryStartup: () => void
+  cancelStartup: () => void
   backgroundTasks: (sessionID: string) => Promise<readonly string[]>
   listShells: (sessionID: string, signal?: AbortSignal) => Promise<LocalShellTask[]>
   readShellOutput: (task: LocalShellTask, signal?: AbortSignal) => Promise<ShellOutput>
@@ -306,7 +314,7 @@ type AppActions = {
   getSessionUsage: (sessionIDs: string[]) => Promise<Record<string, { tokenCount: number; toolCount: number; usageKnown?: boolean }>>
   newSession: () => void
   compact: (targetSessionID?: string) => Promise<void>
-  send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue", onAdmitted?: () => void) => Promise<void>
+  send: (text: string, targetSessionID?: string, delivery?: "steer" | "queue", onAdmitted?: () => void, submission?: PromptSubmission) => Promise<void>
   sideQuestion: (question: string, signal?: AbortSignal, maxOutputTokens?: number) => Promise<string | null>
   getInsightsHistory: () => Promise<{
     sessions: Session[]
@@ -412,13 +420,19 @@ export type PreparedSession = {
   history: Awaited<ReturnType<typeof loadSessionMessageHistory>>
 }
 
-export function AppStateProvider({ input, children, prepared }: { input: TuiInput; children: React.ReactNode; prepared?: PreparedSession }) {
+export function AppStateProvider({ input, children, prepared, startup }: {
+  input: TuiInput
+  children: React.ReactNode
+  prepared?: PreparedSession
+  startup?: { pending: boolean; error?: string; retry: () => void; cancel: () => void }
+}) {
   const hasAppStateContext = useContext(HasAppStateContext)
   if (hasAppStateContext) throw new Error("AppStateProvider can not be nested within another AppStateProvider")
 
   const [store] = useState(() => {
     const initial: AppState = {
       loading: !prepared,
+      startupPending: !prepared,
       commandsLoading: true,
       sessionID: prepared?.sessionID,
       agentName: input.args.agent ?? prepared?.core[2].data.find(session => session.id === prepared.sessionID)?.agent,
@@ -463,23 +477,39 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       createStodexClient({
         baseUrl: input.url,
         directory: input.directory,
-        fetch: input.fetch,
+        fetch: input.startup ? Object.assign(() => Promise.reject<Response>(new Error("Session is still starting")), { preconnect: () => {} }) : input.fetch,
         headers: input.headers,
       }),
-    [input.directory, input.fetch, input.headers, input.url],
+    [input.directory, input.fetch, input.headers, input.url, input.startup],
   )
+  const [startupRevision, setStartupRevision] = useState(0)
+  const bootstrapController = useRef<AbortController | undefined>(undefined)
+  const retryStartup = useCallback(() => {
+    if (startup) return startup.retry()
+    setStartupRevision(value => value + 1)
+  }, [startup?.retry])
+  const cancelStartup = useCallback(() => {
+    if (startup) return startup.cancel()
+    bootstrapController.current?.abort()
+    store.setState(current => ({ ...current, loading: false, startupPending: true,
+      startupError: "Startup cancelled. Press Enter to retry." }))
+  }, [startup?.cancel, store])
+  useEffect(() => {
+    if (!startup) return
+    store.setState(current => ({ ...current, loading: startup.pending, startupPending: true, startupError: startup.error }))
+  }, [startup?.pending, startup?.error, store])
   const permissionSync = useRef(new Map<string, { mode: PermissionMode; promise: Promise<void> }>())
   const permissionWrites = useRef(new Map<string, Promise<void>>())
   const confirmedPermissionModes = useRef(new Map<string, PermissionMode>())
   const permissionRecovery = useRef(new Set<string>())
-  const completePermissionMetadata = useRef(new WeakSet<Record<string, unknown>>())
   const requiredPermissionWrites = useRef(new Set<Promise<void>>())
   const permissionModeConfig = useRef<Exclude<PermissionMode, "auto"> | undefined>(undefined)
   const sessionRuntime = useMemo(() => {
     const runtime = createSessionRuntime(client, input.host?.close)
     if (prepared?.runtimeOpened) runtime.adopt(prepared.sessionID)
+    if (input.runtime) runtime.adopt(input.runtime.sessionID, input.runtime.pending)
     return runtime
-  }, [client, input.host?.close, prepared?.runtimeOpened, prepared?.sessionID])
+  }, [client, input.host?.close, input.runtime, prepared?.runtimeOpened, prepared?.sessionID])
   const baseSessionPermissions = useRef(new Map<string, PermissionRuleset>())
   const forkAdmissions = useRef(new Map<string, { id: string; messageID: string }>())
   const backgroundAdmissions = useRef(new Map<string, AgentViewDispatch>())
@@ -577,7 +607,6 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           baseSessionPermissions.current.get(target) ?? [], state.permissionMode,
           !member && state.agents.some(agent => agent.name === "plan" && !agent.hidden),
         )
-        if (permissionRecovery.current.has(target) && session?.metadata) completePermissionMetadata.current.add(session.metadata)
         const interactive = session && !session.parentID && session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined
         const agent = interactive && state.permissionMode === "plan" && state.agents.some(agent => agent.name === "plan" && !agent.hidden)
           ? "plan"
@@ -585,18 +614,10 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         // Enter under the mode guard first. Exit keeps that guard until the
         // execution agent has changed, then commits the requested permissions.
         if (agent === "general") await client.v2.session.switchAgent({ sessionID: target, agent }, { throwOnError: true })
-        const selectedMetadata = {
-          ...(session?.metadata ?? {}),
-          permissionMode: state.permissionMode,
-        }
-        const transcript = session?.metadata?.forkTranscript
-        const metadata = session?.metadata && completePermissionMetadata.current.has(session.metadata) &&
-          (!transcript || (typeof transcript === "object" && "messages" in transcript && Array.isArray(transcript.messages)))
-          ? selectedMetadata : await completeSessionMetadata(client, target, selectedMetadata)
-        await client.session.update(
+        const updated = await client.session.update(
             {
               sessionID: target,
-              metadata,
+              permissionMode: state.permissionMode,
               permission,
             },
             { throwOnError: true },
@@ -612,9 +633,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           agentName: current.sessionID === target && agent ? agent : current.agentName,
           sessions: current.sessions.map(session => {
             if (session.id !== target) return session
-            const updatedMetadata = { ...session.metadata, ...metadata }
-            completePermissionMetadata.current.add(updatedMetadata)
-            return { ...session, ...(agent ? { agent } : {}), permission, metadata: updatedMetadata }
+            return { ...session, ...(agent ? { agent } : {}), permission: updated.data.permission ?? permission,
+              metadata: { ...session.metadata, ...updated.data.metadata } }
           }),
         }))
       }).catch(async (error: unknown) => {
@@ -695,14 +715,16 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   )
 
   const refreshCoordinatorOnce = useCallback(
-    async (target = store.getState().sessionID, history?: "include") => {
+    async (target = store.getState().sessionID, history?: "include", startup?: StartupRead) => {
       if (!target) {
         coordinatorRefreshVersion.current++
         store.setState((current) => ({ ...current, coordinator: undefined }))
         return
       }
       const version = ++coordinatorRefreshVersion.current
-      const result = await client.experimental.coordinator.state({ sessionID: target, history }).catch(() => undefined)
+      const result = await client.experimental.coordinator.state({ sessionID: target, history }, { signal: startup?.signal }).catch(() => undefined)
+      await startup?.ready
+      if (startup?.signal.aborted) return
       const data = result?.data
       if (!data) return
       const previous = store.getState().sessionID === target ? store.getState().coordinator : undefined
@@ -774,7 +796,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     target ? coalescedCoordinatorRefresh(target, history) : refreshCoordinatorOnce(target, history),
   [store, coalescedCoordinatorRefresh, refreshCoordinatorOnce])
 
-  const refreshDynamicWorkflow = useCallback(() => {
+  const refreshDynamicWorkflow = useCallback((startup?: StartupRead) => {
     if (dynamicWorkflowRefresh.current) {
       dynamicWorkflowRefreshPending.current = true
       return dynamicWorkflowRefresh.current
@@ -783,10 +805,14 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       do {
         dynamicWorkflowRefreshPending.current = false
         const failure = captureTransientError(store)
-        const result = await client.experimental.dynamicWorkflow.state({}, { throwOnError: true }).catch((error) => {
+        const result = await client.experimental.dynamicWorkflow.state({}, { throwOnError: true, signal: startup?.signal }).catch(async (error) => {
+          await startup?.ready
+          if (startup?.signal.aborted) return
           failure.set(error)
           dynamicWorkflowError.current = failure
         })
+        await startup?.ready
+        if (startup?.signal.aborted) break
         if (!result) break
         dynamicWorkflowError.current?.clear()
         store.setState((current) => ({
@@ -945,11 +971,14 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   }, [client, loadTaskList, store])
 
   const loadTodos = useCallback(
-    async (target: string) => {
+    async (target: string, startup?: StartupRead) => {
       const [result] = await Promise.all([
-        client.session.todo({ sessionID: target }, { throwOnError: true }),
-        loadTaskList(target),
+        client.session.todo({ sessionID: target }, { throwOnError: true, signal: startup?.signal }),
+        // Opening runtime can bind a new Task list. Keep that lookup at the
+        // original point even when the independent todo read starts early.
+        startup ? startup.ready.then(() => { if (!startup.signal.aborted) return loadTaskList(target) }) : loadTaskList(target),
       ])
+      if (startup?.signal.aborted) return
       store.setState((current) => ({
         ...current,
         todos: { ...current.todos, [target]: result.data ?? [] },
@@ -1032,8 +1061,9 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     await Promise.all([refreshAgents(), refreshCommands(), refreshSkills()])
   }, [client, refreshAgents, refreshCommands, refreshSkills])
 
-  const refreshProviders = useCallback(async () => {
-    const result = await client.config.providers({}, { throwOnError: true })
+  const refreshProviders = useCallback(async (signal: AbortSignal) => {
+    const result = await client.config.providers({}, { throwOnError: true, signal })
+    if (signal.aborted) return
     const providers = result.data?.providers ?? []
     store.setState((current) => ({
       ...current,
@@ -1450,13 +1480,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       const targetSession = input.sessionID
         ? current.sessions.find((session) => session.id === input.sessionID)
         : selectSession(current)
-      const selectedModel = selectModel(current)
-      const model = targetSession?.model
-        ? (current.models.find(
-            (candidate) =>
-              candidate.providerID === targetSession.model?.providerID && candidate.modelID === targetSession.model.id,
-          ) ?? selectedModel)
-        : selectedModel
+      const model = selectSessionModel(current, input.sessionID)
       const targetSessionID = input.sessionID ?? current.sessionID
       const [memory, config, skills, tools, request, context] = await Promise.all([
         (input.compactionBoundaryID ? getMemoryPanelData() : refreshMemoryPanelData()).catch(() => undefined),
@@ -1493,14 +1517,15 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
               candidate.providerID === request.model.providerID && candidate.modelID === request.model.modelID,
           )
         : undefined
-      return analyzeContext({
+      const contextModel = input.compactionBoundaryID ? requestModel ?? model : model ?? requestModel
+      const data = await analyzeContext({
         messages: context?.length ? adaptSessionMessages(context, targetSession)
           : targetSessionID ? (current.messages[targetSessionID] ?? []) : [],
         request: request ?? undefined,
         requestMetadataOnly: Boolean(input.compactionBoundaryID),
-        model: requestModel?.model ?? model?.model,
-        modelName: requestModel?.model.name ?? request?.model.modelID ?? model?.model.name ?? "No model",
-        modelID: request?.model.modelID ?? model?.model.id,
+        model: contextModel?.model,
+        modelName: contextModel?.model.name ?? request?.model.modelID ?? "No model",
+        modelID: contextModel?.model.id ?? request?.model.modelID,
         agents: current.agents,
         memoryFiles: memory?.files ?? [],
         skills,
@@ -1509,6 +1534,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         compaction: config?.compaction,
         terminalWidth: input.terminalWidth,
       })
+      return { ...data, contextInfo: contextModel?.model.contextInfo }
     },
     [client, getMemoryPanelData, refreshMemoryPanelData, store],
   )
@@ -1790,7 +1816,10 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   )
 
   useEffect(() => {
+    if (input.startup) return
     const controller = new AbortController()
+    bootstrapController.current = controller
+    store.setState(current => ({ ...current, startupPending: !prepared, startupError: undefined }))
     coreHydrated.current = false
     sessionBootstrapEvents.current.clear()
     statusBootstrapEvents.current.clear()
@@ -1805,19 +1834,56 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       ? client.session.get({ sessionID: input.args.sessionID }, { throwOnError: true, signal: controller.signal }).then(result => result.data)
       : undefined
     const historyController = new AbortController()
-    const history = targetSession?.then(session => {
+    const preview = input.startupSession
+    const early = preview && preview.id === input.args.sessionID && !input.args.fork && !input.args.continue &&
+      !preview.parentID && !preview.revert && !preview.metadata?.sessionWorktree && !preview.metadata?.taskIsolation &&
+      !preview.metadata?.staticWorkflow && !preview.metadata?.dynamicWorkflow &&
+      input.directory && path.resolve(input.directory) === path.resolve(preview.location.directory)
+      ? { id: preview.id, directory: preview.location.directory, metadata: preview.metadata,
+        agent: preview.agent, model: preview.model }
+      : undefined
+    const history = (early ? Promise.resolve(early) : targetSession)?.then(session => {
       // Runtime opening may restore isolated placement. Keep that path ordered.
       if (controller.signal.aborted || session.metadata?.sessionWorktree || session.metadata?.taskIsolation ||
         (input.directory && path.resolve(input.directory) !== path.resolve(session.directory))) return
       const before = store.getState().messages[session.id] ?? []
-      return loadSessionMessageHistory(client, input, session.id, input.directory, AbortSignal.any([controller.signal, historyController.signal]))
+      const publish = early ? (projected: SessionMessage[]) => {
+          if (controller.signal.aborted || historyController.signal.aborted || !projected.length) return
+          store.setState(current => ({ ...current, sessionID: session.id, messages: {
+            ...current.messages,
+            [session.id]: mergeSessionMessages(mergeSessionHistory({ projected }, session), current.messages[session.id] ?? [], true, before),
+          } }))
+        } : undefined
+      if (input.startupHistory) publish?.(input.startupHistory)
+      return loadSessionMessageHistory(client, input, session.id, input.directory, AbortSignal.any([controller.signal, historyController.signal]), publish)
         .then(items => ({ items, before }))
     })
     // Keep an early rejection observed until the normal startup path awaits it.
     void history?.catch(() => undefined)
+    const publication = Promise.withResolvers<void>()
+    const reads = (early ? Promise.resolve(early) : targetSession)?.then(session => {
+      if (controller.signal.aborted || session.metadata?.sessionWorktree || session.metadata?.taskIsolation ||
+        session.metadata?.staticWorkflow || session.metadata?.dynamicWorkflow ||
+        ("parentID" in session && session.parentID) || !input.directory ||
+        path.resolve(input.directory) !== path.resolve(session.directory)) return
+      const startup = { signal: controller.signal, ready: publication.promise }
+      const pending = {
+        sessionID: session.id,
+        dynamicWorkflow: refreshDynamicWorkflow(startup),
+        todos: loadTodos(session.id, startup),
+        coordinator: refreshCoordinatorOnce(session.id, undefined, startup),
+      }
+      void pending.todos.catch(() => undefined)
+      void pending.coordinator.catch(() => undefined)
+      void pending.dynamicWorkflow.catch(() => undefined)
+      return pending
+    })
+    void reads?.catch(() => undefined)
     const load = bootstrap(client, () => { statusRequestVersion = ++sessionStatusRequestVersion.current }, prepared?.core, {
       target: targetSession,
       signal: controller.signal,
+      catalog: early && input.startupCatalog?.sessionID === early.id &&
+        input.startupCatalog.directory === input.directory ? input.startupCatalog : undefined,
     })
     void load.recentActivity
       .then((result) => {
@@ -1962,7 +2028,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       if (prepared) void refreshSessions(controller.signal)
         .then(() => { if (!controller.signal.aborted) return reconcileSessionStatus(target, true) })
         .catch(() => undefined)
-      const dynamicWorkflow = refreshDynamicWorkflow()
+      const prefetched = await reads
+      const dynamicWorkflow = prefetched?.dynamicWorkflow ?? refreshDynamicWorkflow()
       if (!target) {
         await dynamicWorkflow
         return
@@ -2007,31 +2074,43 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         coordinator: current.sessionID === target ? current.coordinator : undefined,
         variant: sessionVariant({ ...current, sessions: nextSessions }, target),
       }))
+      // Reads overlap catalog/configuration loading, but their publication and
+      // the execution-ready gate still wait for the resolved target and policy.
+      publication.resolve()
       await Promise.all([
         dynamicWorkflow,
         sessionRuntime.open(target).then(() => {
           if (controller.signal.aborted) return
           return loadSession(target, false, false, history ? { history, signal: controller.signal, controller: historyController } : undefined)
         }),
-        loadTodos(target),
-        refreshCoordinator(target),
+        prefetched?.sessionID === target ? prefetched.todos : loadTodos(target),
+        prefetched?.sessionID === target ? prefetched.coordinator : refreshCoordinator(target),
         syncSessionPermission(target, { ...store.getState(), permissionMode: startupPermissionMode }),
       ])
       if (targeted && !controller.signal.aborted) void refreshSessions(controller.signal)
         .then(() => { if (!controller.signal.aborted) return reconcileSessionStatus(target, true) })
         .catch(() => undefined)
-    })().catch((error) => {
+    })().then(() => {
       if (controller.signal.aborted) return
-      if (history) controller.abort()
+      store.setState(current => ({ ...current, startupPending: false, startupError: undefined }))
+    }).catch((error) => {
+      if (controller.signal.aborted) return
+      if (history || reads) controller.abort()
+      const message = cliErrorMessage(error) ?? errorMessage(error)
       if (prepared) {
-        store.setState((current) => ({ ...current, loading: false, error: errorMessage(error) }))
+        store.setState((current) => ({ ...current, loading: false, error: message }))
         return
       }
-      store.setState((current) => ({ ...current, loading: false, startupError: errorMessage(error) }))
-    })
-    return () => controller.abort()
+      store.setState((current) => ({ ...current, loading: false, startupPending: true, startupError: message }))
+    }).finally(() => publication.resolve())
+    return () => { controller.abort(); publication.resolve() }
   }, [
     client,
+    input.startup,
+    input.startupSession,
+    input.startupCatalog,
+    input.startupHistory,
+    startupRevision,
     input.args.continue,
     input.args.fork,
     input.args.prompt,
@@ -2040,6 +2119,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     loadSession,
     loadTodos,
     refreshCoordinator,
+    refreshCoordinatorOnce,
     refreshDynamicWorkflow,
     refreshSessions,
     reconcileSessionStatus,
@@ -2050,9 +2130,31 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
   ])
 
   useEffect(() => {
+    if (input.startup) return
     const controller = new AbortController()
     let unsubscribe: (() => void) | undefined
     let recovery: Promise<void> | undefined
+    let providersPending = false
+    let providersRefreshing = false
+    const refreshCatalog = () => {
+      providersPending = true
+      // Bootstrap owns the first snapshot. Apply later catalog snapshots only
+      // after it finishes, and coalesce updates received during a request.
+      if (providersRefreshing || !coreHydrated.current || controller.signal.aborted) return
+      providersRefreshing = true
+      void (async () => {
+        while (providersPending && !controller.signal.aborted) {
+          providersPending = false
+          await refreshProviders(controller.signal)
+        }
+      })().catch(() => undefined).finally(() => {
+        providersRefreshing = false
+        if (providersPending && !controller.signal.aborted) refreshCatalog()
+      })
+    }
+    const unsubscribeProviders = store.subscribe(() => {
+      if (providersPending && !providersRefreshing) refreshCatalog()
+    })
     const statusReconciliationTimers = new Map<string, ReturnType<typeof setTimeout>>()
     const taskListTimers = new Map<string, ReturnType<typeof setTimeout>>()
     const scheduleStatusReconciliation = (sessionID: string, delay = 250) => {
@@ -2114,6 +2216,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       )
     }
     const recover = () => {
+      refreshCatalog()
       contextRecoveryGeneration.current++
       // Retry incomplete context hydration only after an explicit reconnect,
       // not on ordinary transcript/status updates while the connection is down.
@@ -2166,6 +2269,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       if (controller.signal.aborted) return
       const event = global.payload
       if (event.type === "server.connected") {
+        refreshCatalog()
         if (reconnecting) {
           reconnecting = false
           // Subscribe before reading history, so events published during the
@@ -2174,6 +2278,10 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           return
         }
         reconcilePrepared()
+        return
+      }
+      if (event.type === "catalog.updated") {
+        if (global.directory === undefined || !input.directory || global.directory === input.directory) refreshCatalog()
         return
       }
       // Task lists may be shared across sessions. Match their explicit identity,
@@ -2267,7 +2375,9 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             : current.dreamSessions,
           variant:
             current.sessionID === event.properties.info.id
-              ? supportedVariant(
+              ? current.modelID && current.modelID !== `${event.properties.info.model?.providerID}/${event.properties.info.model?.id}`
+                ? current.variant
+                : supportedVariant(
                   current.models.find(
                     (model) =>
                       model.providerID === event.properties.info.model?.providerID &&
@@ -2455,7 +2565,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         return
       }
       if (event.type === "session.next.step.started") {
-        clearCompactionCompletion(store, event.properties.sessionID)
+        // Automatic compaction can continue before its completion is painted.
+        // Let the UI finish that tail while the next provider turn runs.
         const compact = compactionErrors.current.get(event.properties.sessionID)
         if (compact) compact.superseded = true
         setCompactionProgress(store, event.properties.sessionID)
@@ -2856,6 +2967,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             reason: event.properties.reason,
             summary: event.properties.text,
             recent: event.properties.recent,
+            metadata: event.properties.transcriptPath ? { compaction: { transcriptPath: event.properties.transcriptPath } } : undefined,
             time: { created: event.properties.timestamp },
             tokenEstimate: event.properties.tokenEstimate,
           }], session).map((bundle) => ({
@@ -3053,6 +3165,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
           unsubscribe()
           return
         }
+        refreshCatalog()
         reconcilePrepared()
         await reconcileSessionStatus(store.getState().sessionID)
         return
@@ -3089,6 +3202,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       }
     })().catch(() => {})
     return () => {
+      unsubscribeProviders()
       controller.abort()
       unsubscribe?.()
       for (const pending of sessionMessageControllers.current.values()) pending.abort()
@@ -3108,6 +3222,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     }
   }, [
     client,
+    input.startup,
     input.directory,
     input.events,
     input.host,
@@ -3126,17 +3241,18 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
     refreshCoordinator,
     refreshDynamicWorkflow,
     refreshSessions,
+    refreshProviders,
     store,
   ])
 
   const send = useCallback(
-    async (raw: string, targetSessionID?: string, delivery: "steer" | "queue" = "steer", onAdmitted?: () => void) => {
+    async (raw: string, targetSessionID?: string, delivery: "steer" | "queue" = "steer", onAdmitted?: () => void, submission?: PromptSubmission) => {
       const text = raw.trim()
       if (!text) return
       clearTransientError(store)
       const failure = captureTransientError(store)
       try {
-        const sessionID = targetSessionID ?? store.getState().sessionID
+        const sessionID = submission?.request?.sessionID ?? targetSessionID ?? store.getState().sessionID
         if (sessionID) {
           // A prompt must not use an optimistic mode before its ordered save succeeds.
           while (true) {
@@ -3145,7 +3261,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             await pending
             if (permissionWrites.current.get(sessionID) === pending) break
           }
-          if (targetSessionID === undefined && store.getState().sessionID !== sessionID) return
+          if (targetSessionID === undefined && store.getState().sessionID !== sessionID)
+            throw new Error("The session changed before this prompt was admitted")
         }
         const current = store.getState()
         const explicitTarget = targetSessionID !== undefined
@@ -3160,17 +3277,16 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         const selectedModel = selectModel(current)
         const model =
           explicitTarget && targetSession?.model
-            ? (current.models.find(
+            ? current.models.find(
                 (candidate) =>
                   candidate.providerID === targetSession.model?.providerID &&
                   candidate.modelID === targetSession.model.id,
-              ) ?? selectedModel)
+              )
             : selectedModel
-        const variant = explicitTarget
-          ? supportedVariant(model, targetSession?.model?.variant)
-          : supportedVariant(model, current.variant)
         if (!agent) throw new Error("No primary agent is available")
-        if (!model) throw new Error("Configure a model API in stodex.json before sending a prompt")
+        if (!model) throw new Error(current.modelID || targetSession?.model || selectSession(current)?.model
+          ? "The selected model is unavailable. Select a configured model before sending a prompt."
+          : "Configure a model API in stodex.json before sending a prompt")
         const first = text.split(/\s+/, 1)[0]
         const command = first?.startsWith("/")
           ? store.getState().commands.find((item) => item.name === first.slice(1))
@@ -3178,6 +3294,10 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         const requestedSkill = first?.startsWith("/") ? current.skills.find((skill) => skill.name === first.slice(1)) : undefined
         if (requestedSkill && (!command || command.source === "skill") && (requestedSkill.mode === "off" || requestedSkill.userInvocable === false))
           throw new Error(`Skill ${requestedSkill.name} is disabled for manual invocation. Change its mode in /skills.`)
+        const sessionVariant = supportedVariant(model, explicitTarget ? targetSession?.model?.variant : current.variant)
+        const variant = !explicitTarget && (!command || command.source === "skill") && requestedSkill?.location === "/builtin/ultracode.md"
+          ? ultracodeEffort(panelEffortLevels(model)) ?? sessionVariant
+          : sessionVariant
         const created = !explicitTarget && !current.sessionID
           ? (
             await client.session.create(
@@ -3210,7 +3330,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
               sessionID: failure.isCurrent() ? target : state.sessionID,
               sessions: upsertSession(state.sessions, created),
             }))
-          await input.navigateSession(target, placement.directory, false, raw, undefined, undefined, placement)
+          await input.navigateSession(target, placement.directory, false, raw, undefined, undefined, placement, submission?.handoff)
           return
         }
         if (created) {
@@ -3223,6 +3343,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             sessions: upsertSession(state.sessions, state.sessions.find((session) => session.id === target) ?? created),
           }))
         }
+        if (!created && !explicitTarget) await sessionRuntime.open(target)
         const permission = explicitTarget
           ? Promise.resolve()
           : current.sessionID
@@ -3238,16 +3359,19 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             model: `${model.providerID}/${model.modelID}`,
             variant,
           }, { throwOnError: true, headers: { "x-stodex-interactive": "true" } })
-          void permission
+          const operation = permission
             .then(async () => {
               if (!explicitTarget && current.sessionID)
                 await withSessionModel(target, { providerID: model.providerID, id: model.modelID, variant })
-              await execute()
+              // This endpoint waits for model completion, unlike V2 prompt
+              // admission. Keep steering available while the command runs.
+              void execute().catch(failure.set)
             })
-            .catch(failure.set)
+          if (submission) await operation
+          if (!submission) void operation.catch(failure.set)
           return
         }
-        const messageID = Identifier.ascending("message")
+        const messageID = submission?.id ?? Identifier.ascending("message")
         const request: { sessionID: string; cancelled: boolean; admission?: Promise<unknown>; executionObserved: PromiseWithResolvers<void> } = {
           sessionID: target, cancelled: false, executionObserved: Promise.withResolvers<void>(),
         }
@@ -3272,7 +3396,7 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             [target]: upsertPendingInput(state.pendingInputs[target] ?? [], { id: messageID, delivery }),
           },
         }))
-        if (delivery === "steer") {
+        if (delivery === "steer" && !store.getState().messages[target]?.some(message => message.info.id === messageID)) {
           queueMicrotask(() => {
             store.setState((state) => ({
               ...state,
@@ -3301,19 +3425,21 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
             }))
           })
         }
-        void permission
+        const operation = permission
           .then(async () => {
             const prompt = async () => {
               if (request.cancelled) return
               await sessionInterruptions.current.get(target)
               if (request.cancelled) return
-              request.admission = client.v2.session.prompt(
-                {
+              const admittedInput = submission?.request ?? {
                   sessionID: target,
                   id: messageID,
-                  prompt: { text, execution: { interactive: true }, ...(system ? { system } : {}) },
+                  prompt: { text, execution: { interactive: true as const }, ...(system ? { system } : {}) },
                   delivery,
-                },
+                }
+              if (submission) submission.request = admittedInput
+              request.admission = client.v2.session.prompt(
+                admittedInput,
                 { throwOnError: true },
               )
               return request.admission
@@ -3346,10 +3472,14 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
                   ? Object.fromEntries(Object.entries(state.liveActivity ?? {}).filter(([id]) => id !== target))
                   : state.liveActivity,
             }))
+            if (submission) throw error
           })
           .finally(() => sessionPromptRequests.current.delete(messageID))
+        if (submission) await operation
+        if (!submission) void operation
       } catch (error) {
         failure.set(error)
+        if (submission) throw error
       }
     },
     [
@@ -3549,7 +3679,11 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       .then(() => loadSession(sessionID, true))
       .catch((error) => {
         if (compactRequests.current.get(sessionID) === request) clearCompactionCompletion(store, sessionID)
-        if (!request.cancelled && !request.failureReported) failure.set(error, "Compaction failed: ")
+        if (!request.cancelled && !request.failureReported) {
+          const insufficient = "Not enough messages to compact. Send a few more messages first, then try again."
+          if (errorMessage(error).includes(insufficient)) failure.set(insufficient)
+          else failure.set(error, "Compaction failed: ")
+        }
       })
       .finally(() => {
         request.settled = true
@@ -3907,6 +4041,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
         },
       },
       closeRuntime: sessionRuntime.close,
+      retryStartup,
+      cancelStartup,
       loadSession,
       newSession: () => {
         setTransientErrorView(store)
@@ -3926,8 +4062,20 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       abortSession,
       refreshSessions,
       searchFiles: async (query) => {
-        const result = await client.find.files({ query, limit: 100 })
-        return result.data ?? []
+        const current = store.getState()
+        const directory = current.sessions.find(session => session.id === current.sessionID)?.directory ?? input.directory
+        const normalized = query.replaceAll("\\", "/")
+        if (path.isAbsolute(normalized) || normalized.split("/").includes("..")) return []
+        const split = normalized.lastIndexOf("/")
+        const prefix = normalized === "." ? "" : normalized.slice(split + 1).toLowerCase()
+        const listed = await client.file.list({ directory, path: split < 0 ? "." : normalized.slice(0, split) || "." })
+        const matches = (listed.data ?? [])
+          .filter(entry => entry.name !== ".git" && entry.name.toLowerCase().startsWith(prefix))
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map(entry => entry.path.replace(/[\\/]+$/, "").split("/").join(path.sep) + (entry.type === "directory" ? path.sep : ""))
+        if (!prefix || matches.length) return matches
+        const result = await client.find.files({ directory, query: normalized, limit: 100 })
+        return (result.data ?? []).map(file => file.split("/").join(path.sep))
       },
       replyPermission,
       replyQuestion,
@@ -4039,6 +4187,8 @@ export function AppStateProvider({ input, children, prepared }: { input: TuiInpu
       send,
       sideQuestion,
       sessionRuntime,
+      retryStartup,
+      cancelStartup,
       store,
       syncSessionPermission,
       changePermissionMode,
@@ -4096,9 +4246,13 @@ export async function loadSessionMessageHistory(
   sessionID: string,
   directory = input.directory,
   signal?: AbortSignal,
+  onProjected?: (messages: SessionMessage[]) => void,
 ) {
   const [projected, legacy] = await Promise.all([
-    loadProjectedSessionMessages(client, sessionID, signal),
+    loadProjectedSessionMessages(client, sessionID, signal).then(messages => {
+      if (messages && !signal?.aborted) onProjected?.(messages)
+      return messages
+    }),
     loadLegacySessionMessages(input, sessionID, directory, signal),
   ])
   return { projected: projected ?? [], legacy: legacy ?? [], missing: projected === undefined && legacy === undefined }
@@ -4130,7 +4284,7 @@ async function loadProjectedSessionMessages(
 
 export function mergeSessionHistory(
   history: { projected: SessionMessage[]; legacy?: MessageBundle[] },
-  session: Session | undefined,
+  session: Pick<Session, "id" | "agent" | "model" | "directory"> | undefined,
 ) {
   const projected = adaptSessionMessages(history.projected, session)
   if (!history.legacy?.length) return projected
@@ -4196,21 +4350,32 @@ export function selectAgent(state: AppState) {
 
 export function selectModel(state: AppState) {
   const session = selectSession(state)
-  return (
-    state.models.find((model) => `${model.providerID}/${model.modelID}` === state.modelID) ??
-    state.models.find(
+  if (state.modelID) return state.models.find((model) => `${model.providerID}/${model.modelID}` === state.modelID)
+  if (session?.model)
+    return state.models.find(
       (model) => model.providerID === session?.model?.providerID && model.modelID === session.model.id,
-    ) ??
-    state.models[0]
+    )
+  return state.models[0]
+}
+
+export function selectSessionModel(state: AppState, sessionID?: string) {
+  if (!sessionID || sessionID === state.sessionID) return selectModel(state)
+  const session = state.sessions.find((candidate) => candidate.id === sessionID)
+  if (!session?.model) return selectModel(state)
+  return state.models.find(
+    (model) => model.providerID === session.model?.providerID && model.modelID === session.model.id,
   )
+}
+
+export function selectVariant(state: AppState) {
+  if (state.variant !== undefined || state.modelID !== undefined) return state.variant
+  return selectSession(state)?.model?.variant ?? selectAgent(state)?.variant
 }
 
 export function supportedVariant(model: ModelChoice | undefined, variant: string | undefined) {
   if (!variant || variant === "default") return variant
   if (["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(variant)) {
-    return model?.model.thinking
-      ? resolveEffort({ reasoning: model.model.capabilities.reasoning, thinking: model.model.thinking }, variant) ?? variant
-      : variant
+    return variant
   }
   const variants = model?.model.variants
   const options = variants && Object.hasOwn(variants, variant) ? variants[variant] : undefined
@@ -4401,7 +4566,7 @@ function mergeHookActivities(current: SessionHookActivity[], remote: SessionHook
   return remote.reduce(upsertHookActivity, current)
 }
 
-export function adaptSessionMessages(messages: SessionMessage[], session: Session | undefined): MessageBundle[] {
+export function adaptSessionMessages(messages: SessionMessage[], session: Pick<Session, "id" | "agent" | "model" | "directory"> | undefined): MessageBundle[] {
   const fallbackModel = session?.model
     ? { providerID: session.model.providerID, modelID: session.model.id, variant: session.model.variant }
     : { providerID: "unknown", modelID: "unknown" }
@@ -4548,6 +4713,9 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
         {
           info,
           contextSummary: message.summary,
+          ...(typeof message.metadata?.compaction === "object" && message.metadata.compaction !== null &&
+            "transcriptPath" in message.metadata.compaction && typeof message.metadata.compaction.transcriptPath === "string"
+            ? { contextTranscriptPath: message.metadata.compaction.transcriptPath } : {}),
           ...(message.recent ? { contextRecent: message.recent } : {}),
           ...(message.tokenEstimate ? { contextTokenEstimate: message.tokenEstimate } : {}),
           parts: [

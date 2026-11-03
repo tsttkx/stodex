@@ -3,19 +3,17 @@ import { Rpc } from "@/util/rpc"
 import { type rpc } from "../tui/worker"
 import path from "path"
 import { fileURLToPath } from "url"
-import { UI } from "@/cli/ui"
+import { UI } from "@/cli/ui-output"
 import { errorMessage } from "@stodex-ai/tui/util/error"
 import { withTimeout } from "@/util/timeout"
-import { withNetworkOptions, resolveNetworkOptionsNoConfig, hasArg } from "@/cli/network"
+import { withNetworkOptions, resolveNetworkOptionsNoConfig, hasArg } from "@/cli/network-options"
 import { Filesystem } from "@/util/filesystem"
-import { createStodexClient, type GlobalEvent } from "@stodex-ai/sdk/v2"
+import type { GlobalEvent } from "@stodex-ai/sdk/v2"
 import type { EventSource } from "@stodex-ai/tui/context/sdk"
 import { writeHeapSnapshot } from "v8"
-import { ServerAuth } from "@/server/auth"
-import { validateSession } from "../tui/validate-session"
 import { cachedWorker } from "../tui/worker-cache"
 import { win32InstallCtrlCGuard } from "@stodex-ai/tui/terminal-win32"
-import { Global } from "@stodex-ai/core/global"
+import { GlobalPaths } from "@stodex-ai/core/global-paths"
 import { InstallationLocal, InstallationVersion } from "@stodex-ai/core/installation/version"
 
 declare global {
@@ -188,7 +186,7 @@ async function input(value?: string) {
   return piped + "\n" + value
 }
 
-export async function saveTuiSetting(update: Record<string, unknown>, directory = Global.make().config) {
+export async function saveTuiSetting(update: Record<string, unknown>, directory = GlobalPaths.make().config) {
   const { Flock } = await import("@stodex-ai/core/util/flock")
   const { ConfigParse } = await import("@/config/parse")
   const { applyEdits, modify } = await import("jsonc-parser")
@@ -341,19 +339,36 @@ export const TuiThreadCommand = cmd({
       const cwd = Filesystem.resolve(process.cwd())
 
       process.env.STODEX_CLIENT = "tui"
-      const { preload, run } = await import("../tui/layer")
+      const preload = async () => {
+        const { preload } = await import("../tui/preload")
+        return preload()
+      }
       let configuration: Promise<import("@/config/tui").Resolved> | undefined
       const loadConfiguration = () => configuration ??= (async () => {
         const { TuiConfig } = await import("@/config/tui")
         return TuiConfig.get()
-      })()
+      })().catch((error: unknown) => { configuration = undefined; throw error })
       const network = resolveNetworkOptionsNoConfig(args)
       const external = hasArg("--port") || hasArg("--hostname") || network.mdns === true
       // Worktree entry reads location configuration during prepare. Finish its
       // migration first; ordinary startup can overlap it with host startup.
       if (!external && args.worktree !== undefined) await loadConfiguration()
       const client = external ? createWorkerClient(await target(), false) : undefined
-      const local = external
+      const startup = !external && args.worktree === undefined && !args.fork
+        ? await (async () => {
+            const { createTuiStartup } = await import("../tui/startup")
+            return createTuiStartup({
+              directory: cwd,
+              sessionID: args.session,
+              continue: args.continue,
+              agent: args.agent,
+              configuration: loadConfiguration,
+              onSpawn: () => { void preload().catch(() => undefined) },
+            })
+          })()
+        : undefined
+      if (startup) void startup.connect().catch(() => undefined)
+      const local = external || startup
         ? undefined
         : await (async () => {
             const { TuiSessionHost } = await import("../tui/session-host")
@@ -372,6 +387,7 @@ export const TuiThreadCommand = cmd({
       const reload = () => {
         if (client) void client.call("reload", undefined).catch(() => {})
         if (local) void fetch(`${local.url}/global/dispose`, { method: "POST", headers: local.headers }).catch(() => {})
+        startup?.reload()
       }
       process.on("SIGUSR2", reload)
 
@@ -388,6 +404,7 @@ export const TuiThreadCommand = cmd({
         stopped = true
         preparing.abort()
         process.off("SIGUSR2", reload)
+        if (startup) await startup.stop()
         if (local) await local.stop()
         if (client) {
         await withTimeout(client.call("shutdown", undefined), 5000).catch(() => {})
@@ -398,9 +415,12 @@ export const TuiThreadCommand = cmd({
       try {
 
       const prompt = await input(args.prompt)
-      const config = await loadConfiguration()
+      const config = await (startup ? startup.configuration() : loadConfiguration())
 
-        const headers = external ? ServerAuth.headers() : local?.headers
+        const headers = external ? await (async () => {
+          const { ServerAuth } = await import("@/server/auth")
+          return ServerAuth.headers()
+        })() : local?.headers
 
         const transport = external
           ? {
@@ -410,7 +430,7 @@ export const TuiThreadCommand = cmd({
               headers,
             }
           : {
-              url: local!.url,
+              url: local?.url ?? "",
               fetch: undefined,
               events: undefined,
               headers,
@@ -418,24 +438,30 @@ export const TuiThreadCommand = cmd({
 
         // The real bootstrap request below will read the current model list.
         // Initialize its shared backend services while validation and Ink start.
-        if (local) void createStodexClient({
-          baseUrl: transport.url,
-          directory: cwd,
-          headers,
-        }).config.providers({}, { throwOnError: true, signal: preparing.signal }).catch(() => undefined)
+        if (local) {
+          const { createStodexClient } = await import("@stodex-ai/sdk/v2/client")
+          void createStodexClient({
+            baseUrl: transport.url,
+            directory: cwd,
+            headers,
+          }).config.providers({}, { throwOnError: true, signal: preparing.signal }).catch(() => undefined)
+        }
 
         // Importing the UI blocks this thread. Start backend preparation first
         // so host readiness and model initialization can overlap that import.
         void preload().catch(() => undefined)
 
         try {
-          await validateSession({
-            url: transport.url,
-            sessionID: local?.sessionID ?? args.session,
-            directory: cwd,
-            fetch: transport.fetch,
-            headers,
-          })
+          if (!startup) {
+            const { validateSession } = await import("../tui/validate-session")
+            await validateSession({
+              url: transport.url,
+              sessionID: local?.sessionID ?? args.session,
+              directory: cwd,
+              fetch: transport.fetch,
+              headers,
+            })
+          }
         } catch (error) {
         UI.error(errorMessage(error))
           process.exitCode = 1
@@ -448,6 +474,7 @@ export const TuiThreadCommand = cmd({
           client.call("checkUpgrade", { directory: cwd }).catch(() => {})
         }, 1000).unref?.()
       }
+        const { run } = await import("../tui/layer")
         const { Effect } = await import("effect")
         const { createLegacyTuiPluginHost } = await import("@/plugin/tui/runtime")
         const pluginHost = createLegacyTuiPluginHost()
@@ -467,6 +494,7 @@ export const TuiThreadCommand = cmd({
             headers: transport.headers,
             events: transport.events,
             host: local?.host,
+            startup,
             saveTheme: (theme) => saveSetting({ theme }),
             saveSyntaxHighlightingDisabled: (disabled) => saveSetting({ syntax_highlighting_disabled: disabled }),
             args: {

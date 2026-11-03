@@ -61,14 +61,15 @@ export function make(input: {
   const run = Effect.fn("AutoDreamMaintenance.run")(function* (current: Input) {
     const entries = yield* input.config.entries()
     if (Config.latest(entries, "autoDreamEnabled") === false) return
-    const resolved = yield* InstructionContext.resolvePaths({
+    const memoryPath = yield* InstructionContext.resolveMemoryPath({
       fs: input.fs,
       config: input.config,
       global: input.global,
       location: input.location,
+      entries,
     })
-    if (!resolved.resolvedAutoMemoryPath) return
-    const memoryRoot = dirname(resolved.resolvedAutoMemoryPath)
+    if (!memoryPath) return
+    const memoryRoot = dirname(memoryPath)
     const lockPath = join(memoryRoot, ".consolidate-lock")
     const lockInfo = yield* input.fs.stat(lockPath).pipe(Effect.catch(() => Effect.succeed(undefined)))
     const lastAt = lockInfo ? Option.getOrElse(lockInfo.mtime, () => new Date(0)).getTime() : 0

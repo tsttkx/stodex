@@ -191,9 +191,12 @@ export function writeDiffToTerminal(
   terminal: Terminal,
   diff: Diff,
   skipSyncMarkers = false,
+  onWrite?: (error?: Error | null) => void,
 ): void {
   // No output if there are no patches
   if (diff.length === 0) {
+    // A paint acknowledgement must wait behind any buffered earlier frames.
+    if (onWrite) terminal.stdout.write('', onWrite)
     return
   }
 
@@ -244,5 +247,5 @@ export function writeDiffToTerminal(
 
   // Add synchronized update end and flush buffer
   if (useSync) buffer += ESU
-  terminal.stdout.write(buffer)
+  terminal.stdout.write(buffer, onWrite)
 }

@@ -34,12 +34,43 @@ function messages(first: string, second: string) {
       { type: "tool-call", id: "call-1", name: "echo", input: { text: "one" } },
       { type: "tool-call", id: "call-2", name: "echo", input: { text: "two" } },
     ]),
-    Message.tool(ToolResultPart.make({ id: "call-1", name: "echo", result: first })),
-    Message.tool(ToolResultPart.make({ id: "call-2", name: "echo", result: second })),
+    Message.tool(ToolResultPart.make({ id: "call-1", name: "echo", result: { type: "text", value: first } })),
+    Message.tool(ToolResultPart.make({ id: "call-2", name: "echo", result: { type: "text", value: second } })),
   ]
 }
 
 describe("ToolResultBudget", () => {
+  it.effect("does not resurrect cleared results from live, replayed or inherited replacement state", () =>
+    Effect.gen(function* () {
+      persisted.clear()
+      const state = ToolResultBudget.create()
+      const outputStore = yield* ToolOutputStore.Service
+      const first = yield* ToolResultBudget.apply({
+        sessionID,
+        messages: messages("redundant navigation ".repeat(10_000), "keep recent result"),
+        state,
+        store: outputStore,
+        limit: 100_000,
+      })
+      expect(first.newlyReplaced).toHaveLength(1)
+      const compacted = messages(ToolOutputStore.TOOL_RESULT_CLEARED_MESSAGE, "keep recent result")
+      for (const restored of [
+        state,
+        ToolResultBudget.reconstruct(compacted, first.newlyReplaced, state.replacements),
+      ]) {
+        const next = yield* ToolResultBudget.apply({
+          sessionID,
+          messages: compacted,
+          state: restored,
+          store: outputStore,
+        })
+        expect(next.messages).toEqual(compacted)
+        expect(next.newlyReplaced).toEqual([])
+      }
+      expect(persisted.size).toBe(1)
+    }),
+  )
+
   it.effect("freezes largest fresh result decisions and reapplies exact replacements", () =>
     Effect.gen(function* () {
       persisted.clear()

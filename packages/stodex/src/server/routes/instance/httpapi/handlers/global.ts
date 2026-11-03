@@ -10,7 +10,7 @@ import * as Stream from "effect/Stream"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
-import { RootHttpApi } from "../api"
+import { RootHttpApi } from "../runtime-api"
 import { GlobalUpgradeInput } from "../groups/global"
 import { WebConnection } from "@/server/web-connection"
 

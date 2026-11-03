@@ -26,6 +26,7 @@ import { EventV2 } from "@stodex-ai/core/event"
 import { Git } from "@stodex-ai/core/git"
 import { SessionCopy } from "@stodex-ai/core/session/copy"
 import { SessionStore } from "@stodex-ai/core/session/store"
+import { updateMetadata } from "@stodex-ai/core/session/info"
 import { SessionMessageTable } from "@stodex-ai/core/session/sql"
 import { eq } from "drizzle-orm"
 import { content } from "@/memory/session-memory"
@@ -39,9 +40,10 @@ import { NamedError } from "@stodex-ai/core/util/error"
 import { Cause, DateTime, Effect, Layer, Option, Schema, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { InstanceState } from "@/effect/instance-state"
+import { InstanceStore } from "@/project/instance-store"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder, HttpApiError, HttpApiSchema } from "effect/unstable/httpapi"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import {
   ChildrenQuery,
   CommandPayload,
@@ -71,6 +73,7 @@ const tryParseJson = (text: string) =>
 export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", (handlers) =>
   Effect.gen(function* () {
     const session = yield* Session.Service
+    const instances = yield* InstanceStore.Service
     const sessionV2 = yield* SessionV2.Service
     const execution = yield* SessionExecution.Service
     const database = yield* Database.Service
@@ -242,6 +245,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof UpdatePayload.Type
     }) {
+      // Ordinary attachment confirms its effective mode and rules in the same
+      // durable transaction. Other PATCH operations retain their full startup barrier.
+      if (ctx.payload.permissionMode === undefined || ctx.payload.title !== undefined ||
+        ctx.payload.metadata !== undefined || ctx.payload.time !== undefined) {
+        const directory = yield* InstanceState.directory
+        yield* instances.load({ directory })
+      }
       yield* requireSession(ctx.params.sessionID)
       if (ctx.payload.title !== undefined) {
         yield* session.setTitle({ sessionID: ctx.params.sessionID, title: ctx.payload.title })
@@ -249,7 +259,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (ctx.payload.metadata !== undefined) {
         yield* session.setMetadata({ sessionID: ctx.params.sessionID, metadata: ctx.payload.metadata })
       }
-      if (ctx.payload.permission !== undefined) {
+      if (ctx.payload.permissionMode !== undefined) {
+        // Mode changes must preserve metadata written concurrently by runtime
+        // opening, Team initialization and fork preparation.
+        yield* updateMetadata(
+          database,
+          durableEvents,
+          ctx.params.sessionID,
+          (metadata) => ({ ...metadata, permissionMode: ctx.payload.permissionMode }),
+          { updated: Date.now() },
+          ctx.payload.permission === undefined ? undefined : () => ctx.payload.permission!,
+        )
+      }
+      if (ctx.payload.permissionMode === undefined && ctx.payload.permission !== undefined) {
         yield* session.setPermission({
           sessionID: ctx.params.sessionID,
           permission: ctx.payload.permission,

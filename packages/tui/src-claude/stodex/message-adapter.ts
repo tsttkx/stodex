@@ -19,6 +19,8 @@ import type {
 import type { Attachment } from '../types/attachment.js'
 import { REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
 import { INTERRUPT_MESSAGE_FOR_TOOL_USE } from './message-text.js'
+import { CompactionPrompt } from '@stodex-ai/core/session/compaction-prompt'
+import { CompactionRecent } from '@stodex-ai/core/session/compaction-recent'
 import { ERROR_MESSAGE_USER_ABORT } from './ui-boundary.js'
 import { isInterruptedMessage } from '../../src-ink/messages/InterruptedByUser.js'
 import { presentationToolName } from './presentation-tools.js'
@@ -491,7 +493,14 @@ function adaptAssistantBundle(
       continue
     }
     if (part.type === 'compaction') {
-      progress.push(systemMessage(bundle, part.id, 'compact_boundary', 'Context compacted'))
+      progress.push({
+        ...systemMessage(bundle, part.id, 'compact_boundary', 'Context compacted'),
+        compactResult: { id: bundle.info.id, auto: part.auto !== false, summary: bundle.contextSummary
+          ? CompactionPrompt.getCompactUserSummaryMessage({ summary: bundle.contextSummary,
+            suppressFollowUpQuestions: part.auto !== false, transcriptPath: bundle.contextTranscriptPath,
+            recentMessagesPreserved: CompactionRecent.hasConversationMessages(CompactionRecent.parse(bundle.contextRecent ?? '')),
+          }) : '' },
+      })
       continue
     }
     if (part.type === 'retry') {
@@ -507,6 +516,8 @@ function adaptAssistantBundle(
     uuid: stableUUID(`assistant:${bundle.info.id}`),
     timestamp: new Date(bundle.info.time.created).toISOString(),
     isApiErrorMessage: Boolean(error),
+    isSynthetic: bundle.parts.length > 0 && bundle.parts.every(part =>
+      part.type === 'text' && (part.synthetic || part.metadata?.memoryCommandOutput === true)),
     message: {
       role: 'assistant',
       id: stableUUID(`api:${bundle.info.id}`),

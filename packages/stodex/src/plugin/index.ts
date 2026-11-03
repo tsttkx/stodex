@@ -7,10 +7,10 @@ import type {
   WorkspaceAdapter as PluginWorkspaceAdapter,
 } from "@stodex-ai/plugin"
 import { Config } from "@/config/config"
-import { createStodexClient, type Event } from "@stodex-ai/sdk"
+import { createStodexClient, type Event } from "@stodex-ai/sdk/client"
 import { ServerAuth } from "@/server/auth"
 import { CodexAuthPlugin } from "./openai/codex"
-import { Session } from "@/session/session"
+import { SessionV1 } from "@stodex-ai/schema/v1/session"
 import { NamedError } from "@stodex-ai/core/util/error"
 import { CopilotAuthPlugin } from "./github-copilot/copilot"
 import { gitlabAuthPlugin as GitlabAuthPlugin } from "opencode-gitlab-auth"
@@ -139,7 +139,7 @@ const layer = Layer.effect(
 
         function publishPluginError(message: string) {
           errors.push(message)
-          bridge.fork(events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() }))
+          bridge.fork(events.publish(SessionV1.Event.Error, { error: new NamedError.Unknown({ message }).toObject() }))
         }
 
         const { Server } = yield* Effect.promise(() => import("../server/server"))

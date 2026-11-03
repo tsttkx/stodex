@@ -24,6 +24,7 @@ import { createStodexClient } from "../../sdk/js/src/v2/client"
 
 test("runtime HTTP endpoints open and close the existing Session without resuming input", async () => {
   await using directory = await tmpdir()
+  const compactions: Parameters<SessionExecution.Interface["compact"]>[0][] = []
   const previous = process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
   process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = "1"
   try {
@@ -39,7 +40,10 @@ test("runtime HTTP endpoints open and close the existing Session without resumin
             config: path.join(directory.path, "config"),
           }),
         ],
-        [SessionExecution.node, SessionExecution.noopLayer],
+        [SessionExecution.node, Layer.effect(SessionExecution.Service, Effect.gen(function* () {
+          const execution = yield* SessionExecution.Service
+          return { ...execution, compact: (input: Parameters<SessionExecution.Interface["compact"]>[0]) => Effect.sync(() => { compactions.push(input) }) }
+        })).pipe(Layer.provide(SessionExecution.noopLayer))],
       ],
     )
     const routes = HttpApiBuilder.layer(HttpApi.make("server").add(makeSessionGroup(SessionLocationMiddleware))).pipe(
@@ -89,6 +93,16 @@ test("runtime HTTP endpoints open and close the existing Session without resumin
           preconnect: fetch.preconnect,
         }),
       })
+      const focus = "保留模型、effort & constraints\nsource references"
+      await client.v2.session.compact({ sessionID: lead.id, requestID: "focus-request", customInstructions: focus }, { throwOnError: true })
+      expect(compactions).toHaveLength(1)
+      expect(String(compactions[0]?.sessionID)).toBe(lead.id)
+      expect(compactions[0]?.requestID).toBe("focus-request")
+      expect(compactions[0]?.customInstructions).toBe(focus)
+      expect(compactions[0]?.model).toBeUndefined()
+      expect(compactions[0]?.reason).toBeUndefined()
+      await client.v2.session.compact({ sessionID: lead.id }, { throwOnError: true })
+      expect(compactions[1]?.customInstructions).toBeUndefined()
       expect((await client.v2.session.backgroundTasks({ sessionID: lead.id }, { throwOnError: true })).data)
         .toEqual({ data: [] })
       const missingTasks = await server.handler(new Request("http://localhost/api/session/ses_runtime_missing/background-tasks", { method: "POST" }))

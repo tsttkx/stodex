@@ -6,7 +6,6 @@
 
 import { open, readdir, stat } from 'fs/promises'
 import { basename, join } from 'path'
-import matter from 'gray-matter'
 import { type MemoryType, parseMemoryType } from './types'
 
 export type MemoryHeader = {
@@ -43,6 +42,7 @@ export async function scanMemoryFiles(
 
     const headerResults = await Promise.allSettled(
       mdFiles.map(async (relativePath): Promise<MemoryHeader> => {
+        const { default: matter } = await import('gray-matter')
         const filePath = join(memoryDir, relativePath)
         signal.throwIfAborted()
         const info = await stat(filePath)

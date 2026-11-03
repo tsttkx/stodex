@@ -1,4 +1,3 @@
-import axios from 'axios'
 import { getOauthConfig, OAUTH_BETA_HEADER } from 'src/constants/oauth.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js'
 import {
@@ -378,6 +377,7 @@ async function fetchFastModeStatus(
         }
       : { 'x-api-key': auth.apiKey }
 
+  const { default: axios } = await import('axios')
   const response = await axios.get<FastModeResponse>(endpoint, { headers })
   return response.data
 }
@@ -466,6 +466,7 @@ export async function prefetchFastModeStatus(): Promise<void> {
       try {
         status = await fetchWithCurrentAuth()
       } catch (err) {
+        const { default: axios } = await import('axios')
         const isAuthError =
           axios.isAxiosError(err) &&
           (err.response?.status === 401 ||

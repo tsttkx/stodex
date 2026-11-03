@@ -215,6 +215,64 @@ describe("util.flock", () => {
     expect(hit).toBe(true)
   }, 20_000)
 
+  test("recovers a dead local owner without waiting for the default stale interval", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "locks")
+    const key = "agent-host:crashed-session"
+    const ready = path.join(tmp.path, "ready")
+    const proc = spawnWorker({ key, dir, ready, holdMs: 20_000 })
+    try {
+      await wait(ready, 5_000)
+    } finally {
+      await stopWorker(proc)
+    }
+
+    // Keep the production 60-second heartbeat TTL: recovery depends on the
+    // actual dead process, not an artificially shortened test timeout.
+    const started = performance.now()
+    await Flock.withLock(key, async () => {}, { dir, timeoutMs: 2_000 })
+    expect(performance.now() - started).toBeLessThan(2_000)
+  }, 10_000)
+
+  test.each([
+    { pid: process.pid, hostname: os.hostname() },
+    { pid: 0, hostname: os.hostname() },
+    { pid: -1, hostname: os.hostname() },
+    { pid: "invalid", hostname: os.hostname() },
+    { pid: 2_147_483_647, hostname: `${os.hostname()}-remote` },
+  ])("does not reclaim a fresh lock with a live or uncheckable owner: %j", async (owner) => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "locks")
+    const key = "flock:owner-identity"
+    const lockDir = lock(dir, key)
+    await fs.mkdir(lockDir, { recursive: true })
+    await Bun.write(path.join(lockDir, "meta.json"), JSON.stringify({ ...owner, token: "held" }))
+    await Bun.write(path.join(lockDir, "heartbeat"), "")
+    await expect(Flock.acquire(key, { dir, timeoutMs: 150, baseDelayMs: 20, maxDelayMs: 20 }))
+      .rejects.toThrow("Timed out waiting for lock")
+    expect(await Bun.file(path.join(lockDir, "meta.json")).json()).toMatchObject({ ...owner, token: "held" })
+  })
+
+  test("crash recovery preserves exclusion between competing replacement owners", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "locks")
+    const key = "agent-host:crashed-contention"
+    const ready = path.join(tmp.path, "ready")
+    const proc = spawnWorker({ key, dir, ready, holdMs: 20_000 })
+    try {
+      await wait(ready, 5_000)
+    } finally {
+      await stopWorker(proc)
+    }
+    const done = path.join(tmp.path, "done")
+    const out = await Promise.all(Array.from({ length: 4 }, () => run({
+      key, dir, done, active: path.join(tmp.path, "active"), holdMs: 50, timeoutMs: 5_000,
+    })))
+    expect(out.map((result) => result.code)).toEqual([0, 0, 0, 0])
+    expect(out.map((result) => result.stderr.toString()).filter(Boolean)).toEqual([])
+    expect((await Bun.file(done).text()).trim().split("\n")).toHaveLength(4)
+  }, 20_000)
+
   test("breaks stale lock dirs when heartbeat is missing", async () => {
     await using tmp = await tmpdir()
     const dir = path.join(tmp.path, "locks")

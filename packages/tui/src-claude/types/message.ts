@@ -2,6 +2,7 @@
 // from CCB's model-provider contract; Stodex adapts its durable messages into
 // this shape before rendering Claude's components.
 import type { UUID } from 'crypto'
+import type { ReactNode } from 'react'
 import type {
   ContentBlock,
   ContentBlockParam,
@@ -66,6 +67,7 @@ export type AssistantMessage = MessageBase & {
   advisorModel?: string
   requestId?: string
   isApiErrorMessage?: boolean
+  isSynthetic?: boolean
   message: NonNullable<MessageBase['message']> & { content: TypedMessageContent }
 }
 export type AttachmentMessage<T = Attachment> = MessageBase & {
@@ -83,6 +85,7 @@ type SystemMessageBase = MessageBase & {
 export type SystemLocalCommandMessage = SystemMessageBase & { subtype: 'local_command'; content: string }
 export type SystemMessage =
   | SystemLocalCommandMessage
+  | (SystemMessageBase & { subtype: 'local_ui'; element: ReactNode })
   | SystemCompactMarkerMessage
   | SystemAPIErrorMessage
   | SystemFileSnapshotMessage
@@ -124,6 +127,7 @@ export type StreamEvent = { type: 'stream_event'; event: BetaRawMessageStreamEve
 type SystemCompactMarkerMessage = SystemMessageBase & {
   subtype: 'compact_boundary'
   content: string
+  compactResult?: { id: string; summary: string; auto?: boolean }
   compactMetadata?: CompactMetadata
 }
 export type SystemCompactBoundaryMessage = SystemCompactMarkerMessage & { compactMetadata: CompactMetadata }

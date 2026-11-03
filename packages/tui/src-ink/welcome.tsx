@@ -3,7 +3,7 @@ import React from "react"
 import packageInfo from "../package.json"
 import { calculateLayoutDimensions, getLayoutMode } from "../src-claude/utils/logoV2Utils"
 import { StodexLogo } from "./stodex-logo"
-import { selectAgent, selectModel, selectSession, supportedVariant, useAppState } from "./state"
+import { selectModel, selectSession, selectVariant, supportedVariant, useAppState } from "./state"
 import { truncateToWidth } from "./claude/truncate"
 import { webUrlLabel } from "./web-url"
 
@@ -11,7 +11,7 @@ export function Welcome({ version = packageInfo.version, directory, webUrl }: { 
   const columns = useTerminalSize().columns
   const model = useAppState(selectModel)
   const variant = useAppState((state) => {
-    const value = state.variant ?? selectSession(state)?.model?.variant ?? selectAgent(state)?.variant
+    const value = selectVariant(state)
     return value === "default" ? undefined : supportedVariant(selectModel(state), value)
   })
   const sessionDirectory = useAppState((state) => selectSession(state)?.directory)

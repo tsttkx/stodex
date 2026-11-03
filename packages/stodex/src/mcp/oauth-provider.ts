@@ -6,7 +6,6 @@ import type {
   OAuthClientInformation,
   OAuthClientInformationFull,
 } from "@modelcontextprotocol/sdk/shared/auth.js"
-import { OAuthMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js"
 import { Effect } from "effect"
 import { McpAuth } from "./auth"
 
@@ -71,6 +70,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
             `HTTP ${response.status} fetching configured auth server metadata from ${this.config.authServerMetadataUrl}`,
           )
         }
+        const { OAuthMetadataSchema } = await import("@modelcontextprotocol/sdk/shared/auth.js")
         const metadata = OAuthMetadataSchema.parse(await response.json())
         return {
           authorizationServerUrl: metadata.issuer,

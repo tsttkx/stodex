@@ -1,8 +1,5 @@
 export * as ConfigMarkdown from "./markdown"
 
-import matter from "gray-matter"
-import { safeLoad } from "js-yaml"
-
 export class UnsupportedLanguageError extends Error {
   constructor(language: string) {
     super(`Unsupported Markdown frontmatter language: ${language}`)
@@ -11,27 +8,29 @@ export class UnsupportedLanguageError extends Error {
 }
 
 export function parse(content: string, options?: { discardMetadata?: boolean }) {
+  // This API is synchronous. Require the existing parsers on first use rather
+  // than loading them for configurations with no Markdown documents.
+  const matter = require("gray-matter") as typeof import("gray-matter")
+  const { safeLoad } = require("js-yaml") as typeof import("js-yaml")
   // Normalize every leading BOM before inspecting the header; gray-matter also
   // strips a BOM and must never reveal a language that escaped this check.
   const input = content.replace(/^\uFEFF+/, "")
   const language = input.startsWith("---") && !input.startsWith("----") ? matter.language(input.slice(3)).name : "yaml"
   if (language && !["yaml", "yml"].includes(language.toLowerCase())) throw new UnsupportedLanguageError(language)
   const engine = (source: string) => ({ value: options?.discardMetadata ? {} : safeLoad(source) })
+  const parseMatter = (content: string) => {
+    const file = matter(content, { engines: { yaml: engine, [language || "yaml"]: engine } })
+    // Preserve YAML scalars for downstream schema validation.
+    if (Object.hasOwn(file.data, "value")) file.data = file.data.value
+    return file
+  }
   // Explicit options bypass gray-matter's cache of partially parsed failures.
   // Bind the data parser directly so shared engine registrations cannot replace it.
   try {
-    return parseMatter(input, language, engine)
+    return parseMatter(input)
   } catch {
-    return parseMatter(sanitize(input), language, engine)
+    return parseMatter(sanitize(input))
   }
-}
-
-function parseMatter(content: string, language: string, engine: (source: string) => { value: unknown }) {
-  const file = matter(content, { engines: { yaml: engine, [language || "yaml"]: engine } })
-  // gray-matter types engines as returning objects. Preserve YAML scalars for
-  // downstream schema validation by unwrapping the parser result afterward.
-  if (Object.hasOwn(file.data, "value")) file.data = file.data.value
-  return file
 }
 
 export function parseOption(content: string) {

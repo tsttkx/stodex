@@ -1,3 +1,4 @@
+import { CoordinatorDefinition, ExecutionParams, GraphParams, StatusParams } from "./coordinator-definition"
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { BackgroundJob } from "@/background/job"
@@ -100,48 +101,16 @@ import path from "path"
 import { ulid } from "ulid"
 import { MessageID } from "@/session/schema"
 import { taskContextInputs, buildTaskContextCapsule, persistReviewFeedback } from "./coordinator-context"
-import { DEFAULT_MAX_CONCURRENCY, MAX_CONCURRENCY_CAP } from "@stodex-ai/workflow-engine"
 import { PathContainment } from "@stodex-ai/core/util/path-containment"
 
 // Static artifacts live under one execution directory. SQLite is the runtime authority and cross-process fence.
-
-const ExecutionParams = Schema.Struct({
-  mode: Schema.optional(
-    Schema.Union([
-      Schema.Literal("ensure"),
-      Schema.Literal("new"),
-      Schema.Literal("list"),
-      Schema.Literal("use"),
-      Schema.Literal("attach"),
-      Schema.Literal("import_legacy"),
-    ]),
-  ).annotate({ description: "ensure/new create clean executions; import_legacy is the only legacy copy path." }),
-  execution_id: Schema.optional(Schema.String).annotate({ description: "Required by mode=use or mode=attach." }),
-  allow_parallel: Schema.optional(Schema.Boolean).annotate({
-    description: "Explicitly allow mode=new while the current execution is still active.",
-  }),
-  label: Schema.optional(Schema.String).annotate({
-    description:
-      "Short English Workflow name in lowercase kebab-case, e.g. bilibili-recsys-design. Use description for the task summary. This name is display metadata, not the execution_id or a path.",
-  }),
-  description: Schema.optional(Schema.String).annotate({
-    description: "Independent one-sentence Workflow summary in Chinese or English according to the conversation.",
-  }),
-  max_concurrency: Schema.optional(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_CONCURRENCY_CAP })),
-  ).annotate({
-    description: `Maximum concurrent agent calls for this Static Workflow, from 1 to ${MAX_CONCURRENCY_CAP}. Defaults to ${DEFAULT_MAX_CONCURRENCY}.`,
-  }),
-})
 
 type ExecutionMetadata = { executionID?: string; directory?: string; created?: boolean }
 
 export const CoordinatorExecutionTool = Tool.define(
   "coordinator_execution",
   Effect.succeed({
-    description:
-      "Static Workflow creation entry point. It only creates or resolves an isolated execution and never launches hidden background work. After each new execution, the host must make a visible task call with subagent_type=coordinator and the exact execution_id. Use this—not the Dynamic JavaScript workflow tool—when the user explicitly requests Static Workflow.",
-    parameters: ExecutionParams,
+    ...CoordinatorDefinition.Execution,
     execute: (params: Schema.Schema.Type<typeof ExecutionParams>, ctx: Tool.Context<ExecutionMetadata>) =>
       Effect.gen(function* () {
         const instance = yield* InstanceState.context
@@ -262,23 +231,12 @@ export const CoordinatorExecutionTool = Tool.define(
   } satisfies Tool.DefWithoutID<typeof ExecutionParams, ExecutionMetadata>),
 )
 
-const GraphParams = Schema.Struct({
-  source: Schema.optional(Schema.String).annotate({
-    description: "Task graph JSON inside the project or current execution plan. Omit to inspect revision.",
-  }),
-  expected_revision: Schema.optional(Schema.Number).annotate({
-    description: "Required with source. The publish fails if another graph revision won the race.",
-  }),
-})
-
 type GraphMetadata = { revision?: number; graphHash?: string }
 
 export const CoordinatorGraphTool = Tool.define(
   "coordinator_graph",
   Effect.succeed({
-    description:
-      "Inspect or atomically publish the current execution task graph. Publishing validates the graph and uses revision CAS before waking the programmatic Reactor.",
-    parameters: GraphParams,
+    ...CoordinatorDefinition.Graph,
     execute: (params: Schema.Schema.Type<typeof GraphParams>, ctx: Tool.Context<GraphMetadata>) =>
       Effect.gen(function* () {
         const instance = yield* InstanceState.context
@@ -454,8 +412,6 @@ export const CoordinatorListenTool = Tool.define(
 
 // --- coordinator_status ---
 
-const StatusParams = Schema.Struct({})
-
 type StatusMetadata = {
   total?: number
   running?: number
@@ -469,9 +425,7 @@ export const CoordinatorStatusTool = Tool.define(
     const background = yield* BackgroundJob.Service
 
     return {
-      description:
-        "Progress overview for this session's isolated execution: static task graph, authoritative SQLite runtime, and matching live jobs.",
-      parameters: StatusParams,
+      ...CoordinatorDefinition.Status,
       execute: (_params: Schema.Schema.Type<typeof StatusParams>, ctx: Tool.Context<StatusMetadata>) =>
         Effect.gen(function* () {
           const instance = yield* InstanceState.context

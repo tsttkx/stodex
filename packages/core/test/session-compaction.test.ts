@@ -20,6 +20,26 @@ const blockingModel = Model.make({
 const blockingRequest = (querySource: Parameters<typeof LLM.request>[0]["querySource"], text: string) =>
   LLM.request({ model: blockingModel, querySource, messages: [Message.user(text)], tools: [] })
 
+test("manual compact eligibility uses API rounds rather than user-turn or raw message counts", () => {
+  const user = Message.user("Keep the exact user request")
+  const assistant = Message.make({ id: "round-1", role: "assistant", content: [{ type: "text", text: "Finding" }] })
+  const result = Message.make({ role: "tool", content: [{ type: "tool-result", id: "read-1", name: "Read", result: { type: "text", value: "File contents" } }] })
+  const restored = Message.make({ ...user, metadata: { compactionAttachment: { type: "file" } } })
+  expect(SessionCompaction.hasMessagesToCompact([])).toBe(false)
+  expect(SessionCompaction.hasMessagesToCompact([user])).toBe(false)
+  expect(SessionCompaction.hasMessagesToCompact([user, Message.user("Another input without a reply")])).toBe(false)
+  expect(SessionCompaction.hasMessagesToCompact([restored, assistant])).toBe(false)
+  expect(SessionCompaction.hasMessagesToCompact([
+    Message.make({ ...user, metadata: { compactionAttachmentPart: "file" } }), restored, assistant,
+  ])).toBe(false)
+  expect(SessionCompaction.hasMessagesToCompact([assistant, result, assistant])).toBe(false)
+  expect(SessionCompaction.hasMessagesToCompact([user, assistant])).toBe(true)
+  expect(SessionCompaction.hasMessagesToCompact([assistant, result, Message.make({ ...assistant, id: "round-2" })])).toBe(true)
+  expect(SessionCompaction.hasMessagesToCompact([user, Message.make({ ...assistant, id: undefined })])).toBe(true)
+  // A compact summary plus restored files alone is not a new API exchange.
+  expect(SessionCompaction.hasMessagesToCompact([Message.user("Summary of previous work"), restored])).toBe(false)
+})
+
 test("compaction budget does not reserve the catalog's maximum possible output", () => {
   const grok = Model.make({
     id: "grok-4.6", provider: "test",
@@ -415,48 +435,98 @@ test("post-compact async agent attachments preserve Claude's status and exclusio
   )
 })
 
-test("post-compact file restoration keeps Claude's recency order and five-file cap", async () => {
-  const assistant = SessionMessage.Assistant.make({
-    id: SessionMessage.ID.make("msg_reads"),
-    type: "assistant",
-    agent: "build",
-    model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("provider") },
-    content: Array.from({ length: 7 }, (_, index) =>
-      SessionMessage.AssistantTool.make({
-        type: "tool",
-        id: `call-read-${index}`,
-        name: "read",
-        state: {
-          status: "completed",
-          input: { path: `file-${index}.ts` },
-          content: [],
-          structured: {},
-        },
-        time: { created: DateTime.makeUnsafe(index), completed: DateTime.makeUnsafe(index) },
-      }),
-    ),
-    time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(7) },
-  })
-  const restored: string[] = []
-  const attachments = await Effect.runPromise(
-    SessionCompaction.createPostCompactFileAttachments({
-      entries: [{ seq: 1, message: assistant }],
-      restore: (filename) =>
-        Effect.sync(() => {
-          restored.push(filename)
-          return { type: "text" as const, value: `content:${filename}` }
+test.each(["read", "edit", "write", "apply_patch"])(
+  "post-compact file restoration keeps recency and the five-file cap for %s",
+  async (tool) => {
+    const assistant = SessionMessage.Assistant.make({
+      id: SessionMessage.ID.make("msg_reads"),
+      type: "assistant",
+      agent: "build",
+      model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("provider") },
+      content: Array.from({ length: 7 }, (_, index) =>
+        SessionMessage.AssistantTool.make({
+          type: "tool",
+          id: `call-read-${index}`,
+          name: tool,
+          state: {
+            status: "completed",
+            input: { path: `file-${index}.ts` },
+            content: [],
+            structured: tool === "apply_patch" ? { files: [{ file: `file-${index}.ts` }] } : {},
+          },
+          time: { created: DateTime.makeUnsafe(index), completed: DateTime.makeUnsafe(index) },
         }),
-    }),
-  )
+      ),
+      time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(7) },
+    })
+    const restored: string[] = []
+    const attachments = await Effect.runPromise(
+      SessionCompaction.createPostCompactFileAttachments({
+        entries: [{ seq: 1, message: assistant }],
+        restore: (filename) =>
+          Effect.sync(() => {
+            restored.push(filename)
+            return { type: "text" as const, value: `content:${filename}` }
+          }),
+      }),
+    )
 
-  expect(restored).toEqual(["file-6.ts", "file-5.ts", "file-4.ts", "file-3.ts", "file-2.ts"])
-  expect(attachments.map((attachment) => attachment.attachment)).toEqual(
-    restored.map((filename) => ({ type: "file", filename, result: { type: "text", value: `content:${filename}` } })),
-  )
-  expect(attachments[0]?.texts).toEqual([
-    '<system-reminder>\nCalled the read tool with the following input: {"path":"file-6.ts"}\n</system-reminder>',
-    "<system-reminder>\nResult of calling the read tool:\ncontent:file-6.ts\n</system-reminder>",
-  ])
+    const filenames = ["file-6.ts", "file-5.ts", "file-4.ts", "file-3.ts", "file-2.ts"]
+    expect(restored).toEqual(tool === "read" ? filenames : [])
+    expect(attachments.map((attachment) => attachment.attachment)).toEqual(
+      filenames.map((filename) => tool === "read"
+        ? { type: "file", filename, read: {}, result: { type: "text", value: `content:${filename}` } }
+        : { type: "compact_file_reference", filename }),
+    )
+    if (tool === "read") expect(attachments[0]?.texts).toEqual([
+      '<system-reminder>\nCalled the read tool with the following input: {"path":"file-6.ts"}\n</system-reminder>',
+      "<system-reminder>\nResult of calling the read tool:\ncontent:file-6.ts\n</system-reminder>",
+    ])
+  },
+)
+
+test.each([{ offset: 100, limit: 40 }, { offset: 100 }, { limit: 40 }])(
+  "post-compact partial reads preserve their exact range across edits and repeated compaction: %j", async (range) => {
+    const message = SessionMessage.Assistant.make({
+      id: SessionMessage.ID.make("msg_partial_read"), type: "assistant", agent: "build",
+      model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("provider") },
+      content: ["read", "edit"].map((name, index) => SessionMessage.AssistantTool.make({
+        type: "tool", id: `partial-${name}`, name,
+        state: { status: "completed", input: { path: "settings.jsonc", ...(name === "read" ? range : {}) }, content: [], structured: {} },
+        time: { created: DateTime.makeUnsafe(index), completed: DateTime.makeUnsafe(index) },
+      })), time: { created: DateTime.makeUnsafe(0) },
+    })
+    const calls: unknown[] = []
+    const restore = (path: string, read?: SessionCompaction.FileReadRange) => Effect.sync(() => {
+      calls.push({ path, ...read })
+      return { type: "text" as const, value: "ONLY_THE_PREVIOUSLY_READ_RANGE" }
+    })
+    const first = await Effect.runPromise(SessionCompaction.createPostCompactFileAttachments({ entries: [{ seq: 1, message }], restore }))
+    expect(first[0]?.texts[0]).toContain(JSON.stringify({ path: "settings.jsonc", ...range }))
+    expect(first[0]?.attachment).toMatchObject({ type: "file", read: range })
+    const restored = SessionMessage.Synthetic.make({
+      id: SessionMessage.ID.make("msg_restored_partial"), sessionID: "ses_partial" as SessionMessage.Synthetic["sessionID"],
+      type: "synthetic", text: "restored", metadata: JSON.parse(JSON.stringify(first[0]!.metadata)),
+      time: { created: DateTime.makeUnsafe(3) },
+    })
+    const second = await Effect.runPromise(SessionCompaction.createPostCompactFileAttachments({ entries: [{ seq: 2, message: restored }], restore }))
+    expect(second[0]?.attachment).toMatchObject({ type: "file", read: range })
+    expect(calls).toEqual([{ path: "settings.jsonc", ...range }, { path: "settings.jsonc", ...range }])
+  },
+)
+
+test.each([undefined, null, [], { offset: 0 }, { limit: -1 }, { offset: 1.5 }, { limit: "40" }])(
+  "file attachments with an unknown or invalid read range never trigger a fresh read: %j", async (read) => {
+  const message = SessionMessage.Synthetic.make({
+    id: SessionMessage.ID.make("msg_unknown_range"), sessionID: "ses_partial" as SessionMessage.Synthetic["sessionID"],
+    type: "synthetic", text: "prior read", time: { created: DateTime.makeUnsafe(1) },
+    metadata: { compactionAttachment: { type: "file", filename: "settings.jsonc", read, result: { type: "text", value: "old" } } },
+  })
+  const attachments = await Effect.runPromise(SessionCompaction.createPostCompactFileAttachments({
+    entries: [{ seq: 1, message }], restore: () => Effect.die("Unexpected file read"),
+  }))
+  expect(attachments[0]?.attachment).toEqual({ type: "compact_file_reference", filename: "settings.jsonc" })
+  expect(attachments[0]?.texts[0]).toContain("no contents were reloaded")
 })
 
 test("post-compact file restoration excludes the active plan and loaded memory paths", async () => {
@@ -503,7 +573,7 @@ test("post-compact file restoration uses a reference for files above Claude's pe
     text: "prior file",
     metadata: {
       modelVisible: true,
-      compactionAttachment: { type: "file", filename: "large.ts", result: { type: "text", value: "old" } },
+      compactionAttachment: { type: "file", filename: "large.ts", read: {}, result: { type: "text", value: "old" } },
     },
     time: { created: DateTime.makeUnsafe(1) },
   })
@@ -518,7 +588,7 @@ test("post-compact file restoration uses a reference for files above Claude's pe
     {
       attachment: { type: "compact_file_reference", filename: "large.ts" },
       texts: [
-        "<system-reminder>\nNote: large.ts was read before the last conversation was summarized, but the contents are too large to include. Use read tool if you need to access it.\n</system-reminder>",
+        "<system-reminder>\nNote: large.ts was referenced before compaction. Its contents are too large to include. Use the read tool only if needed and permitted by the user's instructions.\n</system-reminder>",
       ],
     },
   ])
@@ -532,7 +602,7 @@ test("post-compact file restoration preserves read media without serializing bas
     text: "prior image",
     metadata: {
       modelVisible: true,
-      compactionAttachment: { type: "file", filename: "image.png", result: { type: "text", value: "old" } },
+      compactionAttachment: { type: "file", filename: "image.png", read: {}, result: { type: "text", value: "old" } },
     },
     time: { created: DateTime.makeUnsafe(1) },
   })

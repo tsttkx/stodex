@@ -6,7 +6,7 @@ import { SessionV1 } from "@stodex-ai/core/v1/session"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import http from "node:http"
-import { Cause, Config, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Cause, Config, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { Model } from "@stodex-ai/llm"
 import { OpenAIChat } from "@stodex-ai/llm/protocols/openai-chat"
 import { toLLMMessages } from "@stodex-ai/core/session/runner/to-llm-message"
@@ -37,6 +37,7 @@ import { SessionEvent } from "@stodex-ai/core/session/event"
 import { SessionProjector } from "@stodex-ai/core/session/projector"
 import { Prompt } from "@stodex-ai/core/session/prompt"
 import { SessionInput } from "@stodex-ai/core/session/input"
+import { updateMetadata } from "@stodex-ai/core/session/info"
 import { PartTable, SessionInputTable, SessionMessageTable, SessionTable } from "@stodex-ai/core/session/sql"
 import { SessionMessage } from "@stodex-ai/core/session/message"
 import { Global } from "@stodex-ai/core/global"
@@ -390,6 +391,93 @@ afterEach(async () => {
 })
 
 describe("session HttpApi", () => {
+  it.instance("permission mode updates atomically preserve concurrent runtime Team and fork metadata", () =>
+    Effect.gen(function* () {
+      const directory = (yield* TestInstance).directory
+      const database = yield* Database.Service
+      const events = yield* EventV2.Service
+      const previous = process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+      process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = "1"
+      yield* Effect.addFinalizer(() => Effect.sync(() => {
+        if (previous === undefined) delete process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS
+        else process.env.STODEX_EXPERIMENTAL_AGENT_TEAMS = previous
+      }))
+      const session = yield* createSession({ title: "permission runtime race", metadata: { keep: "initial" } })
+      const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const held = { value: false }
+      const unsubscribe = yield* events.listen(event => {
+        if (held.value || event.type !== SessionV1.Event.Updated.type || !Schema.is(SessionV1.Event.Updated.data)(event.data) ||
+          event.data.sessionID !== session.id || !event.data.info.metadata?.teamTaskBinding) return Effect.void
+        held.value = true
+        return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+      const opening = yield* request(`/api/session/${session.id}/runtime/open`, { method: "POST", headers }).pipe(Effect.forkChild)
+      yield* Deferred.await(entered).pipe(Effect.timeout("10 seconds"))
+      const before = yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })
+      expect(before.metadata?.teamTaskBinding).toBeDefined()
+      expect(before.metadata?.permissionMode).toBeUndefined()
+      const permission = [{ permission: "edit", pattern: "*", action: "ask", origin: "mode" }] satisfies PermissionV1.Ruleset
+      const forkTranscript = { messages: [{ role: "user", content: "FORK_HISTORY_RETAINED" }], querySource: "agent:general" }
+      yield* Effect.all([
+        requestJson<Session.Info>(`/session/${session.id}`, {
+          method: "PATCH", headers, body: JSON.stringify({ permissionMode: "auto", permission }),
+        }).pipe(Effect.tap(saved => {
+          expect(saved.metadata?.permissionMode).toBe("auto")
+          expect(saved.metadata?.teamTaskBinding).toEqual(before.metadata?.teamTaskBinding)
+          expect(saved.permission).toEqual(permission)
+          return Effect.void
+        })),
+        updateMetadata(database, events, session.id, metadata => ({ ...metadata, forkTranscript, concurrent: "preserved" })),
+      ], { concurrency: "unbounded" })
+      yield* Deferred.succeed(release, undefined)
+      expect((yield* Fiber.join(opening)).status).toBe(200)
+      const saved = yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })
+      expect(saved.metadata).toMatchObject({ keep: "initial", interactive: true, permissionMode: "auto", forkTranscript,
+        concurrent: "preserved", teamTaskBinding: before.metadata?.teamTaskBinding })
+      expect(saved.permission).toEqual(permission)
+      expect(saved.time.updated).toBeGreaterThanOrEqual(before.time.updated)
+      const rows = yield* database.db.select().from(EventTable).where(eq(EventTable.aggregate_id, session.id)).all()
+      const updates = rows.filter(row => row.type === "session.updated.1" && Schema.is(SessionV1.Event.Updated.data)(row.data))
+        .map(row => row.data as typeof SessionV1.Event.Updated.data.Type)
+      const selected = updates.filter(row => row.info.metadata?.permissionMode === "auto")
+      expect(selected.length).toBeGreaterThan(0)
+      expect(selected.every(row => JSON.stringify(row.info.permission) === JSON.stringify(permission))).toBe(true)
+      expect(updates.filter(row => row.info.metadata?.teamTaskBinding).every(row => row.info.metadata?.keep === "initial")).toBe(true)
+    }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([EventV2.node, SessionProjector.node])))),
+    { git: true, config: { formatter: false, lsp: false } }, 30_000,
+  )
+
+  it.instance("permission mode preserves explicit metadata replacement compatibility and updates its timestamp", () =>
+    Effect.gen(function* () {
+      const directory = (yield* TestInstance).directory
+      const database = yield* Database.Service
+      const session = yield* createSession({ title: "permission replacement compatibility", metadata: { remove: true } })
+      const headers = { "x-stodex-directory": directory, "content-type": "application/json" }
+      const permission = [{ permission: "edit", pattern: "*", action: "deny", origin: "mode" }] satisfies PermissionV1.Ruleset
+      const call = (body: unknown) => requestJson<Session.Info>(`/session/${session.id}`, { method: "PATCH", headers, body: JSON.stringify(body) })
+      const combined = yield* call({ metadata: { replace: true, permissionMode: "default" }, permissionMode: "plan", permission })
+      expect(combined.metadata).toEqual({ replace: true, permissionMode: "plan" })
+      expect(combined.permission).toEqual(permission)
+      yield* database.db.update(SessionTable).set({ time_updated: 1 }).where(eq(SessionTable.id, session.id)).run()
+      const repeated = yield* call({ permissionMode: "plan", permission })
+      expect(repeated.time.updated).toBeGreaterThan(1)
+      expect(repeated.metadata).toEqual(combined.metadata)
+      const modeOnly = yield* call({ permissionMode: "default" })
+      expect(modeOnly.permission).toEqual(permission)
+      expect(modeOnly.metadata).toEqual({ replace: true, permissionMode: "default" })
+      const legacy = yield* call({ metadata: { legacy: true }, permission: [] })
+      expect(legacy.metadata).toEqual({ legacy: true })
+      expect(legacy.permission).toEqual([])
+      const invalid = yield* request(`/session/${session.id}`, { method: "PATCH", headers, body: JSON.stringify({ permissionMode: "invalid-mode" }) })
+      expect(invalid.status).toBe(400)
+      expect((yield* requestJson<Session.Info>(`/session/${session.id}`, { headers })).metadata).toEqual({ legacy: true })
+    }), { git: true, config: { formatter: false, lsp: false } }, 30_000,
+  )
+
   it.instance("recent activity shows first user prompts and excludes empty and internal sessions", () =>
     Effect.gen(function* () {
       const test = yield* TestInstance

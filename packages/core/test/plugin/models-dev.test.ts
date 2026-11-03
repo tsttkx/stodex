@@ -1,6 +1,6 @@
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { Catalog } from "@stodex-ai/core/catalog"
 import { Config } from "@stodex-ai/core/config"
 import { ConfigProviderPlugin } from "@stodex-ai/core/config/plugin/provider"
@@ -11,6 +11,7 @@ import { EventV2 } from "@stodex-ai/core/event"
 import { Flag } from "@stodex-ai/core/flag/flag"
 import { Location } from "@stodex-ai/core/location"
 import { ModelV2 } from "@stodex-ai/core/model"
+import { ModelDiscovery } from "@stodex-ai/core/model-discovery"
 import { ModelsDev } from "@stodex-ai/core/models-dev"
 import { ModelsDevPlugin } from "@stodex-ai/core/plugin/models-dev"
 import { ProviderV2 } from "@stodex-ai/core/provider"
@@ -27,9 +28,23 @@ const locationLayer = Layer.succeed(
   Location.Service,
   Location.Service.of(location({ directory: AbsolutePath.make(import.meta.dir) })),
 )
-const layer = AppNodeBuilder.build(LayerNode.group([Catalog.node, Integration.node, EventV2.node]), [
-  [Location.node, locationLayer],
-])
+const layer = AppNodeBuilder.build(
+  LayerNode.group([Catalog.node, Integration.node, EventV2.node, ModelDiscovery.node]),
+  [
+    [Location.node, locationLayer],
+    [
+      ModelDiscovery.node,
+      Layer.succeed(
+        ModelDiscovery.Service,
+        ModelDiscovery.Service.of({
+          lookup: () => Effect.succeed(undefined),
+          refresh: () => Effect.void,
+          changes: Stream.empty,
+        }),
+      ),
+    ],
+  ],
+)
 const it = testEffect(layer)
 
 describe("ModelsDevPlugin", () => {

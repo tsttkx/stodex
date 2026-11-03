@@ -1,43 +1,30 @@
-import {
-  AgentAdapterRegistry,
-  WORKFLOW_DIR_NAME,
-  WorkflowAbortedError,
-  createFileJournalStore,
-  createHostHandle,
-  containsPath,
-  listNamedWorkflows,
-  parseScript,
-  persistInlineScript,
-  requireWorkflowRunId,
-  resolveNamedWorkflow,
-  runWorkflow,
-  unwrapHostHandle,
-  validateAgainstSchema,
-  type AgentAdapter,
-  type AgentRunParams,
-  type AgentRunResult,
-  type AgentRunMetadata,
-  type WorkflowInput,
-  type WorkflowPorts,
-  type WorkflowRunResult,
+import type {
+  AgentAdapter,
+  AgentRunParams,
+  AgentRunResult,
+  AgentRunMetadata,
+  WorkflowInput,
+  WorkflowPorts,
+  WorkflowRunResult,
 } from "@stodex-ai/workflow-engine"
+import { AgentAdapterRegistry } from "@stodex-ai/workflow-engine/agent-adapter"
+import { WorkflowAbortedError } from "@stodex-ai/workflow-engine/errors"
+import { createFileJournalStore } from "@stodex-ai/workflow-engine/journal"
+import { WORKFLOW_DIR_NAME, resolveNamedWorkflow } from "@stodex-ai/workflow-engine/named"
+import { containsPath, requireWorkflowRunId } from "@stodex-ai/workflow-engine/paths"
+import { createHostHandle, unwrapHostHandle } from "@stodex-ai/workflow-engine/ports"
 import { ulid } from "ulid"
 import path from "node:path"
 import { mkdir, realpath } from "node:fs/promises"
 import { Effect, Schema } from "effect"
 import type { Shape } from "@/effect/bridge"
 import type { Session } from "@/session/session"
-import { SessionID } from "@/session/schema"
 import type { TaskTool } from "@/tool/task"
 import type { Tool } from "@/tool/tool"
-import {
-  createDynamicWorkflowProgressBus,
-  createDynamicWorkflowProgressStore,
-  type DynamicWorkflowRunProgress,
-} from "./progress"
+import type { DynamicWorkflowProgressBus, DynamicWorkflowRunProgress } from "./progress"
+import { getDynamicWorkflowState, listDynamicWorkflowNames } from "./state"
 import {
   dynamicWorkflowRunsDirectory,
-  listPersistedDynamicWorkflowRuns,
   persistDynamicWorkflowRuns,
   readDynamicWorkflowRun,
 } from "./persistence"
@@ -125,25 +112,11 @@ export function getDynamicWorkflowRuntime(directory: string): DynamicWorkflowRun
 }
 
 function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
-  const bus = createDynamicWorkflowProgressBus()
-  const store = createDynamicWorkflowProgressStore(bus)
+  const state = getDynamicWorkflowState(directory)
+  const { bus, store, loaded } = state
   const bindings = new Map<string, RunBinding>()
   const relaunching = new Set<string>()
   const adapters = new AgentAdapterRegistry().register(controlledAdapter(bindings, bus)).default("stodex-task")
-  const loaded = listPersistedDynamicWorkflowRuns(directory)
-    .then((runs) => runs.forEach((run) => store.hydrate(
-      run.status === "running"
-        ? {
-            ...run,
-            status: "killed",
-            paused: false,
-            agents: run.agents.map((agent) =>
-              agent.status === "running" ? { ...agent, status: "done", resultKind: "stopped" } : agent,
-            ),
-          }
-        : run,
-    )))
-    .catch(() => undefined)
 
   bus.subscribe((event) => {
     const run = store.get(event.runId)
@@ -231,6 +204,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
   }
 
   async function prepare(input: WorkflowInput): Promise<PreparedDynamicWorkflow> {
+    const { parseScript } = await import("@stodex-ai/workflow-engine")
     const source = await resolveSource(directory, input)
     const parsed = parseScript(source.script)
     const sourceHash = hash(source.script)
@@ -272,6 +246,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
       handle,
     )
     try {
+      const { persistInlineScript, runWorkflow } = await import("@stodex-ai/workflow-engine")
       if (input.resumeFromRunId) {
         await loaded
         const previous = store.get(input.resumeFromRunId) ?? await readDynamicWorkflowRun(directory, input.resumeFromRunId)
@@ -357,22 +332,12 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
         relaunching.delete(input.runId)
       }
     },
-    async listRuns() {
-      await loaded
-      return store.list()
-    },
+    listRuns: state.listRuns,
     async getRun(runId) {
       await loaded
       return store.get(runId) ?? (await readDynamicWorkflowRun(directory, runId))
     },
-    async listNamed() {
-      const names = await Promise.all(
-        ["project", "personal"].map((scope) =>
-          listNamedWorkflows(workflowSaveDirectory(directory, scope as "project" | "personal", "dynamic")),
-        ),
-      )
-      return [...new Set(names.flat())].sort()
-    },
+    listNamed: () => listDynamicWorkflowNames(directory),
     control(input, sessionID) {
       const binding = bindings.get(input.runId)
       if (!binding) return { ok: false, reason: "Dynamic workflow is not running" }
@@ -408,7 +373,7 @@ function makeDynamicWorkflowRuntime(directory: string): DynamicWorkflowRuntime {
 
 function controlledAdapter(
   bindings: Map<string, RunBinding>,
-  bus: ReturnType<typeof createDynamicWorkflowProgressBus>,
+  bus: DynamicWorkflowProgressBus,
 ): AgentAdapter {
   const adapter = makeStodexAdapter()
   return {
@@ -547,6 +512,7 @@ function makeStodexAdapter(): AgentAdapter {
     id: "stodex-task",
     capabilities: { structuredOutput: true, tools: true },
     async run(params, context) {
+      const { SessionID } = await import("@/session/schema")
       const host = readHost(context.host)
       const controller = new AbortController()
       const abort = () => controller.abort()
@@ -659,11 +625,11 @@ function makeStodexAdapter(): AgentAdapter {
   }
 }
 
-function agentResult(
+async function agentResult(
   params: AgentRunParams,
   text: string,
   usage: { outputTokens: number; tokenCount: number; toolCount: number; model?: string; sessionId?: string },
-): AgentRunResult {
+): Promise<AgentRunResult> {
   const metadata = { usage: { outputTokens: usage.outputTokens }, ...agentMetadata(usage) }
   if (text.trim().length === 0) {
     return {
@@ -690,6 +656,7 @@ function agentResult(
     }
   }
   try {
+    const { validateAgainstSchema } = await import("@stodex-ai/workflow-engine")
     const validation = validateAgainstSchema(output, params.schema)
     if (!validation.valid) {
       return {

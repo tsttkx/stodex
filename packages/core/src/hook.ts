@@ -26,7 +26,6 @@ import { EventV2 } from "./event"
 import { Global } from "./global"
 import { substituteArguments } from "./hook/arguments"
 import { HookCondition } from "./hook/condition"
-import { HookHttp } from "./hook/http"
 import { TaskOutput } from "./hook/task-output"
 import { Location } from "./location"
 import { AppProcess } from "./process"
@@ -796,6 +795,7 @@ export type RegisteredHookInput = {
 export interface Interface {
   readonly hasStop: boolean
   readonly hasWorktreeCreate?: (sessionID: SessionSchema.ID) => boolean
+  readonly hasInstructionsLoaded?: (sessionID: SessionSchema.ID) => boolean
   readonly preToolUse: (input: PreToolUseInput) => Effect.Effect<PreToolUseResult>
   readonly postToolUse: (input: PostToolUseInput) => Effect.Effect<PostToolUseResult>
   readonly postToolUseFailure: (input: PostToolUseFailureInput) => Effect.Effect<PostToolUseFailureResult>
@@ -819,6 +819,10 @@ export interface Interface {
   readonly teammateIdle?: (input: TeammateIdleInput) => Effect.Effect<TaskHookResult>
   readonly permissionRequest: (input: PermissionRequestInput) => Effect.Effect<PermissionRequestResult>
   readonly userPromptSubmit: (input: UserPromptSubmitInput) => Effect.Effect<UserPromptSubmitResult>
+  readonly userPromptSubmitWithHistory?: <E>(
+    input: UserPromptSubmitInput,
+    history: Effect.Effect<ReadonlyArray<SessionMessage.Message>, E>,
+  ) => Effect.Effect<UserPromptSubmitResult, E>
   readonly stop: (input: StopInput) => Effect.Effect<StopResult>
   readonly preCompact: (input: PreCompactInput) => Effect.Effect<PreCompactResult>
   readonly postCompact: (input: PostCompactInput) => Effect.Effect<PostCompactResult>
@@ -2040,13 +2044,15 @@ const layer = Layer.effect(
       const started = Date.now()
       const controller = new AbortController()
       const result = yield* Effect.tryPromise({
-        try: () =>
-          HookHttp.execute(
+        try: async () => {
+          const { HookHttp } = await import("./hook/http")
+          return HookHttp.execute(
             hook,
             jsonInput(input, event),
             policy,
             input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal,
-          ),
+          )
+        },
         catch: (error) => error,
       }).pipe(
         Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
@@ -2309,8 +2315,10 @@ const layer = Layer.effect(
       return executeFunction(hook, input)
     }
 
-    const run = Effect.fn("Hook.run")(function* (event: Event, input: Input, query?: string) {
-      const matched = matching(event, input.sessionID, query)
+    const run = Effect.fn("Hook.run")(function* (
+      event: Event, input: Input, query?: string, selected?: ReadonlyArray<MatchedHook>,
+    ) {
+      const matched = selected ?? matching(event, input.sessionID, query)
       if (matched.length === 0 || input.signal?.aborted) return []
       const condition =
         matched.some((entry) => "if" in entry.hook && entry.hook.if !== undefined) && "toolName" in input
@@ -2634,8 +2642,10 @@ const layer = Layer.effect(
       }
     })
 
-    const userPromptSubmit = Effect.fn("Hook.userPromptSubmit")(function* (input: UserPromptSubmitInput) {
-      const executions = yield* run("UserPromptSubmit", input)
+    const userPromptSubmit = Effect.fn("Hook.userPromptSubmit")(function* (
+      input: UserPromptSubmitInput, selected?: ReadonlyArray<MatchedHook>,
+    ) {
+      const executions = yield* run("UserPromptSubmit", input, undefined, selected)
       const prevented = executions.filter((execution) => execution.preventContinuation)
       return {
         executions,
@@ -2801,6 +2811,7 @@ const layer = Layer.effect(
     )
     return Service.of({
       hasWorktreeCreate: (sessionID) => matching("WorktreeCreate", sessionID).length > 0,
+      hasInstructionsLoaded: (sessionID) => matching("InstructionsLoaded", sessionID).length > 0,
       get hasStop() {
         if (disabled) return false
         return (
@@ -2830,6 +2841,14 @@ const layer = Layer.effect(
       teammateIdle,
       permissionRequest,
       userPromptSubmit,
+      userPromptSubmitWithHistory: (input, history) => Effect.suspend(() => {
+        const selected = matching("UserPromptSubmit", input.sessionID)
+        // Only programmatic function hooks receive the conversation. Select once
+        // so a registration change during the read cannot change its audience.
+        if (!input.signal?.aborted && selected.some((entry) => entry.hook.type === "function"))
+          return history.pipe(Effect.flatMap((messages) => userPromptSubmit({ ...input, messages }, selected)))
+        return userPromptSubmit(input, selected)
+      }),
       stop,
       preCompact,
       postCompact,

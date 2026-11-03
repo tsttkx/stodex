@@ -6,7 +6,7 @@ import { Slug } from "@stodex-ai/core/util/slug"
 import { LLMEvent } from "@stodex-ai/llm"
 import { Effect, Stream } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 
 const COPY_NAME_AGENT: Agent.Info = {
   name: "project-copy-name",

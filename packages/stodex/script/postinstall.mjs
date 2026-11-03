@@ -129,9 +129,28 @@ function installPackage(name) {
 
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "stodex-install-"))
   try {
+    // Windows cannot spawn npm.cmd directly without a shell. npm lifecycle
+    // scripts already know its JS entrypoint; other installers can use the
+    // npm bundled alongside Node without quoting a shell command.
+    const npmCli = [
+      process.env.npm_execpath && /(?:^|[/\\])npm-cli\.js$/i.test(process.env.npm_execpath)
+        ? process.env.npm_execpath
+        : undefined,
+      path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
+      path.join(path.dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+    ].find((file) => file && fs.existsSync(file))
     const result = childProcess.spawnSync(
-      "npm",
-      ["install", "--ignore-scripts", "--no-save", "--loglevel=error", "--prefix", temp, `${name}@${version}`],
+      npmCli ? process.execPath : "npm",
+      [
+        ...(npmCli ? [npmCli] : []),
+        "install",
+        "--ignore-scripts",
+        "--no-save",
+        "--loglevel=error",
+        "--prefix",
+        temp,
+        `${name}@${version}`,
+      ],
       { stdio: "inherit", windowsHide: true },
     )
     if (result.status !== 0) return

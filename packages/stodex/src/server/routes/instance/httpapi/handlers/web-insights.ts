@@ -17,7 +17,7 @@ import { Session } from "@/session/session"
 import { SessionID } from "@/session/schema"
 import { SessionMessageCompat } from "@/session/message-compat"
 import { InstanceState } from "@/effect/instance-state"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { InvalidRequestError } from "../errors"
 
 const queries = KeyedMutex.makeUnsafe<string>()

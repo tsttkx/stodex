@@ -6,11 +6,9 @@ import { ConfigProvider, Context, Effect, Exit, Layer, Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { OpenApi } from "effect/unstable/httpapi"
 import { createServer } from "node:http"
-import { MDNS } from "./mdns"
 import { HttpApiApp } from "./routes/instance/httpapi/server"
 import { disposeMiddleware } from "./routes/instance/httpapi/lifecycle"
 import { WebSocketTracker } from "./routes/instance/httpapi/websocket-tracker"
-import { PublicApi } from "./routes/instance/httpapi/public"
 import type { CorsOptions } from "@stodex-ai/server/cors"
 import { lazy } from "@/util/lazy"
 
@@ -35,6 +33,7 @@ type ListenOptions = CorsOptions & {
   preferDefaultPort?: boolean
   mdns?: boolean
   mdnsDomain?: string
+  sessionStartup?: HttpApiApp.SessionStartup
 }
 type ListenerState = {
   scope: Scope.Scope
@@ -66,6 +65,7 @@ export const Default = lazy(() => {
 })
 
 export async function openapi() {
+  const { PublicApi } = await import("./routes/instance/httpapi/public")
   return OpenApi.fromApi(PublicApi)
 }
 
@@ -99,7 +99,7 @@ const listenEffect: (opts: ListenOptions) => Effect.Effect<EffectListener, unkno
 )
 
 function listenerLayer(opts: ListenOptions, port: number) {
-  return HttpRouter.serve(HttpApiApp.createRoutes(opts), {
+  return HttpRouter.serve(HttpApiApp.createRoutes(opts, opts.sessionStartup), {
     middleware: disposeMiddleware,
     disableLogger: true,
     disableListenLog: true,
@@ -158,6 +158,7 @@ function setupMdns(opts: ListenOptions, port: number, scope: Scope.Scope) {
     const publish =
       opts.mdns && port && opts.hostname !== "127.0.0.1" && opts.hostname !== "localhost" && opts.hostname !== "::1"
     if (publish) {
+      const { MDNS } = yield* Effect.promise(() => import("./mdns"))
       const unpublish = yield* Effect.cached(Effect.sync(() => MDNS.unpublish()))
       yield* Effect.sync(() => MDNS.publish(port, opts.mdnsDomain))
       yield* Scope.addFinalizer(scope, unpublish)

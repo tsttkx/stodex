@@ -412,8 +412,10 @@ const toHttpError = (redactedNames: ReadonlyArray<string | RegExp>) => (error: u
   }
   const request = "request" in error ? error.request : undefined
   if (error.reason._tag === "TransportError") {
+    const cause = error.reason.cause
+    const detail = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : undefined
     return transportError({
-      message: error.reason.description ?? "HTTP transport failed",
+      message: error.reason.description ?? (detail ? `HTTP transport failed: ${detail}` : "HTTP transport failed"),
       kind: error.reason._tag,
       request,
     })

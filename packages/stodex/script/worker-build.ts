@@ -1,7 +1,10 @@
 import { realpathSync, statSync } from "node:fs"
+import type { Stats } from "node:fs"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import type { WorkerCacheFile, WorkerCacheManifest } from "../src/cli/tui/worker-cache"
+import { stableWorkerInputDigest } from "../src/cli/tui/worker-cache"
 
 export async function buildWorkerCache(input: {
   entry: string
@@ -19,19 +22,17 @@ export async function buildWorkerCache(input: {
   // Windows cannot replace an executable while another Session owns it.
   // Publish each native build through the manifest only after it is complete.
   const outdir = input.executable ? path.join(input.outdir, `build-${randomUUID()}`) : input.outdir
-  const files = new Map<string, WorkerCacheFile>()
-  const record = (file: string) => {
+  const files = new Map<string, { current: Stats; role: "input" | "output" }>()
+  const record = (file: string, role: "input" | "output") => {
     const resolved = realpathSync(file)
     const current = statSync(resolved)
-    files.set(resolved, {
-      path: path.relative(input.outdir, resolved),
-      size: current.size,
-      mtimeMs: current.mtimeMs,
-      ctimeMs: current.ctimeMs,
-    })
+    if (!current.isFile()) throw new Error(`Worker build input or output is not a regular file: ${file}`)
+    files.set(resolved, { current, role })
   }
-  for (const file of input.dependencies ?? []) record(file)
-  for (const asset of input.assets ?? []) record(asset.source)
+  // This helper now participates in the build even if the bundle itself does not import it.
+  record(fileURLToPath(new URL("../src/cli/tui/worker-cache.ts", import.meta.url)), "input")
+  for (const file of input.dependencies ?? []) record(file, "input")
+  for (const asset of input.assets ?? []) record(asset.source, "input")
   // Filesystem timestamps include fractional milliseconds; rounding down can reject inputs written before the build.
   const started = performance.timeOrigin + performance.now()
   const result = await Bun.build({
@@ -44,9 +45,9 @@ export async function buildWorkerCache(input: {
     minify: input.minify ?? true,
     splitting: input.splitting ?? Boolean(input.executable),
     ...(input.executable ? {
-      // Bun 1.3.x bytecode executables on Windows can stall Effect's PTY
-      // WebSocket upgrade. Native bundles without bytecode preserve the handshake.
-      bytecode: process.platform !== "win32",
+      // The pinned platform-node patch imports ws's constructor directly;
+      // Bun 1.3.14 bytecode cannot initialize its namespace re-export binding.
+      bytecode: true,
       compile: {
         execArgv: process.platform === "win32" ? ["--smol"] : [],
         outfile: path.join(outdir, path.basename(input.entry, path.extname(input.entry)) + (process.platform === "win32" ? ".exe" : "")),
@@ -66,31 +67,43 @@ export async function buildWorkerCache(input: {
   if (!result.metafile) throw new Error("Worker build did not produce dependency metadata")
   for (const file of Object.keys(result.metafile.inputs)) {
     // Bun can prefix cross-drive Windows inputs with ../ segments in its metafile.
-    record(path.resolve(process.platform === "win32" ? file.replace(/^(?:\.\.\/)+(?=[A-Za-z]:\/)/, "") : file))
+    record(path.resolve(process.platform === "win32" ? file.replace(/^(?:\.\.\/)+(?=[A-Za-z]:\/)/, "") : file), "input")
   }
   // A source edit during compilation must never be accepted as part of the build.
-  if ([...files.values()].some((file) => file.mtimeMs > started || file.ctimeMs > started)) {
+  if ([...files.values()].some(({ current }) => current.mtimeMs > started || current.ctimeMs > started)) {
     throw new Error("Worker inputs changed during the build; run build:worker again")
   }
   for (const asset of input.assets ?? []) {
     const target = path.resolve(input.outdir, asset.target)
     await Bun.write(target, Bun.file(asset.source))
-    record(target)
+    record(target, "output")
   }
-  for (const output of result.outputs) record(output.path)
+  for (const output of result.outputs) record(output.path, "output")
   const entry = result.outputs.find(
     (output) =>
       output.kind === "entry-point" &&
       path.basename(output.path) === `${path.basename(input.entry, path.extname(input.entry))}${input.executable ? process.platform === "win32" ? ".exe" : "" : ".js"}`,
   )
   if (!entry) throw new Error("Worker build did not produce an entry point")
+  const records: WorkerCacheFile[] = []
+  const allFiles = [...files]
+  for (let start = 0; start < allFiles.length; start += 32) {
+    records.push(...await Promise.all(allFiles.slice(start, start + 32).map(async ([file, { current, role }]) => {
+      const stamp = { path: path.relative(input.outdir, file), size: current.size, mode: current.mode,
+        mtimeMs: current.mtimeMs, ctimeMs: current.ctimeMs, role }
+      if (role === "output") return stamp
+      const sha256 = await stableWorkerInputDigest(file, current)
+      if (sha256 === undefined) throw new Error(`Worker input changed while recording its content: ${file}`)
+      return { ...stamp, sha256 }
+    })))
+  }
   const manifest: WorkerCacheManifest = {
-    version: 1,
+    version: 2,
     bun: Bun.version,
     platform: process.platform,
     arch: process.arch,
     entry: path.relative(input.outdir, entry.path),
-    files: [...files.values()],
+    files: records,
   }
   await Bun.write(path.join(input.outdir, "cache.json"), JSON.stringify(manifest))
   return manifest

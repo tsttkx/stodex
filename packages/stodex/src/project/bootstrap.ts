@@ -10,7 +10,7 @@ import { ShareNext } from "@/share/share-next"
 import { Effect, Layer, Scope } from "effect"
 import { MCP } from "@/mcp"
 import { Config } from "@/config/config"
-import { Service } from "./bootstrap-service"
+import { ConfigurationReady, Service } from "./bootstrap-service"
 import { signalCoordinatorProject } from "@/tool/coordinator-signal"
 import fs from "fs"
 import path from "path"
@@ -42,9 +42,11 @@ const layer = Layer.effect(
         signalCoordinatorProject(ctx.directory)
       }
       // everything depends on config so eager load it for nice traces
-      yield* config.get()
+      const configured = yield* config.get()
       // Plugin can mutate config so it has to be initialized before anything else.
       yield* plugin.init()
+      const configuredReaders = yield* ConfigurationReady
+      yield* configuredReaders
       // Start approved tool connections while the UI loads its models/history.
       // MCP's instance cache owns the clients and shares this in-flight load
       // with the first prompt; slow tools must not delay opening the session.
@@ -55,7 +57,9 @@ const layer = Layer.effect(
       // Each service self-manages its own slow work via Effect.forkScoped against
       // its per-instance state scope. We just await materialization here.
       yield* Effect.forEach(
-        [lsp, shareNext, format, vcs, snapshot, project],
+        // A disabled LSP has no clients/subscriptions to initialize. Check after
+        // plugin.init(), whose config hooks may enable it on the same config object.
+        [...(configured.lsp ? [lsp] : []), shareNext, format, vcs, snapshot, project],
         (s) => s.init().pipe(Effect.catchCause((cause) => Effect.logWarning("init failed", { cause }))),
         { concurrency: "unbounded", discard: true },
       ).pipe(Effect.withSpan("InstanceBootstrap.init"))

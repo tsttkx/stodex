@@ -1,6 +1,5 @@
 export * as StructuredOutput from "./structured-output"
 
-import { Ajv } from "ajv"
 import { Effect, Schema } from "effect"
 import { Tool } from "../tool/tool"
 
@@ -26,6 +25,7 @@ export function create(jsonSchema: Record<string, unknown>): CreateResult {
 
 function build(jsonSchema: Record<string, unknown>): CreateResult {
   try {
+    const { Ajv } = require("ajv") as typeof import("ajv")
     const { $schema: _, ...toolSchema } = jsonSchema
     const ajv = new Ajv({ allErrors: true })
     if (!ajv.validateSchema(toolSchema)) return { error: ajv.errorsText(ajv.errors) }

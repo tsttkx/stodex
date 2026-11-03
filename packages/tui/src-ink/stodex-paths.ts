@@ -5,7 +5,6 @@ export function getStodexConfigDirectory(configDirectory?: string) {
   return (
     configDirectory ??
     process.env.STODEX_CONFIG_DIR ??
-    process.env.STODEX_CONFIG_DIR ??
-    path.join(os.homedir(), ".config", "stodex")
+    path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "stodex")
   ).normalize("NFC")
 }

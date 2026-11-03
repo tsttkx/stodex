@@ -12,6 +12,7 @@ import { FSUtil } from "@stodex-ai/core/fs-util"
 import { Integration } from "@stodex-ai/core/integration"
 import { Hook } from "@stodex-ai/core/hook"
 import { Location } from "@stodex-ai/core/location"
+import { ModelDiscovery } from "@stodex-ai/core/model-discovery"
 import { Npm } from "@stodex-ai/core/npm"
 import { PluginV2 } from "@stodex-ai/core/plugin"
 import { SessionPlugin } from "@stodex-ai/core/plugin/session"
@@ -19,7 +20,7 @@ import { PermissionV2 } from "@stodex-ai/core/permission"
 import { Reference } from "@stodex-ai/core/reference"
 import { SkillV2 } from "@stodex-ai/core/skill"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { tempLocationLayer } from "../fixture/location"
 
 const npmLayer = Layer.succeed(
@@ -43,6 +44,7 @@ export const pluginTestLayer = (
       FileSystem.node,
       FSUtil.node,
       Location.node,
+      ModelDiscovery.node,
       Npm.node,
       Credential.node,
       EventV2.node,
@@ -62,6 +64,17 @@ export const pluginTestLayer = (
     ]),
     [
       [Location.node, tempLocationLayer],
+      [
+        ModelDiscovery.node,
+        Layer.succeed(
+          ModelDiscovery.Service,
+          ModelDiscovery.Service.of({
+            lookup: () => Effect.succeed(undefined),
+            refresh: () => Effect.void,
+            changes: Stream.empty,
+          }),
+        ),
+      ],
       [Npm.node, npmLayer],
       [PermissionV2.node, permission],
     ],

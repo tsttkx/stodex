@@ -2,7 +2,7 @@ import { Auth } from "@/auth"
 
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { RootHttpApi } from "../api"
+import { RootHttpApi } from "../runtime-api"
 import { LogInput } from "../groups/control"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 

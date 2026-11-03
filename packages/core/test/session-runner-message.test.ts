@@ -17,6 +17,18 @@ const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)
 const model = Model.make({ id: "model", provider: "provider", route: OpenAIChat.route })
 
 describe("toLLMMessages", () => {
+  test.each(["", "legacy text", '{"type":"session-memory-recent-v1"',
+    JSON.stringify({ type: "session-memory-recent-v1", messages: [] }),
+    JSON.stringify({ type: "session-memory-recent-v1", messages: [{ role: "invalid", content: [] }] }),
+  ])("does not claim nonexistent recent messages survived compaction: %s", (recent) => {
+    const messages = toLLMMessages([SessionMessage.Compaction.make({
+      id: id("invalid_recent"), type: "compaction", reason: "manual", summary: "SAVED_SUMMARY", recent,
+      time: { created },
+    })], model)
+    expect(messages).toHaveLength(1)
+    expect(JSON.stringify(messages)).toContain("SAVED_SUMMARY")
+    expect(JSON.stringify(messages)).not.toContain("Recent conversation messages are retained.")
+  })
   test.each(["answered", "rejected", "cancelled", "published"])("recovers legacy hidden workflow %s records without editing history", (event) => {
     const record = SessionMessage.Synthetic.make({
       id: id(`workflow_interaction_legacy_${event}`), type: "synthetic", sessionID: SessionV2.ID.make("ses_workflow"),

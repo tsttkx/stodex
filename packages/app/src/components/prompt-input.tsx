@@ -80,6 +80,7 @@ import { showToast } from "@/utils/toast"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { ComposerPermissionControl } from "./prompt-input/composer-permission-control"
 import { SessionContextUsage } from "@/components/session-context-usage"
+import { WebCompactionProgressView } from "@/components/web-compaction"
 import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
@@ -1787,6 +1788,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         newLayoutDesigns={props.controls.newLayoutDesigns}
         t={(key) => language.t(key as Parameters<typeof language.t>[0])}
       />
+      <Show when={platform.platform === "web" && !!props.controls.session.id && sync().data.session_compaction?.[props.controls.session.id!]}>
+        {value => <WebCompactionProgressView value={value()} dismiss={() => {
+          const id = props.controls.session.id
+          if (id && sync().data.session_compaction?.[id]?.messageID === value().messageID)
+            sync().set("session_compaction", id, undefined)
+        }} />}
+      </Show>
       <Switch>
         <Match when={props.controls.newLayoutDesigns}>
           <div class="flex flex-col gap-3">

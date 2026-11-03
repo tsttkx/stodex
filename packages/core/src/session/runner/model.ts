@@ -4,9 +4,6 @@ import { makeLocationNode } from "../../effect/app-node"
 import { resolveEffort, requireEffort, modelSwitchEffort } from "@stodex-ai/omp/runtime"
 import { ANTHROPIC_THINKING } from "@stodex-ai/omp/thinking-budgets"
 import { HttpOptions, mergeJsonRecords, type Model } from "@stodex-ai/llm"
-import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
-import * as OpenAICompatibleChat from "@stodex-ai/llm/protocols/openai-compatible-chat"
-import * as OpenAIResponses from "@stodex-ai/llm/protocols/openai-responses"
 import { Auth, type AnyRoute } from "@stodex-ai/llm/route"
 import { Context, Effect, Layer, Schema } from "effect"
 import { produce } from "immer"
@@ -254,7 +251,13 @@ const openAIProviderOptions = (model: ModelV2.Info) => {
   return { openai: options }
 }
 
-const anthropicProviderOptions = (model: ModelV2.Info) => {
+const anthropicProviderOptions = (
+  model: ModelV2.Info,
+  protocol: Pick<
+    typeof import("@stodex-ai/llm/protocols/anthropic-messages"),
+    "modelSupportsThinking" | "modelSupportsAdaptiveThinking"
+  >,
+) => {
   const configured = model.request.body.thinking
   const thinking =
     typeof configured === "object" && configured !== null && !Array.isArray(configured)
@@ -280,9 +283,11 @@ const anthropicProviderOptions = (model: ModelV2.Info) => {
           ? { type: "enabled", budgetTokens: configuredBudget }
           : model.thinking?.mode === "anthropic-adaptive"
             ? { type: "adaptive" }
-            : effort
-              ? { type: "enabled", budgetTokens: ANTHROPIC_THINKING[effort] }
-              : undefined
+            : model.thinking?.mode === "effort"
+              ? undefined
+              : effort
+                ? { type: "enabled", budgetTokens: ANTHROPIC_THINKING[effort] }
+                : undefined
     return { anthropic: { thinking: selected, effort } }
   }
   const id = model.api.id.toLowerCase()
@@ -305,9 +310,9 @@ const anthropicProviderOptions = (model: ModelV2.Info) => {
   if (selected.type === "disabled" || disabled(process.env.CLAUDE_CODE_DISABLE_THINKING))
     return { anthropic: { thinking: { type: "disabled" } } }
   const capability = { id, provider: model.providerID, baseURL: model.api.url }
-  if (!AnthropicMessages.modelSupportsThinking(capability)) return undefined
+  if (!protocol.modelSupportsThinking(capability)) return undefined
   if (
-    AnthropicMessages.modelSupportsAdaptiveThinking(capability) &&
+    protocol.modelSupportsAdaptiveThinking(capability) &&
     !disabled(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING)
   )
     return { anthropic: { thinking: { type: "adaptive" } } }
@@ -336,8 +341,9 @@ export const fromCatalogModel = (
         })
   const key = apiKey(resolved, credential)
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/openai") {
-    return Effect.succeed(
-      withDefaults(resolved, OpenAIResponses.route)
+    return Effect.gen(function* () {
+      const { route } = yield* Effect.promise(() => import("@stodex-ai/llm/protocols/openai-responses"))
+      return withDefaults(resolved, route)
         .with({ providerOptions: openAIProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.bearer(key) })
         .model({
@@ -349,13 +355,18 @@ export const fromCatalogModel = (
             requestModelId: resolved.requestModelId,
             omitMaxOutputTokens: resolved.omitMaxOutputTokens,
           },
-        }),
-    )
+        })
+    })
   }
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/anthropic") {
-    return Effect.succeed(
-      withDefaults(resolved, AnthropicMessages.route)
-        .with({ providerOptions: anthropicProviderOptions(resolved) })
+    return Effect.gen(function* () {
+      const { route, modelSupportsThinking, modelSupportsAdaptiveThinking } = yield* Effect.promise(
+        () => import("@stodex-ai/llm/protocols/anthropic-messages"),
+      )
+      return withDefaults(resolved, route)
+        .with({
+          providerOptions: anthropicProviderOptions(resolved, { modelSupportsThinking, modelSupportsAdaptiveThinking }),
+        })
         .with({ auth: key === undefined ? Auth.none : Auth.header("x-api-key", key) })
         .model({
           id: resolved.api.id,
@@ -366,12 +377,13 @@ export const fromCatalogModel = (
             requestModelId: resolved.requestModelId,
             omitMaxOutputTokens: resolved.omitMaxOutputTokens,
           },
-        }),
-    )
+        })
+    })
   }
   if (resolved.api.type === "aisdk" && resolved.api.package === "@ai-sdk/openai-compatible" && resolved.api.url) {
-    return Effect.succeed(
-      withDefaults(resolved, OpenAICompatibleChat.route)
+    return Effect.gen(function* () {
+      const { route } = yield* Effect.promise(() => import("@stodex-ai/llm/protocols/openai-compatible-chat"))
+      return withDefaults(resolved, route)
         .with({ providerOptions: openAIProviderOptions(resolved) })
         .with({ auth: key === undefined ? Auth.none : Auth.bearer(key) })
         .model({
@@ -383,8 +395,8 @@ export const fromCatalogModel = (
             requestModelId: resolved.requestModelId,
             omitMaxOutputTokens: resolved.omitMaxOutputTokens,
           },
-        }),
-    )
+        })
+    })
   }
   return Effect.fail(
     new UnsupportedApiError({

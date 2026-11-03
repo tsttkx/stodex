@@ -3,36 +3,12 @@ import path from "path"
 import { Effect, Schema } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceState } from "@/effect/instance-state"
-import {
-  cancelCoordinatorExecution,
-  cancelCoordinatorTask,
-  clarifyCoordinatorTask,
-  COORDINATOR_UNFINISHED_STATUSES,
-  coordinatorExecutionFinishedAt,
-  coordinatorSessionCanControl,
-  getCoordinatorExecution,
-  listCoordinatorExecutions,
-  listCoordinatorDispatchActions,
-  listCoordinatorJobs,
-  pauseCoordinatorExecution,
-  readTaskGraph,
-  readTaskRuntime,
-  readCoordinatorReviewDecision,
-  phaseApprovalFingerprint,
-  resolveCoordinatorExecution,
-  resumeCoordinatorExecution,
-  retryCoordinatorTask,
-  taskBlockedReason,
-  taskDispatch,
-  taskPublicStatus,
-  type CoordinatorExecution,
-} from "@/tool/coordinator-state"
+import type { CoordinatorExecution } from "@/tool/coordinator-state"
 import { outputsOverlap } from "@/tool/coordinator-workspace"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import type { CoordinatorState } from "../groups/coordinator"
 import { Command } from "@/command"
 import { BackgroundJob } from "@/background/job"
-import { stopCoordinatorExecution } from "@/tool/coordinator-cancel"
 
 type Snapshot = Schema.Schema.Type<typeof CoordinatorState>
 type RunSnapshot = Snapshot["executions"][number]
@@ -80,6 +56,9 @@ export function readCoordinatorSnapshot(
   history?: "include",
 ): Snapshot {
   if (!fs.existsSync(path.join(directory, ".stodex", "local", "coordinator.sqlite"))) return EMPTY
+  // Snapshot callers are synchronous. Load the state machine only after the
+  // existing no-database boundary, without changing their return contract.
+  const { listCoordinatorExecutions } = require("@/tool/coordinator-state") as typeof import("@/tool/coordinator-state")
   const execution = resolveTarget(directory, sessionID, executionID)
   const executions = (
     history === "include" && !executionID
@@ -96,6 +75,18 @@ export function readCoordinatorSnapshot(
 }
 
 function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
+  const {
+    coordinatorExecutionFinishedAt,
+    listCoordinatorDispatchActions,
+    listCoordinatorJobs,
+    readTaskGraph,
+    readTaskRuntime,
+    readCoordinatorReviewDecision,
+    phaseApprovalFingerprint,
+    taskBlockedReason,
+    taskDispatch,
+    taskPublicStatus,
+  } = require("@/tool/coordinator-state") as typeof import("@/tool/coordinator-state")
   const executionSnapshot = {
     id: execution.id,
     status: execution.status,
@@ -237,6 +228,8 @@ function readExecutionSnapshot(execution: CoordinatorExecution): RunSnapshot {
 }
 
 function activeExecutions(directory: string, sessionID?: string, executionID?: string): CoordinatorExecution[] {
+  const { getCoordinatorExecution, listCoordinatorExecutions, COORDINATOR_UNFINISHED_STATUSES } =
+    require("@/tool/coordinator-state") as typeof import("@/tool/coordinator-state")
   if (executionID) {
     const execution = getCoordinatorExecution(directory, executionID)
     return execution && COORDINATOR_UNFINISHED_STATUSES.includes(execution.status) ? [execution] : []
@@ -247,6 +240,8 @@ function activeExecutions(directory: string, sessionID?: string, executionID?: s
 }
 
 function latestExecution(directory: string): CoordinatorExecution | null {
+  const { listCoordinatorExecutions, COORDINATOR_UNFINISHED_STATUSES } =
+    require("@/tool/coordinator-state") as typeof import("@/tool/coordinator-state")
   // listCoordinatorExecutions 按 created_at 倒序：优先最新的未结束执行，否则最新一个
   const executions = listCoordinatorExecutions(directory)
   return executions.find((item) => COORDINATOR_UNFINISHED_STATUSES.includes(item.status)) ?? executions[0] ?? null
@@ -259,6 +254,8 @@ function latestExecution(directory: string): CoordinatorExecution | null {
  */
 function resolveTarget(directory: string, sessionID?: string, executionID?: string): CoordinatorExecution | null {
   if (!fs.existsSync(path.join(directory, ".stodex", "local", "coordinator.sqlite"))) return null
+  const { getCoordinatorExecution, resolveCoordinatorExecution } =
+    require("@/tool/coordinator-state") as typeof import("@/tool/coordinator-state")
   if (executionID) return getCoordinatorExecution(directory, executionID)
   if (sessionID) return resolveCoordinatorExecution(directory, sessionID)
   return latestExecution(directory)
@@ -282,6 +279,14 @@ function runControl(
     allowUnchanged?: boolean
   },
 ): ControlOutcome {
+  const {
+    cancelCoordinatorExecution,
+    cancelCoordinatorTask,
+    clarifyCoordinatorTask,
+    pauseCoordinatorExecution,
+    resumeCoordinatorExecution,
+    retryCoordinatorTask,
+  } = require("@/tool/coordinator-state") as typeof import("@/tool/coordinator-state")
   const taskAction = (result: { ok: boolean; state?: string; reason?: string }): ControlOutcome => ({
     ok: result.ok,
     ...(result.state ? { status: result.state } : {}),
@@ -324,6 +329,7 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
     return handlers
       .handle("save", (ctx) =>
         Effect.gen(function* () {
+          const { getCoordinatorExecution } = yield* Effect.promise(() => import("@/tool/coordinator-state"))
           const directory = (yield* InstanceState.context).directory
           const execution = getCoordinatorExecution(directory, ctx.payload.runId)
           if (!execution || execution.root_session_id !== ctx.payload.sessionID)
@@ -370,10 +376,13 @@ export const coordinatorHandlers = HttpApiBuilder.group(InstanceHttpApi, "coordi
                   return { ok: false, reason: "该会话未绑定协调器执行——请在启动流水线的会话里操作，或改传 executionID" }
                 return { ok: false, reason: "当前项目没有协调器执行实例" }
               }
+              const { coordinatorSessionCanControl } = yield* Effect.promise(() => import("@/tool/coordinator-state"))
               if (ctx.payload.sessionID && !coordinatorSessionCanControl(execution, ctx.payload.sessionID))
                 return { ok: false, reason: "Workflow was not found in this session" }
-              if (ctx.payload.action === "cancel_execution")
+              if (ctx.payload.action === "cancel_execution") {
+                const { stopCoordinatorExecution } = yield* Effect.promise(() => import("@/tool/coordinator-cancel"))
                 return yield* stopCoordinatorExecution(execution, background, ctx.payload.reason)
+              }
               return yield* Effect.try({
                 try: () => runControl(execution, ctx.payload),
                 catch: (cause) => cause instanceof Error ? cause : new Error(String(cause)),

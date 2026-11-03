@@ -4,7 +4,7 @@ import { Config } from "@/config/config"
 import { serviceUse } from "@stodex-ai/core/effect/service-use"
 import { Provider } from "@/provider/provider"
 
-import { generateObject, streamObject, type ModelMessage } from "ai"
+import type { ModelMessage } from "ai"
 import { Truncate } from "@/tool/truncate"
 import { Auth } from "../auth"
 import { ProviderTransform } from "@/provider/transform"
@@ -23,7 +23,10 @@ import PROMPT_WORKER from "./prompt/worker.txt"
 import PROMPT_REVIEWER from "./prompt/reviewer.txt"
 import PROMPT_COORDINATOR from "./prompt/coordinator.txt"
 import { Permission } from "@/permission"
-import { mergeDeep, pipe, sortBy, values } from "remeda"
+import { mergeDeep } from "remeda/operations/mergeDeep"
+import { pipe } from "remeda/operations/pipe"
+import { sortBy } from "remeda/operations/sortBy"
+import { values } from "remeda/operations/values"
 import { Global } from "@stodex-ai/core/global"
 import path from "path"
 import { Plugin } from "@/plugin"
@@ -31,11 +34,10 @@ import { Skill } from "../skill"
 import { Effect, Context, Layer, Schema } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import * as Option from "effect/Option"
-import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { AbsolutePath, type DeepMutable } from "@stodex-ai/core/schema"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { ModelV2 } from "@stodex-ai/core/model"
-import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
+import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-service-layer"
 import { Reference } from "@stodex-ai/core/reference"
 import { Location } from "@stodex-ai/core/location"
 import { PluginV2 } from "@stodex-ai/core/plugin"
@@ -614,12 +616,16 @@ const layer = Layer.effect(
         description: string
         model?: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
       }) {
+        const { generateObject, streamObject } = yield* Effect.promise(() => import("ai"))
         const cfg = yield* config.get()
         const model = input.model ?? (yield* provider.defaultModel())
         const resolved = yield* provider.getModel(model.providerID, model.modelID)
         const language = yield* provider.getLanguage(resolved)
         const tracer = cfg.experimental?.openTelemetry
-          ? Option.getOrUndefined(yield* Effect.serviceOption(OtelTracer.OtelTracer))
+          ? yield* Effect.gen(function* () {
+              const { OtelTracer } = yield* Effect.promise(() => import("@effect/opentelemetry/Tracer"))
+              return Option.getOrUndefined(yield* Effect.serviceOption(OtelTracer))
+            })
           : undefined
 
         const system = [PROMPT_GENERATE]

@@ -1,33 +1,39 @@
 import { afterEach, expect } from "bun:test"
-import { rm } from "node:fs/promises"
 import path from "node:path"
-import { Effect, Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { AgentV2 } from "@stodex-ai/core/agent"
 import { Location } from "@stodex-ai/core/location"
 import { PermissionV2 } from "@stodex-ai/core/permission"
 import { Global } from "@stodex-ai/core/global"
 import { GlobalBus, type GlobalEvent } from "@/bus/global"
-import { disposeAllInstances, tmpdirScoped } from "../fixture/fixture"
+import { disposeAllInstances, tmpdir, tmpdirScoped } from "../fixture/fixture"
 import { resetDatabase } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import { httpApiLayer, requestInDirectory } from "./httpapi-layer"
 
-const it = testEffect(httpApiLayer)
-
-const isolateGlobalConfig = Effect.gen(function* () {
-  for (const name of ["stodex.json", "stodex.jsonc"]) {
-    const target = path.join(Global.make().config, name)
-    const previous = yield* Effect.promise(async () =>
-      (await Bun.file(target).exists()) ? Bun.file(target).text() : undefined,
-    )
-    yield* Effect.addFinalizer(() =>
-      Effect.promise(async () => {
-        await (previous === undefined ? rm(target, { force: true }) : Bun.write(target, previous))
-      }),
-    )
-    yield* Effect.promise(() => rm(target, { force: true }))
-  }
-})
+const it = testEffect(Layer.unwrap(Effect.gen(function* () {
+  // Both the listener's Core services and legacy handlers must see the same
+  // settings home. Installing it inside the test is too late for Global.layer.
+  const directory = yield* Effect.acquireRelease(
+    Effect.promise(() => tmpdir()),
+    (temporary) => Effect.promise(() => temporary[Symbol.asyncDispose]()),
+  )
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = process.env.STODEX_CONFIG_DIR
+      process.env.STODEX_CONFIG_DIR = directory.path
+      return previous
+    }),
+    (previous) => Effect.sync(() => {
+      if (previous !== undefined) {
+        process.env.STODEX_CONFIG_DIR = previous
+        return
+      }
+      delete process.env.STODEX_CONFIG_DIR
+    }),
+  )
+  return httpApiLayer
+})))
 
 afterEach(async () => {
   await disposeAllInstances()
@@ -49,8 +55,6 @@ for (const source of ["userSettings", "projectSettings", "localSettings", "ordin
                 : directory,
             `stodex.${extension}`,
           )
-          // The preload isolates global config; restore it so cases do not share permission state.
-          if (source === "userSettings") yield* isolateGlobalConfig
           const matcher = {
             userSettings: "user_settings",
             projectSettings: "project_settings",
@@ -114,9 +118,30 @@ for (const source of ["userSettings", "projectSettings", "localSettings", "ordin
   }
 }
 
+it.live("an empty first-run template does not intercept migrated user permission settings", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const file = path.join(Global.make().config, "stodex.json")
+    const template = path.join(Global.make().config, "stodex.jsonc")
+    yield* Effect.promise(() => Bun.write(template, "{}"))
+    yield* Effect.promise(() => Bun.write(file, JSON.stringify({ permission: { bash: "deny" }, theme: "dark" })))
+    const endpoint = "/config/permission-source/userSettings"
+    const before = yield* requestInDirectory(endpoint, directory)
+    expect(before.status).toBe(200)
+    expect(yield* before.json).toMatchObject({ permission: { bash: "deny" } })
+    const changed = yield* requestInDirectory(endpoint, directory, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ permission: { bash: "ask" } }),
+    })
+    expect(changed.status).toBe(200)
+    yield* changed.text
+    expect(yield* Effect.promise(() => Bun.file(template).text())).toBe("{}")
+    expect(yield* Effect.promise(() => Bun.file(file).json())).toMatchObject({ permission: { bash: "ask" }, theme: "dark" })
+  }),
+)
+
 it.live("user permission changes refresh other loaded locations without disposing them", () =>
   Effect.gen(function* () {
-    yield* isolateGlobalConfig
     const first = yield* tmpdirScoped()
     const second = yield* tmpdirScoped()
     const overridden = yield* tmpdirScoped()

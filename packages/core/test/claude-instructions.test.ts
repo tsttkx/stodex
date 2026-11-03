@@ -34,6 +34,63 @@ const requireFiles = <A>(value: ReadonlyArray<A> | symbol) => {
 }
 
 describe("ClaudeInstructions", () => {
+  it.live("probes ambient roots concurrently without retaining missing files across discoveries", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const filesystem = yield* FSUtil.Service
+          const project = path.join(tmp.path, "project")
+          yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
+          let pending = 0
+          let peak = 0
+          const input = {
+            fs: {
+              ...filesystem,
+              exists: (filename: string) =>
+                Effect.gen(function* () {
+                  pending++
+                  peak = Math.max(peak, pending)
+                  return yield* filesystem.exists(filename)
+                }).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      pending--
+                    }),
+                  ),
+                ),
+            },
+            ...context({ directory: project, project, home: path.join(tmp.path, "home") }),
+          }
+          expect(
+            requireFiles(yield* ClaudeInstructions.discover(input)).filter((file) => file.path.startsWith(project)),
+          ).toEqual([])
+          expect(peak).toBeGreaterThan(1)
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(project, ".stodex", "rules"), { recursive: true })
+            await fs.writeFile(path.join(project, "CLAUDE.md"), "Root instructions @shared.md")
+            await fs.writeFile(path.join(project, "shared.md"), "Included instructions")
+            await fs.writeFile(path.join(project, ".stodex", "rules", "general.md"), "New rules")
+            await fs.writeFile(path.join(project, "CLAUDE.local.md"), "Local instructions")
+          })
+          expect(
+            requireFiles(yield* ClaudeInstructions.discover(input))
+              .filter((file) => file.path.startsWith(project))
+              .map((file) => file.content),
+          ).toEqual(["Root instructions @shared.md", "Included instructions", "New rules", "Local instructions"])
+          yield* Effect.promise(() => fs.rm(path.join(project, "CLAUDE.md")))
+          expect(
+            requireFiles(yield* ClaudeInstructions.discover(input))
+              .filter((file) => file.path.startsWith(project))
+              .map((file) => file.content),
+          ).toEqual(["New rules", "Local instructions"])
+        }),
+      ),
+    ),
+  )
+
   for (const scenario of ["exact limit", "deep groups"] as const) {
     it.live(`handles brace expansion at ${scenario} without dropping plain patterns`, () =>
       Effect.acquireRelease(

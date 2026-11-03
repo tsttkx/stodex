@@ -298,14 +298,14 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
       }
       return dispatched.completion.then(() => !request.cancelled).finally(() => runtime.inputs.delete(input.id))
     },
-    async compact(input: Selection & { requestID: string }) {
+    async compact(input: Selection & { requestID: string; customInstructions?: string }) {
       const runtime = session(scope, input.sessionID)
       const request: Input = { cancelled: false, observed: Promise.withResolvers<void>() }
       runtime.inputs.set(input.requestID, request)
       const dispatched = await serial(input.sessionID, async () => {
         if (!(await selected(input, request))) return
         const completion = client.v2.session.compact(
-          { sessionID: input.sessionID, requestID: input.requestID },
+          { sessionID: input.sessionID, requestID: input.requestID, customInstructions: input.customInstructions },
           { throwOnError: true },
         )
         return { completion }
@@ -317,7 +317,7 @@ export function webSessionRuntime(client: StodexClient, scope: ServerScope) {
         runtime.inputs.delete(input.requestID)
         return false
       }
-      return dispatched.completion.then(() => true).finally(() => runtime.inputs.delete(input.requestID))
+      return dispatched.completion.then(() => !request.cancelled).finally(() => runtime.inputs.delete(input.requestID))
     },
     interrupt(sessionID: string) {
       const runtime = session(scope, sessionID)

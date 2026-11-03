@@ -137,6 +137,7 @@
     "@types/node": "catalog:"
   },
   "patchedDependencies": {
+    "@effect/platform-node@4.0.0-beta.83": "patches/@effect%2Fplatform-node@4.0.0-beta.83.patch",
     "@ai-sdk/provider-utils@4.0.38": "patches/@ai-sdk%2Fprovider-utils@4.0.38.patch",
     "@solidjs/start@https://pkg.pr.new/@solidjs/start@dfb2020": "patches/@solidjs%2Fstart@dfb2020.patch",
     "@ff-labs/fff-bun@0.9.3": "patches/@ff-labs%2Ffff-bun@0.9.3.patch",
@@ -147,12 +148,14 @@
     "@ai-sdk/xai@3.0.102": "patches/@ai-sdk%2Fxai@3.0.102.patch",
     "gcp-metadata@8.1.2": "patches/gcp-metadata@8.1.2.patch",
     "pacote@21.5.0": "patches/pacote@21.5.0.patch",
+    "remeda@2.26.0": "patches/remeda@2.26.0.patch",
     "@ai-sdk/google@3.0.73": "patches/@ai-sdk%2Fgoogle@3.0.73.patch",
     "@tanstack/solid-virtual@3.13.28": "patches/@tanstack%2Fsolid-virtual@3.13.28.patch",
     "@pierre/trees@1.0.0-beta.4": "patches/@pierre%2Ftrees@1.0.0-beta.4.patch",
     "@modelcontextprotocol/sdk@1.29.0": "patches/@modelcontextprotocol%2Fsdk@1.29.0.patch",
     "@tanstack/virtual-core@3.17.0": "patches/@tanstack%2Fvirtual-core@3.17.0.patch",
     "effect@4.0.0-beta.83": "patches/effect@4.0.0-beta.83.patch",
-    "gitlab-ai-provider@6.10.0": "patches/gitlab-ai-provider@6.10.0.patch"
+    "gitlab-ai-provider@6.10.0": "patches/gitlab-ai-provider@6.10.0.patch",
+    "opencode-gitlab-auth@2.1.0": "patches/opencode-gitlab-auth@2.1.0.patch"
   }
 }

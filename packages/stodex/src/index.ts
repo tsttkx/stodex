@@ -33,5 +33,10 @@ if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
     for (const handler of handlers) process.off(handler.signal, handler.forward)
     process.exit(code)
   }
-  await import("./cli")
+  // Native Session hosts reuse this executable. Keep their startup on the
+  // dedicated host entry; explicit global CLI flags retain the CLI's parsing.
+  await (args[0] === "session-host" &&
+    !args.some((arg) => /^(?:--(?:(?:no-)?(?:pure|print-logs|printLogs)|log-level|logLevel|help|version)(?:=|$)|-[hv]$)/.test(arg))
+    ? import("./cli/session-host-entry")
+    : import("./cli"))
 }

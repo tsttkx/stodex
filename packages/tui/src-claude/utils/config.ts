@@ -2,7 +2,6 @@ import { feature } from 'bun:bundle'
 import { randomBytes } from 'crypto'
 import { unwatchFile, watchFile } from 'fs'
 import memoize from 'lodash-es/memoize.js'
-import pickBy from 'lodash-es/pickBy.js'
 import { basename, dirname, join, resolve } from 'path'
 import { getOriginalCwd, getSessionTrustAccepted } from '../bootstrap/state.js'
 import { getAutoMemEntrypoint } from '../memdir/paths.js'
@@ -1117,11 +1116,7 @@ function saveConfig<A extends object>(
   fs.mkdirSync(dir)
 
   // Filter out any values that match the defaults
-  const filteredConfig = pickBy(
-    config,
-    (value, key) =>
-      jsonStringify(value) !== jsonStringify(defaultConfig[key as keyof A]),
-  )
+  const filteredConfig = nonDefaultConfig(config, defaultConfig)
   // Write config file with secure permissions - mode only applies to new files
   writeFileSyncAndFlush_DEPRECATED(
     file,
@@ -1134,6 +1129,13 @@ function saveConfig<A extends object>(
   if (file === getGlobalClaudeFile()) {
     globalConfigWriteCount++
   }
+}
+
+function nonDefaultConfig<A extends object>(config: A, defaultConfig: A) {
+  const { default: pickBy } = require('lodash-es/pickBy.js') as typeof import('lodash-es/pickBy.js')
+  return pickBy(config, (value, key) =>
+    jsonStringify(value) !== jsonStringify(defaultConfig[key as keyof A]),
+  )
 }
 
 /**
@@ -1224,11 +1226,7 @@ function saveConfigWithLock<A extends object>(
     }
 
     // Filter out any values that match the defaults
-    const filteredConfig = pickBy(
-      mergedConfig,
-      (value, key) =>
-        jsonStringify(value) !== jsonStringify(defaultConfig[key as keyof A]),
-    )
+    const filteredConfig = nonDefaultConfig(mergedConfig, defaultConfig)
 
     // Create timestamped backup of existing config before writing
     // We keep multiple backups to prevent data loss if a reset/corrupted config

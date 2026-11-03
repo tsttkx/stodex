@@ -48,7 +48,7 @@ export const make = Effect.fn("McpSessionScope.make")(function* (
   const background = Effect.fn("McpSessionScope.background")(function* (sessionID?: SessionSchema.ID) {
     const session = sessionID ? yield* store.get(sessionID).pipe(Effect.orDie) : undefined
     return (
-      session?.metadata?.webSession === true &&
+      (session?.metadata?.webSession === true || session?.metadata?.interactive === true) &&
       !session.parentID &&
       session.metadata.staticWorkflow === undefined &&
       session.metadata.dynamicWorkflow === undefined

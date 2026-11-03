@@ -1,6 +1,6 @@
 import * as InstanceState from "@/effect/instance-state"
 import { FileSystem } from "@stodex-ai/core/filesystem"
-import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/location-services"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { Ripgrep } from "@stodex-ai/core/ripgrep"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
@@ -12,7 +12,7 @@ import ignore from "ignore"
 import path from "path"
 import fuzzysort from "fuzzysort"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 
 const saves = KeyedMutex.makeUnsafe<string>()
 
@@ -221,4 +221,4 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       .handle("save", save)
       .handle("status", status)
   }),
-).pipe(Layer.provide(locationServiceMapLayer))
+)

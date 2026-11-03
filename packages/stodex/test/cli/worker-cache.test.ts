@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { rename, utimes } from "node:fs/promises"
+import { chmod, lstat, rename, utimes } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { buildWorkerCache } from "../../script/worker-build"
@@ -8,6 +9,108 @@ import { launchCommand } from "../../src/cli/session-host-launch"
 import { tmpdir } from "../fixture/fixture"
 
 const hostFlags = process.platform === "win32" ? ["--smol"] : []
+
+test("invalid v2 caches stop before unrelated installed files and hits still check every file", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "entry.ts")
+  const local = path.join(dir.path, "value.ts")
+  const dependency = path.join(dir.path, "node_modules", "fixture", "asset.txt")
+  const outdir = path.join(dir.path, "dist")
+  await Bun.write(entry, 'import { value } from "./value"; console.log(value)')
+  await Bun.write(local, 'export const value = "original"')
+  await Bun.write(dependency, "installed asset")
+  await buildWorkerCache({ entry, outdir, dependencies: [dependency] })
+  const fixture = fileURLToPath(new URL("./fixtures/worker-cache-read-order.ts", import.meta.url))
+  const child = Bun.spawn([process.execPath, fixture, path.join(outdir, "cache.json"), local, dependency], {
+    stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(10_000),
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ])
+  expect({ code, stdout: stdout.trim(), stderr }).toEqual({ code: 0, stdout: "CACHE_READ_ORDER_OK", stderr: "" })
+}, 15_000)
+
+test("worker cache verifies the contents of timestamp-drifted inputs, including copied and empty files", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "worker.ts")
+  const source = path.join(dir.path, "value.ts")
+  const asset = path.join(dir.path, "asset.txt")
+  const outdir = path.join(dir.path, "dist")
+  const manifest = pathToFileURL(path.join(outdir, "cache.json"))
+  const original = 'export const value = "original"'
+  await Bun.write(source, original)
+  await Bun.write(asset, "")
+  await Bun.write(entry, 'import { value } from "./value"; console.log(value)')
+  const built = await buildWorkerCache({ entry, outdir, assets: [{ source: asset, target: "asset.txt" }] })
+  const expected = path.join(outdir, built.entry)
+  const record = (filename: string) => built.files.find(file => path.resolve(outdir, file.path) === filename)
+  await utimes(source, 1000, 1000)
+  await utimes(asset, 1000, 1000)
+  expect(await cachedWorker(manifest)).toBe(expected)
+  expect(record(source)).toMatchObject({ role: "input", mode: (await lstat(source)).mode, sha256: createHash("sha256").update(original).digest("hex") })
+  expect(record(asset)).toMatchObject({ role: "input", sha256: createHash("sha256").digest("hex") })
+  expect(record(expected)?.role).toBe("output")
+  expect(record(path.join(outdir, "asset.txt"))?.sha256).toBeUndefined()
+  const copy = path.join(dir.path, "new-value.ts")
+  await Bun.write(copy, original)
+  await chmod(copy, (await lstat(source)).mode & 0o777)
+  await rename(copy, source)
+  expect(await cachedWorker(manifest)).toBe(expected)
+  await Bun.write(source, 'export const value = "modified"')
+  await utimes(source, 1000, 1000)
+  expect(await cachedWorker(manifest)).toBeUndefined()
+  await Bun.write(source, original)
+  expect(await cachedWorker(manifest)).toBe(expected)
+  await utimes(path.join(outdir, "asset.txt"), 1000, 1000)
+  expect(await cachedWorker(manifest)).toBeUndefined()
+}, 15_000)
+
+test.each(["replace-input", "touch-output", "read-error"])("worker cache closes real files and rejects %s while checking a drift", async mode => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "worker.ts")
+  const outdir = path.join(dir.path, "dist")
+  await Bun.write(entry, 'console.log("original")')
+  const built = await buildWorkerCache({ entry, outdir })
+  await utimes(entry, 1000, 1000)
+  const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixtures/worker-cache-content-race.ts"),
+    mode, entry, path.join(outdir, built.entry), path.join(outdir, "cache.json")], {
+    stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(10_000),
+  })
+  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "CONTENT_RACE_OK\n", stderr: "" })
+}, 15_000)
+
+test("worker cache keeps old manifests and build outputs strict and rejects malformed content evidence", async () => {
+  await using dir = await tmpdir()
+  const entry = path.join(dir.path, "worker.ts")
+  const outdir = path.join(dir.path, "dist")
+  const manifest = pathToFileURL(path.join(outdir, "cache.json"))
+  await Bun.write(entry, 'console.log("worker")')
+  const built = await buildWorkerCache({ entry, outdir })
+  const expected = path.join(outdir, built.entry)
+  const legacy = { ...built, version: 1, files: built.files.map(({ path, size, mtimeMs, ctimeMs }) => ({ path, size, mtimeMs, ctimeMs })) }
+  await Bun.write(manifest, JSON.stringify(legacy))
+  expect(await cachedWorker(manifest)).toBe(expected)
+  await utimes(entry, 1000, 1000)
+  expect(await cachedWorker(manifest)).toBeUndefined()
+  for (const patch of [{ sha256: undefined }, { sha256: "bogus" }, { role: "unknown" }, { mode: 1.5 }]) {
+    await Bun.write(manifest, JSON.stringify({ ...built, files: built.files.map(file => file.role === "input" ? { ...file, ...patch } : file) }))
+    expect(await cachedWorker(manifest)).toBeUndefined()
+  }
+  await Bun.write(manifest, JSON.stringify(built))
+  const previousMode = (await lstat(entry)).mode & 0o777
+  try {
+    await chmod(entry, previousMode & ~0o222)
+    expect(await cachedWorker(manifest)).toBeUndefined()
+  } finally {
+    await chmod(entry, previousMode)
+  }
+  expect(await cachedWorker(manifest)).toBe(expected)
+  await utimes(expected, 1000, 1000)
+  expect(await cachedWorker(manifest)).toBeUndefined()
+  await rename(expected, `${expected}.missing`)
+  expect(await cachedWorker(manifest)).toBeUndefined()
+}, 15_000)
 
 test("worker cache accepts equivalent entry paths while still rejecting missing records and changed files", async () => {
   await using dir = await tmpdir()

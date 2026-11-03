@@ -122,6 +122,12 @@ for (const staleDefault of [false, true]) {
 }
 
 test("directory-only CLI launch preserves the exact path and creates only a local draft", async ({ page }) => {
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('.web-main main header[data-tauri-drag-region]'))
+        document.documentElement.dataset.nestedTitlebar = "seen"
+    }).observe(document, { childList: true, subtree: true })
+  })
   const state = await setup(page)
   const picker: string[] = []
   await page.route(
@@ -135,6 +141,7 @@ test("directory-only CLI launch preserves the exact path and creates only a loca
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
   const draft = new URL(page.url()).searchParams.get("draftId")
+  await expect(page.locator("html")).not.toHaveAttribute("data-nested-titlebar", "seen")
   const tabs = () => page.evaluate(() => JSON.parse(localStorage.getItem("stodex.window.browser.dat:tabs") ?? "[]"))
   await expect.poll(tabs).toEqual([{ type: "draft", draftID: draft, server: fixture.serverKey, directory }])
   await page.reload()

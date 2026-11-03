@@ -16,12 +16,12 @@ export class Service extends Context.Service<Service, Interface>()("@stodex/Loca
 
 export const node = LayerNode.unbound(Service, tags.values.location)
 
-const layer = (ref: Ref) =>
+const layer = (ref: Ref, prepared?: Effect.Effect<Project.Resolved | undefined>) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
       const project = yield* Project.Service
-      const resolved = yield* project.resolve(ref.directory)
+      const resolved = (prepared ? yield* prepared : undefined) ?? (yield* project.resolve(ref.directory))
       return Service.of({
         directory: ref.directory,
         workspaceID: ref.workspaceID,
@@ -31,9 +31,9 @@ const layer = (ref: Ref) =>
     }),
   )
 
-export const boundNode = (ref: Ref) =>
+export const boundNode = (ref: Ref, prepared?: Effect.Effect<Project.Resolved | undefined>) =>
   makeLocationNode({
     service: Service,
-    layer: layer(ref),
+    layer: layer(ref, prepared),
     deps: [Project.node],
   })

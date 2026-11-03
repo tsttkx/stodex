@@ -2,6 +2,9 @@
   "$schema": "https://json.schemastore.org/package",
   "name": "@stodex-ai/script",
   "license": "MIT",
+  "scripts": {
+    "typecheck": "tsgo --noEmit"
+  },
   "dependencies": {
     "semver": "^7.6.3"
   },
@@ -10,6 +13,7 @@
     "@types/semver": "^7.5.8"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./prepare-package": "./src/prepare-package.ts"
   }
 }

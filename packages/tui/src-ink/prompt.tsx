@@ -5,7 +5,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import stripAnsi from "strip-ansi"
 import { useInputBuffer } from "../src-claude/hooks/useInputBuffer"
 import type { PastedContent } from "../src-claude/utils/config"
-import { editPromptInEditor } from "../src-claude/utils/promptEditor"
 import type { StodexCommand, StodexCommandHandler } from "./command"
 import {
   formatPastedTextRef,
@@ -39,6 +38,7 @@ export function PromptInput({
   value,
   active,
   busy,
+  starting,
   viewingAgentName,
   viewingAgentTitle,
   commands,
@@ -62,6 +62,7 @@ export function PromptInput({
   value: string
   active: boolean
   busy: boolean
+  starting?: boolean
   viewingAgentName?: string
   viewingAgentTitle?: string
   commands: StodexCommand[]
@@ -186,6 +187,7 @@ export function PromptInput({
   const handleExternalEditor = useCallback(async () => {
     setIsExternalEditorActive(true)
     try {
+      const { editPromptInEditor } = await import("../src-claude/utils/promptEditor")
       const result = await editPromptInEditor(value, toClaudePastedContents(pastedContents))
       if (result.error) {
         addNotification({
@@ -291,6 +293,10 @@ export function PromptInput({
     submit(submitted)
   }
   const onKeypress = useCallback((character: string, key: Key) => {
+    if (starting && key.ctrl && character === "c") {
+      onExit()
+      return true
+    }
     if (key.ctrl && character === "q") {
       setDelivery((current) => current === "steer" ? "queue" : "steer")
       return true
@@ -313,7 +319,7 @@ export function PromptInput({
     if (typeahead.onKeypress(character, key)) return true
     if (key.return && helpOpen) setHelpOpen(false)
     return false
-  }, [helpOpen, onChange, queuedCommands, typeahead, value.length])
+  }, [helpOpen, onChange, onExit, queuedCommands, starting, typeahead, value.length])
   const onHistoryUp = useCallback(() => {
     if (value.length === 0 && queuedCommands.length > 0) {
       const combined = popAllEditable("", 0)
@@ -331,7 +337,7 @@ export function PromptInput({
     onSubmit: handleSubmit,
     onExit,
     // Keep child-page Escape behind the input's help/completion handlers.
-    onCancel: busy ? onInterrupt : viewingAgentName && !value ? onExit : undefined,
+    onCancel: starting || busy ? onInterrupt : viewingAgentName && !value ? onExit : undefined,
     onHistoryUp,
     onHistoryDown: () => {
       if (typeahead.suggestions.length === 0 && historyState.onHistoryDown() && !value) onDownFromEmpty?.()
@@ -408,6 +414,16 @@ export function PromptInput({
           <Text dimColor>{figures.pointerSmall} Stashed (Ctrl+S to restore)</Text>
         </Box>
       ) : null}
+      {typeahead.mentioning && !isFullscreen && typeahead.suggestions.length > 0 && (
+        <Box paddingX={2}>
+          <PromptInputFooterSuggestions
+            suggestions={typeahead.suggestions}
+            selectedSuggestion={typeahead.selectedSuggestion}
+            maxColumnWidth={typeahead.maxColumnWidth}
+            overlay
+          />
+        </Box>
+      )}
       <PromptInputQueuedCommands commands={queued} />
       {header}
       {agentLabel && <Text color={promptBorderColor}>
@@ -435,7 +451,7 @@ export function PromptInput({
         </Box>
       </Box>
       <PromptInputModeIndicator mode={mode} vimMode={vimEnabled ? vimMode : undefined} delivery={delivery} isLoading={busy} />
-      {typeahead.suggestions.length > 0 && !isFullscreen ? (
+      {typeahead.suggestions.length > 0 && !isFullscreen && !typeahead.mentioning ? (
         <Box paddingX={2} paddingY={0}>
           <PromptInputFooterSuggestions
             suggestions={typeahead.suggestions}

@@ -36,4 +36,11 @@ describe("supportedVariant", () => {
   test("keeps the explicit model default selection", () => {
     expect(supportedVariant(model(undefined), "default")).toBe("default")
   })
+
+  test("keeps saved effort spelling while the execution layer resolves documented aliases", () => {
+    const selected = model({ low: {}, high: {}, max: {} })
+    selected.model.capabilities = { ...selected.model.capabilities, reasoning: true }
+    selected.model.thinking = { mode: "effort", efforts: ["low", "high", "max"], effortMap: { xhigh: "high" } }
+    expect(supportedVariant(selected, "xhigh")).toBe("xhigh")
+  })
 })

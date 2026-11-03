@@ -2,7 +2,6 @@ export * as MemoryMaintenance from "./memory-maintenance"
 
 import { basename, dirname, join } from "node:path"
 import { open, readdir, stat } from "node:fs/promises"
-import matter from "gray-matter"
 import { Cause, DateTime, Effect } from "effect"
 import { AgentV2 } from "../../agent"
 import type { Config } from "../../config"
@@ -59,14 +58,14 @@ export function make(input: {
     const state = states.get(current.parent.id)
     const index = state?.cursor ? current.messages.findIndex((message) => message.id === state.cursor) : -1
     const messages = current.messages.slice(index >= 0 ? index + 1 : 0)
-    const resolved = yield* InstructionContext.resolvePaths({
+    const memoryPath = yield* InstructionContext.resolveMemoryPath({
       fs: input.fs,
       config: input.config,
       global: input.global,
       location: input.location,
     })
-    if (!resolved.resolvedAutoMemoryPath) return
-    const memoryDirectory = dirname(resolved.resolvedAutoMemoryPath)
+    if (!memoryPath) return
+    const memoryDirectory = dirname(memoryPath)
     if (MemoryWrites.paths(messages, memoryDirectory, input.location.directory).length > 0) {
       const cursor = current.messages.at(-1)?.id
       if (state && cursor) state.cursor = cursor
@@ -199,6 +198,7 @@ async function scan(memoryDirectory: string) {
     files
       .filter((file) => file.endsWith(".md") && basename(file) !== "MEMORY.md")
       .map(async (file) => {
+        const { default: matter } = await import("gray-matter")
         const target = join(memoryDirectory, file)
         const info = await stat(target)
         const descriptor = await open(target, "r")

@@ -189,3 +189,87 @@ test("persists running lifecycle snapshots so interrupted runs can be recovered"
   ])
   unsubscribe()
 })
+
+test.skipIf(process.platform !== "win32")("publishes a snapshot after a Windows reader releases its replacement lock", async () => {
+  await using tmp = await tmpdir()
+  const run: DynamicWorkflowRunProgress = {
+    runId: "wfr_transient_lock", workflowName: "locked-run", status: "running", startedAt: 1, updatedAt: 1,
+    phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+  }
+  await writeDynamicWorkflowRun(tmp.path, run)
+  const file = path.join(dynamicWorkflowRunsDirectory(tmp.path), run.runId, "state.json")
+  const original = await Bun.file(file).text()
+  const release = await lockReplacement(file)
+  const next = { ...run, status: "completed" as const, updatedAt: 2 }
+  const result = writeDynamicWorkflowRun(tmp.path, next).then(() => "written", error => error)
+  try {
+    await Bun.sleep(150)
+    expect(await Bun.file(file).text()).toBe(original)
+    release()
+    expect(await result).toBe("written")
+    expect(await readDynamicWorkflowRun(tmp.path, run.runId)).toEqual(next)
+  } finally { release(); await result }
+})
+
+test.skipIf(process.platform !== "win32")("persistent Windows replacement denial rejects and preserves the old snapshot", async () => {
+  await using tmp = await tmpdir()
+  const run: DynamicWorkflowRunProgress = {
+    runId: "wfr_persistent_lock", workflowName: "locked-run", status: "running", startedAt: 1, updatedAt: 1,
+    phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+  }
+  await writeDynamicWorkflowRun(tmp.path, run)
+  const file = path.join(dynamicWorkflowRunsDirectory(tmp.path), run.runId, "state.json")
+  const original = await Bun.file(file).text()
+  const release = await lockReplacement(file)
+  const next = { ...run, status: "failed" as const, updatedAt: 2 }
+  try {
+    await expect(writeDynamicWorkflowRun(tmp.path, next)).rejects.toMatchObject({ code: "EPERM" })
+    expect(await Bun.file(file).text()).toBe(original)
+  } finally { release() }
+  await writeDynamicWorkflowRun(tmp.path, next)
+  expect(await readDynamicWorkflowRun(tmp.path, run.runId)).toEqual(next)
+})
+
+test.skipIf(process.platform !== "win32")("replacement retry keeps concurrent snapshots in their original write order", async () => {
+  await using tmp = await tmpdir()
+  const run: DynamicWorkflowRunProgress = {
+    runId: "wfr_ordered_lock", workflowName: "locked-run", status: "running", startedAt: 1, updatedAt: 1,
+    phases: [], declaredPhases: [], currentPhase: null, agents: [], agentCount: 0,
+  }
+  await writeDynamicWorkflowRun(tmp.path, run)
+  const file = path.join(dynamicWorkflowRunsDirectory(tmp.path), run.runId, "state.json")
+  const original = await Bun.file(file).text()
+  const release = await lockReplacement(file)
+  const finished: number[] = []
+  const pending = [2, 3, 4].map(updatedAt => writeDynamicWorkflowRun(tmp.path, { ...run, updatedAt })
+    .then(() => { finished.push(updatedAt) }, error => error))
+  try {
+    await Bun.sleep(150)
+    expect(finished).toEqual([])
+    expect(await Bun.file(file).text()).toBe(original)
+    release()
+    expect(await Promise.all(pending)).toEqual([undefined, undefined, undefined])
+    expect(finished).toEqual([2, 3, 4])
+    expect(await readDynamicWorkflowRun(tmp.path, run.runId)).toMatchObject({ updatedAt: 4 })
+  } finally { release(); await Promise.all(pending) }
+})
+
+async function lockReplacement(file: string) {
+  const { dlopen, ptr } = await import("bun:ffi")
+  const kernel = dlopen("kernel32.dll", {
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "ptr"], returns: "ptr" },
+    GetFileType: { args: ["ptr"], returns: "u32" },
+    CloseHandle: { args: ["ptr"], returns: "i32" },
+  })
+  // Permit reads and writes, but deliberately omit FILE_SHARE_DELETE so the
+  // production atomic rename encounters a real Windows sharing violation.
+  const handle = kernel.symbols.CreateFileW(ptr(Buffer.from(file + "\0", "utf16le")), 0x80000000, 3, null, 3, 0x80, null)
+  expect(kernel.symbols.GetFileType(handle)).toBe(1)
+  let closed = false
+  return () => {
+    if (closed) return
+    closed = true
+    kernel.symbols.CloseHandle(handle)
+    kernel.close()
+  }
+}

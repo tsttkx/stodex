@@ -1,6 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
-import { WebContent } from "@stodex-ai/core/tool/web-content"
 import * as Tool from "./tool"
 import DESCRIPTION from "./webfetch.txt"
 import { isImageAttachment } from "@/util/media"
@@ -134,6 +133,7 @@ export const WebFetchTool = Tool.define(
             }
           }
 
+          const { WebContent } = yield* Effect.promise(() => import("@stodex-ai/core/tool/web-content"))
           const content = WebContent.decode(fetched.body, contentType)
           const boundOutput = (output: string) =>
             output.length <= MAX_OUTPUT_CHARACTERS

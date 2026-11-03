@@ -7,7 +7,7 @@ import { AbsolutePath } from "@stodex-ai/core/schema"
 import { WorkspaceV2 } from "@stodex-ai/core/workspace"
 import { WebHooks } from "@stodex-ai/schema/web-hooks"
 import { InstanceState } from "@/effect/instance-state"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { WebHooksError } from "../groups/web-hooks"
 
 export const webHooksHandlers = HttpApiBuilder.group(InstanceHttpApi, "webHooks", (handlers) =>

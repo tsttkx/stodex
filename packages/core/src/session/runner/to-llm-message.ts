@@ -9,35 +9,13 @@ import {
   type ProviderMetadata,
   type ToolContent,
 } from "@stodex-ai/llm"
-import { OpenAIResponses } from "@stodex-ai/llm/protocols/openai-responses"
+import { usesReasoningText } from "@stodex-ai/llm/protocols/openai-responses-capabilities"
 import { Schema } from "effect"
 import { quote } from "shell-quote"
 import { SessionMessage } from "../message"
 import { CompactionPrompt } from "../compaction-prompt"
+import { CompactionRecent } from "../compaction-recent"
 import type { FileAttachment } from "../prompt"
-
-const decodeCompactionRecentJSON = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)
-const isCompactionRecent = Schema.is(
-  Schema.Struct({
-    type: Schema.Literal("session-memory-recent-v1"),
-    messages: Schema.Array(
-      Schema.Struct({
-        id: Schema.optional(Schema.String),
-        role: Schema.Literals(["system", "user", "assistant", "tool"]),
-        content: Schema.Array(ContentPart),
-        metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-        native: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-      }),
-    ),
-  }),
-)
-
-const compactionRecent = (value: string) => {
-  const parsed = decodeCompactionRecentJSON(value)
-  if (parsed._tag === "None") return
-  if (!isCompactionRecent(parsed.value)) return
-  return parsed.value.messages.map(Message.make)
-}
 
 const media = (file: FileAttachment): ContentPart => ({
   type: "media",
@@ -221,7 +199,7 @@ const assistant = (message: SessionMessage.Assistant, model?: Model) => {
   const content = message.content.flatMap((item): ContentPart[] => {
     if (item.type === "text") return [{ type: "text", text: item.text }]
     if (item.type === "reasoning")
-      return sameModel || (model !== undefined && OpenAIResponses.usesReasoningText(model))
+      return sameModel || (model !== undefined && usesReasoningText(model))
         ? [
             {
               type: "reasoning",
@@ -336,7 +314,7 @@ function toLLMMessage(message: SessionMessage.Message, model?: Model): Message[]
         typeof compaction.transcriptPath === "string"
           ? compaction.transcriptPath
           : undefined
-      const recent = compactionRecent(message.recent)
+      const recent = CompactionRecent.parse(message.recent)
       return [
         Message.make({
           id: message.id,
@@ -345,7 +323,7 @@ function toLLMMessage(message: SessionMessage.Message, model?: Model): Message[]
             summary: message.summary,
             suppressFollowUpQuestions: message.reason === "auto",
             transcriptPath,
-            recentMessagesPreserved: recent !== undefined,
+            recentMessagesPreserved: CompactionRecent.hasConversationMessages(recent),
           }),
           metadata: message.metadata,
         }),

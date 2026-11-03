@@ -2,6 +2,7 @@ export * as SessionMemoryPrompt from "./session-memory-prompt"
 
 import { join } from "node:path"
 import { Token } from "../../util/token"
+import { CompactionPrompt } from "../compaction-prompt"
 
 const MAX_SECTION_LENGTH = 2_000
 const MAX_TOTAL_SESSION_MEMORY_TOKENS = 12_000
@@ -135,7 +136,7 @@ export async function build(input: { readonly currentNotes: string; readonly not
   return (
     (await updateTemplate(input.configDirectory)).replace(/\{\{(\w+)\}\}/g, (match, key: string) =>
       Object.prototype.hasOwnProperty.call(variables, key) ? variables[key as keyof typeof variables] : match,
-    ) + reminders
+    ) + reminders + "\n\n" + CompactionPrompt.USER_CONSTRAINTS_INSTRUCTION
   )
 }
 

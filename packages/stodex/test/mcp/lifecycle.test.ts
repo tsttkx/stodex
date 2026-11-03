@@ -1863,6 +1863,9 @@ it.instance("unavailable remote server is marked failed without tools", () =>
     expect((yield* mcp.status()).unavailable?.status).toBe("failed")
     expect(yield* mcp.tools()).toEqual({})
   }),
+  // Both HTTP and SSE retry with real 1s/2s backoffs before reporting failure.
+  // Their combined retry budget already exceeds Bun's default 5s test timeout.
+  { timeout: 15_000 },
 )
 
 it.instance("tools() prefixes sanitized server and tool names", () =>

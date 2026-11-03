@@ -1,4 +1,4 @@
-import { APICallError } from "ai"
+import { APICallError } from "@ai-sdk/provider"
 import { STATUS_CODES } from "http"
 import { iife } from "@/util/iife"
 import type { ProviderV2 } from "@stodex-ai/core/provider"

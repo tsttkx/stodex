@@ -18,7 +18,8 @@ import {
 } from "@stodex-ai/core/v1/session"
 
 import { NamedError } from "@stodex-ai/core/util/error"
-import { APICallError, convertToModelMessages, LoadAPIKeyError, type ModelMessage, type UIMessage } from "ai"
+import { APICallError, LoadAPIKeyError } from "@ai-sdk/provider"
+import type { ModelMessage, UIMessage } from "ai"
 import { Database } from "@stodex-ai/core/database/database"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { NotFoundError } from "@/storage/storage"
@@ -405,6 +406,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
   }
 
   const tools = Object.fromEntries(Array.from(toolNames).map((toolName) => [toolName, { toModelOutput }]))
+  const { convertToModelMessages } = yield* Effect.promise(() => import("ai"))
 
   return yield* Effect.promise(() =>
     convertToModelMessages(

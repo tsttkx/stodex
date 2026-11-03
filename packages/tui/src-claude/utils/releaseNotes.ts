@@ -1,4 +1,3 @@
-import axios from 'axios'
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { coerce } from 'semver'
@@ -90,6 +89,7 @@ export async function fetchAndStoreChangelog(): Promise<void> {
     return
   }
 
+  const { default: axios } = await import('axios')
   const response = await axios.get(RAW_CHANGELOG_URL)
   if (response.status === 200) {
     const changelogContent = response.data

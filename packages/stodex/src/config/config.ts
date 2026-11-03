@@ -4,9 +4,10 @@ import { serviceUse } from "@stodex-ai/core/effect/service-use"
 import path from "path"
 import { fileURLToPath, pathToFileURL } from "url"
 import os from "os"
-import { mergeDeep } from "remeda"
+import { mergeDeep } from "remeda/operations/mergeDeep"
 import { Global } from "@stodex-ai/core/global"
 import { ConfigDirectory } from "@stodex-ai/core/config/directory"
+import { ConfigUserFile } from "@stodex-ai/core/config/user-file"
 import fsNode from "fs/promises"
 import { Flag, truthy } from "@stodex-ai/core/flag/flag"
 import { Auth } from "../auth"
@@ -28,8 +29,7 @@ import { ConfigClaudeSettings } from "@stodex-ai/core/config/claude-settings"
 import { RemoteAuthError } from "@stodex-ai/core/v1/config/error"
 import { ConfigPermissionV1 } from "@stodex-ai/core/v1/config/permission"
 import { ConfigPluginV1 } from "@stodex-ai/core/v1/config/plugin"
-import { ConfigAgent } from "./agent"
-import { ConfigCommand } from "./command"
+import type { ConfigAgent } from "./agent"
 import { ConfigManaged } from "./managed"
 import { ConfigParse } from "./parse"
 import { ConfigPaths } from "./paths"
@@ -74,6 +74,10 @@ function normalizeLoadedConfig(data: unknown) {
   delete copy.hooks
   delete copy.allowedHttpHookUrls
   delete copy.httpHookAllowedEnvVars
+  if (Object.hasOwn(copy, "snapshots")) {
+    copy.snapshot = copy.snapshots
+    delete copy.snapshots
+  }
   const hadLegacy = "theme" in copy || "keybinds" in copy || "tui" in copy
   if (!hadLegacy) return copy
   delete copy.theme
@@ -207,14 +211,6 @@ export class Service extends Context.Service<Service, Interface>()("@stodex/Conf
 
 export const use = serviceUse(Service)
 
-function globalConfigFile() {
-  const candidates = ["stodex.jsonc", "stodex.json"].map((file) => path.join(Global.make().config, file))
-  for (const file of candidates) {
-    if (existsSync(file)) return file
-  }
-  return candidates[0]
-}
-
 export function localConfigFile(directory: string) {
   const candidates = ["stodex.jsonc", "stodex.json"].map((name) => path.join(directory, ".stodex", name))
   return candidates.find((file) => existsSync(file)) ?? candidates[1]!
@@ -246,6 +242,15 @@ function writableGlobal(info: Info) {
   return next
 }
 
+// Preserve the file's spelling so Core and the legacy snapshot service see the same update.
+function patchSettings(text: string, raw: unknown, patch: ReturnType<typeof writable>) {
+  if (!Object.hasOwn(patch, "snapshot") || !isRecord(raw) || !Object.hasOwn(raw, "snapshots"))
+    return patchJsonc(text, patch)
+  const current = { ...patch, snapshots: patch.snapshot }
+  if (!Object.hasOwn(raw, "snapshot")) delete current.snapshot
+  return patchJsonc(text, current)
+}
+
 function normalizeAgentModelReset(config: Info): Info {
   if (!config.agent) return config
   return {
@@ -271,7 +276,7 @@ const layer = Layer.effect(
 
     const readConfigFile = (filepath: string) => fs.readFileStringSafe(filepath).pipe(Effect.orDie)
 
-    const writeConfig = Effect.fnUntraced(function* (file: string, change: (text: string) => string) {
+    const writeConfig = Effect.fnUntraced(function* (file: string, change: (text: string, raw: unknown) => string) {
       return yield* flock
         .withLock(
           Effect.gen(function* () {
@@ -281,8 +286,9 @@ const layer = Layer.effect(
             )
             // Decode the legacy view for validation, but persist the original document:
             // other readers own V2 fields, and substitutions must never be written back.
-            ConfigParse.schema(ConfigV1.Info, normalizeLoadedConfig(ConfigParse.jsonc(before, file)), file)
-            const updated = change(before)
+            const raw = ConfigParse.jsonc(before, file)
+            ConfigParse.schema(ConfigV1.Info, normalizeLoadedConfig(raw), file)
+            const updated = change(before, raw)
             const info = ConfigParse.schema(
               ConfigV1.Info,
               normalizeLoadedConfig(ConfigParse.jsonc(updated, file)),
@@ -413,7 +419,7 @@ const layer = Layer.effect(
     })
 
     const permissionSourceFile = Effect.fnUntraced(function* (source: PermissionSource) {
-      if (source === "userSettings") return globalConfigFile()
+      if (source === "userSettings") return yield* ConfigUserFile.select(fs, Global.make().config, "stodex.jsonc")
       const ctx = yield* InstanceState.context
       const dir = source === "localSettings" ? path.join(ctx.directory, ".stodex") : ctx.directory
       const candidates = ["stodex.jsonc", "stodex.json"].map((name) => path.join(dir, name))
@@ -459,9 +465,14 @@ const layer = Layer.effect(
       let result: Info = {}
       // Avoid creating a default file when configuration is explicitly routed elsewhere.
       if (!Flag.STODEX_CONFIG && !Flag.STODEX_CONFIG_DIR && !Flag.STODEX_CONFIG_CONTENT) {
-        const file = globalConfigFile()
-        if (!existsSync(file)) {
-          yield* fs.writeWithDirs(file, JSON.stringify({}, null, 2)).pipe(Effect.catch(() => Effect.void))
+        const directory = Global.make().config
+        const file = path.join(directory, "stodex.jsonc")
+        if (!existsSync(file) && !existsSync(path.join(directory, "stodex.json"))) {
+          // Another process may install the user's configuration after the check.
+          yield* fs.ensureDir(directory).pipe(
+            Effect.andThen(fs.writeFileString(file, "{}", { flag: "wx" })),
+            Effect.catch(() => Effect.void),
+          )
         }
       }
       result = mergeConfig(result, yield* loadFile(path.join(Global.make().config, "stodex.json"), env))
@@ -701,18 +712,35 @@ const layer = Layer.effect(
             )
           deps.push(dep)
 
-          result.command = mergeDeep(result.command ?? {}, yield* Effect.promise(() => ConfigCommand.load(dir)))
-          result.agent = mergeDeep(
-            result.agent ?? {},
-            yield* Effect.promise(() => ConfigAgent.load(dir, reportAgentParseError)),
+          // An empty config directory has no Markdown or plugin trees to walk. If we cannot
+          // list the directory, let the original scanners decide what is accessible.
+          const names = yield* fs.readDirectoryEntries(dir).pipe(
+            Effect.map((entries) => new Set(entries.map((entry) => entry.name.toLowerCase()))),
+            Effect.orElseSucceed(() => undefined),
           )
-          result.agent = mergeDeep(
-            result.agent ?? {},
-            yield* Effect.promise(() => ConfigAgent.loadMode(dir, reportAgentParseError)),
-          )
+          const has = (name: string) => !names || names.has(name) || names.has(name + "s")
+          result.command ??= {}
+          result.agent ??= {}
+          if (has("command")) {
+            const { ConfigCommand } = yield* Effect.promise(() => import("./command"))
+            result.command = mergeDeep(result.command, yield* Effect.promise(() => ConfigCommand.load(dir)))
+          }
+          if (has("agent") || has("mode")) {
+            const { ConfigAgent } = yield* Effect.promise(() => import("./agent"))
+            if (has("agent"))
+              result.agent = mergeDeep(
+                result.agent,
+                yield* Effect.promise(() => ConfigAgent.load(dir, reportAgentParseError)),
+              )
+            if (has("mode"))
+              result.agent = mergeDeep(
+                result.agent,
+                yield* Effect.promise(() => ConfigAgent.loadMode(dir, reportAgentParseError)),
+              )
+          }
           // Auto-discovered plugins under project config directories are already local files, so ConfigPlugin.load
           // returns normalized Specs and we only need to attach origin metadata here.
-          const list = yield* Effect.promise(() => ConfigPlugin.load(dir))
+          const list = has("plugin") ? yield* Effect.promise(() => ConfigPlugin.load(dir)) : []
           yield* mergePluginOrigins(dir, list)
         }
 
@@ -949,7 +977,7 @@ const layer = Layer.effect(
     const update = Effect.fn("Config.update")(function* (config: Info) {
       const dir = yield* InstanceState.directory
       const file = localConfigFile(dir)
-      yield* writeConfig(file, (before) => patchJsonc(before, writable(normalizeAgentModelReset(config))))
+      yield* writeConfig(file, (before, raw) => patchSettings(before, raw, writable(normalizeAgentModelReset(config))))
     })
 
     const invalidate = Effect.fn("Config.invalidate")(function* (scope?: "project") {
@@ -958,9 +986,9 @@ const layer = Layer.effect(
     })
 
     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (config: Info) {
-      const file = globalConfigFile()
+      const file = yield* ConfigUserFile.select(fs, Global.make().config, "stodex.jsonc")
       const patch = writableGlobal(normalizeAgentModelReset(config))
-      const result = yield* writeConfig(file, (before) => patchJsonc(before, patch))
+      const result = yield* writeConfig(file, (before, raw) => patchSettings(before, raw, patch))
       if (result.changed) yield* invalidate()
       return result
     })

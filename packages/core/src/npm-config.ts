@@ -1,10 +1,6 @@
 export * as NpmConfig from "./npm-config"
 
 import { fileURLToPath } from "url"
-// @ts-expect-error npm does not publish types for this internal config API.
-import Config from "@npmcli/config"
-// @ts-expect-error npm does not publish types for this internal config API.
-import { definitions, flatten, nerfDarts, shorthands } from "@npmcli/config/lib/definitions/index.js"
 import { Effect } from "effect"
 
 const npmPath = fileURLToPath(new URL("..", import.meta.url))
@@ -12,6 +8,12 @@ const npmPath = fileURLToPath(new URL("..", import.meta.url))
 export const load = (dir: string) =>
   Effect.tryPromise({
     try: async () => {
+      // Ordinary sessions use the service without installing packages. Loading
+      // npm's CLI configuration graph belongs to the actual install/update path.
+      // @ts-expect-error npm does not publish types for this internal config API.
+      const { default: Config } = await import("@npmcli/config")
+      // @ts-expect-error npm does not publish types for this internal config API.
+      const { definitions, flatten, nerfDarts, shorthands } = await import("@npmcli/config/lib/definitions/index.js")
       const config = new Config({
         npmPath,
         cwd: dir,

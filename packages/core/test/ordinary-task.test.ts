@@ -855,6 +855,9 @@ describe("OrdinaryTask production lifecycle", () => {
       return env.run((ctx) => Effect.gen(function* () {
         const job = yield* env.launch(ctx)
         yield* ctx.jobs.wait({ id: job.id }).pipe(Effect.timeout("5 seconds"))
+        // Execution completion precedes notification persistence. Compare the
+        // durable task only after its original delivery has finished writing it.
+        yield* waitNotification(ctx.db, ctx.events, job.id).pipe(Effect.timeout("5 seconds"))
         yield* ctx.execution.wait(ctx.parent.id)
         const saved = yield* SessionAgentTask.get(ctx.db, job.id)
         if (!saved || saved.state !== "settled") return yield* Effect.die("Expected a settled task")

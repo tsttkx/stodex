@@ -10,7 +10,7 @@ import { ulid } from "ulid"
 import { createHash } from "crypto"
 import { migrateCoordinatorDatabase } from "./coordinator-migrations"
 import { signalCoordinatorProject } from "./coordinator-signal"
-import { clampMaxConcurrency } from "@stodex-ai/workflow-engine"
+import { clampMaxConcurrency } from "@stodex-ai/workflow-engine/concurrency"
 
 export type DispatchRole = "worker" | "reviewer" | "architect"
 export type PublicTaskStatus = "pending" | "running" | "pending_review" | "completed" | "blocked" | "cancelled"

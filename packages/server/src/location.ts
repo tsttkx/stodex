@@ -1,5 +1,5 @@
 import { Location } from "@stodex-ai/core/location"
-import { LocationServiceMap } from "@stodex-ai/core/location-services"
+import { LocationServiceMap } from "@stodex-ai/core/location-service-map"
 import { AbsolutePath } from "@stodex-ai/core/schema"
 import { WorkspaceV2 } from "@stodex-ai/core/workspace"
 import { PtyID } from "@stodex-ai/core/pty/schema"

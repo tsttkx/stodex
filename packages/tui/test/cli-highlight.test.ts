@@ -15,3 +15,13 @@ test('concurrent syntax highlighting consumers reuse the same lazy load', async 
   expect(highlighter?.supportsLanguage('typescript')).toBe(true)
   expect(highlighter?.highlight('const count = 1', { language: 'typescript' })).toContain('count')
 })
+
+test('permission Markdown retains lazy language loading and concurrent reuse', async () => {
+  const { getCliHighlightPromise, getLanguageName } = await import('../src-ink/claude/cliHighlight')
+  const first = getCliHighlightPromise()
+  expect(getCliHighlightPromise()).toBe(first)
+  expect((await first)?.supportsLanguage('typescript')).toBe(true)
+  expect(await getLanguageName('example.ts')).toBe('TypeScript')
+  expect(await getLanguageName('README')).toBe('unknown')
+  expect((await first)?.highlight('const count = 1', { language: 'typescript' })).toContain('count')
+})

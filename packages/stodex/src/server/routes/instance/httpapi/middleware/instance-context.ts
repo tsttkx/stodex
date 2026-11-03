@@ -52,7 +52,19 @@ function provideInstanceContext<E>(
         }))
       if (!valid) return HttpServerResponse.empty({ status: 403 })
     }
-    const ctx = yield* store.load({ directory: route.directory })
+    // The catalog starts at placement and rejoins after plugin config hooks.
+    // These reads use configuration, persisted rows and the event bridge.
+    // The session PATCH handler checks the decoded payload before any mutation.
+    const read = request.method === "GET"
+    const sessionPatch = !route.workspaceID && request.method === "PATCH" && /^\/session\/ses_[\w-]+$/.test(url.pathname)
+    const ctx = yield* read && url.pathname === "/config/providers"
+      ? store.placement({ directory: route.directory })
+      : sessionPatch || (read && !route.workspaceID && (
+        ["/agent", "/permission", "/question", "/session/status", "/event",
+          "/experimental/coordinator/state", "/experimental/dynamic-workflow/state"].includes(url.pathname) ||
+        /^\/config\/permission-source\/(?:userSettings|projectSettings|localSettings)$/.test(url.pathname) ||
+        /^\/session\/ses_[\w-]+(?:\/(?:children|todo|message))?$/.test(url.pathname)
+      )) ? store.configured({ directory: route.directory }) : store.load({ directory: route.directory })
     return yield* effect.pipe(
       Effect.provideService(InstanceRef, ctx),
       Effect.provideService(WorkspaceRef, route.workspaceID),

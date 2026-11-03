@@ -199,7 +199,7 @@ test("Plan approval cannot skip its queued mode save when a later keyboard choic
   } finally { gate.resolve(); harness.dispose() }
 })
 
-test("a lightweight session refresh invalidates metadata completeness before the next mode write", async () => {
+test("a mode write after a lightweight refresh preserves fork metadata without reloading it", async () => {
   let lightweight = false
   const forkTranscript = { messages: [], systemPrompt: "Inherited context" }
   const harness = permissionHarness({
@@ -214,10 +214,28 @@ test("a lightweight session refresh invalidates metadata completeness before the
     await waitFor(() => !harness.state().sessions.find(session => session.id === "permission-session")?.metadata?.forkTranscript)
     harness.actions().cyclePermissionMode()
     await waitFor(() => harness.state().permissionMode === "acceptEdits")
-    expect(harness.reads()).toBe(reads + 1)
+    expect(harness.reads()).toBe(reads)
     expect(harness.saved().metadata?.forkTranscript).toEqual(forkTranscript)
     expect(harness.saved().metadata?.evidence).toEqual({ retained: true })
   } finally { harness.dispose() }
+})
+
+test("permission writes use a narrow payload and hydrate concurrent server metadata from the response", async () => {
+  const gate = Promise.withResolvers<void>()
+  const harness = permissionHarness({ update: async () => { await gate.promise } })
+  const forkTranscript = { messages: [{ role: "user", content: "Inherited history" }] }
+  const teamTaskBinding = { teamName: "live-team", listID: "live-list", leadSessionID: "permission-session" }
+  try {
+    await waitFor(() => harness.payloads.length === 1)
+    expect(harness.payloads[0]).toEqual({ permissionMode: "default", permission: permissionModeRules("default") })
+    expect(harness.state().sessions.find(item => item.id === "permission-session")?.metadata?.teamTaskBinding).toBeUndefined()
+    harness.updateMetadataFromServer({ teamTaskBinding, forkTranscript, unrelated: { retained: true } })
+    gate.resolve()
+    await harness.ready()
+    await waitFor(() => harness.state().sessions.find(item => item.id === "permission-session")?.metadata?.teamTaskBinding !== undefined)
+    expect(harness.saved().metadata).toMatchObject({ permissionMode: "default", teamTaskBinding, forkTranscript, unrelated: { retained: true } })
+    expect(harness.state().sessions.find(item => item.id === "permission-session")?.metadata).toMatchObject(harness.saved().metadata!)
+  } finally { gate.resolve(); harness.dispose() }
 })
 
 test("failed plan mode save restores the confirmed mode and prevents pending prompts", async () => {
@@ -584,6 +602,7 @@ function permissionHarness(options: {
 } = {}) {
   let saved: Session = options.session ?? { ...session("permission-session"), agent: "general" }
   const updates: string[] = []
+  const payloads: Record<string, unknown>[] = []
   const prompts: Record<string, unknown>[] = []
   const replies: string[] = []
   const operations: string[] = []
@@ -608,13 +627,15 @@ function permissionHarness(options: {
       if (url.pathname === "/session") return Response.json([options.list?.(saved) ?? saved])
       if (url.pathname === `/session/${saved.id}/children`) return Response.json([])
       if (url.pathname === `/session/${saved.id}` && value.method === "PATCH") {
-        const body = await value.json() as { metadata: Record<string, unknown>; permission: Session["permission"] }
-        const mode = String(body.metadata.permissionMode)
+        const body = await value.json() as { permissionMode?: string; metadata?: Record<string, unknown>; permission: Session["permission"] }
+        payloads.push(body)
+        const mode = String(body.permissionMode ?? body.metadata?.permissionMode)
         updates.push(mode)
         operations.push(`mode:${mode}`)
         const failure = await options.update?.(mode)
         if (failure) return failure
-        saved = { ...saved, ...body }
+        saved = { ...saved, permission: body.permission,
+          metadata: { ...(body.metadata ?? saved.metadata), ...(body.permissionMode ? { permissionMode: body.permissionMode } : {}) } }
         return Response.json(saved)
       }
       if (url.pathname === `/session/${saved.id}`) { reads++; return options.read?.(value) ?? Response.json(saved) }
@@ -647,7 +668,10 @@ function permissionHarness(options: {
     stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false,
   })
   return {
-    updates, prompts, replies, operations, history, saved: () => saved, reads: () => reads,
+    updates, payloads, prompts, replies, operations, history, saved: () => saved, reads: () => reads,
+    updateMetadataFromServer: (metadata: Record<string, unknown>) => {
+      saved = { ...saved, metadata: { ...saved.metadata, ...metadata } }
+    },
     publishNotice: (text: string) => {
       const id = `notice-${history.length}`
       history.push({ type: "synthetic", sessionID: saved.id, id, text, time: { created: history.length + 1 } })
@@ -782,8 +806,9 @@ test("resuming a session removes persisted plan rules when switching to acceptEd
     const updates = requests.filter((item) => item.path === `/session/${existing.id}` && item.method === "PATCH")
     const defaultPermission = updates[0]?.body?.permission
     const acceptEditsPermission = updates.at(-1)?.body?.permission
-    expect(updates[0]?.body?.metadata).toEqual({ permissionMode: "default" })
-    expect(updates.at(-1)?.body?.metadata).toEqual({ permissionMode: "acceptEdits" })
+    expect(updates[0]?.body?.permissionMode).toBe("default")
+    expect(updates.at(-1)?.body?.permissionMode).toBe("acceptEdits")
+    expect(updates.every(update => update.body?.metadata === undefined)).toBe(true)
     expect(defaultPermission).not.toContainEqual({
       permission: "coordinator_execution",
       pattern: "*",

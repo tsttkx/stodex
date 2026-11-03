@@ -6,9 +6,8 @@ import { computeUnseenDivider } from '../src-claude/components/FullscreenLayout.
 import type { MessageActionsNav as ClaudeMessageActionsNav, MessageActionsState as ClaudeMessageActionsState } from '../src-claude/components/messageActions.js'
 import type { Message } from '../src-claude/types/message.js'
 import { Messages as ClaudeMessages } from '../src-claude/stodex/runtime.js'
-import { adaptMessageBundles, stablePrefix } from '../src-claude/stodex/message-adapter.js'
+import { adaptMessageBundles, stablePrefix, stableUUID } from '../src-claude/stodex/message-adapter.js'
 import { presentationToolsFor } from '../src-claude/stodex/presentation-tools.js'
-import { MessageResponse } from './message-response.js'
 import {
   isNavigableMessage,
   isExpandableMessage,
@@ -36,6 +35,8 @@ export type TranscriptLocalOutput = {
   id: number
   sessionID?: string
   afterMessageID?: string | null
+  order?: number
+  createdAt?: number
   content?: React.ReactNode
   messages?: Message[]
 }
@@ -176,8 +177,22 @@ export const Transcript = React.memo(function Transcript({
     () => adaptMessageBundles(messages, hookActivities),
     [hookActivities, messages],
   )
+  const anchored = React.useMemo(() => {
+    const rows = new Map<string | null | undefined, Message[]>()
+    for (const output of localOutputs.toSorted((a, b) => (a.order ?? a.id) - (b.order ?? b.id))) {
+      const group = rows.get(output.afterMessageID) ?? []
+      group.push(...(output.messages ?? []))
+      if (output.content !== undefined) group.push({
+        type: 'system', subtype: 'local_ui', element: output.content,
+        uuid: stableUUID(`local-ui:${output.order ?? output.id}:${output.id}`),
+        timestamp: new Date(output.createdAt ?? output.id).toISOString(),
+      })
+      rows.set(output.afterMessageID, group)
+    }
+    return rows
+  }, [localOutputs])
   const displayedMessages = React.useMemo(() => [
-    ...localOutputs.flatMap(output => output.afterMessageID === null ? output.messages ?? [] : []),
+    ...(anchored.get(null) ?? []),
     ...adapted.messages.flatMap((message, index) => {
       const messageID = adapted.messageIDByUUIDPrefix.get(stablePrefix(message.uuid))
       if (!messageID) return [message]
@@ -188,11 +203,11 @@ export const Transcript = React.memo(function Transcript({
       if (nextMessageID === messageID) return [message]
       return [
         message,
-        ...localOutputs.flatMap(output => output.afterMessageID === messageID ? output.messages ?? [] : []),
+        ...(anchored.get(messageID) ?? []),
       ]
     }),
-    ...localOutputs.flatMap(output => output.afterMessageID === undefined ? output.messages ?? [] : []),
-  ], [adapted.messageIDByUUIDPrefix, adapted.messages, localOutputs])
+    ...(anchored.get(undefined) ?? []),
+  ], [adapted.messageIDByUUIDPrefix, adapted.messages, anchored])
   const unseenDivider = React.useMemo(() => {
     if (dividerIndex === undefined || dividerIndex === null) return undefined
     const messageIDs = new Set(messages.slice(dividerIndex).map(message => message.info.id))
@@ -357,11 +372,6 @@ export const Transcript = React.memo(function Transcript({
         hideLogo
       />
       </ClaudeTranscriptBoundary>
-      {localOutputs.flatMap(output => output.content === undefined ? [] : [
-        <MessageResponse key={`local:${output.id}`}>
-          <Box flexDirection="column" flexShrink={0}>{output.content}</Box>
-        </MessageResponse>,
-      ])}
     </>
   )
 })

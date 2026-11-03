@@ -26,6 +26,7 @@ import { QueryBoolean } from "./query"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 import { ModelV2 } from "@stodex-ai/core/model"
 import { Goal } from "@stodex-ai/schema/goal"
+import { Agent } from "@stodex-ai/schema/agent"
 
 const root = "/session"
 export const ListQuery = Schema.Struct({
@@ -56,6 +57,7 @@ export const UpdatePayload = Schema.Struct({
   title: Schema.optional(Schema.String),
   metadata: Schema.optional(Session.Metadata),
   permission: Schema.optional(PermissionV1.Ruleset),
+  permissionMode: Schema.optional(Agent.PermissionMode),
   time: Schema.optional(
     Schema.Struct({
       archived: Schema.optional(Session.ArchivedTimestamp),

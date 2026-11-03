@@ -996,24 +996,34 @@ for (const width of [390, 1280, 1920]) {
     await details.click()
     await expect(card).toBeVisible()
     await page.keyboard.press("Escape")
-    const opened = page.context().waitForEvent("page")
-    await header.getByRole("button", { name: "New tab", exact: true }).click()
-    const draft = await opened
-    await expect(page).toHaveURL(href(other.id))
-    await expect(draft).toHaveURL(/new-session\?draftId=/)
-    const draftHeader = draft.locator('[data-component="web-session-header"]')
-    await expect(draftHeader.getByRole("button")).toHaveCount(3)
-    await draftHeader.getByRole("button", { name: "Session details", exact: true }).click()
-    await expect(draft.locator(".web-session-card-popup")).toContainText("Session details will appear here")
-    await draft.keyboard.press("Escape")
-    const secondOpened = page.context().waitForEvent("page")
-    await draftHeader.getByRole("button", { name: "New tab", exact: true }).click()
-    const secondDraft = await secondOpened
-    await expect(secondDraft).toHaveURL(/new-session\?draftId=/)
-    expect(secondDraft.url()).not.toBe(draft.url())
-    await expect(secondDraft.locator('[data-component="web-session-header"]')).toHaveCount(1)
-    await secondDraft.close()
-    await draft.close()
+    const verifyBrowser = async () => {
+      const before = page.url()
+      const count = page.context().pages().length
+      const add = header.getByRole("button", { name: "New tab", exact: true })
+      await add.click()
+      const browser = page.locator('[data-component="web-browser-tab"]:visible')
+      await expect(browser).toBeVisible()
+      await expect(add).toBeHidden()
+      await expect(page).toHaveURL(before)
+      expect(page.context().pages()).toHaveLength(count)
+      await page.route("https://sidebar-example.test/**", route =>
+        route.fulfill({ contentType: "text/html", body: "<body>Page inside the sidebar</body>" }),
+      )
+      const address = browser.getByRole("textbox")
+      await address.fill("https://sidebar-example.test/loaded")
+      await address.press("Enter")
+      await expect(browser.frameLocator("iframe").locator("body")).toHaveText("Page inside the sidebar")
+      await page.locator('[data-slot="tabs-trigger-wrapper"][data-value^="browser:"]:visible').getByRole("button", { name: "Close tab" }).click()
+      await expect(browser).toHaveCount(0)
+      await expect(add).toBeVisible()
+    }
+    await verifyBrowser()
+    await page.goto(`/new-session?serverKey=${base64Encode(fixture.serverKey)}&directory=${encodeURIComponent(current.directory)}`)
+    await expect(page).toHaveURL(/new-session\?draftId=/)
+    await header.getByRole("button", { name: "Session details", exact: true }).click()
+    await expect(card).toContainText("Session details will appear here")
+    await page.keyboard.press("Escape")
+    await verifyBrowser()
   })
 }
 
@@ -1050,12 +1060,12 @@ test("session menu renames, pins and copies the current chat and details work af
   await header.locator('[data-action="subagents-menu"]').click()
   await expect(page.locator(".web-session-card-popup")).toBeVisible()
   await page.keyboard.press("Escape")
-  const opened = context.waitForEvent("page")
+  const count = context.pages().length
   await page.keyboard.press("Control+Shift+B")
-  const draft = await opened
-  await expect(draft).toHaveURL(/new-session\?draftId=/)
+  await expect(page.locator('[data-component="web-browser-tab"]:visible')).toBeVisible()
+  await expect(header.getByRole("button", { name: "New tab", exact: true })).toBeHidden()
   await expect(page).toHaveURL(href(sessionID))
-  await draft.close()
+  expect(context.pages()).toHaveLength(count)
 })
 
 test("header archive updates only the current session and opens a draft", async ({ page }) => {

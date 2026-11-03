@@ -69,7 +69,9 @@ import { LocationServiceMap, locationServiceMapLayer } from "@stodex-ai/core/loc
 import {
   bindCoordinatorSession,
   claimCoordinatorDispatch,
+  claimCoordinatorOutbox,
   commitTaskArtifact,
+  completeCoordinatorOutbox,
   confirmCoordinatorDispatch,
   createCoordinatorExecution,
   finishCoordinatorJob,
@@ -2216,6 +2218,24 @@ for (const mode of ["pass", "fail", "legacy", "empty", "unbound", "stale", "miss
         commitTaskArtifact(task, "worker-job")
         const dispatch = issueTaskDispatch(execution.id, "t-001", task, "reviewer")
         writeTaskRuntime(execution, runtime)
+        // Submission validates the committed manifest as well as dispatch ownership.
+        // This task declares no files, but still needs its durable publication receipt.
+        const manifestPath = path.join(execution.directory, "artifacts", "t-001", "attempt-manifest.json")
+        const manifest = JSON.stringify({
+          schema_version: 4,
+          task_id: "t-001",
+          attempt: task.artifact_revision,
+          worker_job_id: "worker-job",
+          files: [],
+        })
+        yield* Effect.promise(() => Bun.write(manifestPath, manifest))
+        writeTaskRuntime(execution, runtime, undefined, { outbox: [{
+          kind: "publish_file", source: manifestPath, target: manifestPath,
+          task_id: "t-001", artifact_revision: task.artifact_revision!, commit_artifact: true,
+          expected_sha256: new Bun.CryptoHasher("sha256").update(manifest).digest("hex"),
+        }] })
+        const publication = claimCoordinatorOutbox(execution, "review-test-publication", 30_000, ["publish_file"])[0]!
+        completeCoordinatorOutbox(execution, publication, "review-test-publication")
         if (mode !== "unbound") {
           expect(claimCoordinatorDispatch(dir, dispatch, "reviewer", session.id).ok).toBe(true)
           const ownership = registerCoordinatorJob({

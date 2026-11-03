@@ -19,7 +19,7 @@ import type { SessionMessage } from "../message"
 import type { SubagentPolicy } from "../subagent-policy"
 import { SessionSchema } from "../schema"
 import type { ContextSnapshotDecodeError, MessageDecodeError } from "../error"
-import { SessionRunnerModel } from "./model"
+import type { SessionRunnerModel } from "./model"
 import type { SystemContext } from "../../system-context/index"
 import type { ToolOutputStore } from "../../tool-output-store"
 import type { SessionContext } from "@stodex-ai/schema/session-context"
@@ -47,7 +47,7 @@ export class TaskExecutionError extends Schema.TaggedErrorClass<TaskExecutionErr
 
 export class CompactionFailedError extends Schema.TaggedErrorClass<CompactionFailedError>()(
   "SessionRunner.CompactionFailedError",
-  { sessionID: SessionSchema.ID },
+  { sessionID: SessionSchema.ID, message: Schema.optional(Schema.String) },
 ) {}
 
 export class SummaryFailedError extends Schema.TaggedErrorClass<SummaryFailedError>()("SessionRunner.SummaryFailedError", {
@@ -174,6 +174,8 @@ export type RunTurn = (
 >
 
 export interface Interface {
+  /** Materializes the Location's execution services without opening or running a Session. */
+  readonly prepare?: Effect.Effect<void>
   /** Runs a Workflow fork with the source Location's isolation services. */
   readonly fork?: (input: SessionFork.Input & { readonly isolation?: "worktree" }) => Effect.Effect<SessionFork.Result & { worktree?: Worktree }, unknown>
   /** One provider turn used by the same query owner after a checkout move. */

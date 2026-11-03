@@ -2,7 +2,7 @@ import { MoveSession } from "@stodex-ai/core/control-plane/move-session"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { RootHttpApi } from "../api"
+import { RootHttpApi } from "../runtime-api"
 import { ApiMoveSessionError, MoveSessionPayload } from "../groups/control-plane"
 
 export const controlPlaneHandlers = HttpApiBuilder.group(RootHttpApi, "controlPlane", (handlers) =>

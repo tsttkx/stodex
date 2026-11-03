@@ -799,7 +799,7 @@ test.each(["host", "child"].flatMap(scope => [false, true].flatMap(restored =>
       isMessageSelectorVisible={false} conversationId={session.id} screen={verbose ? "transcript" : "prompt"}
       streamingToolUses={[]} isLoading={false} hideLogo />
   </ClaudeAppStateProvider>)
-  expect(output).toContain("✻Conversationcompacted")
+  expect(output).toContain(scope === "host" ? "/compact" : "✻Conversationcompacted")
   expect(output).not.toContain("forhistory")
   expect(output).not.toContain("~110,000")
   expect(output).toContain("Referencedfilesummary.md")
@@ -807,10 +807,93 @@ test.each(["host", "child"].flatMap(scope => [false, true].flatMap(restored =>
   for (const text of ["VISIBLE_USER_INPUT", "VISIBLE_REPLY", "VISIBLE_NOTIFICATION", "VISIBLE_COMMAND_OUTPUT", "VISIBLE_PROVIDER_ERROR", "VISIBLE_COMPACT_ERROR"]) {
     expect(output).toContain(text)
   }
-  expect(output).not.toMatch(/INTERNAL_|system-reminder|Preview|Calledthereadtool|Resultofcalling/)
+  if (verbose) expect(output).toContain("INTERNAL_COMPACT_SUMMARY")
+  else expect(output).not.toContain("INTERNAL_COMPACT_SUMMARY")
+  expect(output).not.toMatch(/INTERNAL_PREVIEW|INTERNAL_FILE_BODY|INTERNAL_TOOL_SCHEMA|system-reminder|Preview|Calledthereadtool|Resultofcalling/)
   expect(JSON.stringify(history)).toBe(saved)
   expect(JSON.stringify(bundles)).toBe(before)
   expect(adaptMessageBundles(bundles)).toBe(adapted)
+})
+
+test.each([false, true])("compact transcript suppresses synthetic metadata gaps in verbose=%s", async (verbose) => {
+  const bundles = adaptSessionMessages([
+    { type: "user", id: "spacing-command", text: "<command-message>co,</command-message>", time: { created: 1 } },
+    { type: "assistant", id: "synthetic-interrupt", agent: "general", model: { providerID: "test", id: "<synthetic>" },
+      time: { created: 2, completed: 3 }, content: [], error: { type: "unknown", message: "Provider turn interrupted" } },
+    { type: "assistant", id: "empty-reply", agent: "general", model: { providerID: "test", id: "<synthetic>" },
+      time: { created: 4, completed: 5 }, content: [{ type: "text", id: "empty", text: " \n " }] },
+    { type: "compaction", id: "spacing-boundary", reason: "auto", summary: "Actual summary", recent: "", time: { created: 6 } },
+    { type: "synthetic", id: "spacing-file", sessionID: "spacing", text: "restored", time: { created: 7 },
+      metadata: { compactionAttachment: { type: "file", filename: "notes.md", result: { type: "text", value: "one" } } } },
+    { type: "assistant", id: "real-reply", agent: "general", model: { providerID: "test", id: "real-model" },
+      time: { created: 8, completed: 9 }, content: [{ type: "text", id: "real-text", text: "REAL_REPLY" }] },
+  ], undefined)
+  const adapted = adaptMessageBundles(bundles)
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={verbose}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="spacing" screen={verbose ? "transcript" : "prompt"}
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>, true)
+  const lines = output.split("\n")
+  const command = lines.findIndex(line => line.includes("/co,"))
+  if (verbose) {
+    expect(command).toBeGreaterThanOrEqual(0)
+    expect(lines[command + 1]).toContain("Interrupted")
+  }
+  const boundary = lines.findIndex(line => line.includes("Conversation compacted"))
+  if (!verbose) expect(lines[boundary + 1]).toContain("Read notes.md")
+  else {
+    expect(output).toContain("Compact summary")
+    expect(output).toContain("Actual summary")
+    const file = lines.findIndex(line => line.includes("Read notes.md"))
+    expect(file).toBeGreaterThan(lines.findIndex(line => line.includes("Actual summary")))
+    expect(lines[file - 1]?.trim()).not.toBe("")
+  }
+  expect(output).not.toContain("<synthetic>")
+  expect(output).not.toMatch(/\n\s*\n\s*\n/)
+  if (verbose) expect(output).toContain("real-model")
+})
+
+test.each([false, true])("internal assistant notices never borrow model metadata, localCommand=%s", async (localCommand) => {
+  const bundles = adaptSessionMessages([
+    { type: "user", id: "notice-command", text: "<command-message>summary</command-message>", time: { created: 1 } },
+    { type: "synthetic", id: "notice-output", sessionID: "notice", text: "VISIBLE_INTERNAL_NOTICE", time: { created: 2 },
+      metadata: { displayRole: "assistant", memoryCommandOutput: localCommand } },
+  ], undefined)
+  const adapted = adaptMessageBundles(bundles)
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="notice" screen="transcript"
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>, true)
+  const lines = output.split("\n")
+  const command = lines.findIndex(line => line.includes("/summary"))
+  expect(output).toContain("VISIBLE_INTERNAL_NOTICE")
+  expect(output).not.toMatch(/unknown|\d+:\d+ [AP]M/)
+  expect(lines.slice(command + 1).filter(line => line.trim() === "").length).toBeLessThanOrEqual(1)
+  expect(bundles[1]?.info).toMatchObject({ modelID: "unknown" })
+})
+
+test.each([
+  { recent: "", retained: false },
+  { recent: "legacy text", retained: false },
+  { recent: '{"type":"session-memory-recent-v1"', retained: false },
+  { recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [] }), retained: false },
+  { recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{ role: "invalid", content: [] }] }), retained: false },
+  { recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{ role: "user", content: [{ type: "text", text: "STORED_OUTPUT_REFERENCE" }], metadata: { compactionAttachmentPart: "tool_output_reference" } }] }), retained: false },
+  { recent: JSON.stringify({ type: "session-memory-recent-v1", messages: [{ role: "user", content: [{ type: "text", text: "KEPT" }] }] }), retained: true },
+])("compact summary reports only validated retained messages: %j", ({ recent, retained }) => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([
+    { type: "compaction", id: "validated-recent", reason: "manual", summary: "SAVED_SUMMARY", recent, time: { created: 1 },
+      metadata: { compaction: { transcriptPath: "D:/transcripts/session.jsonl" } } },
+  ], undefined))
+  const boundary = adapted.messages.find(message => message.type === "system" && message.subtype === "compact_boundary")
+  if (boundary?.type !== "system" || boundary.subtype !== "compact_boundary") throw new Error("Missing compact boundary")
+  expect(boundary.compactResult?.summary).toContain("SAVED_SUMMARY")
+  expect(boundary.compactResult?.summary.includes("Recent conversation messages are retained.")).toBe(retained)
+  expect(boundary.compactResult?.summary).toContain("D:/transcripts/session.jsonl")
 })
 
 test("context attachment metadata only consumes synthetic parts", () => {
@@ -850,7 +933,30 @@ test.each([
   if (expected) expect(adapted.messages[0]).toMatchObject({ type: "attachment", attachment: expected })
 })
 
-async function renderText(node: React.ReactNode) {
+test.each(["manual", "auto"] as const)("%s compact restore files immediately follow the boundary", async (reason) => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([
+    { type: "compaction", id: "compact-spacing", reason, summary: "Saved context", recent: "", time: { created: 1 } },
+    ...["first.md", "second.md"].map((filename, index) => ({
+      type: "synthetic" as const, id: filename, sessionID: "compact-spacing", text: "Restored file",
+      time: { created: index + 2 }, metadata: { modelVisible: true, compactionAttachment: {
+        type: "file", filename, result: { type: "json", value: { content: "one\ntwo", encoding: "utf8" } },
+      } },
+    })),
+  ], undefined))
+  const output = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={false}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={adapted.inProgressToolUseIDs}
+      isMessageSelectorVisible={false} conversationId="compact-spacing" screen="prompt"
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>, true)
+  const lines = output.split("\n")
+  const boundary = lines.findIndex(line => line.includes(reason === "manual" ? "Tip:" : "Conversation compacted"))
+  expect(boundary).toBeGreaterThanOrEqual(0)
+  expect(lines[boundary + 1]).toContain("Read first.md (2 lines)")
+  expect(lines[boundary + 2]).toContain("Read second.md (2 lines)")
+})
+
+async function renderText(node: React.ReactNode, preserveLayout = false) {
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
   const chunks: string[] = []
@@ -862,6 +968,12 @@ async function renderText(node: React.ReactNode) {
   })
   try {
     await Bun.sleep(30)
+    if (preserveLayout) {
+      const screen = (instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame }).frontFrame.screen
+      return Array.from({ length: screen.height }, (_, row) =>
+        Array.from({ length: screen.width }, (_, col) => cellAt(screen, col, row)?.char ?? " ").join("").trimEnd(),
+      ).join("\n")
+    }
     return stripAnsi(chunks.join("")).replace(/\s/g, "")
   } finally {
     instance.unmount()

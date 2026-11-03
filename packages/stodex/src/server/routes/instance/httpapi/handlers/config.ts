@@ -3,6 +3,7 @@ import { Agent } from "@/agent/agent"
 import { Command } from "@/command"
 import { Installation } from "@/installation"
 import { Plugin } from "@/plugin"
+import { InstanceStore } from "@/project/instance-store"
 import { ConfigOutputStyle } from "@stodex-ai/core/config/output-style"
 import { Hook } from "@stodex-ai/core/hook"
 import { AgentV2 } from "@stodex-ai/core/agent"
@@ -22,20 +23,19 @@ import { AbsolutePath } from "@stodex-ai/core/schema"
 import { WorkspaceV2 } from "@stodex-ai/core/workspace"
 import { SessionV2 } from "@stodex-ai/core/session"
 import { which } from "@stodex-ai/core/util/which"
-import { Provider } from "@/provider/provider"
 import { CatalogProjection } from "@/provider/catalog-projection"
 import * as InstanceState from "@/effect/instance-state"
 import { Effect, Option, RcMap } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
 import { ChildProcess } from "effect/unstable/process"
 import path from "path"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { markInstanceForDisposal } from "../lifecycle"
 
 export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (handlers) =>
   Effect.gen(function* () {
-    const providerSvc = yield* Provider.Service
     const configSvc = yield* Config.Service
+    const instances = yield* InstanceStore.Service
     const agentSvc = yield* Agent.Service
     const locations = yield* LocationServiceMap.Service
     const global = yield* Global.Service
@@ -150,44 +150,14 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
         directory: AbsolutePath.make(directory),
         ...(workspaceID ? { workspaceID: WorkspaceV2.ID.make(workspaceID) } : {}),
       })
-      const [providers, catalog] = yield* Effect.all(
-        [
-          providerSvc.list(),
-          Effect.gen(function* () {
-            const service = yield* Catalog.Service
-            return { providers: yield* service.provider.available(), models: yield* service.model.available() }
-          }).pipe(Effect.provide(locations.get(location)), Effect.orDie),
-        ],
-        { concurrency: "unbounded" },
-      )
-      const projected = Object.fromEntries(
-        catalog.providers.map((provider) => [
-          provider.id,
-          {
-            ...providers[provider.id],
-            id: provider.id,
-            name: provider.name,
-            source: providers[provider.id]?.source ?? ("config" as const),
-            env: providers[provider.id]?.env ?? [],
-            options: {},
-            models: Object.fromEntries(
-              catalog.models
-                .filter((model) => model.providerID === provider.id)
-                .map((model) => [
-                  model.id,
-                  CatalogProjection.projectCatalogModel(model, providers[provider.id]?.models[model.id]),
-                ]),
-            ),
-          },
-        ]),
-      )
-      const available = Object.fromEntries(
-        Object.entries(projected).filter(([, provider]) => Object.keys(provider.models).length > 0),
-      )
-      return {
-        providers: Object.values(available).map(Provider.toPublicInfo),
-        default: Provider.defaultModelIDs(available),
-      }
+      const catalog = yield* Effect.gen(function* () {
+        const service = yield* Catalog.Service
+        return yield* service.available()
+      }).pipe(Effect.provide(locations.get(location)), Effect.orDie)
+      // Core catalog preparation can overlap legacy bootstrap, but the V1
+      // projection consumes config fields which plugin hooks are allowed to mutate.
+      yield* workspaceID ? instances.load({ directory }) : instances.configured({ directory })
+      return yield* CatalogProjection.providers(catalog)
     })
 
     const outputStyles = Effect.fn("ConfigHttpApi.outputStyles")(function* () {

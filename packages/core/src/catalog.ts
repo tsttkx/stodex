@@ -47,6 +47,7 @@ export type Draft = {
 }
 
 export interface Interface extends State.Transformable<Draft> {
+  readonly available: () => Effect.Effect<{ providers: ProviderV2.Info[]; models: ModelV2.Info[] }>
   readonly provider: {
     readonly get: (providerID: ProviderV2.ID) => Effect.Effect<ProviderV2.Info | undefined>
     readonly all: () => Effect.Effect<ProviderV2.Info[]>
@@ -194,12 +195,31 @@ const layer = Layer.effect(
             }
           }
         }
-        yield* events.publish(Event.Updated, {})
       }),
+      committed: () => events.publish(Event.Updated, {}),
     })
+    const availableRecords = Effect.fn("CatalogV2.availableRecords")(function* () {
+      const active = new Map((yield* integrations.list()).map((integration) => [integration.id, integration]))
+      return Array.fromIterable(state.get().providers.values()).filter(({ provider }) =>
+        available(provider, active.get(provider.integrationID ?? Integration.ID.make(provider.id))),
+      )
+    })
+    const availableModels = (records: ProviderRecord[]) => pipe(
+      records,
+      Array.flatMap((record) =>
+        Array.fromIterable(record.models.values())
+          .filter((model) => model.enabled)
+          .map((model) => projectModel(model, record.provider)),
+      ),
+      Array.sortWith((item) => item.time.released, Order.flip(Order.Number)),
+    )
     const result: Interface = {
       transform: state.transform,
       reload: state.reload,
+      available: Effect.fn("CatalogV2.available")(function* () {
+        const records = yield* availableRecords()
+        return { providers: records.map((record) => record.provider), models: availableModels(records) }
+      }),
 
       provider: {
         get: Effect.fn("CatalogV2.provider.get")(function* (providerID) {
@@ -211,10 +231,7 @@ const layer = Layer.effect(
         }),
 
         available: Effect.fn("CatalogV2.provider.available")(function* () {
-          const active = new Map((yield* integrations.list()).map((integration) => [integration.id, integration]))
-          return (yield* result.provider.all()).filter((provider) =>
-            available(provider, active.get(provider.integrationID ?? Integration.ID.make(provider.id))),
-          )
+          return (yield* availableRecords()).map((record) => record.provider)
         }),
       },
 
@@ -237,36 +254,18 @@ const layer = Layer.effect(
         }),
 
         available: Effect.fn("CatalogV2.model.available")(function* () {
-          const providers = new Set((yield* result.provider.available()).map((provider) => provider.id))
-          return pipe(
-            Array.fromIterable(state.get().providers.values()),
-            Array.filter((record) => providers.has(record.provider.id)),
-            Array.flatMap((record) =>
-              Array.fromIterable(record.models.values())
-                .filter((model) => model.enabled)
-                .map((model) => projectModel(model, record.provider)),
-            ),
-            Array.sortWith((item) => item.time.released, Order.flip(Order.Number)),
-          )
+          return availableModels(yield* availableRecords())
         }),
 
         default: Effect.fn("CatalogV2.model.default")(function* () {
+          const records = yield* availableRecords()
           const defaultModel = state.get().defaultModel
           if (defaultModel) {
-            const provider = yield* result.provider.get(defaultModel.providerID)
-            if (provider && (yield* result.provider.available()).some((item) => item.id === provider.id)) {
-              const model = yield* result.model.get(defaultModel.providerID, defaultModel.modelID)
-              if (model?.enabled) return model
-            }
+            const record = records.find((item) => item.provider.id === defaultModel.providerID)
+            const model = record?.models.get(defaultModel.modelID)
+            if (record && model?.enabled) return projectModel(model, record.provider)
           }
-
-          return Option.getOrUndefined(
-            pipe(
-              yield* result.model.available(),
-              Array.sortWith((item) => item.time.released, Order.flip(Order.Number)),
-              Array.head,
-            ),
-          )
+          return availableModels(records)[0]
         }),
 
         small: Effect.fn("CatalogV2.model.small")(function* (providerID) {

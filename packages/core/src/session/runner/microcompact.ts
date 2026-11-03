@@ -3,6 +3,7 @@ export * as Microcompact from "./microcompact"
 import { Message, type QuerySource, type ToolResultPart } from "@stodex-ai/llm"
 import type { Config } from "../../config"
 import { ToolOutputStore } from "../../tool-output-store"
+import { CompactionToolOutput } from "../compaction-tool-output"
 
 export type Settings = {
   readonly enabled: boolean
@@ -92,6 +93,9 @@ function shouldClear(part: Message["content"][number], clear: ReadonlySet<string
   return (
     part.type === "tool-result" &&
     clear.has(part.id) &&
+    // A persisted preview can be the only pointer to facts no model has seen.
+    // Keep it visible to compaction's coverage check and full-output recovery.
+    CompactionToolOutput.previews(part.result).length === 0 &&
     !(part.result.type === "text" && part.result.value === ToolOutputStore.TOOL_RESULT_CLEARED_MESSAGE)
   )
 }

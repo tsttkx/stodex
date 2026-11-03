@@ -1618,4 +1618,9 @@ export const dict = {
   "web.subagents.status.waiting_permission": "Waiting for permission",
   "web.subagents.status.waiting_question": "Waiting for an answer",
   "web.subagents.status.retrying": "Retrying",
+  "web.compaction.notEnough": "Not enough messages to compact. Send a few more messages first, then try again.",
+  "web.compaction.summary": "Compact summary",
+  "web.compaction.viewSummary": "View summary",
+  "web.compaction.running": "Compacting conversation…",
+  "web.compaction.failed": "Compaction failed",
 }

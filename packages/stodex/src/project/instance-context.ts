@@ -1,11 +1,13 @@
 import { LocalContext } from "@/util/local-context"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import type * as Project from "./project"
+import type { ProjectV2 } from "@stodex-ai/core/project"
 
 export interface InstanceContext {
   directory: string
   worktree: string
   project: Project.Info
+  readonly resolved?: ProjectV2.Resolved
 }
 
 export const context = LocalContext.create<InstanceContext>("instance")

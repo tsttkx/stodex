@@ -12,6 +12,7 @@ import type {
 export const SESSION_CACHE_LIMIT = 40
 
 type SessionCache = {
+  session_compaction?: Record<string, unknown>
   session_status: Record<string, SessionStatus | undefined>
   session_diff: Record<string, SnapshotFileDiff[] | undefined>
   todo: Record<string, Todo[] | undefined>
@@ -40,6 +41,7 @@ export function dropSessionCaches(store: SessionCache, sessionIDs: Iterable<stri
     delete store.todo[sessionID]
     delete store.session_diff[sessionID]
     delete store.session_status[sessionID]
+    if (store.session_compaction) delete store.session_compaction[sessionID]
     delete store.permission[sessionID]
     delete store.question[sessionID]
   }

@@ -2,11 +2,16 @@
 // These wrappers ease error handling and cross-platform compatbility
 // By using execa, Windows automatically gets shell escaping + BAT / CMD handling
 
-import { type ExecaError, execa } from 'execa'
+import type { ExecaError } from 'execa'
 import { getCwd } from '../utils/cwd.js'
 import { logError } from './log.js'
 
-export { execSyncWithDefaults_DEPRECATED } from './execFileNoThrowPortable.js'
+// Preserve the synchronous API without loading its process runner at startup.
+export const execSyncWithDefaults_DEPRECATED: typeof import('./execFileNoThrowPortable.js').execSyncWithDefaults_DEPRECATED =
+  function execSyncWithDefaultsLazy(...args: unknown[]): string | null {
+    const { execSyncWithDefaults_DEPRECATED } = require('./execFileNoThrowPortable.js') as typeof import('./execFileNoThrowPortable.js')
+    return Reflect.apply(execSyncWithDefaults_DEPRECATED, undefined, args)
+  }
 
 const MS_IN_SECOND = 1000
 const SECONDS_IN_MINUTE = 60
@@ -86,7 +91,7 @@ function getErrorMessage(
 /**
  * execFile, but always resolves (never throws)
  */
-export function execFileNoThrowWithCwd(
+export async function execFileNoThrowWithCwd(
   file: string,
   args: string[],
   {
@@ -105,11 +110,12 @@ export function execFileNoThrowWithCwd(
     maxBuffer: 1_000_000,
   },
 ): Promise<{ stdout: string; stderr: string; code: number; error?: string }> {
+  const { execa } = await import('execa')
   return new Promise(resolve => {
     // Use execa for cross-platform .bat/.cmd compatibility on Windows
     execa(file, args, {
       maxBuffer,
-      signal: abortSignal,
+      cancelSignal: abortSignal,
       timeout: finalTimeout,
       cwd: finalCwd,
       env: finalEnv,

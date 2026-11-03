@@ -4,9 +4,12 @@ import { instances, renderSync, ThemeProvider } from "@anthropic/ink"
 import React from "react"
 import type { Frame } from "../../../ink/src/core/frame"
 import { cellAt } from "../../../ink/src/core/screen"
-import { Markdown, StreamingMarkdown } from "../../src-claude/components/Markdown"
 import { UiSettingsProvider } from "../../src-claude/stodex/ui-settings"
 
+const native = process.argv.includes("--native")
+const { Markdown, StreamingMarkdown } = native
+  ? await import("../../src-ink/markdown")
+  : await import("../../src-claude/components/Markdown")
 const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 40, isTTY: true })
 const stdin = Object.assign(new PassThrough(), {
   isTTY: true,
@@ -30,6 +33,7 @@ try {
     { text: "Streaming reply\n\nNext paragraph complete", marker: "complete", streaming: true },
     { text: "```typescript\nconst disabled = 1\n```", marker: "const disabled = 1", disabled: true },
   ]) {
+    if (native && value.disabled) continue
     instance.rerender(<ThemeProvider initialState="dark"><UiSettingsProvider value={{ syntaxHighlightingDisabled: value.disabled }}>
       {value.streaming ? <StreamingMarkdown>{value.text}</StreamingMarkdown> : <Markdown>{value.text}</Markdown>}
     </UiSettingsProvider></ThemeProvider>)

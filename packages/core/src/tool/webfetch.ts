@@ -3,7 +3,6 @@ export * as WebFetchTool from "./webfetch"
 import { Duration, Effect, Layer, Schema } from "effect"
 import { LRUCache } from "lru-cache"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
-import { WebContent } from "./web-content"
 import { makeLocationNode } from "../effect/app-node"
 import { LayerNodePlatform } from "../effect/app-node-platform"
 import { PermissionV2 } from "../permission"
@@ -140,7 +139,13 @@ const isTextualMime = (mime: string) =>
   mime.endsWith("+xml") ||
   mime === "application/javascript" ||
   mime === "application/x-javascript"
-const convert = (content: string, contentType: string, format: Format, url: string) => {
+const convert = (
+  content: string,
+  contentType: string,
+  format: Format,
+  url: string,
+  WebContent: typeof import("./web-content").WebContent,
+) => {
   if (contentType !== "text/html" && contentType !== "application/xhtml+xml") return content
   if (format === "markdown") return WebContent.markdown(content, url)
   if (format === "text") return WebContent.text(content, url)
@@ -216,8 +221,17 @@ const layer = Layer.effectDiscard(
                 if (!isTextualMime(mime))
                   return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
                 const body = yield* collectBody(response)
-                const output = yield* Effect.try({
-                  try: () => convert(WebContent.decode(body, contentType), mime, input.format, response.request.url),
+                const output = yield* Effect.tryPromise({
+                  try: async () => {
+                    const { WebContent } = await import("./web-content")
+                    return convert(
+                      WebContent.decode(body, contentType),
+                      mime,
+                      input.format,
+                      response.request.url,
+                      WebContent,
+                    )
+                  },
                   catch: (error) => error,
                 })
                 return { output: boundOutput(output), bytes: body.byteLength, contentType, code: response.status }
@@ -244,9 +258,11 @@ export const node = makeLocationNode({
 })
 
 export function extractTextFromHTML(html: string) {
+  const { WebContent } = require("./web-content") as typeof import("./web-content")
   return WebContent.text(html)
 }
 
 export function convertHTMLToMarkdown(html: string) {
+  const { WebContent } = require("./web-content") as typeof import("./web-content")
   return WebContent.markdown(html)
 }

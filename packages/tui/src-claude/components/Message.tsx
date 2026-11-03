@@ -15,20 +15,9 @@ import type { NormalizedUserMessage, ProgressMessage } from '../types/message.js
 import { type AdvisorBlock, isAdvisorBlock } from '../utils/advisor.js';
 import { logError } from '../utils/log.js';
 import type { buildMessageLookups } from '../utils/uiMessages.js';
-import { CompactSummary } from './CompactSummary.js';
-import { AdvisorMessage } from './messages/AdvisorMessage.js';
-import { AssistantRedactedThinkingMessage } from './messages/AssistantRedactedThinkingMessage.js';
 import { AssistantTextMessage } from './messages/AssistantTextMessage.js';
 import { AssistantThinkingMessage } from './messages/AssistantThinkingMessage.js';
-import { AssistantToolUseMessage } from './messages/AssistantToolUseMessage.js';
-import { AttachmentMessage } from './messages/AttachmentMessage.js';
-import { CollapsedReadSearchContent } from './messages/CollapsedReadSearchContent.js';
-import { CompactBoundaryMessage } from './messages/CompactBoundaryMessage.js';
-import { GroupedToolUseContent } from './messages/GroupedToolUseContent.js';
-import { SystemTextMessage } from './messages/SystemTextMessage.js';
-import { UserImageMessage } from './messages/UserImageMessage.js';
 import { UserTextMessage } from './messages/UserTextMessage.js';
-import { UserToolResultMessage } from './messages/UserToolResultMessage/UserToolResultMessage.js';
 import { OffscreenFreeze } from './OffscreenFreeze.js';
 import { ExpandShellOutputProvider } from './shell/ExpandShellOutputContext.js';
 export type Props = {
@@ -106,6 +95,7 @@ function MessageImpl(t0: Props): React.ReactNode {
       {
         let t2;
         if ($[0] !== addMargin || $[1] !== isTranscriptMode || $[2] !== message.attachment || $[3] !== verbose) {
+          const { AttachmentMessage } = require('./messages/AttachmentMessage.js') as typeof import('./messages/AttachmentMessage.js');
           t2 = <AttachmentMessage addMargin={addMargin} attachment={message.attachment} verbose={verbose} isTranscriptMode={isTranscriptMode} />;
           $[0] = addMargin;
           $[1] = isTranscriptMode;
@@ -182,6 +172,7 @@ function MessageImpl(t0: Props): React.ReactNode {
           const t2 = isTranscriptMode ? "transcript" : "prompt";
           let t3;
           if ($[41] !== message || $[42] !== t2) {
+            const { CompactSummary } = require('./CompactSummary.js') as typeof import('./CompactSummary.js');
             t3 = <CompactSummary message={message} screen={t2} />;
             $[41] = message;
             $[42] = t2;
@@ -254,14 +245,8 @@ function MessageImpl(t0: Props): React.ReactNode {
     case "system":
       {
         if (message.subtype === "compact_boundary") {
-          let t2;
-          if ($[64] === MEMO_CACHE_SENTINEL) {
-            t2 = <CompactBoundaryMessage />;
-            $[64] = t2;
-          } else {
-            t2 = $[64];
-          }
-          return t2;
+          const { CompactBoundaryMessage } = require('./messages/CompactBoundaryMessage.js') as typeof import('./messages/CompactBoundaryMessage.js');
+          return <CompactBoundaryMessage result={message.compactResult} expanded={isTranscriptMode || verbose} />;
         }
         if (message.subtype === "microcompact_boundary") {
           return null;
@@ -293,6 +278,7 @@ function MessageImpl(t0: Props): React.ReactNode {
         }
         let t2;
         if ($[75] !== addMargin || $[76] !== isTranscriptMode || $[77] !== message || $[78] !== verbose) {
+          const { SystemTextMessage } = require('./messages/SystemTextMessage.js') as typeof import('./messages/SystemTextMessage.js');
           t2 = <SystemTextMessage message={message} addMargin={addMargin} verbose={verbose} isTranscriptMode={isTranscriptMode} />;
           $[75] = addMargin;
           $[76] = isTranscriptMode;
@@ -308,6 +294,7 @@ function MessageImpl(t0: Props): React.ReactNode {
       {
         let t2;
         if ($[80] !== inProgressToolUseIDs || $[81] !== lookups || $[82] !== message || $[83] !== shouldAnimate || $[84] !== tools) {
+          const { GroupedToolUseContent } = require('./messages/GroupedToolUseContent.js') as typeof import('./messages/GroupedToolUseContent.js');
           t2 = <GroupedToolUseContent message={message} tools={tools} lookups={lookups} inProgressToolUseIDs={inProgressToolUseIDs} shouldAnimate={shouldAnimate} />;
           $[80] = inProgressToolUseIDs;
           $[81] = lookups;
@@ -325,6 +312,7 @@ function MessageImpl(t0: Props): React.ReactNode {
         const t2 = verbose || isTranscriptMode;
         let t3;
         if ($[86] !== inProgressToolUseIDs || $[87] !== isActiveCollapsedGroup || $[88] !== lookups || $[89] !== message || $[90] !== shouldAnimate || $[91] !== t2 || $[92] !== tools) {
+          const { CollapsedReadSearchContent } = require('./messages/CollapsedReadSearchContent.js') as typeof import('./messages/CollapsedReadSearchContent.js');
           t3 = <OffscreenFreeze><CollapsedReadSearchContent message={message} inProgressToolUseIDs={inProgressToolUseIDs} shouldAnimate={shouldAnimate} verbose={t2} tools={tools} lookups={lookups} isActiveGroup={isActiveCollapsedGroup} /></OffscreenFreeze>;
           $[86] = inProgressToolUseIDs;
           $[87] = isActiveCollapsedGroup;
@@ -392,6 +380,7 @@ function UserMessage(t0: Pick<Props, 'addMargin' | 'tools' | 'progressMessagesFo
         const t1 = addMargin && !isUserContinuation;
         let t2;
         if ($[7] !== imageIndex || $[8] !== t1) {
+          const { UserImageMessage } = require('./messages/UserImageMessage.js') as typeof import('./messages/UserImageMessage.js');
           t2 = <UserImageMessage imageId={imageIndex} addMargin={t1} />;
           $[7] = imageIndex;
           $[8] = t1;
@@ -406,6 +395,7 @@ function UserMessage(t0: Pick<Props, 'addMargin' | 'tools' | 'progressMessagesFo
         const t1 = columns - 5;
         let t2;
         if ($[10] !== isTranscriptMode || $[11] !== lookups || $[12] !== message || $[13] !== param || $[14] !== progressMessagesForMessage || $[15] !== style || $[16] !== t1 || $[17] !== tools || $[18] !== verbose || $[19] !== shouldCollapseDiffs) {
+          const { UserToolResultMessage } = require('./messages/UserToolResultMessage/UserToolResultMessage.js') as typeof import('./messages/UserToolResultMessage/UserToolResultMessage.js');
           t2 = <UserToolResultMessage param={param} message={message} lookups={lookups} progressMessagesForMessage={progressMessagesForMessage} style={style} tools={tools} verbose={verbose} width={t1} isTranscriptMode={isTranscriptMode} shouldCollapseDiffs={shouldCollapseDiffs} />;
           $[10] = isTranscriptMode;
           $[11] = lookups;
@@ -498,6 +488,7 @@ function AssistantMessageBlock(t0: Pick<Props, 'addMargin' | 'tools' | 'commands
       {
         let t1;
         if ($[9] !== addMargin || $[10] !== commands || $[11] !== inProgressToolCallCount || $[12] !== inProgressToolUseIDs || $[13] !== isTranscriptMode || $[14] !== lookups || $[15] !== param || $[16] !== progressMessagesForMessage || $[17] !== shouldAnimate || $[18] !== shouldShowDot || $[19] !== tools || $[20] !== verbose) {
+          const { AssistantToolUseMessage } = require('./messages/AssistantToolUseMessage.js') as typeof import('./messages/AssistantToolUseMessage.js');
           t1 = <AssistantToolUseMessage param={param} addMargin={addMargin} tools={tools} commands={commands} verbose={verbose} inProgressToolUseIDs={inProgressToolUseIDs} progressMessagesForMessage={progressMessagesForMessage} shouldAnimate={shouldAnimate} shouldShowDot={shouldShowDot} inProgressToolCallCount={inProgressToolCallCount} lookups={lookups} isTranscriptMode={isTranscriptMode} />;
           $[9] = addMargin;
           $[10] = commands;
@@ -542,6 +533,7 @@ function AssistantMessageBlock(t0: Pick<Props, 'addMargin' | 'tools' | 'commands
         }
         let t1;
         if ($[29] !== addMargin) {
+          const { AssistantRedactedThinkingMessage } = require('./messages/AssistantRedactedThinkingMessage.js') as typeof import('./messages/AssistantRedactedThinkingMessage.js');
           t1 = <AssistantRedactedThinkingMessage addMargin={addMargin} />;
           $[29] = addMargin;
           $[30] = t1;
@@ -575,6 +567,7 @@ function AssistantMessageBlock(t0: Pick<Props, 'addMargin' | 'tools' | 'commands
           const t1 = verbose || isTranscriptMode;
           let t2;
           if ($[37] !== addMargin || $[38] !== advisorModel || $[39] !== lookups.erroredToolUseIDs || $[40] !== lookups.resolvedToolUseIDs || $[41] !== param || $[42] !== shouldAnimate || $[43] !== t1) {
+            const { AdvisorMessage } = require('./messages/AdvisorMessage.js') as typeof import('./messages/AdvisorMessage.js');
             t2 = <AdvisorMessage block={param} addMargin={addMargin} resolvedToolUseIDs={lookups.resolvedToolUseIDs} erroredToolUseIDs={lookups.erroredToolUseIDs} shouldAnimate={shouldAnimate} verbose={t1} advisorModel={advisorModel} />;
             $[37] = addMargin;
             $[38] = advisorModel;

@@ -3,7 +3,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { tmpdir } from "../fixture/fixture"
 
-test.each(["ordinary", "worktree", "failure"] as const)(
+test.each(["ordinary", "continue", "worktree", "failure"] as const)(
   "CLI configuration migration preserves the %s startup barrier and cleanup",
   async (mode) => {
     await using temp = await tmpdir()
@@ -26,7 +26,12 @@ test.each(["ordinary", "worktree", "failure"] as const)(
       process.on("exit", (code) => writeFileSync(${JSON.stringify(report)}, JSON.stringify({ events, code })));
       export const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
         requireReady();
-        if (!new URL(request.url).pathname.endsWith("/config/providers")) throw new Error("Unexpected HTTP request");
+        const pathname = new URL(request.url).pathname;
+        if (pathname === "/api/session/ses_isolated") return Response.json({ data: {
+          id: "ses_isolated", location: { directory: ${JSON.stringify(temp.path)} }, metadata: {},
+        }});
+        if (pathname.endsWith("/runtime/open")) return new Response(null, { status: 204 });
+        if (!pathname.endsWith("/config/providers")) throw new Error("Unexpected HTTP request");
         record("providers"); requested.resolve();
         return Response.json({ providers: [], default: {} });
       }});
@@ -42,24 +47,36 @@ test.each(["ordinary", "worktree", "failure"] as const)(
       import { plugin } from "bun";
       const state = await import(${boundary});
       await plugin({ name: "isolated-cli-startup-boundaries", setup(build) {
+        build.onLoad({ filter: /[\\/]sdk[\\/]js[\\/]src[\\/]/ }, async (args) => {
+          if (!state.events.includes("spawn")) throw new Error("SDK loaded before the Session host spawned: " + args.path);
+          if (/[\\/]v2[\\/]server\.ts$/.test(args.path)) throw new Error("Interactive startup loaded SDK process-launch helpers");
+          return { contents: await Bun.file(args.path).text(), loader: "ts" };
+        });
         build.onLoad({ filter: /[\\/]cli[\\/]tui[\\/]session-host\.ts$/ }, () => ({ loader: "ts", contents: ${JSON.stringify(`
           import { record, requireReady, started, release, server } from ${boundary};
           export const TuiSessionHost = { async prepare(options) {
             record("prepare-start");
+            if (${JSON.stringify(mode)} === "continue" && options.continue !== true) throw new Error("Continue was not forwarded");
             if (${JSON.stringify(mode)} === "worktree") requireReady();
             record("spawn"); options.onSpawn();
             await started.promise;
             record("prepare-ready"); release.resolve();
-            return { url: server.url.href, sessionID: "ses_isolated", headers: {}, host: {}, async stop() {
+            return { url: server.url.href, sessionID: "ses_isolated", headers: {}, host: { async release() {
+              record("stop"); server.stop(true);
+            } }, async stop() {
               record("stop"); server.stop(true);
             }};
           }};
         `)} }));
+        build.onLoad({ filter: /[\\/]cli[\\/]tui[\\/]preload\.ts$/ }, () => ({ loader: "ts", contents: ${JSON.stringify(`
+          import { record } from ${boundary};
+          export async function preload() { record("preload"); }
+        `)} }));
         build.onLoad({ filter: /[\\/]cli[\\/]tui[\\/]layer\.ts$/ }, () => ({ loader: "ts", contents: ${JSON.stringify(`
           import { Effect } from "effect";
-          import { record, requireReady } from ${boundary};
-          export async function preload() { record("preload"); }
-          export function run(input) { return Effect.sync(() => {
+          import { record, requireReady, requested } from ${boundary};
+          export function run(input) { return Effect.promise(async () => {
+            if (input.startup) { await input.startup.connect(); await requested.promise; }
             requireReady();
             if (input.config.theme !== "tokyonight" || input.config.scroll_speed !== 3) throw new Error("Migrated configuration was not passed to run");
             input.saveTheme("light");
@@ -92,7 +109,7 @@ test.each(["ordinary", "worktree", "failure"] as const)(
       }});
       const { TuiThreadCommand } = await import(${JSON.stringify(pathToFileURL(path.resolve(import.meta.dir, "../../src/cli/cmd/tui.ts")).href)});
       try {
-        await TuiThreadCommand.handler({ project: ${JSON.stringify(temp.path)}, worktree: ${mode === "worktree" ? '"test-branch"' : "undefined"} });
+        await TuiThreadCommand.handler({ project: ${JSON.stringify(temp.path)}, continue: ${mode === "continue"}, worktree: ${mode === "worktree" ? '"test-branch"' : "undefined"} });
         throw new Error("Successful handler should exit directly");
       } catch (error) {
         state.record("main-error:" + error.message);
@@ -155,7 +172,8 @@ test.each(["ordinary", "worktree", "failure"] as const)(
       return
     }
     expect(result.events.indexOf("config-ready")).toBeLessThan(result.events.indexOf("providers"))
-    expect(result.events.indexOf("config-ready")).toBeLessThan(result.events.indexOf("validate"))
+    if (mode === "worktree") expect(result.events.indexOf("config-ready")).toBeLessThan(result.events.indexOf("validate"))
+    if (mode === "ordinary" || mode === "continue") expect(result.events).not.toContain("validate")
     expect(result.events.indexOf("config-ready")).toBeLessThan(result.events.indexOf("run"))
     expect(result.events.at(-2)).toBe("run")
     expect(result.events.at(-1)).toBe("stop")

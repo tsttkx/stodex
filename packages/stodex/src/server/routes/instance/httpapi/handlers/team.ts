@@ -1,7 +1,7 @@
 import { TeamStore } from "@stodex-ai/core/team-store"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 
 export const teamHandlers = HttpApiBuilder.group(InstanceHttpApi, "team", (handlers) =>
   Effect.gen(function* () {

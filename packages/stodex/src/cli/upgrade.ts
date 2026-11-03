@@ -4,7 +4,6 @@ import { Flag } from "@stodex-ai/core/flag/flag"
 import { Installation } from "@/installation"
 import { InstallationVersion } from "@stodex-ai/core/installation/version"
 import { GlobalBus } from "@/bus/global"
-import semver from "semver"
 
 export async function upgrade() {
   const config = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.getGlobal()))
@@ -24,6 +23,7 @@ export async function upgrade() {
     return
   }
 
+  const { default: semver } = await import("semver")
   if (!semver.valid(InstallationVersion) || !semver.valid(latest) || !semver.gt(latest, InstallationVersion)) return
 
   const kind = Installation.getReleaseType(InstallationVersion, latest)

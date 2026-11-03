@@ -2391,7 +2391,14 @@ export type SessionsActivateInputOutput = void
 
 export type SessionsCompactInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
-  readonly requestID?: { readonly requestID?: string | undefined }["requestID"]
+  readonly requestID?: {
+    readonly requestID?: string | undefined
+    readonly customInstructions?: string | undefined
+  }["requestID"]
+  readonly customInstructions?: {
+    readonly requestID?: string | undefined
+    readonly customInstructions?: string | undefined
+  }["customInstructions"]
 }
 
 export type SessionsCompactOutput = void
@@ -5792,6 +5799,11 @@ export type ModelsListOutput = {
       readonly suppressWhenOff?: boolean
       readonly requiresEffort?: boolean
     }
+    readonly effortInfo?: {
+      readonly status: "known" | "unknown" | "unsupported" | "disabled"
+      readonly source: "config" | "endpoint" | "catalog" | "family"
+    }
+    readonly contextInfo?: { readonly source: "config" | "endpoint" | "catalog" | "fallback" }
     readonly compat?: { readonly [x: string]: JsonValue }
     readonly requestModelId?: string
     readonly omitMaxOutputTokens?: boolean

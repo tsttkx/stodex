@@ -12,6 +12,8 @@
     "bench:test": "bun run script/bench-test-suite.ts",
     "profile:test": "bun run script/profile-test-files.ts",
     "build": "bun run script/build.ts",
+    "prepare:npm": "bun run script/prepare-npm.ts",
+    "pack:npm": "bun run script/pack-npm.ts",
     "build:worker": "bun run --smol script/worker-build.ts",
     "dev": "bun run --smol --conditions=browser ./src/index.ts",
     "dev:temporary": "bun run --smol --conditions=browser ./src/temporary.ts"
@@ -77,6 +79,7 @@
     "@ai-sdk/openai-compatible": "2.0.41",
     "@ai-sdk/perplexity": "3.0.26",
     "@ai-sdk/provider": "3.0.8",
+    "@ai-sdk/provider-utils": "4.0.23",
     "@ai-sdk/togetherai": "2.0.41",
     "@ai-sdk/vercel": "2.0.39",
     "@ai-sdk/xai": "3.0.102",

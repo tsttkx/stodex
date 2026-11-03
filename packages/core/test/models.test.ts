@@ -1,14 +1,16 @@
 import { describe, expect, beforeAll, beforeEach, afterAll } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, Option, Ref, Tracer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@stodex-ai/core/effect/app-node-platform"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Flag } from "@stodex-ai/core/flag/flag"
 import { Global } from "@stodex-ai/core/global"
+import { EventV2 } from "@stodex-ai/core/event"
 import { ModelsDev } from "@stodex-ai/core/models-dev"
 import { it } from "./lib/effect"
-import { readFile, rm, writeFile, utimes, mkdir } from "fs/promises"
+import { readFile, rm, rmdir, writeFile, utimes, mkdir } from "fs/promises"
+import { writeFileSync } from "fs"
 import path from "path"
 
 // test/preload.ts pins STODEX_MODELS_PATH to a fixture so other tests can
@@ -94,7 +96,7 @@ const buildLayer = (state: Ref.Ref<MockState>) =>
   // and Effect.provide uses a process-global MemoMap by default — without fresh,
   // every test would reuse the cachedInvalidateWithTTL state from the first run.
   Layer.fresh(
-    AppNodeBuilder.build(ModelsDev.node, [
+    AppNodeBuilder.build(LayerNode.group([ModelsDev.node, EventV2.node]), [
       [LayerNodePlatform.httpClient, Layer.succeed(HttpClient.HttpClient, makeMockClient(state))],
     ]),
   )
@@ -111,7 +113,7 @@ const writeCacheText = (text: string, mtimeMs?: number) =>
 
 const writeCache = (data: object, mtimeMs?: number) => writeCacheText(JSON.stringify(data), mtimeMs)
 
-const provided = <A, E>(state: Ref.Ref<MockState>, eff: Effect.Effect<A, E, ModelsDev.Service>) =>
+const provided = <A, E>(state: Ref.Ref<MockState>, eff: Effect.Effect<A, E, ModelsDev.Service | EventV2.Service>) =>
   eff.pipe(Effect.provide(buildLayer(state)))
 
 const withFetchEnabled = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -143,6 +145,52 @@ const initialState: MockState = {
 }
 
 describe("ModelsDev Service", () => {
+  for (const kind of ["valid", "missing", "malformed", "unreadable"] as const) {
+    it.live(`the ${kind} disk cache preserves fallback diagnostics without probing a successful read`, () =>
+      Effect.gen(function* () {
+        if (kind === "valid") yield* writeCache(fixture)
+        if (kind === "malformed") yield* writeCacheText("{")
+        if (kind === "unreadable") {
+          // A directory exists but cannot be read as the catalog file.
+          yield* Effect.acquireRelease(
+            Effect.promise(() => mkdir(cacheFile, { recursive: true })),
+            () => Effect.promise(() => rmdir(cacheFile).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error
+            })),
+          )
+        }
+        const state = yield* Ref.make(initialState)
+        const tracer = yield* Effect.tracer
+        const checks: string[] = []
+        const warnings: unknown[] = []
+        const status = yield* provided(state, ModelsDev.Service.use((svc) => svc.status())).pipe(
+          Effect.provide(Logger.layer([Logger.make(({ message, logLevel }) => {
+            if (logLevel === "Warn" && Array.isArray(message) && message[0] === "Failed to load models.dev catalog") {
+              warnings.push(message)
+            }
+          })])),
+          Effect.withTracer(Tracer.make({ span(options) {
+            const parent = Option.getOrUndefined(options.parent)
+            if (options.name === "FileSystem.existsSafe" && parent?._tag === "Span" && parent.name.startsWith("ModelsDev.")) {
+              checks.push(parent.name)
+            }
+            return tracer.span(options)
+          } })),
+          Effect.withTracerEnabled(true),
+        )
+        expect(status.source).toBe(kind === "valid" ? "cache" : "snapshot")
+        expect((yield* Ref.get(state)).calls).toHaveLength(0)
+        expect(checks.filter((name) => name === "ModelsDev.load")).toHaveLength(
+          kind === "missing" || kind === "unreadable" ? 1 : 0,
+        )
+        if (kind === "valid") expect(checks).toEqual([])
+        expect(warnings).toEqual(kind === "malformed" || kind === "unreadable"
+          ? [["Failed to load models.dev catalog", { filename: cacheFile, cause: expect.anything() }]]
+          : [])
+      }),
+    )
+  }
+
   it.live("get() returns providers from disk when cache file exists", () =>
     Effect.gen(function* () {
       yield* writeCache(fixture)
@@ -264,10 +312,7 @@ describe("ModelsDev Service", () => {
       // Fresh: mtime within the 5-minute TTL.
       yield* writeCache(fixture, Date.now() - 1000)
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
-      const result = yield* provided(
-        state,
-        withFetchEnabled(ModelsDev.Service.use((s) => s.refresh(false))),
-      )
+      const result = yield* provided(state, withFetchEnabled(ModelsDev.Service.use((s) => s.refresh(false))))
       expect(result.status).toBe("not_modified")
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])
@@ -474,6 +519,172 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.live("unchanged cache checks do not accept a later malformed or schema-invalid replacement", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture)
+      const state = yield* Ref.make({ ...initialState, body: "null" })
+      yield* provided(
+        state,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          expect(yield* svc.get()).toEqual(fixture)
+          expect((yield* withFetchEnabled(svc.refresh(false))).status).toBe("not_modified")
+          for (const text of ["{", JSON.stringify({ acme: { ...fixture.acme, env: 42 } })]) {
+            yield* writeCacheText(text)
+            expect((yield* withFetchEnabled(svc.refresh(false))).status).toBe("validation_failed")
+            expect(yield* svc.get()).toEqual(fixture)
+          }
+        }),
+      )
+      expect((yield* Ref.get(state)).calls).toHaveLength(2)
+    }),
+  )
+
+  it.live("fresh checks reuse only validated active cache bytes; changed files and forced responses are validated", () =>
+    Effect.gen(function* () {
+      const original = JSON.stringify(fixture)
+      const changed = original.replace('"Acme"', '"AcMa"')
+      expect(changed.length).toBe(original.length)
+      expect(changed).not.toBe(original)
+      const timestamp = Date.now()
+      yield* writeCacheText(original, timestamp)
+      const state = yield* Ref.make(initialState)
+      const observed = { validations: 0, refreshEvents: 0 }
+      const tracer = yield* Effect.tracer
+      yield* provided(state, Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const bus = yield* EventV2.Service
+        const unsubscribe = yield* bus.listen((event) => Effect.sync(() => {
+          if (event.type === ModelsDev.Event.Refreshed.type) observed.refreshEvents++
+        }))
+        yield* Effect.addFinalizer(() => unsubscribe)
+        expect(yield* svc.get()).toEqual(fixture)
+        expect(observed.validations).toBe(1)
+        const refresh = (force = false) => withFetchEnabled(svc.refresh(force))
+        expect((yield* refresh()).status).toBe("not_modified")
+        expect(observed.validations).toBe(1)
+
+        // UTF-8 decoding strips the BOM. Equality must be checked on the actual file bytes.
+        yield* writeCacheText("\uFEFF" + original, timestamp)
+        expect((yield* refresh()).status).toBe("not_modified")
+        expect(observed.validations).toBe(2)
+        // A different serialization can still have the same public catalog hash.
+        yield* writeCacheText(original + "\n", timestamp)
+        expect((yield* refresh()).status).toBe("not_modified")
+        expect(observed).toEqual({ validations: 3, refreshEvents: 0 })
+        yield* writeCacheText(changed, timestamp)
+        expect(yield* refresh()).toMatchObject({ status: "updated", source: "cache" })
+        expect((yield* svc.get()).acme?.name).toBe("AcMa")
+        expect(observed.refreshEvents).toBe(1)
+        const adopted = observed.validations
+        expect(adopted).toBe(4)
+        expect((yield* refresh()).status).toBe("not_modified")
+        expect(observed).toEqual({ validations: adopted, refreshEvents: 1 })
+
+        expect(yield* refresh(true)).toMatchObject({ status: "updated", source: "network" })
+        const fetched = observed.validations
+        expect(fetched).toBe(adopted + 1)
+        expect(yield* svc.get()).toEqual(fixture)
+        expect((yield* refresh(true)).status).toBe("not_modified")
+        expect(observed).toEqual({ validations: fetched + 1, refreshEvents: 2 })
+        expect((yield* refresh()).status).toBe("not_modified")
+        expect(observed).toEqual({ validations: fetched + 1, refreshEvents: 2 })
+        expect((yield* Ref.get(state)).calls).toHaveLength(2)
+      }).pipe(Effect.scoped)).pipe(
+        Effect.withTracer(Tracer.make({ span(options) {
+          if (options.name === "ModelsDev.validate") observed.validations++
+          return tracer.span(options)
+        } })),
+        Effect.withTracerEnabled(true),
+      )
+    }),
+  )
+
+  for (const source of ["cache", "network"] as const) {
+    it.live(`catalog replaced during ${source} adoption uses the final disk contents and hash`, () =>
+      Effect.gen(function* () {
+        yield* writeCache(fixture)
+        const replacement = { beta: { ...fixture2.beta!, name: "Replaced on disk" } }
+        const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
+        const tracer = yield* Effect.tracer
+        let populates = 0
+        yield* provided(state, Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          expect(yield* svc.get()).toEqual(fixture)
+          if (source === "cache") yield* writeCache(fixture2)
+          const refreshed = yield* withFetchEnabled(svc.refresh(source === "network"))
+          expect(yield* svc.get()).toEqual(replacement)
+          expect(refreshed).toEqual({ status: "updated", source, hash: (yield* svc.status()).hash })
+        })).pipe(
+          Effect.withTracer(Tracer.make({ span(options) {
+            if (options.name === "ModelsDev.populate" && ++populates === 2) {
+              writeFileSync(cacheFile, JSON.stringify(replacement))
+            }
+            return tracer.span(options)
+          } })),
+          Effect.withTracerEnabled(true),
+        )
+        expect(populates).toBe(2)
+      }),
+    )
+  }
+
+  it.live("content validation observes changed catalogs even when their cache timestamp is unchanged", () =>
+    Effect.gen(function* () {
+      const timestamp = Date.now()
+      yield* writeCache(fixture, timestamp)
+      const state = yield* Ref.make({ ...initialState, body: "null" })
+      yield* provided(
+        state,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          expect(yield* svc.get()).toEqual(fixture)
+          yield* writeCache(fixture2, timestamp)
+          expect((yield* withFetchEnabled(svc.refresh(false))).status).toBe("updated")
+          expect(yield* svc.get()).toEqual(fixture2)
+          yield* writeCache({ beta: { ...fixture2.beta, env: 42 } }, timestamp)
+          expect((yield* withFetchEnabled(svc.refresh(false))).status).toBe("validation_failed")
+          expect(yield* svc.get()).toEqual(fixture2)
+        }),
+      )
+      expect((yield* Ref.get(state)).calls).toHaveLength(1)
+    }),
+  )
+
+  for (const source of ["network", "cache"] as const) {
+    it.live(`validation fingerprints do not confuse null with an overflowing number from ${source}`, () =>
+      Effect.gen(function* () {
+        const catalog = {
+          acme: {
+            ...fixture.acme,
+            models: {
+              "acme-1": {
+                ...fixture.acme.models["acme-1"],
+                reasoning_options: [{ type: "effort" as const, values: [null, "high"] }],
+              },
+            },
+          },
+        }
+        const valid = JSON.stringify(catalog)
+        const invalid = valid.replace('[null,"high"]', '[1e999,"high"]')
+        // Both parse-and-stringify fingerprints collide; original bytes do not.
+        expect(JSON.stringify(JSON.parse(invalid))).toBe(valid)
+        yield* writeCacheText(valid)
+        const state = yield* Ref.make({ ...initialState, body: invalid })
+        yield* provided(
+          state,
+          Effect.gen(function* () {
+            const svc = yield* ModelsDev.Service
+            expect(yield* svc.get()).toEqual(catalog)
+            if (source === "cache") yield* writeCacheText(invalid)
+            expect((yield* withFetchEnabled(svc.refresh(source === "network"))).status).toBe("validation_failed")
+            expect(yield* svc.get()).toEqual(catalog)
+          }),
+        )
+      }),
+    )
+  }
+
   it.live("refresh rejects identity mismatches and preserves the current cache", () =>
     Effect.gen(function* () {
       yield* writeCache(fixture)
@@ -481,10 +692,7 @@ describe("ModelsDev Service", () => {
         ...initialState,
         body: JSON.stringify({ acme: { ...fixture.acme, id: "different" } }),
       })
-      const result = yield* provided(
-        state,
-        withFetchEnabled(ModelsDev.Service.use((s) => s.refresh(true))),
-      )
+      const result = yield* provided(state, withFetchEnabled(ModelsDev.Service.use((s) => s.refresh(true))))
       expect(result.status).toBe("validation_failed")
       expect(yield* Effect.promise(() => readFile(cacheFile, "utf8"))).toBe(JSON.stringify(fixture))
     }),
@@ -494,7 +702,10 @@ describe("ModelsDev Service", () => {
     Effect.gen(function* () {
       yield* writeCache(fixture)
       const state = yield* Ref.make(initialState)
-      const result = yield* provided(state, ModelsDev.Service.use((s) => s.refresh(true)))
+      const result = yield* provided(
+        state,
+        ModelsDev.Service.use((s) => s.refresh(true)),
+      )
       expect(result.status).toBe("fetch_disabled")
       expect((yield* Ref.get(state)).calls).toEqual([])
     }),

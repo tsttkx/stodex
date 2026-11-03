@@ -5,6 +5,7 @@ import { BackgroundJob } from "../background-job"
 import { Database } from "../database/database"
 import { makeLocationNode } from "../effect/app-node"
 import { SessionAgentTask } from "../session/agent-task"
+import { SessionBackgroundTask } from "../session/background-task"
 import { SessionSchema } from "../session/schema"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
@@ -46,6 +47,16 @@ export const make = Effect.gen(function* () {
         const taskID = saved?.source.parentSessionID === context.sessionID ? saved.taskID : input.task_id
         const current = direct ?? (taskID === input.task_id ? undefined : yield* jobs.get(taskID))
         if (!current) {
+          const shell = saved
+            ? undefined
+            : yield* SessionBackgroundTask.get(database.db, context.sessionID, input.task_id)
+          if (shell?.outcome) return { task_id: shell.taskID, stopped: false }
+          if (shell)
+            return yield* Effect.fail(
+              new Tool.Failure({
+                message: `Task ${shell.taskID} has no live execution owner in this process. No process was stopped; use TaskOutput to read saved output. Completion and exit status are unknown.`,
+              }),
+            )
           if (!saved || saved.source.parentSessionID !== context.sessionID)
             return yield* Effect.fail(new Tool.Failure({ message: `Unknown task: ${input.task_id}` }))
           if (!saved.outcome)

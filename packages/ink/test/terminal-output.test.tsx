@@ -1,11 +1,49 @@
 import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
 import { fileURLToPath } from "node:url"
-import { renderSync, Text } from "../src/index"
+import { AlternateScreen, instances, renderSync, Text } from "../src/index"
+import { ENTER_ALT_SCREEN, EXIT_ALT_SCREEN } from "../src/core/termio/dec"
+import { CURSOR_HOME, ERASE_SCREEN } from "../src/core/termio/csi"
 import { LogUpdate } from "../src/core/log-update"
 import { emptyFrame, type Frame } from "../src/core/frame"
 import Output from "../src/core/output"
 import { createScreen, StylePool, CharPool, HyperlinkPool } from "../src/core/screen"
+
+test.each([false, true])("restores the editor's destination screen before repainting (fullscreen=%s)", (fullscreen) => {
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: false })
+  const writes: string[] = []
+  stdout.on("data", chunk => writes.push(chunk.toString()))
+  const view = <Text>原来的历史</Text>
+  const root = renderSync(fullscreen ? <AlternateScreen>{view}</AlternateScreen> : view, {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  })
+  try {
+    const ink = instances.get(stdout as unknown as NodeJS.WriteStream)!
+    ink.enterAlternateScreen()
+    // Real terminal editors may leave their own alternate buffer and print an
+    // exit message. Neither cursor nor visible cells are trusted at this point.
+    stdout.write(ENTER_ALT_SCREEN + "编辑中" + EXIT_ALT_SCREEN + "\x1b[12;20H编辑器退出")
+    writes.length = 0
+    ink.exitAlternateScreen()
+    const output = writes.join("")
+    const restored = output.indexOf(fullscreen ? ENTER_ALT_SCREEN : EXIT_ALT_SCREEN)
+    expect(restored).toBeGreaterThanOrEqual(0)
+    const destination = output.slice(restored)
+    expect(destination.indexOf(ERASE_SCREEN)).toBeGreaterThanOrEqual(0)
+    expect(destination.indexOf(CURSOR_HOME)).toBeGreaterThanOrEqual(0)
+    expect(destination.indexOf("原来的历史")).toBeGreaterThan(destination.indexOf(CURSOR_HOME))
+    expect(destination).not.toContain("\x1b[3J")
+  } finally {
+    root.unmount()
+    root.cleanup()
+    stdout.destroy()
+    stdin.destroy()
+  }
+})
 
 test("process exit synchronously flushes terminal cleanup to its own stdout", async () => {
   const child = Bun.spawn([process.execPath, fileURLToPath(new URL("./fixtures/exit-output.tsx", import.meta.url))], {

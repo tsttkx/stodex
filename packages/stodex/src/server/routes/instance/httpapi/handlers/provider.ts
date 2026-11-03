@@ -4,7 +4,7 @@ import { Provider } from "@/provider/provider"
 import { Effect, Schema } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { ProviderAuthApiError } from "../groups/provider"
 import { ProviderV2 } from "@stodex-ai/core/provider"
 

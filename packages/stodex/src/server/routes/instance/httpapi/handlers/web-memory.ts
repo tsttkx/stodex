@@ -13,7 +13,7 @@ import { KeyedMutex } from "@stodex-ai/core/effect/keyed-mutex"
 import { buildMemoryPanelData, agentMemoryPath } from "@stodex-ai/core/memory/panel-data"
 import { WebMemory } from "@stodex-ai/schema/web-memory"
 import { ConflictError } from "@stodex-ai/protocol/errors"
-import { InstanceHttpApi } from "../api"
+import { InstanceHttpApi } from "../runtime-api"
 import { WebMemoryError } from "../groups/web-memory"
 
 const saves = KeyedMutex.makeUnsafe<string>()

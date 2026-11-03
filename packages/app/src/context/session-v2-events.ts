@@ -1,4 +1,5 @@
 import type { Event, Message, Part, Session } from "@stodex-ai/sdk/v2/client"
+import { webCompactionTimestamp } from "../utils/web-compaction"
 import {
   adaptSessionMessages,
   adaptSessionToolResult,
@@ -132,6 +133,30 @@ export function createSessionV2Events(input: {
     }
     if (event.type === "session.next.message.removed") {
       input.apply({ type: "message.removed", properties: event.properties })
+      return true
+    }
+    if (
+      event.type === "session.next.compaction.started" || event.type === "session.next.compaction.delta" ||
+      event.type === "session.next.compaction.ended" || event.type === "session.next.compaction.failed"
+    ) {
+      input.apply({ type: "session.compaction", properties: event })
+      if (event.type === "session.next.compaction.delta") return true
+      if (event.type === "session.next.compaction.ended") {
+        const props = event.properties
+        const session = input.session(props.sessionID)
+        if (session) {
+          const bundle = adaptSessionMessages([{
+            id: props.messageID, type: "compaction", reason: props.reason,
+            summary: props.text, recent: props.recent, tokenEstimate: props.tokenEstimate,
+            time: { created: webCompactionTimestamp(props.timestamp) },
+          }], session)[0]!
+          if (bundle.info.role === "assistant")
+            bundle.info.parentID = input.messages(props.sessionID).findLast(item => item.role === "user")?.id ?? ""
+          input.apply({ type: "message.updated", properties: { info: bundle.info } })
+          bundle.parts.forEach(updatePart)
+        }
+      }
+      input.refresh(event.properties.sessionID)
       return true
     }
     if (event.type === "session.next.step.started") {

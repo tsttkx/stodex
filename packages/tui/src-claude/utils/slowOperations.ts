@@ -6,8 +6,6 @@ import {
   fsyncSync,
   openSync,
 } from 'fs'
-// biome-ignore lint: This file IS the cloneDeep wrapper - it must import the original
-import lodashCloneDeep from 'lodash-es/cloneDeep.js'
 import { addSlowOperation } from '../bootstrap/state.js'
 import { logForDebugging } from './debug.js'
 
@@ -233,6 +231,7 @@ export function clone<T>(value: T, options?: StructuredSerializeOptions): T {
  */
 export function cloneDeep<T>(value: T): T {
   using _ = slowLogging`cloneDeep(${value})`
+  const { default: lodashCloneDeep } = require('lodash-es/cloneDeep.js') as typeof import('lodash-es/cloneDeep.js')
   return lodashCloneDeep(value)
 }
 

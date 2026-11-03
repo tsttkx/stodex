@@ -247,6 +247,36 @@ describe("LocationServiceMap", () => {
     ),
   )
 
+  it.live("keeps built-in config overrides scoped to their plugin across agent reloads", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => fs.writeFile(path.join(dir.path, "stodex.json"), JSON.stringify({
+            agents: { general: { description: "Location-specific override" } },
+          })))
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          yield* Effect.gen(function* () {
+            const plugins = yield* PluginV2.Service
+            const agents = yield* AgentV2.Service
+            const general = AgentV2.ID.make("general")
+            expect((yield* agents.get(general))?.description).toBe("Location-specific override")
+            yield* agents.reload()
+            expect((yield* agents.get(general))?.description).toBe("Location-specific override")
+            yield* plugins.remove(PluginV2.ID.make("config-agent"))
+            expect((yield* agents.get(general))?.description).toContain("General-purpose agent")
+            yield* agents.reload()
+            expect((yield* agents.get(general))?.description).toContain("General-purpose agent")
+            yield* plugins.remove(PluginV2.ID.make("agent"))
+            expect(yield* agents.get(general)).toBeUndefined()
+          }).pipe(Effect.provide(LocationServiceMap.Service.get(location)))
+        }),
+      ),
+    ),
+  )
+
   it.live("installs public plugins into a location", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

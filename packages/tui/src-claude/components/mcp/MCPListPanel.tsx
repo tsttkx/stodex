@@ -70,7 +70,7 @@ export function MCPListPanel({ servers, agentServers = [], onSelectServer, onSel
   const count = Math.max(1, size.rows - 10)
   const rowIndex = rows.findIndex((row) => row.key === items[index]?.key)
   const start = Math.max(0, Math.min(rowIndex - Math.floor(count / 2), rows.length - count))
-  const cancel = () => onComplete('MCP dialog dismissed', { display: 'system' })
+  const cancel = () => onComplete()
   useKeybindings({
     'confirm:previous': () => setSelected(items[(index + items.length - 1) % items.length]?.key),
     'confirm:next': () => setSelected(items[(index + 1) % items.length]?.key),

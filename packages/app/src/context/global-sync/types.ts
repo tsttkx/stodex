@@ -18,6 +18,7 @@ import type {
   VcsInfo,
 } from "@stodex-ai/sdk/v2/client"
 import { NormalizedProviderListResponse } from "@stodex-ai/session-ui/context"
+import type { WebCompactionProgress } from "@/utils/web-compaction"
 import type { Accessor } from "solid-js"
 import type { SetStoreFunction, Store } from "solid-js/store"
 
@@ -51,6 +52,7 @@ export type State = {
     [sessionID: string]: SessionStatus
   }
   session_working(id: string): boolean
+  session_compaction?: Record<string, WebCompactionProgress | undefined>
   session_diff: {
     [sessionID: string]: SnapshotFileDiff[]
   }

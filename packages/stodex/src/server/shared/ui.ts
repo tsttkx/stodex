@@ -1,18 +1,15 @@
 import { FSUtil } from "@stodex-ai/core/fs-util"
-import { Effect, Stream } from "effect"
-import { HttpBody, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
+import { Effect } from "effect"
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { createHash } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
-import { ProxyUtil } from "../proxy-util"
+import { fileURLToPath } from "node:url"
 
 declare const STODEX_SOURCE_CLI: string | undefined
 
 let embeddedUIPromise: Promise<Record<string, string> | null> | undefined
 const localUIRoots = new WeakMap<Record<string, string>, string>()
-
-export const UI_UPSTREAM = new URL("https://app.opencode.ai")
 
 export const csp = (hash = "") =>
   `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${hash ? ` 'sha256-${hash}'` : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' data:; connect-src * data:; frame-src 'self' http: https:`
@@ -27,54 +24,30 @@ export function cspForHtml(body: string) {
   return csp(match ? createHash("sha256").update(match[2]).digest("base64") : "")
 }
 
-function requestBody(request: HttpServerRequest.HttpServerRequest) {
-  if (request.method === "GET" || request.method === "HEAD") return HttpBody.empty
-  const len = request.headers["content-length"]
-  return HttpBody.stream(request.stream, request.headers["content-type"], len === undefined ? undefined : Number(len))
-}
-
-function proxyResponseHeaders(headers: Record<string, string>) {
-  const result = new Headers(headers)
-  // FetchHttpClient exposes decoded response bodies, so forwarding upstream
-  // transfer metadata makes browsers decode already-decoded assets again.
-  result.delete("content-encoding")
-  result.delete("content-length")
-  result.delete("transfer-encoding")
-  return result
-}
-
-export function upstreamURL(path: string, search = "") {
-  const url = new URL(UI_UPSTREAM)
-  url.pathname = path
-  url.search = search
-  return url.toString()
-}
-
 export function embeddedUI(disableEmbeddedWebUi: boolean) {
   if (disableEmbeddedWebUi) return Promise.resolve(null)
-  return (embeddedUIPromise ??= (async () => {
-    // @ts-expect-error - generated file at build time
-    const generated = await import("stodex-web-ui.gen.ts").catch(() => undefined)
-    if (generated) return generated.default as Record<string, string>
-    // Source and cached development hosts serve the same locally built Web UI.
-    return localUI(
-      fileURLToPath(
-        typeof STODEX_SOURCE_CLI === "string"
-          ? new URL("../../app/dist/", pathToFileURL(STODEX_SOURCE_CLI))
-          : new URL("../../../../app/dist/", import.meta.url),
-      ),
-    )
-  })())
+  if (!embeddedUIPromise) {
+    const discovery = (async () => {
+      // A cached development host is an executable, but its UI belongs to the checkout.
+      if (typeof STODEX_SOURCE_CLI === "string")
+        return localUI(path.resolve(path.dirname(STODEX_SOURCE_CLI), "../../app/dist"))
+      // @ts-expect-error - generated file at release build time
+      const generated = await import("stodex-web-ui.gen.ts").catch(() => undefined)
+      if (generated?.default?.["index.html"]) return generated.default as Record<string, string>
+      return localUI(fileURLToPath(new URL("../../../../app/dist/", import.meta.url)))
+    })()
+    embeddedUIPromise = discovery
+    // Vite may be replacing dist when the first browser connects. Share a hit,
+    // but let the next request discover a build that has since become available.
+    void discovery.then(files => { if (!files) embeddedUIPromise = undefined }, () => { embeddedUIPromise = undefined })
+  }
+  return embeddedUIPromise
 }
 
 export async function localUI(directory: string) {
   if (!(await Bun.file(path.join(directory, "index.html")).exists())) return null
-  const files = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: directory, onlyFiles: true }))
-  const result = Object.fromEntries(
-    files
-      .filter((file) => !file.endsWith(".map"))
-      .map((file) => [file.replaceAll("\\", "/"), path.join(directory, file)]),
-  )
+  // Local assets are resolved live beneath this root by serveEmbeddedUIEffect.
+  const result: Record<string, string> = { "index.html": path.join(directory, "index.html") }
   localUIRoots.set(result, await realpath(directory))
   return result
 }
@@ -137,7 +110,7 @@ export function serveEmbeddedUIEffect(
 
 export function serveUIEffect(
   request: HttpServerRequest.HttpServerRequest,
-  services: { fs: FSUtil.Interface; client: HttpClient.HttpClient; disableEmbeddedWebUi: boolean },
+  services: { fs: FSUtil.Interface; disableEmbeddedWebUi: boolean },
 ) {
   return Effect.gen(function* () {
     const embeddedWebUI = yield* Effect.promise(() => embeddedUI(services.disableEmbeddedWebUi))
@@ -145,27 +118,9 @@ export function serveUIEffect(
 
     if (embeddedWebUI) return yield* serveEmbeddedUIEffect(url.pathname, services.fs, embeddedWebUI)
 
-    url.searchParams.delete("auth_token")
-    const requestHeaders = ProxyUtil.headers(request.headers, { host: UI_UPSTREAM.host })
-    for (const name of ["authorization", "cookie", "referer"]) requestHeaders.delete(name)
-    const response = yield* services.client.execute(
-      HttpClientRequest.make(request.method)(upstreamURL(url.pathname, url.search), {
-        headers: requestHeaders,
-        body: requestBody(request),
-      }),
+    return HttpServerResponse.text(
+      services.disableEmbeddedWebUi ? "Stodex Web UI is disabled on this server." : "Stodex Web UI files are unavailable. Install the full package or build packages/app, then reload this page.",
+      { status: 503, headers: { "cache-control": "no-store" } },
     )
-    const headers = proxyResponseHeaders(response.headers)
-
-    if (response.headers["content-type"]?.includes("text/html")) {
-      const body = yield* response.text
-      headers.set("Content-Security-Policy", cspForHtml(body))
-      return HttpServerResponse.text(body, { status: response.status, headers })
-    }
-
-    headers.set("Content-Security-Policy", csp())
-    return HttpServerResponse.stream(response.stream.pipe(Stream.catchCause(() => Stream.empty)), {
-      status: response.status,
-      headers,
-    })
   })
 }

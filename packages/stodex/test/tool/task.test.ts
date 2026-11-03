@@ -2031,6 +2031,11 @@ describe("tool.task", () => {
   it.instance("production Location registration advertises Static Workflow messaging adapters", () =>
     Effect.gen(function* () {
       const fixture = yield* v2StaticTask()
+      const sessions = yield* Session.Service
+      yield* sessions.setPermission({
+        sessionID: fixture.chat.id,
+        permission: [{ permission: "coordinator_*", pattern: "*", action: "allow" }],
+      })
       const background = yield* BackgroundJob.Service
       const project = yield* Project.Service
       const registry = yield* ToolRegistry.Service
@@ -2054,6 +2059,19 @@ describe("tool.task", () => {
           expect(send[0]?.description).toContain("Static Workflow")
           expect(list[0]?.description).toContain("static_workflows")
           expect(materialized.definitions.some((tool) => tool.name === "Task")).toBe(true)
+          for (const call of [
+            { name: "coordinator_execution", input: { mode: "list" } },
+            { name: "coordinator_graph", input: {} },
+            { name: "coordinator_status", input: {} },
+            { name: "coordinator_control", input: { action: "pause" } },
+          ]) {
+            const result = yield* materialized.settle({
+              ...fixture.context,
+              call: { type: "tool-call", id: call.name, ...call },
+            })
+            expect(result.result.type).not.toBe("error")
+            expect(result.output?.structured).toHaveProperty("output")
+          }
         }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: fixture.location.directory }))))
       }).pipe(Effect.provide(location))
     }), 30_000,

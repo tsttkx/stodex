@@ -23,9 +23,7 @@ describe("Claude Session Memory compaction", () => {
 
     expect(SessionMemoryCompaction.calculateMessagesToKeepIndex(messages, 4)).toBe(5)
     expect(
-      SessionMemoryCompaction.prepare({ messages, lastSummarizedMessageID: "message-4" })?.map(
-        (message) => message.id,
-      ),
+      SessionMemoryCompaction.prepare({ messages, lastSummarizedMessageID: "message-4" })?.map((message) => message.id),
     ).toEqual(["message-5", "message-6", "message-7", "message-8", "message-9"])
   })
 
@@ -37,9 +35,7 @@ describe("Claude Session Memory compaction", () => {
         role: "assistant",
         content: ToolCallPart.make({ id: "tool-1", name: "read", input: { path: "file.ts" } }),
       }),
-      Message.tool(
-        ToolResultPart.make({ id: "tool-1", name: "read", result: { type: "text", value: "content" } }),
-      ),
+      Message.tool(ToolResultPart.make({ id: "tool-1", name: "read", result: { type: "text", value: "content" } })),
       Message.user("continue"),
     ]
 
@@ -54,5 +50,67 @@ describe("Claude Session Memory compaction", () => {
     ]
 
     expect(SessionMemoryCompaction.calculateMessagesToKeepIndex(messages, 2)).toBe(2)
+  })
+
+  test("requires a model summary before removing an uncovered web result", () => {
+    const messages = [
+      Message.make({ id: "covered", role: "user", content: "Keep the exact source URL and unresolved question" }),
+      Message.make({
+        role: "assistant",
+        content: ToolCallPart.make({ id: "fetch", name: "webfetch", input: { url: "https://example.com/source" } }),
+      }),
+      Message.tool(
+        ToolResultPart.make({
+          id: "fetch",
+          name: "webfetch",
+          result: { type: "text", value: "navigation ".repeat(25_000) + "FINAL FINDING: only two cases match" },
+        }),
+      ),
+    ]
+    expect(SessionMemoryCompaction.prepare({ messages, lastSummarizedMessageID: "covered" })).toBeUndefined()
+    expect(JSON.stringify(messages)).toContain("FINAL FINDING")
+  })
+
+  test("clears only covered tool bodies while retaining the current user request and tool pairing", () => {
+    const messages = [
+      Message.user("Do not change the model or effort; the investigation is unfinished"),
+      Message.make({
+        id: "turn",
+        role: "assistant",
+        content: ToolCallPart.make({ id: "fetch", name: "webfetch", input: { url: "https://example.com/source" } }),
+      }),
+      Message.make({
+        id: "turn",
+        role: "tool",
+        content: ToolResultPart.make({
+          id: "fetch",
+          name: "webfetch",
+          result: { type: "text", value: "REDUNDANT PAGE ".repeat(20_000) },
+        }),
+      }),
+      Message.user("Next, verify the second case without deleting the first result"),
+    ]
+    const recent = SessionMemoryCompaction.prepare({ messages, lastSummarizedMessageID: "turn" })
+    expect(recent).toBeDefined()
+    expect(JSON.stringify(recent)).not.toContain("REDUNDANT PAGE")
+    expect(JSON.stringify(recent)).toContain("Do not change the model or effort")
+    expect(JSON.stringify(recent)).toContain("Next, verify the second case")
+    expect(JSON.stringify(recent)).toContain("https://example.com/source")
+    expect(
+      recent
+        ?.flatMap((message) => message.content)
+        .filter((part) => part.type === "tool-call" || part.type === "tool-result")
+        .map((part) => part.id),
+    ).toEqual(["fetch", "fetch"])
+    expect(JSON.stringify(messages)).toContain("REDUNDANT PAGE")
+  })
+
+  test("falls back instead of truncating a large unsummarized user request", () => {
+    const messages = [
+      Message.make({ id: "covered", role: "user", content: "Previous request" }),
+      Message.user("Required context ".repeat(12_000) + "LATE CONSTRAINT: retain the original files"),
+    ]
+    expect(SessionMemoryCompaction.prepare({ messages, lastSummarizedMessageID: "covered" })).toBeUndefined()
+    expect(JSON.stringify(messages)).toContain("LATE CONSTRAINT")
   })
 })

@@ -9,14 +9,22 @@ import type { Frame } from "../../ink/src/core/frame"
 import { ClockContext } from "../../ink/src/components/ClockContext"
 import { SpinnerAnimationRow } from "../src-ink/spinner/SpinnerAnimationRow"
 import { BusySpinner } from "../src-ink/busy-spinner"
+import { compactTips } from "../src-ink/compact-tip"
 import { AppStoreContext } from "../src-ink/state"
 import type { AppState } from "../src-ink/state"
 import { createStore } from "../src-ink/store"
 import { UiSettingsProvider } from "../src-claude/stodex/ui-settings"
 
-function compactFrames(options: { columns?: number; reducedMotion?: boolean; complete?: boolean } = {}) {
-  const stdout = Object.assign(new PassThrough(), { columns: options.columns ?? 100, rows: 8, isTTY: true })
-  const state = { time: 0, response: { current: 0 }, complete: options.complete ?? false, mode: "requesting" as "requesting" | "responding", active: true }
+function compactFrames(options: { columns?: number; reducedMotion?: boolean; complete?: boolean; blockWrites?: boolean } = {}) {
+  const pending: Array<() => void> = []
+  const output = { blocked: options.blockWrites ?? false }
+  const stdout = Object.assign(new PassThrough({ transform(chunk, _encoding, callback) {
+    if (output.blocked) { pending.push(() => callback(null, chunk)); return }
+    callback(null, chunk)
+  } }), { columns: options.columns ?? 100, rows: 8, isTTY: true })
+  stdout.resume()
+  const state = { time: 0, response: { current: 0 }, complete: options.complete ?? false, mode: "requesting" as "requesting" | "responding", active: true, finishedAt: 0 }
+  const startedAt = { current: Date.now() }
   const subscribers = new Set<() => void>()
   const clock = {
     now: () => state.time,
@@ -29,9 +37,10 @@ function compactFrames(options: { columns?: number; reducedMotion?: boolean; com
         <SpinnerAnimationRow
           mode={state.mode} reducedMotion={options.reducedMotion} hasActiveTools={false}
           responseLengthRef={state.response} message="Compacting conversation…"
-          loadingStartTimeRef={{ current: 0 }} verbose={false} columns={stdout.columns}
+          loadingStartTimeRef={startedAt} verbose={false} columns={stdout.columns}
           hasRunningTeammates={false} teammateTokens={0} leaderIsIdle={false} thinkingStatus={null}
           compactProgressActive={state.active} compactComplete={state.complete}
+          onCompactComplete={() => { state.finishedAt = performance.now() }}
           overrideColor="claudeBlue_FOR_SYSTEM_SPINNER" overrideShimmerColor="claudeBlueShimmer_FOR_SYSTEM_SPINNER"
         />
       </ThemeProvider>
@@ -44,6 +53,7 @@ function compactFrames(options: { columns?: number; reducedMotion?: boolean; com
   )
   return {
     state, lines,
+    release: () => { output.blocked = false; pending.splice(0).forEach((flush) => flush()) },
     percent: () => Number(lines().find(line => line.includes("%"))?.match(/(\d+)%/)?.[1]),
     titleStyles: () => {
       const row = lines().findIndex(line => line.includes("Compacting"))
@@ -55,7 +65,11 @@ function compactFrames(options: { columns?: number; reducedMotion?: boolean; com
       subscribers.forEach(listener => listener())
       await Bun.sleep(60)
     },
-    close: () => { instance.unmount(); instance.cleanup() },
+    close: () => {
+      output.blocked = false
+      pending.splice(0).forEach((flush) => flush())
+      instance.unmount(); instance.cleanup()
+    },
   }
 }
 
@@ -116,9 +130,11 @@ test.each([false, true])("compact frames finish smoothly only after completion, 
       await frames.render()
       expect(frames.percent()).toBe(33)
     }
+    await Bun.sleep(200)
     await frames.advance(200)
     expect(frames.percent()).toBeGreaterThan(firstMount ? 0 : 33)
     expect(frames.percent()).toBeLessThan(100)
+    await Bun.sleep(450)
     await frames.advance(450)
     expect(frames.percent()).toBe(100)
     expect(frames.lines().find(line => line.includes("%"))).toBe(`  ${"▰".repeat(40)} 100%`)
@@ -149,6 +165,71 @@ test("compact waiting and responding share one continuing title animation withou
     expect(frames.titleStyles()).not.toEqual(styles)
     expect(frames.percent()).toBe(0)
   } finally { frames.close(); chalk.level = colorLevel }
+})
+
+test("compact shows elapsed time immediately and counts only its output, then resets for the next attempt", async () => {
+  const frames = compactFrames({ reducedMotion: true })
+  try {
+    await frames.render()
+    expect(frames.lines().join("\n")).toMatch(/Compacting conversation… \([^)]+\)/)
+    expect(frames.lines().join("\n")).not.toContain("tokens")
+    frames.state.mode = "responding"
+    frames.state.response.current = 3984
+    await frames.render()
+    expect(frames.lines().join("\n")).toContain("↓ 996 tokens")
+    frames.state.complete = true
+    await frames.render()
+    expect(frames.lines().join("\n")).not.toContain("tokens")
+    frames.state.complete = false
+    frames.state.mode = "requesting"
+    frames.state.response = { current: 0 }
+    await frames.render()
+    expect(frames.lines().join("\n")).not.toContain("996")
+    expect(frames.percent()).toBe(0)
+  } finally { frames.close() }
+})
+
+test.each([false, true])("compact minimum display starts after stdout drains, reduced motion=%s", async (reducedMotion) => {
+  const frames = compactFrames({ complete: true, blockWrites: true, reducedMotion })
+  try {
+    await frames.render()
+    await Bun.sleep(1_100)
+    await frames.advance(2_000)
+    expect(frames.state.finishedAt).toBe(0)
+    expect(frames.percent()).toBe(reducedMotion ? 100 : 0)
+    const releasedAt = performance.now()
+    frames.release()
+    await Bun.sleep(80)
+    await Bun.sleep(200)
+    await frames.advance(200)
+    if (!reducedMotion) {
+      expect(frames.percent()).toBeGreaterThan(0)
+      expect(frames.percent()).toBeLessThan(100)
+    }
+    expect(frames.state.finishedAt).toBe(0)
+    await Bun.sleep(450)
+    await frames.advance(450)
+    expect(frames.percent()).toBe(100)
+    const fullAt = performance.now()
+    const deadline = fullAt + 2_000
+    while (!frames.state.finishedAt && performance.now() < deadline) await Bun.sleep(20)
+    expect(frames.state.finishedAt - releasedAt).toBeGreaterThanOrEqual(900)
+    if (!reducedMotion) expect(frames.state.finishedAt - fullAt).toBeGreaterThanOrEqual(180)
+  } finally { frames.close() }
+}, 8_000)
+
+test("compact completion timer is cancelled when a new attempt replaces its response", async () => {
+  const frames = compactFrames({ complete: true, reducedMotion: true })
+  try {
+    await frames.render()
+    expect(frames.percent()).toBe(100)
+    frames.state.complete = false
+    frames.state.response = { current: 0 }
+    await frames.render()
+    await Bun.sleep(1_000)
+    expect(frames.state.finishedAt).toBe(0)
+    expect(frames.percent()).toBe(0)
+  } finally { frames.close() }
 })
 
 test("compact reduced motion uses real targets and fills a narrow bar only after completion", async () => {
@@ -200,7 +281,8 @@ test.each([100, 24, 12])("compact bar resets, stays below completion and fits %s
     expect(lines().filter((line) => line.includes("%"))).toHaveLength(1)
     expect(lines().find((line) => line.includes("%"))).toMatch(/^  [▰▱]+ 33%$/)
     expect(lines().find((line) => line.includes("%"))?.trim().split(" ")[0]).toHaveLength(Math.max(1, Math.min(40, columns - 10)))
-    expect(lines().join("\n")).not.toContain("tokens")
+    if (columns === 100) expect(lines().join("\n")).toContain("↓ 480 tokens")
+    else expect(lines().join("\n")).not.toContain("tokens")
     response.current = 200
     instance.rerender(view(true))
     await Bun.sleep(80)
@@ -260,11 +342,11 @@ test.each(["leader", "child"])("compact screenshot styling, Tip setting and clea
   try {
     await Bun.sleep(550)
     const title = lines().findIndex((line) => line.includes("Compacting conversation"))
-    expect(lines()[title]).toMatch(/^. Compacting conversation…$/u)
+    expect(lines()[title]).toMatch(/^. Compacting conversation… \(1m \d+s · ↓ 50 tokens\)$/u)
     expect(lines()[title + 1]).toBe(`  ▰▰${"▱".repeat(38)} 4%`)
     expect(lines()[title + 2]).toContain("⎿")
-    expect(lines()[title + 2]).toContain("Tip: Use /permissions to pre-approve and pre-deny bash, edit, and MCP tools")
-    expect(lines().join("\n")).not.toContain("tokens")
+    expect(compactTips.some(tip => lines()[title + 2]?.includes(`Tip: ${tip}`))).toBe(true)
+    expect(lines().join("\n")).not.toContain("1.0k tokens")
     expect(codes(2, title)).toContain("\u001b[3m")
     expect(codes(2, title)).toContain(`38;2;${getTheme("dark").claudeBlue_FOR_SYSTEM_SPINNER.slice(4, -1).replaceAll(",", ";")}`)
     expect(codes(2, title + 1)).toContain(`38;2;${getTheme("dark").text.slice(4, -1).replaceAll(",", ";")}`)

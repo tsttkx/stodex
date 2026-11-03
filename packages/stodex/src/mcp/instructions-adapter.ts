@@ -4,7 +4,7 @@ import { Project } from "@/project/project"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import type { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Location } from "@stodex-ai/core/location"
-import { buildLocationServiceMap } from "@stodex-ai/core/location-services"
+import { buildLocationServiceMap, type HostServices } from "@stodex-ai/core/location-service-layer"
 import { FileMutationLsp } from "@/tool/file-mutation-lsp"
 import { FileMutationHooks } from "@stodex-ai/core/file-mutation-hooks"
 import { MCPInstructions } from "@stodex-ai/core/mcp-instructions"
@@ -15,9 +15,8 @@ import { Hook } from "@stodex-ai/core/hook"
 import { QuestionV2 } from "@stodex-ai/core/question"
 import { Tool } from "@stodex-ai/core/tool/tool"
 import { ToolFailure } from "@stodex-ai/llm"
-import { CallToolResultSchema, type ElicitRequestParams, type ElicitResult } from "@modelcontextprotocol/sdk/types.js"
+import type { CallToolResult, ElicitRequestParams, ElicitResult } from "@modelcontextprotocol/sdk/types.js"
 import { Deferred, Effect, JsonSchema, Layer, Schema } from "effect"
-import type { z } from "zod"
 import { MCP } from "."
 import { LspV2Tools } from "@/tool/lsp-v2"
 import { ConfigV2Tool } from "@/tool/config-v2"
@@ -50,11 +49,6 @@ const SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES = new Set([
   "image/png",
   "image/webp",
 ])
-type CallToolResult = z.output<typeof CallToolResultSchema>
-const Output = Schema.declare<CallToolResult>(
-  (input): input is CallToolResult => CallToolResultSchema.safeParse(input).success,
-)
-
 type AdapterInput = {
   readonly mcp: MCP.Interface
   readonly project?: Project.Interface
@@ -77,14 +71,24 @@ export const node = (input: AdapterInput) =>
                 const background = yield* scope.background(sessionID)
                 const status = yield* input.mcp.status(sessionID, background)
                 const instructions = new Map(
-                  (yield* input.mcp.instructions(sessionID, background)).map((server) => [server.name, server.instructions]),
+                  (yield* input.mcp.instructions(sessionID, background)).map((server) => [
+                    server.name,
+                    server.instructions,
+                  ]),
                 )
                 const pending = background && input.mcp.pending ? yield* input.mcp.pending() : []
-                return [...Object.entries(status)
-                  .filter((entry) => entry[1].status === "connected")
-                  .map((entry) => ({ name: entry[0], instructions: instructions.get(entry[0]) })),
-                  ...(pending.length ? [{ name: "Connecting MCP servers", instructions:
-                    `MCP servers connecting in the background: ${pending.join(", ")}. Ordinary requests can proceed immediately. If you need tools from one of these servers, call WaitForMcpServers with its server name before using its tools; ToolSearch also waits for connecting servers. Do not claim a connecting server has no tools.` }] : []),
+                return [
+                  ...Object.entries(status)
+                    .filter((entry) => entry[1].status === "connected")
+                    .map((entry) => ({ name: entry[0], instructions: instructions.get(entry[0]) })),
+                  ...(pending.length
+                    ? [
+                        {
+                          name: "Connecting MCP servers",
+                          instructions: `MCP servers connecting in the background: ${pending.join(", ")}. Ordinary requests can proceed immediately. If you need tools from one of these servers, call WaitForMcpServers with its server name before using its tools; ToolSearch also waits for connecting servers. Do not claim a connecting server has no tools.`,
+                        },
+                      ]
+                    : []),
                 ]
               }),
               sessionID,
@@ -143,24 +147,27 @@ export const toolsNode = (input: AdapterInput) =>
         const scope = yield* McpSessionScope.make(location, projectService)
         const cache = new Map<string, { readonly source: MCP.McpTool; readonly tool: Tool.AnyTool }>()
         const waits = new Map<string, Tool.AnyTool>()
-        const wait = (sessionID: SessionSchema.ID, names?: readonly string[]) => scope.provide(
-          Effect.gen(function* () {
-            if (!input.mcp.waitForServers) return
-            const pending = input.mcp.pending ? yield* input.mcp.pending() : []
-            yield* input.mcp.waitForServers(names?.length ? names : pending)
-          }), sessionID,
-        )
+        const wait = (sessionID: SessionSchema.ID, names?: readonly string[]) =>
+          scope.provide(
+            Effect.gen(function* () {
+              if (!input.mcp.waitForServers) return
+              const pending = input.mcp.pending ? yield* input.mcp.pending() : []
+              yield* input.mcp.waitForServers(names?.length ? names : pending)
+            }),
+            sessionID,
+          )
         const prepared = new Map<
           string,
           { readonly notices: readonly string[]; readonly additionalTools: readonly string[] }
         >()
         const mutex = KeyedMutex.makeUnsafe<string>()
         return MCPTools.Service.of({
-          waitForServers: (sessionID, names) => Effect.gen(function* () {
-            if (!(yield* scope.background(sessionID))) return false
-            yield* wait(sessionID, names)
-            return true
-          }),
+          waitForServers: (sessionID, names) =>
+            Effect.gen(function* () {
+              if (!(yield* scope.background(sessionID))) return false
+              yield* wait(sessionID, names)
+              return true
+            }),
           prepare: (request) =>
             mutex.withLock(request.sessionID)(
               Effect.gen(function* () {
@@ -278,6 +285,12 @@ export const toolsNode = (input: AdapterInput) =>
               const current = new Set(entries.map(([name]) => name))
               for (const key of cache.keys())
                 if (key.startsWith(prefix) && !current.has(key.slice(prefix.length))) cache.delete(key)
+              const schemas = entries.length
+                ? yield* Effect.promise(() => import("@modelcontextprotocol/sdk/types.js"))
+                : undefined
+              const Output = schemas && Schema.declare<CallToolResult>(
+                (input): input is CallToolResult => schemas.CallToolResultSchema.safeParse(input).success,
+              )
               const result = new Map(
                 entries.map(([name, source]) => {
                   const cached = cache.get(prefix + name)
@@ -310,7 +323,7 @@ export const toolsNode = (input: AdapterInput) =>
                     aliases,
                     input: Schema.Unknown,
                     inputJsonSchema,
-                    output: Output,
+                    output: Output!,
                     toModelOutput: ({ output }) =>
                       output.content.flatMap((item): Tool.Content[] => {
                         if (item.type === "text") return [{ type: "text", text: item.text }]
@@ -485,7 +498,7 @@ export const toolsNode = (input: AdapterInput) =>
                               return await source.invoke((args || {}) as Record<string, unknown>, context, options)
                             return await source.client.callTool(
                               { name: source.def.name, arguments: (args || {}) as Record<string, unknown> },
-                              CallToolResultSchema,
+                              schemas!.CallToolResultSchema,
                               options,
                             )
                           },
@@ -527,7 +540,10 @@ export const toolsNode = (input: AdapterInput) =>
                                         isJson: true,
                                       })
                                       return {
-                                        output: Buffer.byteLength(content) > ToolOutputStore.MAX_BYTES ? ToolOutputStore.buildPersistedOutput(persisted) : content,
+                                        output:
+                                          Buffer.byteLength(content) > ToolOutputStore.MAX_BYTES
+                                            ? ToolOutputStore.buildPersistedOutput(persisted)
+                                            : content,
                                         outputFile: persisted.filepath,
                                         failed: output.isError === true,
                                       }
@@ -583,18 +599,30 @@ export const toolsNode = (input: AdapterInput) =>
                 }),
               )
               if (background && sessionID && input.mcp.waitForServers) {
-                const tool = waits.get(sessionID) ?? Tool.make({
-                  description: "Wait for MCP servers that are connecting in the background. Call only when the request needs their tools. Specify server names to avoid waiting for unrelated servers. Tools become available on the next model turn.",
-                  alwaysLoad: true,
-                  input: Schema.Struct({ servers: Schema.Array(Schema.String) }),
-                  output: Schema.String,
-                  execute: (args, context) => Effect.gen(function* () {
-                    yield* wait(context.sessionID, args.servers)
-                    const status = yield* scope.provide(input.mcp.status(context.sessionID, true), context.sessionID)
-                    return JSON.stringify(Object.fromEntries(Object.entries(status).filter(([name]) =>
-                      !args.servers.length || args.servers.includes(name))))
-                  }),
-                })
+                const tool =
+                  waits.get(sessionID) ??
+                  Tool.make({
+                    description:
+                      "Wait for MCP servers that are connecting in the background. Call only when the request needs their tools. Specify server names to avoid waiting for unrelated servers. Tools become available on the next model turn.",
+                    alwaysLoad: true,
+                    input: Schema.Struct({ servers: Schema.Array(Schema.String) }),
+                    output: Schema.String,
+                    execute: (args, context) =>
+                      Effect.gen(function* () {
+                        yield* wait(context.sessionID, args.servers)
+                        const status = yield* scope.provide(
+                          input.mcp.status(context.sessionID, true),
+                          context.sessionID,
+                        )
+                        return JSON.stringify(
+                          Object.fromEntries(
+                            Object.entries(status).filter(
+                              ([name]) => !args.servers.length || args.servers.includes(name),
+                            ),
+                          ),
+                        )
+                      }),
+                  })
                 waits.set(sessionID, tool)
                 result.set("WaitForMcpServers", tool)
               }
@@ -619,7 +647,7 @@ export const toolsNode = (input: AdapterInput) =>
     ],
   })
 
-export const build = (input: {
+export const services = (input: {
   readonly globals?: LayerNode.Replacements
   readonly mcp: MCP.Interface
   readonly project?: Project.Interface
@@ -628,28 +656,32 @@ export const build = (input: {
   readonly background: BackgroundJob.Interface
   readonly staticWorkflow: CoordinatorV2Tools.StaticWorkflow
   readonly workflow?: () => Effect.Effect<WorkflowDefinition>
-}) =>
-  buildLocationServiceMap(
-    [
-      ...(input.globals ?? []),
-      [MCPInstructions.node, node(input)],
-      [MCPResource.node, resourceNode(input)],
-      [MCPTools.node, toolsNode(input)],
-      [FileMutationHooks.node, FileMutationLsp.node],
-    ],
-    [
-      LspV2Tools.node,
-      FileMutationLsp.node,
-      ConfigV2Tool.node,
-      WorktreeV2Tools.node({ worktree: input.worktree }),
-      CoordinatorV2Tools.node({
-        project: input.project,
-        background: input.background,
-        staticWorkflow: input.staticWorkflow,
-      }),
-      ...(input.workflow ? [WorkflowV2Tools.node({ definition: input.workflow, project: input.project })] : []),
-    ],
-  )
+}): HostServices => ({
+  replacements: [
+    ...(input.globals ?? []),
+    [MCPInstructions.node, node(input)],
+    [MCPResource.node, resourceNode(input)],
+    [MCPTools.node, toolsNode(input)],
+    [FileMutationHooks.node, FileMutationLsp.node],
+  ],
+  extras: [
+    LspV2Tools.node,
+    FileMutationLsp.node,
+    ConfigV2Tool.node,
+    WorktreeV2Tools.node({ worktree: input.worktree }),
+    CoordinatorV2Tools.node({
+      project: input.project,
+      background: input.background,
+      staticWorkflow: input.staticWorkflow,
+    }),
+    ...(input.workflow ? [WorkflowV2Tools.node({ definition: input.workflow, project: input.project })] : []),
+  ],
+})
+
+export const build = (input: Parameters<typeof services>[0]) => {
+  const host = services(input)
+  return buildLocationServiceMap(host.replacements, host.extras)
+}
 
 function base64Size(value: string) {
   const trimmed = value.replace(/\s/g, "")

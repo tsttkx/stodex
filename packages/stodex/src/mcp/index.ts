@@ -4,25 +4,17 @@ import { pathToFileURL } from "node:url"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { ConfigV1 } from "@stodex-ai/core/v1/config/config"
 import { serviceUse } from "@stodex-ai/core/effect/service-use"
-import { Client, type ClientOptions } from "@modelcontextprotocol/sdk/client/index.js"
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
-import {
-  CallToolResultSchema,
-  type CallToolResult,
-  ElicitRequestSchema,
-  ElicitationCompleteNotificationSchema,
-  type ElicitRequestFormParams,
-  type ElicitRequestParams,
-  type ElicitResult,
-  type PrimitiveSchemaDefinition,
-  ListRootsRequestSchema,
-  type LoggingMessageNotification,
-  LoggingMessageNotificationSchema,
-  type Tool as MCPToolDef,
-  ToolListChangedNotificationSchema,
+import type { Client, ClientOptions } from "@modelcontextprotocol/sdk/client/index.js"
+import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import type { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
+import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import type {
+  CallToolResult,
+  ElicitRequestFormParams,
+  ElicitRequestParams,
+  ElicitResult,
+  LoggingMessageNotification,
+  Tool as MCPToolDef,
 } from "@modelcontextprotocol/sdk/types.js"
 import { Config } from "@/config/config"
 import { ConfigMcpProject } from "@/config/mcp-project"
@@ -49,19 +41,10 @@ import { McpRuntime } from "./runtime"
 import { McpPolicy } from "./policy"
 import { McpEvent } from "@stodex-ai/schema/mcp-event"
 import { McpBrowser } from "./browser"
-import { WebSocketTransport } from "./websocket-transport"
+import type { WebSocketTransport } from "./websocket-transport"
 import { Question } from "@/question"
 import { SessionID } from "@/session/schema"
 import { AppProcess } from "@stodex-ai/core/process"
-import {
-  getEnumLabels,
-  getEnumValues,
-  getMultiSelectLabels,
-  getMultiSelectValues,
-  isEnumSchema,
-  isMultiSelectEnumSchema,
-  validateElicitationInput,
-} from "./elicitation-validation"
 
 const DEFAULT_TIMEOUT = 30_000
 const HEADERS_HELPER_TIMEOUT = 10_000
@@ -142,23 +125,37 @@ export interface ElicitationContext {
   readonly onComplete?: (input: { readonly serverName: string; readonly elicitationID: string }) => void
 }
 
+type ClientSchemas = Pick<typeof import("@modelcontextprotocol/sdk/types.js"),
+  | "ListRootsRequestSchema"
+  | "ElicitRequestSchema"
+  | "ElicitationCompleteNotificationSchema"
+  | "LoggingMessageNotificationSchema"
+  | "ToolListChangedNotificationSchema"
+>
+
+// Keep handler registration synchronous after the owned transport's imports finish.
+const clientSchemas = new WeakMap<MCPClient, ClientSchemas>()
+
 function createClient(
+  Client: typeof import("@modelcontextprotocol/sdk/client/index.js").Client,
+  schemas: ClientSchemas,
   directory: string,
   onElicitation?: ElicitationHandler,
   onComplete?: (elicitationID: string, client: MCPClient) => void,
 ) {
   const client = new Client({ name: "stodex", version: InstallationVersion }, CLIENT_OPTIONS)
-  client.setRequestHandler(ListRootsRequestSchema, () =>
+  client.setRequestHandler(schemas.ListRootsRequestSchema, () =>
     Promise.resolve({ roots: [{ uri: pathToFileURL(directory).href }] }),
   )
   if (onElicitation) {
-    client.setRequestHandler(ElicitRequestSchema, (request, extra) =>
+    client.setRequestHandler(schemas.ElicitRequestSchema, (request, extra) =>
       onElicitation(request.params, extra.signal, extra.requestId, client),
     )
-    client.setNotificationHandler(ElicitationCompleteNotificationSchema, (notification) => {
+    client.setNotificationHandler(schemas.ElicitationCompleteNotificationSchema, (notification) => {
       onComplete?.(notification.params.elicitationId, client)
     })
   }
+  clientSchemas.set(client, schemas)
   return client
 }
 
@@ -452,17 +449,19 @@ const layer = Layer.effect(
             : undefined
           if (hookResponse) return hookResponse
           const result = yield* Effect.gen(function* () {
-            const prompts =
-              mode === "url"
-                ? [
-                    {
-                      header: serverName,
-                      question: `${requestData.message}\n\n${requestData.url ?? ""}`,
-                      options: [{ label: "Open/continue", description: "Continue the MCP authorization flow" }],
-                      multiple: false,
-                    },
-                  ]
-                : formPrompts(requestData.message, requestedSchema)
+            const form = mode === "form"
+              ? (require("./elicitation-form") as typeof import("./elicitation-form"))
+              : undefined
+            const prompts = form
+              ? form.prompts(requestData.message, requestedSchema)
+              : [
+                  {
+                    header: serverName,
+                    question: `${requestData.message}\n\n${requestData.url ?? ""}`,
+                    options: [{ label: "Open/continue", description: "Continue the MCP authorization flow" }],
+                    multiple: false,
+                  },
+                ]
             const answers = yield* Effect.raceFirst(
               Effect.tryPromise({
                 try: () => context.ask(prompts, signal),
@@ -514,7 +513,7 @@ const layer = Layer.effect(
                 ).pipe(Effect.ensuring(Effect.sync(() => completions.delete(key))))
               }
             }
-            const content = mode === "url" ? undefined : formContent(requestedSchema, answers)
+            const content = form?.content(requestedSchema, answers)
             return { action: "accept" as const, ...(mode === "url" ? {} : { content }) }
           }).pipe(
             Effect.catch(() => Effect.succeed({ action: "cancel" as const })),
@@ -557,90 +556,6 @@ const layer = Layer.effect(
       readonly url?: string
       readonly elicitationId?: string
       readonly requestedSchema?: ElicitRequestFormParams["requestedSchema"]
-    }
-
-    const formPrompts = (message: string, schema: ElicitationRequestData["requestedSchema"]) => {
-      const entries = Object.entries(schema?.properties ?? {})
-      if (entries.length === 0)
-        return [
-          {
-            header: "MCP",
-            question: message,
-            options: [{ label: "Continue", description: "Continue" }],
-            multiple: false,
-          },
-        ]
-      return entries.map(([name, property]) => {
-        const enumValues = isEnumSchema(property) ? getEnumValues(property) : []
-        const enumLabels = isEnumSchema(property) ? getEnumLabels(property) : []
-        const multiValues = isMultiSelectEnumSchema(property) ? getMultiSelectValues(property) : []
-        const multiLabels = isMultiSelectEnumSchema(property) ? getMultiSelectLabels(property) : []
-        const options =
-          property.type === "boolean"
-            ? [
-                { label: "Yes", description: "true" },
-                { label: "No", description: "false" },
-              ]
-            : enumValues
-                .map((value, index) => ({ label: enumLabels[index] ?? value, description: value }))
-                .concat(multiValues.map((value, index) => ({ label: multiLabels[index] ?? value, description: value })))
-        return {
-          header: name,
-          question: typeof property.description === "string" ? property.description : `${message}\n\n${name}`,
-          options,
-          multiple: isMultiSelectEnumSchema(property),
-          custom: options.length === 0,
-        }
-      })
-    }
-
-    const formContent = (
-      schema: ElicitationRequestData["requestedSchema"],
-      answers: ReadonlyArray<ReadonlyArray<string>>,
-    ) => {
-      const required = new Set(schema?.required ?? [])
-      return Object.fromEntries(
-        Object.entries(schema?.properties ?? {}).flatMap<[string, string | number | boolean | string[]]>(
-          ([name, property], index) => {
-            const answer = answers[index] ?? []
-            if (isMultiSelectEnumSchema(property)) {
-              const values = getMultiSelectValues(property)
-              const labels = getMultiSelectLabels(property)
-              const selected = answer.flatMap((item) => {
-                const labelIndex = labels.indexOf(item)
-                if (labelIndex >= 0 && values[labelIndex] !== undefined) return [values[labelIndex]]
-                return values.includes(item) ? [item] : []
-              })
-              if (selected.length === 0 && property.default !== undefined) return [[name, property.default]]
-              if (selected.length === 0 && !required.has(name)) return []
-              if (selected.length === 0) throw new Error(`Missing required elicitation field: ${name}`)
-              if (property.minItems !== undefined && selected.length < property.minItems)
-                throw new Error(`Select at least ${property.minItems} ${property.minItems === 1 ? "item" : "items"}`)
-              if (property.maxItems !== undefined && selected.length > property.maxItems)
-                throw new Error(`Select at most ${property.maxItems} ${property.maxItems === 1 ? "item" : "items"}`)
-              return [[name, selected]]
-            }
-            const raw = answer[0]
-            if (raw === undefined || raw === "") {
-              if (property.default !== undefined) return [[name, property.default]]
-              if (!required.has(name)) return []
-              throw new Error(`Missing required elicitation field: ${name}`)
-            }
-            if (property.type === "boolean") return [[name, raw === "Yes" || raw === "true"]]
-            if (isEnumSchema(property)) {
-              const values = getEnumValues(property)
-              const labels = getEnumLabels(property)
-              const labelIndex = labels.indexOf(raw)
-              const value = labelIndex >= 0 ? values[labelIndex] : raw
-              if (value !== undefined && values.includes(value)) return [[name, value]]
-              throw new Error(`Invalid elicitation value for ${name}`)
-            }
-            const validation = validateElicitationInput(raw, property as PrimitiveSchemaDefinition)
-            if (!validation.isValid) throw new Error(validation.error ?? `Invalid elicitation value for ${name}`)
-            return validation.value === undefined ? [] : [[name, validation.value]]
-          },
-        ),
-      )
     }
 
     type Transport = StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport | WebSocketTransport
@@ -700,10 +615,16 @@ const layer = Layer.effect(
       const directory = yield* InstanceState.directory
       return yield* Effect.acquireUseRelease(
         Effect.succeed(transport),
-        (t) =>
-          Effect.tryPromise({
+        (t) => Effect.gen(function* () {
+          // Keep import cancellation inside transport ownership. A late module
+          // load must never start connecting after this transport was closed.
+          const { Client } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/index.js"))
+          const schemas = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/types.js"))
+          return yield* Effect.tryPromise({
             try: () => {
               const client = createClient(
+                Client,
+                schemas,
                 directory,
                 (params, signal, requestID, client) => elicit(serverName, params, signal, requestID, client),
                 (elicitationID, client) => completeElicitation(serverName, elicitationID, client),
@@ -711,7 +632,8 @@ const layer = Layer.effect(
               return withTimeout(client.connect(t), timeout).then(() => client)
             },
             catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-          }),
+          })
+        }),
         (t, exit) => (Exit.isFailure(exit) ? Effect.tryPromise(() => t.close()).pipe(Effect.ignore) : Effect.void),
       )
     })
@@ -734,6 +656,9 @@ const layer = Layer.effect(
           status: { status: "failed" as const, error: `Invalid MCP URL for "${key}"` },
         }
       }
+      const { StreamableHTTPClientTransport } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/streamableHttp.js"))
+      const { SSEClientTransport } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/sse.js"))
+      const { UnauthorizedError } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/auth.js"))
       let authProvider: McpOAuthProvider | undefined
 
       if (!oauthDisabled) {
@@ -844,6 +769,7 @@ const layer = Layer.effect(
       const [cmd, ...args] = mcp.command
       const baseDir = yield* InstanceState.directory
       const cwd = mcp.cwd ? path.resolve(baseDir, mcp.cwd) : baseDir
+      const { StdioClientTransport } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/stdio.js"))
       const transport = new StdioClientTransport({
         stderr: "pipe",
         command: cmd,
@@ -880,6 +806,7 @@ const layer = Layer.effect(
           status: { status: "failed" as const, error: `Invalid MCP URL for "${key}"` },
         }
       const headers = yield* getMcpServerHeaders(key, mcp)
+      const { WebSocketTransport } = yield* Effect.promise(() => import("./websocket-transport"))
       const socket = new globalThis.WebSocket(mcp.url, {
         protocols: ["mcp"],
         headers: {
@@ -985,6 +912,7 @@ const layer = Layer.effect(
     )
 
     function watch(s: SessionState, name: string, client: MCPClient, bridge: EffectBridge.Shape, timeout?: number) {
+      const schemas = clientSchemas.get(client)!
       client.onclose = () => {
         if (s.clients[name] !== client) return
         delete s.clients[name]
@@ -1038,12 +966,12 @@ const layer = Layer.effect(
         )
       }
 
-      client.setNotificationHandler(LoggingMessageNotificationSchema, (notification) =>
+      client.setNotificationHandler(schemas.LoggingMessageNotificationSchema, (notification) =>
         bridge.promise(serverLog(name, notification.params)),
       )
 
       if (!client.getServerCapabilities()?.tools) return
-      client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      client.setNotificationHandler(schemas.ToolListChangedNotificationSchema, async () => {
         if (s.clients[name] !== client || s.status[name]?.status !== "connected") return
 
         const listed = await bridge.promise(McpCatalog.defs(client, timeout))
@@ -1175,6 +1103,7 @@ const layer = Layer.effect(
               clients,
               (client) =>
                 Effect.gen(function* () {
+                  const { StdioClientTransport } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/stdio.js"))
                   const pid = client.transport instanceof StdioClientTransport ? client.transport.pid : null
                   if (typeof pid === "number") {
                     const pids = yield* descendants(pid)
@@ -1625,6 +1554,8 @@ const layer = Layer.effect(
                     }
                   : context,
               )
+              const { CallToolResultSchema } = await import("@modelcontextprotocol/sdk/types.js")
+              options?.signal?.throwIfAborted()
               return await selected.callTool({ name: def.name, arguments: args }, CallToolResultSchema, options)
             } finally {
               if (!isolated || selected !== client) elicitationContexts.delete(selected)
@@ -1846,6 +1777,10 @@ const layer = Layer.effect(
     })
 
     const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string) {
+      const { Client } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/index.js"))
+      const schemas = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/types.js"))
+      const { StreamableHTTPClientTransport } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/streamableHttp.js"))
+      const { UnauthorizedError } = yield* Effect.promise(() => import("@modelcontextprotocol/sdk/client/auth.js"))
       const pendingOAuthTransports = yield* InstanceState.get(oauthTransports)
       const mcpConfig = yield* requireMcpConfig(mcpName)
       if (mcpConfig.type !== "remote") throw new Error(`MCP server ${mcpName} is not a remote server`)
@@ -1897,6 +1832,8 @@ const layer = Layer.effect(
       return yield* Effect.tryPromise({
         try: () => {
           const client = createClient(
+            Client,
+            schemas,
             directory,
             (params, signal, requestID, client) => elicit(mcpName, params, signal, requestID, client),
             (elicitationID, client) => completeElicitation(mcpName, elicitationID, client),

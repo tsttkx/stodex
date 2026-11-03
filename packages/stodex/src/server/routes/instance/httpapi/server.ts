@@ -1,6 +1,6 @@
-import { Config as EffectConfig, Context, Deferred, Effect, Layer } from "effect"
-import { HttpApiBuilder, OpenApi } from "effect/unstable/httpapi"
-import { HttpClient, HttpMiddleware, HttpRouter, HttpServer, HttpServerResponse } from "effect/unstable/http"
+import { Config as EffectConfig, Context, Deferred, Effect, Layer, Option } from "effect"
+import { HttpApiBuilder } from "effect/unstable/httpapi"
+import { HttpMiddleware, HttpRouter, HttpServer } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { FSUtil } from "@stodex-ai/core/fs-util"
 import { EffectFlock } from "@stodex-ai/core/util/effect-flock"
@@ -60,6 +60,10 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { MoveSession } from "@stodex-ai/core/control-plane/move-session"
 import { Database } from "@stodex-ai/core/database/database"
 import { SessionStore } from "@stodex-ai/core/session/store"
+import type { SessionID } from "@stodex-ai/schema/session-id"
+import { Location } from "@stodex-ai/core/location"
+import { SessionRunner } from "@stodex-ai/core/session/runner"
+import { Flag } from "@stodex-ai/core/flag/flag"
 import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
 import { SessionGoal } from "@stodex-ai/core/session/goal"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
@@ -67,6 +71,8 @@ import { makeGlobalNode } from "@stodex-ai/core/effect/app-node"
 import { httpClient } from "@stodex-ai/core/effect/app-node-platform"
 import { EventV2 } from "@stodex-ai/core/event"
 import { Npm } from "@stodex-ai/core/npm"
+import { ModelsDev } from "@stodex-ai/core/models-dev"
+import { ModelDiscovery } from "@stodex-ai/core/model-discovery"
 import { AppProcess } from "@stodex-ai/core/process"
 import { PermissionSaved } from "@stodex-ai/core/permission/saved"
 import { ProjectV2 } from "@stodex-ai/core/project"
@@ -87,9 +93,8 @@ import { lazy } from "@/util/lazy"
 import { CorsConfig, isAllowedCorsOrigin, type CorsOptions } from "@stodex-ai/server/cors"
 import { serveUIEffect } from "@/server/shared/ui"
 import { ServerAuth } from "@/server/auth"
-import { InstanceHttpApi, RootHttpApi } from "./api"
+import { InstanceHttpApi, RootHttpApi } from "./runtime-api"
 import { Api } from "@stodex-ai/server/api"
-import { PublicApi } from "./public"
 import {
   authorizationLayer,
   authorizationRouterMiddleware,
@@ -125,7 +130,7 @@ import { syncHandlers } from "./handlers/sync"
 import { tuiHandlers } from "./handlers/tui"
 import { teamHandlers } from "./handlers/team"
 import { handlers } from "@stodex-ai/server/handlers"
-import { LocationServiceMap } from "@stodex-ai/core/location-services"
+import { LocationServiceMap, buildLocationServiceMap, type HostServices } from "@stodex-ai/core/location-service-layer"
 import { layer as locationLayer } from "@stodex-ai/server/location"
 import { sessionLocationLayer } from "@stodex-ai/server/middleware/session-location"
 import { PtyEnvironment } from "@stodex-ai/server/pty-environment"
@@ -139,6 +144,8 @@ import { instanceContextLayer } from "./middleware/instance-context"
 import { workspaceRoutingLayer } from "./middleware/workspace-routing"
 import { disposeMiddleware } from "./lifecycle"
 import { memoMap } from "@stodex-ai/core/effect/memo-map"
+import { registerDisposer } from "@/effect/instance-registry"
+import { AbsolutePath } from "@stodex-ai/core/schema"
 import { compressionLayer } from "./middleware/compression"
 import { corsVaryFix } from "./middleware/cors-vary"
 import { errorLayer } from "./middleware/error"
@@ -219,24 +226,19 @@ const serverRoutes = HttpApiBuilder.layer(Api).pipe(
   Layer.provide([serverHttpApiAuthLayer, v2SchemaErrorLayer]),
 )
 
-// `OpenApi.fromApi` is non-trivial; defer until /doc is actually hit so
-// processes that never serve it (CLI, scripts) don't pay at module load.
-// `HttpServerResponse.jsonUnsafe` runs JSON.stringify eagerly, so caching
-// the response also caches the serialized body — every /doc request reuses
-// the same Uint8Array instead of re-stringifying the spec.
-const docResponse = lazy(() => HttpServerResponse.jsonUnsafe(OpenApi.fromApi(PublicApi)))
-
-const docRoute = HttpRouter.use((router) => router.add("GET", "/doc", () => Effect.succeed(docResponse()))).pipe(
-  Layer.provide(authOnlyRouterLayer),
-)
+const docRoute = HttpRouter.use((router) =>
+  router.add("GET", "/doc", () => Effect.promise(async () => {
+    const { docResponse } = await import("./public")
+    return docResponse()
+  })),
+).pipe(Layer.provide(authOnlyRouterLayer))
 
 const uiRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
-    const client = yield* HttpClient.HttpClient
     const flags = yield* RuntimeFlags.Service
     yield* router.add("*", "/*", (request) =>
-      serveUIEffect(request, { fs, client, disableEmbeddedWebUi: flags.disableEmbeddedWebUi }),
+      serveUIEffect(request, { fs, disableEmbeddedWebUi: flags.disableEmbeddedWebUi }),
     )
   }),
 ).pipe(Layer.provide(uiAuthorizationRouterMiddleware.layer.pipe(Layer.provide(ServerAuth.Config.layer))))
@@ -249,7 +251,10 @@ type RouteRequirements =
   | HttpRouter.Request<"GlobalRequires", never>
 
 const app = LayerNode.group([
+  LocationServiceMap.node,
   Npm.node,
+  ModelsDev.node,
+  ModelDiscovery.node,
   AppProcess.node,
   FSUtil.node,
   EffectFlock.node,
@@ -315,23 +320,26 @@ const app = LayerNode.group([
   PtyTicket.node,
 ])
 
+export type SessionStartup = {
+  sessionID: SessionID
+  directory: string
+  // Resolve only after this listener is serving. Explicit workspaces still need
+  // the normal authenticated routing path, including any remote adapter.
+  listening: Promise<(signal: AbortSignal) => Promise<boolean | undefined>>
+}
+
 export function createRoutes(
   corsOptions?: CorsOptions,
+  sessionStartup?: SessionStartup,
 ): Layer.Layer<never, EffectConfig.ConfigError, RouteRequirements> {
   return Layer.unwrap(
     Effect.gen(function* () {
-      const mcp = yield* MCP.Service
-      const project = yield* Project.Service
-      const worktree = yield* Worktree.Service
-      const background = yield* BackgroundJob.Service
-      const existingJobs = yield* BackgroundJob.ExistingJobs
-      const registry = yield* ToolRegistry.Service
-      const prompts = yield* SessionPrompt.Service
-      // Location tools capture the same process-global owners as SessionV2.
-      // The map is created before those owners; no Location is loaded until routes are ready.
       const owners = yield* Deferred.make<Context.Context<SessionExecution.Service | CrossSession.Service>>()
-      const locationServiceMapV2 = MCPInstructionsAdapter.build({
-        globals: [
+      const hostServices = yield* Deferred.make<HostServices>()
+      // Legacy adapters and V2 routes must resolve the same Location owner. The
+      // adapters are bound once their process-global services have been built.
+      const locationServiceMapV2 = buildLocationServiceMap(
+        [
           [
             SessionExecution.node,
             makeGlobalNode({
@@ -355,63 +363,134 @@ export function createRoutes(
             }),
           ],
         ],
-        mcp,
-        project,
-        worktree,
-        background,
-        staticWorkflow: {
-          task: () => registry.named().pipe(Effect.map((tools) => tools.task)),
-          prompts,
-        },
-        workflow: () => registry.named().pipe(Effect.map((tools) => tools.workflow)),
-      })
-      return Layer.mergeAll(
-        rootApiRoutes,
-        eventApiRoutes,
-        ptyConnectApiRoutes,
-        instanceRoutes,
-        serverRoutes,
-        docRoute,
-        uiRoute,
-      ).pipe(
-        Layer.provide([
-          errorLayer,
-          compressionLayer,
-          corsVaryFix,
-          fenceLayer,
-          cors(corsOptions),
-          AppNodeBuilderV1.build(MoveSession.node, [[LocationServiceMap.node, locationServiceMapV2]]),
-          HttpServer.layerServices,
-          AppNodeBuilderV1.build(SessionGoal.node),
-        ]),
-        Layer.provide(Layer.succeed(CorsConfig)(corsOptions)),
-        Layer.provide(sessionLocationLayer),
-        Layer.provide(locationLayer),
-        Layer.provide(PtyEnvironment.layer),
-        Layer.provide(
-          AppNodeBuilderV1.build(
-            LayerNode.group([
-              SessionV2.node,
-              AgentView.node,
-              AgentViewCommand.node,
-              CrossSession.node,
-              SessionExecution.node,
-            ]),
-            [
-              [AgentHost.node, SessionHost.node],
-              [AgentView.activityNode, AgentViewActivity.node(existingJobs)],
-              [AgentView.promptTransportNode, AgentViewCommand.layer],
-              [CrossSession.transportNode, SessionHostTransport.transportNode],
-              [LocationServiceMap.node, locationServiceMapV2],
-              [SessionExecution.node, SessionExecutionLocal.node],
-            ],
-          ).pipe(Layer.tap((context) => Deferred.succeed(owners, context))),
-        ),
-        Layer.provide(locationServiceMapV2),
+        [],
+        Deferred.await(hostServices),
       )
+      return Layer.unwrap(
+        Effect.gen(function* () {
+          const mcp = yield* MCP.Service
+          const project = yield* Project.Service
+          const instances = yield* InstanceStore.Service
+          const worktree = yield* Worktree.Service
+          const background = yield* BackgroundJob.Service
+          const existingJobs = yield* BackgroundJob.ExistingJobs
+          const registry = yield* ToolRegistry.Service
+          const prompts = yield* SessionPrompt.Service
+          const locations = yield* LocationServiceMap.Service
+          const context = yield* Effect.context<LayerNode.Output<typeof app>>()
+          const unregister = registerDisposer((directory) =>
+            Effect.runPromise(locations.invalidate({ directory: AbsolutePath.make(directory) })),
+          )
+          yield* Effect.addFinalizer(() => Effect.sync(unregister))
+          // Location tools capture the same process-global owners as SessionV2.
+          // The map is created before those owners; no Location is loaded until routes are ready.
+          yield* Deferred.succeed(
+            hostServices,
+            {
+              ...MCPInstructionsAdapter.services({
+                // Legacy nodes are not Location-tagged. Bind their existing owners
+                // before hoisting so fresh Location graphs cannot recreate them.
+                globals: app.dependencies.flatMap((node) => {
+                  // Legacy BackgroundJob deliberately shares the service key, but
+                  // needs InstanceRef. Core owns a separate process-wide registry.
+                  // Binding this adapter by name would replace the runner's owner.
+                  if (node === BackgroundJob.node) return []
+                  if (!node.service) return []
+                  const service = Context.getOption(context, node.service)
+                  return Option.isSome(service) ? [[node, Layer.succeed(node.service, service.value)] as const] : []
+                }),
+                mcp,
+                project,
+                worktree,
+                background,
+                staticWorkflow: {
+                  task: () => registry.named().pipe(Effect.map((tools) => tools.task)),
+                  prompts,
+                },
+                workflow: () => registry.named().pipe(Effect.map((tools) => tools.workflow)),
+              }),
+              resolveLocation: (ref) =>
+                ref.workspaceID === undefined
+                  ? instances.takeStartupPlacement(ref.directory)
+                  : Effect.succeed(undefined),
+            },
+          )
+          if (sessionStartup) {
+            const sessions = yield* SessionStore.Service
+            yield* Effect.gen(function* () {
+              const routed = yield* Effect.promise(() => sessionStartup.listening)
+              const workspace = Flag.STODEX_WORKSPACE_ID
+              const session = workspace ? undefined : yield* sessions.get(sessionStartup.sessionID)
+              if (workspace || session?.location.workspaceID) {
+                if (!(yield* Effect.promise(routed))) return
+                yield* Effect.promise(() => import("@stodex-ai/core/session/runner/llm"))
+              } else {
+                if (session && (session.parentID || [
+                  "sessionWorktree", "taskIsolation", "staticWorkflow", "dynamicWorkflow",
+                ].some((key) => session.metadata?.[key] !== undefined))) return
+                const directory = session?.location.directory ?? sessionStartup.directory
+                const ctx = yield* instances.placement({ directory })
+                // Materialize the actual Location-scoped runner during attachment.
+                // Prompt admission, policy, tool discovery and model calls stay on demand.
+                const location = Location.Ref.make({ directory: AbsolutePath.make(ctx.directory) })
+                yield* Effect.all([
+                  Effect.gen(function* () {
+                    const runner = yield* SessionRunner.Service
+                    yield* runner.prepare ?? Effect.void
+                  }).pipe(Effect.provide(locations.get(location))),
+                  instances.load({ directory }),
+                ], { concurrency: "unbounded", discard: true })
+              }
+            }).pipe(Effect.withSpan("SessionHost.prepare"), Effect.ignoreCause, Effect.forkScoped)
+          }
+          return Layer.mergeAll(
+            rootApiRoutes,
+            eventApiRoutes,
+            ptyConnectApiRoutes,
+            instanceRoutes,
+            serverRoutes,
+            docRoute,
+            uiRoute,
+          ).pipe(
+            Layer.provide([
+              errorLayer,
+              compressionLayer,
+              corsVaryFix,
+              fenceLayer,
+              cors(corsOptions),
+              AppNodeBuilderV1.build(MoveSession.node, [[LocationServiceMap.node, locationServiceMapV2]]),
+              HttpServer.layerServices,
+              AppNodeBuilderV1.build(SessionGoal.node),
+            ]),
+            Layer.provide(Layer.succeed(CorsConfig)(corsOptions)),
+            Layer.provide(sessionLocationLayer),
+            Layer.provide(locationLayer),
+            Layer.provide(PtyEnvironment.layer),
+            Layer.provide(
+              AppNodeBuilderV1.build(
+                LayerNode.group([
+                  SessionV2.node,
+                  AgentView.node,
+                  AgentViewCommand.node,
+                  CrossSession.node,
+                  SessionExecution.node,
+                ]),
+                [
+                  [AgentHost.node, SessionHost.node],
+                  [AgentView.activityNode, AgentViewActivity.node(existingJobs)],
+                  [AgentView.promptTransportNode, AgentViewCommand.layer],
+                  [CrossSession.transportNode, SessionHostTransport.transportNode],
+                  [LocationServiceMap.node, locationServiceMapV2],
+                  [SessionExecution.node, SessionExecutionLocal.node],
+                ],
+              ).pipe(Layer.tap((context) => Deferred.succeed(owners, context))),
+            ),
+            Layer.provide(locationServiceMapV2),
+          )
+        }),
+      ).pipe(Layer.provide(AppNodeBuilderV1.build(app, [[LocationServiceMap.node, locationServiceMapV2]])))
     }),
   ).pipe(
-    Layer.provide(AppNodeBuilderV1.build(app)),
     // Must stay last: layers provided later in this pipe build beneath earlier ones,
     // so Observability must come after every service graph. Otherwise eagerly forked
     // fibers capture Effect's default stdout logger and corrupt the TUI (#34730).

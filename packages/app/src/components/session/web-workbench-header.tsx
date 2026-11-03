@@ -8,7 +8,6 @@ import { useTitlebarRightMount } from "../titlebar"
 import { useLanguage } from "@/context/language"
 import { useCommand } from "@/context/command"
 import { useSessionLayout } from "@/pages/session/session-layout"
-import { uuid } from "@/utils/uuid"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 
 export function WebWorkbenchHeader(props: {
@@ -27,13 +26,7 @@ export function WebWorkbenchHeader(props: {
   })
   const language = useLanguage()
   const command = useCommand()
-  const { tabs, view } = useSessionLayout()
-  const browser = () => {
-    const tab = `browser:${uuid()}`
-    tabs().open(tab)
-    view().reviewPanel.open()
-    queueMicrotask(() => tabs().setActive(tab))
-  }
+  const { tabs, view, openBrowserTab } = useSessionLayout()
   return (
     <Show when={mount()}>
       {(target) => (
@@ -56,7 +49,7 @@ export function WebWorkbenchHeader(props: {
                     <WebSessionCardIcon kind="terminal" />
                     {language.t("session.workbench.terminal")}
                   </MenuV2.Item>
-                  <MenuV2.Item onSelect={browser}>
+                  <MenuV2.Item onSelect={openBrowserTab}>
                     <WebSessionCardIcon kind="preview" />
                     {language.t("session.workbench.browser")}
                   </MenuV2.Item>

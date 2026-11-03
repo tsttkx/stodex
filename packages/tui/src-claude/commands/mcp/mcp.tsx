@@ -18,7 +18,7 @@ function MCPToggle({
 }: {
   action: 'enable' | 'disable'
   target: string
-  onComplete: (result: string) => void
+  onComplete: (result?: string) => void
 }): React.ReactNode {
   const mcpClients = useAppState((s: { mcp: { clients: MCPServerConnection[] } }) => s.mcp.clients) as MCPServerConnection[]
   const toggleMcpServer = useMcpToggleEnabled()
@@ -59,7 +59,7 @@ function MCPToggle({
     })
   }, [action, target, mcpClients, toggleMcpServer, onComplete])
 
-  return <Dialog title="Manage MCP servers" onCancel={() => onComplete('MCP dialog dismissed')}
+  return <Dialog title="Manage MCP servers" onCancel={() => onComplete()}
     inputGuide={() => <Text>Esc to cancel</Text>}>
     <Box><Spinner /><Text> {action === 'enable' ? 'Enabling' : 'Disabling'} {target === 'all' ? 'MCP servers' : target}…</Text></Box>
   </Dialog>

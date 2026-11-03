@@ -1,5 +1,6 @@
 import { dlopen, ptr } from "bun:ffi"
 import type { ReadStream } from "node:tty"
+import { Worker } from "node:worker_threads"
 
 const STD_INPUT_HANDLE = -10
 const ENABLE_PROCESSED_INPUT = 0x0001
@@ -80,8 +81,10 @@ export function win32InstallCtrlCGuard() {
 
   if (k32!.symbols.GetConsoleMode(handle, ptr(buf)) === 0) return
   const initial = buf[0]!
+  let done = false
 
   const enforce = () => {
+    if (done) return
     if (k32!.symbols.GetConsoleMode(handle, ptr(buf)) === 0) return
     const mode = buf[0]!
     if ((mode & ENABLE_PROCESSED_INPUT) === 0) return
@@ -109,15 +112,13 @@ export function win32InstallCtrlCGuard() {
   // Ensure it's cleared immediately too (covers any earlier mode changes).
   later()
 
-  const interval = setInterval(enforce, 100)
-  interval.unref()
+  const stopPolling = watchProcessedInput(enforce)
 
-  let done = false
   unhook = () => {
     if (done) return
     done = true
 
-    clearInterval(interval)
+    stopPolling()
     if (wrapped && stdin.setRawMode === wrapped) {
       stdin.setRawMode = original
     }
@@ -127,4 +128,47 @@ export function win32InstallCtrlCGuard() {
   }
 
   return unhook
+}
+
+function watchProcessedInput(enforce: () => void) {
+  let stopped = false
+  let interval: ReturnType<typeof setInterval> | undefined
+  let worker: Worker | undefined
+  const fallback = () => {
+    if (stopped || interval) return
+    interval = setInterval(enforce, 100)
+    interval.unref()
+  }
+  // GetConsoleMode is a synchronous console-server round trip on Windows. A
+  // ConPTY under load can block each poll for a frame. Read on a worker; only
+  // actual mode changes need to return to the terminal's event loop.
+  try {
+    worker = new Worker(`
+    const { parentPort } = require("node:worker_threads")
+    const { dlopen, ptr } = require("bun:ffi")
+    const kernel = dlopen("kernel32.dll", {
+      GetStdHandle: { args: ["i32"], returns: "ptr" },
+      GetConsoleMode: { args: ["ptr", "ptr"], returns: "i32" },
+    })
+    const handle = kernel.symbols.GetStdHandle(-10)
+    const buffer = new Uint32Array(1)
+    setInterval(() => {
+      if (kernel.symbols.GetConsoleMode(handle, ptr(buffer)) && (buffer[0] & 1))
+        parentPort.postMessage(true)
+    }, 100)
+    `, { eval: true })
+    worker.on("message", () => { if (!stopped) enforce() })
+    worker.on("error", fallback)
+    worker.on("exit", fallback)
+    worker.unref()
+  } catch {
+    fallback()
+  }
+  return () => {
+    stopped = true
+    clearInterval(interval)
+    // The worker only reads console mode. It cannot race restoration of the
+    // original mode while termination completes.
+    void worker?.terminate()
+  }
 }

@@ -1,6 +1,5 @@
 import { extractHeredocs } from "../session/shell-heredoc"
 import { tryParseShellCommand } from "../session/shell-quote"
-import { parseForSecurity } from "./bash-ast/ast"
 
 export type BashSecurityIssue = {
   readonly check: string
@@ -178,6 +177,7 @@ export function bashSecurityIssue(command: string): BashSecurityIssue | undefine
  * compatibility fallback, then add the AST gate before auto-allowing.
  */
 export async function bashSecurityIssueAsync(command: string): Promise<BashSecurityIssue | undefined> {
+  const { parseForSecurity } = await import("./bash-ast/ast")
   const parsed = await parseForSecurity(command)
   if (parsed.kind === "too-complex") {
     return issue("ast-too-complex", `Command requires approval because its shell structure is too complex to analyze: ${parsed.reason}`)

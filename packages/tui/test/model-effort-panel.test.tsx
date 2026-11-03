@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
 import React from "react"
 import { PassThrough } from "node:stream"
-import { KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
+import { instances, KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anthropic/ink"
+import type { Frame } from "../../ink/src/core/frame"
+import { cellAt } from "../../ink/src/core/screen"
 import type { Model } from "@stodex-ai/sdk/v2"
 import { ClaudeModelPanel } from "../src-ink/claude-model-panel"
 import { DEFAULT_BINDINGS } from "../src-ink/claude/defaultBindings"
@@ -55,15 +57,24 @@ function panel(models: ModelChoice[], variant = "high") {
       patchConsole: false,
     },
   )
+  const ink = instances.get(stdout as unknown as NodeJS.WriteStream)!
+  ink.setAltScreenActive(true)
+  instance.rerender(view(models))
   return {
     selections,
+    text() {
+      const screen = (ink as unknown as { frontFrame: Frame }).frontFrame.screen
+      return Array.from({ length: screen.height }, (_, y) =>
+        Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join(""),
+      ).join("\n")
+    },
     async update(choices: ModelChoice[]) {
       instance.rerender(view(choices))
       await Bun.sleep(80)
     },
-    async key(value: string) {
+    async key(value: string, delay = 80) {
       stdin.write(value)
-      await Bun.sleep(80)
+      await Bun.sleep(delay)
     },
     close() {
       instance.unmount()
@@ -105,6 +116,20 @@ test("changing the focused model preserves the session effort instead of applyin
   }
 })
 
+test("rapid focus and confirmation cannot carry an effort staged on the previous model", async () => {
+  const harness = panel([
+    choice("first", ["low", "high", "xhigh"]),
+    choice("second", ["low", "medium", "high"], "medium"),
+  ])
+  try {
+    await Bun.sleep(80)
+    await harness.key("\u001b[C")
+    await harness.key("\u001b[B", 0)
+    await harness.key("\r")
+    expect(harness.selections).toEqual([{ model: "second", effort: "high" }])
+  } finally { harness.close() }
+})
+
 test("online DeepSeek levels expose max and an unsupported saved choice cannot be silently submitted", async () => {
   const harness = panel([choice("deepseek-flash", ["none", "low", "high", "max"])])
   try {
@@ -135,11 +160,53 @@ test("catalog refresh cannot replace a selected max effort with the model defaul
     await Bun.sleep(80)
     await harness.key("\u001b[C")
     await harness.update([choice("refreshing", ["low", "high"])])
+    expect(harness.text()).toContain("Max effort is unavailable")
     await harness.key("\r")
     expect(harness.selections).toEqual([])
     await harness.key("\u001b[C")
     await harness.key("\r")
     expect(harness.selections).toEqual([{ model: "refreshing", effort: "high" }])
+  } finally {
+    harness.close()
+  }
+})
+
+test.each([
+  ["unknown", "endpoint", "Effort capability unknown"],
+  ["disabled", "config", "Effort controls disabled"],
+  ["unsupported", "endpoint", "Effort not supported"],
+] as const)("model picker distinguishes %s effort metadata", async (status, source, message) => {
+  const model = choice("custom-model", [])
+  model.model.options = {}
+  model.model.effortInfo = { status, source }
+  const harness = panel([model], "default")
+  try {
+    await Bun.sleep(80)
+    expect(harness.text()).toContain(message)
+    if (status !== "unsupported") expect(harness.text()).not.toContain("Effort not supported")
+    await harness.key("\r")
+    expect(harness.selections).toEqual([{ model: "custom-model", effort: undefined }])
+  } finally {
+    harness.close()
+  }
+})
+
+test("family effort rules are visible and a live discovery refresh updates the available controls", async () => {
+  const initial = choice("deepseek-v4.1-flash", [])
+  initial.model.options = {}
+  initial.model.effortInfo = { status: "unknown", source: "endpoint" }
+  const harness = panel([initial], "default")
+  try {
+    await Bun.sleep(80)
+    expect(harness.text()).toContain("Effort capability unknown")
+    const discovered = choice("deepseek-v4.1-flash", ["low", "high", "max"])
+    discovered.model.effortInfo = { status: "known", source: "family" }
+    await harness.update([discovered])
+    expect(harness.text()).toContain("From model family rules")
+    expect(harness.text()).not.toContain("Effort capability unknown")
+    await harness.key("\u001b[C")
+    await harness.key("\r")
+    expect(harness.selections).toEqual([{ model: "deepseek-v4.1-flash", effort: "max" }])
   } finally {
     harness.close()
   }

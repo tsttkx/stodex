@@ -1,4 +1,3 @@
-import { deflateSync, gzipSync } from "node:zlib"
 import { Effect } from "effect"
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 
@@ -74,6 +73,7 @@ export const compressionLayer = HttpRouter.middleware<{ handles: unknown }>()((e
     const encoding = pickEncoding(request.headers["accept-encoding"])
     if (!encoding) return negotiated
 
+    const { deflateSync, gzipSync }: typeof import("node:zlib") = require("node:zlib")
     const compressed = encoding === "gzip" ? gzipSync(body.body) : deflateSync(body.body)
     return HttpServerResponse.setHeader(
       HttpServerResponse.setBody(negotiated, HttpBody.uint8Array(compressed, contentType)),

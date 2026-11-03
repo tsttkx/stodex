@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
+import { Headers } from "effect/unstable/http"
 import { Catalog } from "@stodex-ai/core/catalog"
 import { Config } from "@stodex-ai/core/config"
 import { ConfigProviderPlugin } from "@stodex-ai/core/config/plugin/provider"
@@ -8,6 +9,10 @@ import { ModelV2 } from "@stodex-ai/core/model"
 import { PluginV2 } from "@stodex-ai/core/plugin"
 import { PluginHost } from "@stodex-ai/core/plugin/host"
 import { ProviderV2 } from "@stodex-ai/core/provider"
+import { LLM } from "@stodex-ai/llm"
+import { LLMClient, RequestExecutor } from "@stodex-ai/llm/route"
+import { SessionRunnerModel } from "@stodex-ai/core/session/runner/model"
+import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 
@@ -92,6 +97,402 @@ function request(headers: Record<string, string>, variant?: string) {
 const decode = Schema.decodeUnknownSync(Config.Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  for (const apiFormat of ["openai_chat", "openai_responses", "anthropic_messages"] as const) {
+    it.effect(`normalizes configured default effort into the ${apiFormat} request without rewriting the model`, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Catalog.Service
+        const modelID = ModelV2.ID.make("vendor/Case-Sensitive:Alias")
+        yield* addPlugin(
+          Config.Service.of({
+            entries: () =>
+              Effect.succeed([
+                new Config.Document({
+                  type: "document",
+                  info: decode({
+                    models: [
+                      {
+                        providerName: "Relay",
+                        catalogProvider: "missing",
+                        model: modelID,
+                        apiFormat,
+                        baseUrl: "https://relay.test/v1",
+                        apiKey: "test-key",
+                        effort: ["Low", "High", "Max"],
+                        defaultEffort: "High",
+                      },
+                    ],
+                  }),
+                }),
+              ]),
+          }),
+        )
+        const model = required(yield* catalog.model.get(ProviderV2.ID.make("relay"), modelID))
+        expect(model.variants.map((variant) => String(variant.id))).toEqual(["low", "high", "max"])
+        expect(model.request.variant).toBe("high")
+        const resolved = yield* SessionRunnerModel.resolve(
+          { model: { providerID: model.providerID, id: model.id } } as SessionSchema.Info,
+          model,
+        )
+        const prepared = yield* LLMClient.prepare<Record<string, unknown>>(
+          LLM.request({ model: resolved, prompt: "Hello", ...SessionRunnerModel.runtimeOptions(resolved) }),
+        )
+        expect(prepared.body.model).toBe(modelID)
+        expect(
+          apiFormat === "openai_chat"
+            ? prepared.body.reasoning_effort
+            : apiFormat === "openai_responses"
+              ? prepared.body.reasoning
+              : prepared.body.output_config,
+        ).toEqual(apiFormat === "openai_chat" ? "high" : { effort: "high" })
+      }),
+    )
+  }
+
+  it.effect(
+    "official and version-named DeepSeek models share catalog capacity while preserving distinct wire IDs",
+    () =>
+      Effect.gen(function* () {
+        const catalog = yield* Catalog.Service
+        yield* catalog.transform((editor) =>
+          editor.model.update(ProviderV2.ID.make("deepseek"), ModelV2.ID.make("deepseek-flash"), (model) => {
+            model.limit = { context: 1_048_576, output: 393_216 }
+            model.capabilities = { tools: true, reasoning: true, input: ["text", "image"], output: ["text"] }
+            model.thinking = { mode: "effort", efforts: ["low", "high", "max"] }
+            model.variants = ["low", "high", "max"].map((id) => ({
+              id: ModelV2.VariantID.make(id),
+              headers: {},
+              body: { reasoning: { effort: id } },
+            }))
+          }),
+        )
+        const entries = [
+          { providerName: "deepseek", model: "deepseek-flash" },
+          { providerName: "cheap_dpsk", model: "deepseek-v4.1-flash" },
+        ]
+        yield* addPlugin(
+          Config.Service.of({
+            entries: () =>
+              Effect.succeed([
+                new Config.Document({
+                  type: "document",
+                  info: decode({
+                    models: entries.map((entry) => ({
+                      ...entry,
+                      catalogProvider: "deepseek",
+                      apiFormat: "openai_responses",
+                      baseUrl: "https://example.test",
+                      apiKey: "test-key",
+                    })),
+                  }),
+                }),
+              ]),
+          }),
+        )
+        for (const entry of entries) {
+          const model = required(
+            yield* catalog.model.get(ProviderV2.ID.make(entry.providerName), ModelV2.ID.make(entry.model)),
+          )
+          expect(model.limit).toEqual({ context: 1_048_576, output: 393_216 })
+          expect(model.contextInfo).toEqual({ source: "catalog" })
+          const resolved = yield* SessionRunnerModel.resolve(
+            {
+              model: { providerID: model.providerID, id: model.id, variant: ModelV2.VariantID.make("max") },
+            } as SessionSchema.Info,
+            model,
+          )
+          const prepared = yield* LLMClient.prepare<Record<string, unknown>>(
+            LLM.request({ model: resolved, prompt: "Hello", ...SessionRunnerModel.runtimeOptions(resolved) }),
+          )
+          expect(prepared.body.model).toBe(entry.model)
+          expect(prepared.body.reasoning).toMatchObject({ effort: "max" })
+        }
+      }),
+  )
+
+  it.live(
+    "sends unlisted model IDs and isolated credentials over real HTTP for all configured protocols",
+    () =>
+      Effect.gen(function* () {
+        const received: { path: string; key: string | null; model: unknown }[] = []
+        const server = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 0,
+              async fetch(request) {
+                const body = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+                  await request.json(),
+                )
+                const path = new URL(request.url).pathname
+                received.push({
+                  path,
+                  key: request.headers.get("authorization") ?? request.headers.get("x-api-key"),
+                  model: body.model,
+                })
+                const events = path.endsWith("/responses")
+                  ? [{ type: "response.completed", response: {} }]
+                  : path.endsWith("/messages")
+                    ? [
+                        {
+                          type: "message_start",
+                          message: {
+                            id: "reply",
+                            type: "message",
+                            role: "assistant",
+                            model: body.model,
+                            content: [],
+                            usage: { input_tokens: 1, output_tokens: 0 },
+                          },
+                        },
+                        {
+                          type: "message_delta",
+                          delta: { stop_reason: "end_turn", stop_sequence: null },
+                          usage: { output_tokens: 0 },
+                        },
+                        { type: "message_stop" },
+                      ]
+                    : [
+                        {
+                          id: "reply",
+                          object: "chat.completion.chunk",
+                          created: 0,
+                          model: body.model,
+                          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+                        },
+                      ]
+                return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+                  headers: { "content-type": "text/event-stream" },
+                })
+              },
+            }),
+          ),
+          (server) => Effect.promise(() => server.stop(true)),
+        )
+        const catalog = yield* Catalog.Service
+        const formats = ["openai_chat", "openai_responses", "anthropic_messages"] as const
+        yield* addPlugin(
+          Config.Service.of({
+            entries: () =>
+              Effect.succeed([
+                new Config.Document({
+                  type: "document",
+                  info: decode({
+                    models: formats.map((apiFormat) => ({
+                      providerName: apiFormat,
+                      catalogProvider: "unlisted",
+                      model: "deepseek-v4.1-flash",
+                      apiFormat,
+                      baseUrl: `${server.url}${apiFormat}/v1`,
+                      apiKey: `${apiFormat}-secret`,
+                    })),
+                  }),
+                }),
+              ]),
+          }),
+        )
+        for (const format of formats) {
+          const model = required(
+            yield* catalog.model.get(ProviderV2.ID.make(format), ModelV2.ID.make("deepseek-v4.1-flash")),
+          )
+          const resolved = yield* SessionRunnerModel.resolve(
+            { model: { providerID: model.providerID, id: model.id } } as SessionSchema.Info,
+            model,
+          )
+          yield* LLMClient.generate(
+            LLM.request({ model: resolved, prompt: "Hello", ...SessionRunnerModel.runtimeOptions(resolved) }),
+          ).pipe(Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.fetchLayer))))
+        }
+        expect(received).toEqual(
+          formats.map((format) => ({
+            path: `/${format}/v1/${format === "openai_chat" ? "chat/completions" : format === "openai_responses" ? "responses" : "messages"}`,
+            key: format === "anthropic_messages" ? `${format}-secret` : `Bearer ${format}-secret`,
+            model: "deepseek-v4.1-flash",
+          })),
+        )
+      }),
+    15_000,
+  )
+
+  for (const format of ["openai_chat", "openai_responses", "anthropic_messages"] as const) {
+    for (const existingProvider of [false, true]) {
+      it.effect(`registers unlisted ${format} models with existing catalog provider=${existingProvider}`, () =>
+        Effect.gen(function* () {
+          const catalog = yield* Catalog.Service
+          if (existingProvider) {
+            yield* catalog.transform((editor) =>
+              editor.model.update(ProviderV2.ID.make("deepseek"), ModelV2.ID.make("deepseek-v4-flash"), (model) => {
+                model.name = "Unrelated catalog model"
+                model.limit = { context: 1_000_000, output: 128_000 }
+              }),
+            )
+          }
+          const modelID = ModelV2.ID.make("vendor/DeepSeek-v4.1-flash:Custom")
+          yield* addPlugin(
+            Config.Service.of({
+              entries: () =>
+                Effect.succeed([
+                  new Config.Document({
+                    type: "document",
+                    info: decode({
+                      model: `relay/${modelID}`,
+                      models: ["Relay", "Other"].map((providerName) => ({
+                        providerName,
+                        catalogProvider: "deepseek",
+                        model: ` ${modelID} `,
+                        apiFormat: format,
+                        baseUrl: `https://${providerName.toLowerCase()}.test/v1`,
+                        apiKey: `${providerName}-key`,
+                        ...(providerName === "Other"
+                          ? { effort: ["none", "max", "low"], contextWindow: 80_000, autoCompactTokens: 50_000 }
+                          : {}),
+                      })),
+                    }),
+                  }),
+                ]),
+            }),
+          )
+          expect((yield* catalog.model.available()).map((model) => model.id)).toEqual([modelID, modelID])
+          expect((yield* catalog.model.default())?.id).toBe(modelID)
+          for (const providerName of ["Relay", "Other"]) {
+            const model = required(yield* catalog.model.get(ProviderV2.ID.make(providerName.toLowerCase()), modelID))
+            expect(model.name).toBe(modelID)
+            expect(model.api.id).toBe(modelID)
+            expect(model.cost).toEqual([])
+            expect(model.capabilities).toMatchObject({ tools: true, input: ["text"], output: ["text"] })
+            expect(model.limit).toEqual({ context: providerName === "Relay" ? 65_536 : 80_000, output: 4_096 })
+            expect(model.autoCompactTokens).toBe(providerName === "Relay" ? undefined : 50_000)
+            expect(model.variants.map((variant) => String(variant.id))).toEqual(
+              providerName === "Relay" ? [] : ["none", "max", "low"],
+            )
+            const resolved = yield* SessionRunnerModel.resolve(
+              {
+                model: {
+                  providerID: model.providerID,
+                  id: model.id,
+                  ...(providerName === "Other" ? { variant: ModelV2.VariantID.make("max") } : {}),
+                },
+              } as SessionSchema.Info,
+              model,
+            )
+            const request = LLM.request({
+              model: resolved,
+              prompt: "Hello",
+              ...SessionRunnerModel.runtimeOptions(resolved),
+            })
+            const prepared = yield* LLMClient.prepare<Record<string, unknown>>(request)
+            expect(prepared.body.model).toBe(modelID)
+            expect(resolved.route.endpoint.baseURL).toBe(`https://${providerName.toLowerCase()}.test/v1`)
+            const headers = yield* resolved.route.auth.apply({
+              request,
+              method: "POST",
+              url: resolved.route.endpoint.baseURL!,
+              body: "{}",
+              headers: Headers.empty,
+            })
+            expect(format === "anthropic_messages" ? headers["x-api-key"] : headers.authorization).toBe(
+              format === "anthropic_messages" ? `${providerName}-key` : `Bearer ${providerName}-key`,
+            )
+            if (providerName === "Relay") {
+              expect(prepared.body.reasoning).toBeUndefined()
+              expect(prepared.body.reasoning_effort).toBeUndefined()
+              expect(prepared.body.output_config).toBeUndefined()
+              expect(prepared.body.thinking).toBeUndefined()
+              expect(prepared.body.include).toBeUndefined()
+            }
+            if (providerName === "Other") {
+              expect(
+                format === "openai_chat"
+                  ? prepared.body.reasoning_effort
+                  : format === "openai_responses"
+                    ? prepared.body.reasoning
+                    : prepared.body.output_config,
+              ).toEqual(format === "openai_chat" ? "max" : { effort: "max" })
+              expect(prepared.body.thinking).toBeUndefined()
+              const rejected = yield* SessionRunnerModel.resolve(
+                {
+                  model: { providerID: model.providerID, id: model.id, variant: ModelV2.VariantID.make("high") },
+                } as SessionSchema.Info,
+                model,
+              ).pipe(Effect.flip)
+              expect(rejected._tag).toBe("SessionRunnerModel.VariantUnavailableError")
+            }
+          }
+          yield* catalog.reload()
+          expect((yield* catalog.model.default())?.id).toBe(modelID)
+          expect((yield* catalog.model.available()).length).toBe(2)
+        }),
+      )
+    }
+  }
+
+  it.effect("keeps configured wire IDs while inheriting exact catalog metadata", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((editor) =>
+        editor.model.update(ProviderV2.ID.make("source"), ModelV2.ID.make("Alias"), (model) => {
+          model.api.id = ModelV2.ID.make("catalog-wire-id")
+          model.requestModelId = "another-wire-id"
+          model.name = "Catalog Name"
+          model.limit = { context: 123_456, output: 8_192 }
+          model.capabilities = { tools: true, reasoning: true, input: ["text", "image"], output: ["text"] }
+          model.thinking = { mode: "effort", efforts: ["high"], effortRouting: { high: "routed-wire-id" } }
+          model.variants = [{ id: ModelV2.VariantID.make("high"), headers: {}, body: { reasoning_effort: "high" } }]
+        }),
+      )
+      yield* addPlugin(
+        Config.Service.of({
+          entries: () =>
+            Effect.succeed([
+              new Config.Document({
+                type: "document",
+                info: decode({
+                  models: [
+                    {
+                      providerName: "Relay",
+                      catalogProvider: "source",
+                      model: "Alias",
+                      apiFormat: "openai_chat",
+                      baseUrl: "https://relay.test/v1",
+                      apiKey: "secret",
+                    },
+                  ],
+                  providers: {
+                    relay: {
+                      request: { body: { model: "provider-body-model" } },
+                      models: {
+                        Alias: {
+                          api: { id: "overlay-api-model" },
+                          requestModelId: "overlay-request-model",
+                          request: { body: { model: "model-body-model" } },
+                          variants: [{ id: "high", body: { model: "variant-body-model" } }],
+                        },
+                      },
+                    },
+                  },
+                }),
+              }),
+            ]),
+        }),
+      )
+      const model = required(yield* catalog.model.get(ProviderV2.ID.make("relay"), ModelV2.ID.make("Alias")))
+      expect(model.limit).toEqual({ context: 123_456, output: 8_192 })
+      expect(model.capabilities.input).toContain("image")
+      expect(model.requestModelId).toBeUndefined()
+      expect(model.thinking?.effortRouting).toBeUndefined()
+      const resolved = yield* SessionRunnerModel.resolve(
+        {
+          model: { providerID: model.providerID, id: model.id, variant: ModelV2.VariantID.make("high") },
+        } as SessionSchema.Info,
+        model,
+      )
+      const prepared = yield* LLMClient.prepare<Record<string, unknown>>(
+        LLM.request({ model: resolved, prompt: "Hello", ...SessionRunnerModel.runtimeOptions(resolved) }),
+      )
+      expect(prepared.body.model).toBe("Alias")
+      expect(prepared.body.reasoning_effort).toBe("high")
+    }),
+  )
+
   for (const disabled of [false, true]) {
     it.effect(`explicit retired model APIs preserve status and respect disabled=${disabled}`, () =>
       Effect.gen(function* () {

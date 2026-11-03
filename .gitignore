@@ -10,6 +10,10 @@ node_modules
 *~
 playground
 tmp
+# Local development and test scratch directories
+/.tmp/
+/packages/*/.tmp/
+/packages/console/*/.tmp/
 dist
 ts-dist
 .turbo

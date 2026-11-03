@@ -40,7 +40,7 @@ test("Claude MCP panel renders the upstream server list and action menu", async 
     harness.stdin.write("\r")
     await waitFor(() => harness.disconnected.length === 1)
     expect(harness.disconnected).toEqual(["alpha"])
-    await waitForFrame(harness, (value) => value.includes(`alpha·${figures.radioOff}disabled`))
+    await waitForFrame(harness, (value) => value.includes(`alpha·${figures.radioOff}disabled`.replace(/\s/g, "")))
     expect(harness.text()).toContain(`alpha · ${figures.radioOff} disabled`)
   } finally {
     harness.instance.unmount()
@@ -104,6 +104,7 @@ test("MCP screenshots: counts, aligned fields, tool list, parameter details and 
     expect(harness.completed).toEqual([])
     harness.stdin.write("\u001b")
     await waitFor(() => harness.completed.length === 1)
+    expect(harness.completed).toEqual([undefined])
   } finally { harness.instance.unmount(); harness.instance.cleanup() }
 })
 
@@ -230,7 +231,7 @@ function renderMcp({
   const chunks: string[] = []
   const connected: string[] = []
   const disconnected: string[] = []
-  const completed: string[] = []
+  const completed: (string | undefined)[] = []
   let current = statuses
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
   const instance = renderSync(
@@ -269,7 +270,7 @@ function renderMcp({
             onAuthenticate={async () => {}}
             onRemoveAuthentication={async () => {}}
             onDone={(message) => {
-              if (message) completed.push(message)
+              completed.push(message)
             }}
           />
         </ClaudeAppStateProvider>

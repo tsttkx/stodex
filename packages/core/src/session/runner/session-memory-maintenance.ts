@@ -96,13 +96,13 @@ export function make(input: {
   const process = Effect.fn("SessionMemoryMaintenance.process")(function* (current: Input, generation: number) {
     const state = get(current.parent.id)
     if (generation !== state.generation) return
-    const resolved = yield* InstructionContext.resolvePaths({
+    const destination = yield* InstructionContext.resolveMemoryPath({
       fs: input.fs,
       config: input.config,
       global: input.global,
       location: input.location,
     })
-    if (!current.force && !resolved.resolvedAutoMemoryPath) return
+    if (!current.force && !destination) return
     const entries = yield* input.config.entries()
     if (!current.force && Config.latest(entries, "compaction")?.auto === false) return
     if (generation !== state.generation) return

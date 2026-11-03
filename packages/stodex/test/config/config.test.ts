@@ -16,6 +16,7 @@ import { Auth } from "../../src/auth"
 import { Account } from "../../src/account/account"
 import { AccessToken, AccountID, OrgID } from "../../src/account/schema"
 import { FSUtil } from "@stodex-ai/core/fs-util"
+import { Glob } from "@stodex-ai/core/util/glob"
 import { Env } from "../../src/env"
 import {
   provideTmpdirInstance,
@@ -1085,6 +1086,22 @@ for (const name of ["stodex.json", "stodex.jsonc"]) {
         expect(saved).toMatchObject({ hooks: {}, providers: {}, model: "new/model" })
         expect(result.info.model).toBe("new/model")
         expect(result.changed).toBe(true)
+      }),
+    ),
+  )
+
+  it.live(`portable snapshots keep their spelling and work through legacy updates in ${name}`, () =>
+    withGlobalConfig({ name, config: { snapshots: false, model: "old/model" } }, ({ dir }) =>
+      Effect.gen(function* () {
+        const file = path.join(dir, name)
+        expect((yield* Config.use.getGlobal()).snapshot).toBe(false)
+        yield* Config.use.updateGlobal({ model: "new/model" })
+        expect(ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file)).toMatchObject({ snapshots: false })
+        const result = yield* Config.use.updateGlobal({ snapshot: true })
+        expect(result.info.snapshot).toBe(true)
+        const saved = ConfigParse.jsonc(yield* FSUtil.use.readFileString(file), file)
+        expect(saved).toMatchObject({ snapshots: true, model: "new/model" })
+        expect(saved).not.toHaveProperty("snapshot")
       }),
     ),
   )
@@ -2422,4 +2439,126 @@ test("parseManagedPlist handles empty config", async () => {
     "test:mobileconfig",
   )
   expect(config.$schema).toBe("https://example.test/stodex.schema.json")
+})
+
+describe("config scanner directory discovery", () => {
+  const patterns = [
+    "{command,commands}/**/*.md",
+    "{agent,agents}/**/*.md",
+    "{mode,modes}/*.md",
+    "{plugin,plugins}/*.{ts,js}",
+  ]
+
+  function scansIn(calls: ReadonlyArray<Parameters<typeof Glob.scan>>, dir: string) {
+    return calls.filter(([pattern, options]) => options?.cwd === dir && patterns.includes(pattern)).map(([pattern]) => pattern)
+  }
+
+  it.effect("only scans present trees and observes additions and removals after project invalidation", () =>
+    withConfigTree({ project: { command: { layered: { template: "from project JSON" } } }, local: {} }, Effect.gen(function* () {
+      const instance = yield* TestInstance
+      const config = yield* Config.Service
+      const filesystem = yield* FSUtil.Service
+      const dir = path.join(instance.directory, ".stodex")
+      const scan = spyOn(Glob, "scan")
+      const read = spyOn(filesystem, "readDirectoryEntries")
+      try {
+        expect((yield* config.get()).command?.layered?.template).toBe("from project JSON")
+        expect(scansIn(scan.mock.calls, dir)).toEqual([])
+        expect(read.mock.calls.filter(([target]) => target === dir)).toHaveLength(1)
+
+        yield* filesystem.writeWithDirs(path.join(dir, "command/layered.md"), "markdown wins")
+        yield* config.invalidate("project")
+        scan.mockClear()
+        read.mockClear()
+        expect((yield* config.get()).command?.layered?.template).toBe("markdown wins")
+        expect(scansIn(scan.mock.calls, dir)).toEqual([patterns[0]])
+        expect(read.mock.calls.filter(([target]) => target === dir)).toHaveLength(1)
+
+        const files = {
+          "commands/second-command.md": "plural command",
+          "agents/second-agent.md": "plural agent",
+          "agent/shared.md": "agent body",
+          "mode/shared.md": "mode wins",
+          "modes/second-mode.md": "plural mode",
+          "plugin/local.js": "export default () => ({})",
+        }
+        for (const [name, body] of Object.entries(files)) yield* filesystem.writeWithDirs(path.join(dir, name), body)
+        const linked = path.join(instance.directory, "linked-plugin-files")
+        yield* filesystem.writeWithDirs(path.join(linked, "linked.js"), "export default () => ({})")
+        yield* Effect.promise(() => fs.symlink(linked, path.join(dir, "plugins"), process.platform === "win32" ? "junction" : "dir"))
+        yield* config.invalidate("project")
+        scan.mockClear()
+        read.mockClear()
+        const loaded = yield* config.get()
+        expect(scansIn(scan.mock.calls, dir)).toEqual(patterns)
+        expect(read.mock.calls.filter(([target]) => target === dir)).toHaveLength(1)
+        expect(loaded.command?.["second-command"]?.template).toBe("plural command")
+        expect(loaded.agent?.["second-agent"]?.prompt).toBe("plural agent")
+        expect(loaded.agent?.shared).toMatchObject({ prompt: "mode wins", mode: "primary" })
+        expect(loaded.agent?.["second-mode"]).toMatchObject({ prompt: "plural mode", mode: "primary" })
+        const plugins = ["plugin/local.js", "plugins/linked.js"].map((item) => pathToFileURL(path.join(dir, item)).href)
+        expect(loaded.plugin).toEqual(expect.arrayContaining(plugins))
+        for (const spec of plugins) {
+          expect(loaded.plugin_origins).toContainEqual(expect.objectContaining({ spec, source: dir, scope: "local" }))
+        }
+
+        for (const name of ["command", "commands", "agent", "agents", "mode", "modes", "plugin", "plugins"]) {
+          yield* Effect.promise(() => fs.rename(path.join(dir, name), path.join(dir, "disabled-" + name)))
+        }
+        yield* config.invalidate("project")
+        scan.mockClear()
+        read.mockClear()
+        const removed = yield* config.get()
+        expect(scansIn(scan.mock.calls, dir)).toEqual([])
+        expect(read.mock.calls.filter(([target]) => target === dir)).toHaveLength(1)
+        expect(removed.command?.layered?.template).toBe("from project JSON")
+        expect(removed.command?.["second-command"]).toBeUndefined()
+        expect(removed.agent?.shared).toBeUndefined()
+        for (const spec of plugins) expect(removed.plugin).not.toContain(spec)
+
+        // Case-sensitive and case-insensitive filesystems differ in what the
+        // original glob finds. Either way an ambiguous entry still runs it.
+        yield* filesystem.writeWithDirs(path.join(dir, "PLuGinS"), "regular file")
+        yield* config.invalidate("project")
+        scan.mockClear()
+        const conservative = yield* config.get()
+        expect(scansIn(scan.mock.calls, dir)).toEqual([patterns[3]])
+        for (const spec of plugins) expect(conservative.plugin).not.toContain(spec)
+      } finally {
+        read.mockRestore()
+        scan.mockRestore()
+      }
+    })),
+  )
+
+  it.effect("falls back to all scanners when enumeration fails and preserves per-file diagnostics", () =>
+    withConfigTree({ local: {} }, Effect.gen(function* () {
+      const dir = path.join((yield* TestInstance).directory, ".stodex")
+      const filesystem = yield* FSUtil.Service
+      const config = yield* Config.Service
+      const notDirectory = path.join(dir, "not-a-directory")
+      const invalid = path.join(dir, "agents/invalid.md")
+      yield* filesystem.writeWithDirs(notDirectory, "real ENOTDIR fixture")
+      yield* filesystem.writeWithDirs(invalid, "---\nmode: invalid-mode\n---\ninvalid agent")
+      yield* filesystem.writeWithDirs(path.join(dir, "command/visible.md"), "still accessible")
+      const read = filesystem.readDirectoryEntries
+      const observation = spyOn(filesystem, "readDirectoryEntries").mockImplementation((target) =>
+        read(target === dir ? notDirectory : target))
+      const scan = spyOn(Glob, "scan")
+      try {
+        const loaded = yield* config.get()
+        expect(scansIn(scan.mock.calls, dir)).toEqual(patterns)
+        expect(observation.mock.calls.filter(([target]) => target === dir)).toHaveLength(1)
+        expect(loaded.command?.visible?.template).toBe("still accessible")
+        expect(loaded.agent?.invalid).toBeUndefined()
+        expect((yield* config.diagnostics()).agentParseErrors).toContainEqual(expect.objectContaining({
+          path: invalid,
+          error: expect.any(String),
+        }))
+      } finally {
+        scan.mockRestore()
+        observation.mockRestore()
+      }
+    })),
+  )
 })

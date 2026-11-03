@@ -3,7 +3,7 @@ import capitalize from "lodash-es/capitalize.js"
 import React, { useMemo, useState } from "react"
 import type { ModelChoice } from "./state"
 import { Select } from "./claude/CustomSelect"
-import { displayedEffort, modelEffortLevels, switchedEffort } from "./effort-display"
+import { displayedEffort, effortCapabilityMessage, modelEffortLevels, switchedEffort } from "./effort-display"
 
 type EffortLevel = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
 
@@ -37,6 +37,7 @@ export function ClaudeModelPanel({
   const [hasToggledEffort, setHasToggledEffort] = useState(false)
   const focusedModel = models.find((model) => `${model.providerID}/${model.modelID}` === focusedValue)
   const supportedEfforts = modelEffortLevels(focusedModel)
+  const capabilityMessage = effortCapabilityMessage(focusedModel)
   const effortLevels = (["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const).filter((level) =>
     supportedEfforts.includes(level),
   )
@@ -91,9 +92,18 @@ export function ClaudeModelPanel({
           defaultFocusValue={initialValue}
           options={options}
           onChange={(value) => {
-            if (unavailable) return
             const model = models.find((candidate) => `${candidate.providerID}/${candidate.modelID}` === value)
-            if (model) onSelect(model, hasToggledEffort ? displayEffort : currentEffort)
+            if (!model) return
+            // Focus and Enter can arrive in the same render batch. Resolve the
+            // chosen row before applying an effort staged on the previous row.
+            const selectedEffort = value === focusedValue
+              ? effortLabel
+              : value === initialValue
+                ? displayedEffort(model, variant, providers?.find(provider => provider.id === model.providerID)?.options)
+                : switchedEffort(model, displayedEffort(current, variant,
+                    providers?.find(provider => provider.id === current?.providerID)?.options))
+            if (selectedEffort !== undefined && !modelEffortLevels(model).includes(selectedEffort)) return
+            onSelect(model, selectedEffort)
           }}
           onFocus={(value) => {
             setFocusedValue(value)
@@ -113,7 +123,8 @@ export function ClaudeModelPanel({
       <Box marginBottom={1} flexDirection="column">
         {unavailable ? (
           <Text color="error">
-            {capitalize(effortLabel)} effort is unavailable for this model. Use ← → to select a supported effort.
+            {capitalize(effortLabel)} effort is unavailable for this model.{" "}
+            {effortLevels.length ? "Use ← → to select a supported effort." : "Use /effort auto to clear the saved choice."}
           </Text>
         ) : effortLevels.length > 0 && effortLabel ? (
           <Text dimColor>
@@ -123,10 +134,13 @@ export function ClaudeModelPanel({
           </Text>
         ) : (
           <Text color="subtle">
-            <Text color="subtle">○</Text> Effort not supported
+            <Text color="subtle">○</Text> {capabilityMessage}
             {focusedModel ? ` for ${focusedModel.model.name}` : ""}
           </Text>
         )}
+        {capabilityMessage && (unavailable || effortLevels.length > 0) ? (
+          <Text color="subtle">{capabilityMessage}</Text>
+        ) : null}
       </Box>
 
       <Text dimColor italic>

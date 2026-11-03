@@ -7,6 +7,7 @@
   },
   "include": [
     "../src/context/session-v2-messages.ts",
+    "../src/utils/web-compaction.ts",
     "../src/context/session-v2-tool.fixture.ts",
     "./performance/timeline-stability/**/*.spec.ts",
     "./performance/timeline-stability/fixture.test.ts",
@@ -26,6 +27,7 @@
     "./regression/session-timeline-context-resize.spec.ts",
     "./regression/web-*.ts",
     "./smoke/session-timeline.fixture.ts",
+    "./smoke/web-compaction.spec.ts",
     "./utils/**/*.ts"
   ]
 }

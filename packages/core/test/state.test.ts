@@ -6,6 +6,30 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(Layer.empty)
 
 describe("State", () => {
+  it.effect("notifies after finalized state becomes visible, including reload and disposal", () =>
+    Effect.gen(function* () {
+      const observed: string[][] = []
+      const state = State.create({
+        initial: () => ({ values: [] as string[] }),
+        draft: (draft) => ({ add: (value: string) => draft.values.push(value) }),
+        finalize: (draft) =>
+          Effect.sync(() => {
+            draft.add("finalized")
+          }),
+        committed: () =>
+          Effect.sync(() => {
+            observed.push([...state.get().values])
+          }),
+      })
+      const registration = yield* state.transform((draft) => {
+        draft.add("model")
+      })
+      yield* state.reload()
+      yield* registration.dispose
+      expect(observed).toEqual([["model", "finalized"], ["model", "finalized"], ["finalized"]])
+    }),
+  )
+
   it.effect("commits a transform atomically when its updater is interrupted", () =>
     Effect.gen(function* () {
       const rebuilding = yield* Deferred.make<void>()

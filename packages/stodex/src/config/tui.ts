@@ -1,7 +1,6 @@
 export * as TuiConfig from "./tui"
 
 import path from "path"
-import { mergeDeep, unique } from "remeda"
 import { LayerNode } from "@stodex-ai/core/effect/layer-node"
 import { Cause, Context, Effect, Layer } from "effect"
 import { ConfigParse } from "@/config/parse"
@@ -93,10 +92,10 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
   const mergeFile = (file: string) =>
     Effect.gen(function* () {
       const data = yield* loadFile(file)
-      if (Object.keys(data).length) {
-        appliedOrder += 1
-        yield* Effect.logInfo("applying tui config", { path: file, order: appliedOrder })
-      }
+      if (!Object.keys(data).length) return
+      appliedOrder += 1
+      yield* Effect.logInfo("applying tui config", { path: file, order: appliedOrder })
+      const { mergeDeep } = yield* Effect.promise(() => import("remeda/operations/mergeDeep"))
       acc.result = mergeDeep(acc.result, data)
     })
 
@@ -118,7 +117,7 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
     }
   }
 
-  for (const dir of unique(directories).filter(
+  for (const dir of [...new Set(directories)].filter(
     (item) =>
       ConfigDirectory.is(item) || item === Flag.STODEX_CONFIG_DIR,
   )) {

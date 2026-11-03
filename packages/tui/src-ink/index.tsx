@@ -1,8 +1,9 @@
 import { createRoot, KeybindingSetup, parseBindings, setAppCallbacks, setThemeConfigCallbacks, ThemeProvider } from "@anthropic/ink"
 import type { KeybindingWarning } from "@anthropic/ink"
 import { Effect } from "effect"
-import { createStodexClient } from "@stodex-ai/sdk/v2"
-import type { Session } from "@stodex-ai/sdk/v2"
+import { createStodexClient } from "@stodex-ai/sdk/v2/client"
+import type { Session, SessionMessage } from "@stodex-ai/sdk/v2"
+import path from "node:path"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { TuiApp } from "./app"
 import { AppStateProvider, loadSessionMessageHistory } from "./state"
@@ -10,7 +11,7 @@ import type { PreparedSession } from "./state"
 import { loadBootstrapCore } from "./bootstrap"
 import { SessionScreen } from "./session-screen"
 import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from "./fullscreen"
-import type { TuiInput } from "./types"
+import type { PromptHandoff, TuiInput } from "./types"
 import { updateLastInteractionTime } from "./interaction"
 import { DEFAULT_BINDINGS } from "./claude/defaultBindings"
 import { createKeybindingRuntime } from "./claude/keybindings"
@@ -21,8 +22,8 @@ import { stopCapturingEarlyInput } from "../src-claude/utils/earlyInput"
 import { isEnvTruthy } from "../src-claude/utils/envUtils"
 import { isMouseClicksDisabled } from "../src-claude/utils/fullscreen"
 import { logError } from "../src-claude/utils/log"
-import { getCliHighlightPromise } from "../src-claude/utils/cliHighlight"
 import { getStodexConfigDirectory } from "./stodex-paths"
+import { cliErrorMessage } from "./public/util/error"
 
 export type { TuiInput } from "./types"
 
@@ -85,6 +86,9 @@ export function TuiRoot({
 }) {
   const [keybindingWarnings, setKeybindingWarnings] = useState<KeybindingWarning[]>([])
   const [currentInput, setCurrentInput] = useState(input)
+  const [viewKey, setViewKey] = useState(`${input.host || input.startup ? "local" : input.url}:${input.args.sessionID ?? ""}`)
+  const [startup, setStartup] = useState<{ pending: boolean; error?: string } | undefined>(input.startup ? { pending: true } : undefined)
+  const startupAttempt = useRef(0)
   const [prepared, setPrepared] = useState<PreparedSession>()
   const [screenActive, setScreenActive] = useState(isFullscreenEnvEnabled)
   // Session navigation remounts TuiApp, but recap attempts belong to this terminal.
@@ -93,24 +97,49 @@ export function TuiRoot({
   const navigation = useRef(0)
   const releasing = useRef(new Map<string, Promise<void>>())
   const pendingNavigation = useRef<{ sessionID: string; controller: AbortController } | undefined>(undefined)
+  const connectStartup = useCallback(() => {
+    if (!input.startup) return
+    const attempt = ++startupAttempt.current
+    setStartup({ pending: true })
+    void input.startup.connect().then(connection => {
+      if (attempt !== startupAttempt.current) return
+      const next = { ...input, ...connection, startup: undefined,
+        args: { ...input.args, sessionID: connection.sessionID, continue: false } }
+      current.current = next
+      setCurrentInput(next)
+      setStartup(undefined)
+    }).catch((error: unknown) => {
+      if (attempt !== startupAttempt.current) return
+      setStartup({ pending: false, error: cliErrorMessage(error) ?? (error instanceof Error ? error.message : String(error)) })
+    })
+  }, [input])
+  const cancelStartup = useCallback(() => {
+    startupAttempt.current++
+    input.startup?.cancel()
+    setStartup({ pending: false, error: "Startup cancelled. Press Enter to retry." })
+  }, [input.startup])
+  useEffect(() => {
+    connectStartup()
+    return () => { startupAttempt.current++; input.startup?.cancel() }
+  }, [connectStartup, input.startup])
   useEffect(() => () => { pendingNavigation.current?.controller.abort() }, [])
   useEffect(() => {
     keybindings.setDirectory(currentInput.directory)
   }, [currentInput.directory, keybindings])
   const releaseConnection = useCallback((sessionID: string, attempt: number) => {
-    if (!input.host) return Promise.resolve()
+    if (!current.current.host) return Promise.resolve()
     if (current.current.args.sessionID === sessionID ||
       (attempt !== navigation.current && pendingNavigation.current?.sessionID === sessionID)) return Promise.resolve()
     const pending = releasing.current.get(sessionID)
     if (pending) return pending
-    const request = input.host!.release(sessionID).finally(() => {
+    const request = current.current.host.release(sessionID).finally(() => {
       if (releasing.current.get(sessionID) === request) releasing.current.delete(sessionID)
     })
     releasing.current.set(sessionID, request)
     return request
-  }, [input.host])
+  }, [])
   const navigateSession = useCallback(
-    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string, cancellation?: AbortSignal, agentViewReturn?: TuiInput["args"]["agentViewReturn"], sessionHint?: Session) => {
+    async (sessionID: string, directory: string, fromAgentView = false, prompt?: string, cancellation?: AbortSignal, agentViewReturn?: TuiInput["args"]["agentViewReturn"], sessionHint?: Session, handoff?: () => PromptHandoff) => {
       cancellation?.throwIfAborted()
       pendingNavigation.current?.controller.abort()
       const controller = new AbortController()
@@ -126,8 +155,8 @@ export function TuiRoot({
         await releasing.current.get(sessionID)
         signal.throwIfAborted()
         const source = current.current
-        const connecting = input.host
-          ? input.host.connect(sessionID, directory)
+        const connecting = source.host
+          ? source.host.connect(sessionID, directory)
           : Promise.resolve({ url: source.url, headers: source.headers })
         // Local hosts share durable history. Read it while the destination host
         // starts; its event subscription reconciles writes made during attachment.
@@ -138,14 +167,12 @@ export function TuiRoot({
           fetch: source.fetch,
         })
         const sourceHistory: { current?: PreparedSession["history"] } = {}
-        void loadSessionMessageHistory(sourceClient, source, sessionID, directory, AbortSignal.any([signal, historyController.signal]))
+        const projectedHistory = Promise.withResolvers<SessionMessage[] | undefined>()
+        void loadSessionMessageHistory(sourceClient, source, sessionID, directory, AbortSignal.any([signal, historyController.signal]), projectedHistory.resolve)
           .then(history => {
+            projectedHistory.resolve(history.projected)
             sourceHistory.current = history
-            // Reuse the transcript's loader while the destination host starts.
-            // Loading its language registry after the first frame stalls typing.
-            if (!signal.aborted && attempt === navigation.current && (history.projected.length || history.legacy?.length))
-              void getCliHighlightPromise()
-          }).catch(() => undefined)
+          }).catch(() => projectedHistory.resolve(undefined))
         const connection = await connecting.catch((error: unknown) => {
           controller.abort()
           throw error
@@ -156,11 +183,15 @@ export function TuiRoot({
         }
         const previous = current.current.args.sessionID
         const next = {
-          ...input,
+          ...source,
           ...connection,
+          runtime: undefined,
+          startupSession: undefined,
+          startupCatalog: undefined,
+          startupHistory: undefined,
           directory,
-          fetch: input.host ? undefined : source.fetch,
-          events: input.host ? undefined : source.events,
+          fetch: source.host ? undefined : source.fetch,
+          events: source.host ? undefined : source.events,
           args: {
             sessionID, fromAgentView, prompt,
             agentViewReturn: fromAgentView
@@ -171,9 +202,49 @@ export function TuiRoot({
           },
         }
         const client = createStodexClient({ baseUrl: next.url, directory, headers: next.headers, fetch: next.fetch })
+        const openedRuntime: { pending?: Promise<void> } = {}
+        // Only local root navigation can adopt the durable V2 transcript before
+        // the legacy instance is ready. Isolated and child views keep their
+        // existing placement and bootstrap ordering.
+        if (source.host && !fromAgentView && sessionHint && !sessionHint.parentID &&
+          sessionHint.metadata?.sessionWorktree === undefined && sessionHint.metadata?.taskIsolation === undefined &&
+          sessionHint.metadata?.staticWorkflow === undefined && sessionHint.metadata?.dynamicWorkflow === undefined) {
+          const metadata = await client.v2.session.get({ sessionID }, { throwOnError: true, signal })
+            .then(result => result.data?.data).catch(async (error: unknown) => {
+              await releaseConnection(sessionID, attempt).catch(logError)
+              throw error
+            })
+          if (metadata?.id === sessionID && !metadata.parentID && !metadata.revert && metadata.metadata?.sessionWorktree === undefined &&
+            metadata.metadata?.taskIsolation === undefined && metadata.metadata?.staticWorkflow === undefined &&
+            metadata.metadata?.dynamicWorkflow === undefined && path.resolve(metadata.location.directory) === path.resolve(directory)) {
+            void client.config.providers({}, { throwOnError: true, signal }).catch(() => undefined)
+            const runtime = client.v2.session.openRuntime({ sessionID }, { throwOnError: true }).then(() => undefined)
+            openedRuntime.pending = runtime
+            const result = await Promise.all([projectedHistory.promise, runtime]).catch(async (error: unknown) => {
+              controller.abort()
+              await releaseConnection(sessionID, attempt).catch(logError)
+              throw error
+            })
+            if (signal.aborted || attempt !== navigation.current) {
+              await releaseConnection(sessionID, attempt)
+              return
+            }
+            if (result[0]) {
+              const destination: TuiInput = { ...next, startupSession: metadata, startupHistory: result[0],
+                runtime: { sessionID, pending: runtime },
+                args: { ...next.args, ...(handoff ? { prompt: undefined, promptHandoff: handoff() } : {}) } }
+              current.current = destination
+              setPrepared(undefined)
+              setCurrentInput(destination)
+              setViewKey(`local:${sessionID}`)
+              if (previous && previous !== sessionID) await releaseConnection(previous, attempt).catch(logError)
+              return
+            }
+          }
+        }
         const ready = await (async () => {
           const initial = client.session.get({ sessionID }, { throwOnError: true, signal })
-          const runtime = client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal })
+          const runtime = openedRuntime.pending ?? client.v2.session.openRuntime({ sessionID }, { throwOnError: true, signal })
           // Ordinary sessions can load configuration while their authoritative
           // metadata is fetched. Worktrees must first finish restoring placement.
           const prefetchedCore = sessionHint?.id === sessionID && sessionHint.directory === directory && !sessionHint.metadata?.sessionWorktree
@@ -217,9 +288,11 @@ export function TuiRoot({
           await releaseConnection(sessionID, attempt)
           return
         }
-        current.current = ready.input
+        const destination = handoff ? { ...ready.input, args: { ...ready.input.args, prompt: undefined, promptHandoff: handoff() } } : ready.input
+        current.current = destination
         setPrepared({ sessionID, core: ready.core, history: ready.history, runtimeOpened: true })
-        setCurrentInput(ready.input)
+        setCurrentInput(destination)
+        setViewKey(`${ready.input.host ? "local" : ready.input.url}:${sessionID}`)
         if (previous && previous !== sessionID) await releaseConnection(previous, attempt).catch(logError)
       } finally {
         historyController.abort()
@@ -230,8 +303,8 @@ export function TuiRoot({
     [input, releaseConnection],
   )
   const activeInput = useMemo(
-    () => ({ ...currentInput, navigateSession: input.host ? navigateSession : input.navigateSession ?? navigateSession }),
-    [currentInput, input.host, input.navigateSession, navigateSession],
+    () => ({ ...currentInput, navigateSession: currentInput.host ? navigateSession : currentInput.navigateSession ?? navigateSession }),
+    [currentInput, navigateSession],
   )
   const view = (
     <KeybindingSetup
@@ -241,8 +314,9 @@ export function TuiRoot({
       onWarnings={setKeybindingWarnings}
     >
       <ClaudeAppStateProvider settings={{ syntaxHighlightingDisabled: input.config.syntax_highlighting_disabled ?? false }}>
-        <AppStateProvider key={`${input.host ? "local" : currentInput.url}:${currentInput.args.sessionID ?? ""}`} input={activeInput} prepared={prepared}>
-          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} onScreenModeChange={setScreenActive} recapAttempts={recapAttempts.current} />
+        <AppStateProvider key={viewKey} input={activeInput} prepared={prepared}
+          startup={startup ? { ...startup, retry: connectStartup, cancel: cancelStartup } : undefined}>
+          <TuiApp input={activeInput} keybindingWarnings={keybindingWarnings} onExit={onExit} onStartupCancel={input.startup?.cancel} onScreenModeChange={setScreenActive} recapAttempts={recapAttempts.current} />
         </AppStateProvider>
       </ClaudeAppStateProvider>
     </KeybindingSetup>

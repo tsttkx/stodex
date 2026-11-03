@@ -54,6 +54,7 @@ import { SessionRunnerModel } from "@stodex-ai/core/session/runner/model"
 import { SessionMemoryPrompt } from "@stodex-ai/core/session/runner/session-memory-prompt"
 import { toLLMMessages } from "@stodex-ai/core/session/runner/to-llm-message"
 import { Token } from "@stodex-ai/core/util/token"
+import { estimateRequestTokens } from "@stodex-ai/core/session/request-token-estimate"
 import { ToolRegistry } from "@stodex-ai/core/tool/registry"
 import { ToolOutputStore } from "@stodex-ai/core/tool-output-store"
 import { ApplicationTools } from "@stodex-ai/core/tool/application-tools"
@@ -62,6 +63,8 @@ import { BackgroundJob } from "@stodex-ai/core/background-job"
 import { AgentV2 } from "@stodex-ai/core/agent"
 import { Config } from "@stodex-ai/core/config"
 import { ConfigCompaction } from "@stodex-ai/core/config/compaction"
+import { SessionCompaction } from "@stodex-ai/core/session/compaction"
+import { CompactionToolOutput } from "@stodex-ai/core/session/compaction-tool-output"
 import { Hook } from "@stodex-ai/core/hook"
 import { Watcher } from "@stodex-ai/core/filesystem/watcher"
 import { FSUtil } from "@stodex-ai/core/fs-util"
@@ -2317,6 +2320,14 @@ describe("SessionRunnerLLM", () => {
       yield* context.onMonitorEvent!(event)
       yield* context.onBackgroundTask!({ id: event.taskID, type: "monitor", title: event.description,
         status: "error", started_at: 1, completed_at: 2, exitCode: 2, metadata: { sessionID, background: true }, error: "intentional failure" })
+      const savedCompletion = (yield* database.db.select().from(EventTable).where(and(
+        eq(EventTable.aggregate_id, sessionID),
+        eq(EventTable.type, `${SessionEvent.PromptAdmitted.type}.${SessionEvent.PromptAdmitted.durable?.version}`),
+      )).all()).find(row => row.data.messageID === `msg_task_notification_${event.taskID}`)
+      expect(savedCompletion?.data.metadata).toMatchObject({
+        origin: { kind: "task-notification" },
+        backgroundTask: { taskID: event.taskID, toolCallID: "monitor-call", status: "error", exitCode: 2, error: "intentional failure" },
+      })
       const admitted = yield* SessionInput.find(database.db, SessionMessage.ID.make(`msg_monitor_${event.taskID}_0`))
       expect(admitted?.promotedSeq).toBeUndefined()
       expect(admitted?.prompt.text).toContain("<event>started &lt;tag&gt;</event>")
@@ -6093,6 +6104,12 @@ describe("SessionRunnerLLM", () => {
 
       yield* replaySessionProjection(sessionID)
       requests.length = 0
+      const compactedContext = yield* session.context(sessionID)
+      const repeated = yield* session.compact({ sessionID }).pipe(Effect.exit)
+      expect(Exit.isFailure(repeated)).toBe(true)
+      if (Exit.isFailure(repeated)) expect(String(Cause.squash(repeated.cause))).toContain(SessionCompaction.NOT_ENOUGH_MESSAGES_ERROR)
+      expect(requests).toHaveLength(0)
+      expect(yield* session.context(sessionID)).toEqual(compactedContext)
       response = fragmentFixture("text", "text-after-manual-compact", ["Continued"]).completeEvents
       yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue now" }), resume: false })
       yield* session.resume(sessionID)
@@ -6324,6 +6341,165 @@ describe("SessionRunnerLLM", () => {
     )
   }
 
+  for (const { covered, pageCount } of [{ covered: false, pageCount: 22 }, { covered: true, pageCount: 6 }, { covered: true, pageCount: 22 }]) {
+    it.effect(
+      `compact removes web bodies only after their findings are summarized (covered=${covered}, pages=${pageCount})`,
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          yield* seedCompactionHistory
+          currentModel = Model.make({ ...model, defaults: { providerOptions: { openai: { reasoningEffort: "high" } } } })
+          const session = yield* SessionV2.Service
+          const registry = yield* ToolRegistry.Service
+          const runner = yield* sessionMemoryFixture("Keep model and effort; verify source links and the last finding.")
+          response = fragmentFixture("text", "web-before", ["Start the investigation"]).completeEvents
+          yield* session.prompt({
+            sessionID,
+            prompt: Prompt.make({
+              text: "Do not change the model or effort. Keep exact source URLs and pending verification.",
+            }),
+            resume: false,
+          })
+          yield* session.resume(sessionID)
+          yield* runner.summarize(sessionID)
+          yield* registry.register({
+            webfetch: Tool.make({
+              description: "Fetch a research page",
+              input: Schema.Struct({ url: Schema.String }),
+              output: Schema.String,
+              execute: ({ url }) =>
+                Effect.succeed(
+                  `SOURCE ${url}\n${"REDUNDANT NAVIGATION ".repeat(550)}\nFINAL FINDING ${url}: needs one independent check`,
+                ),
+            }),
+          })
+          responses = [
+            [
+              LLMEvent.stepStart({ index: 0 }),
+              ...Array.from({ length: pageCount }, (_, index) =>
+                LLMEvent.toolCall({
+                  id: `fetch-${index}`,
+                  name: "webfetch",
+                  input: { url: `https://example.com/page-${index}` },
+                }),
+              ),
+              LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+              LLMEvent.finish({ reason: "tool-calls" }),
+            ],
+            fragmentFixture("text", "web-after", ["The pages have been fetched; final findings still need verification."])
+              .completeEvents,
+          ]
+          yield* session.prompt({
+            sessionID,
+            prompt: Prompt.make({ text: "Fetch the sources, then verify the final findings." }),
+            resume: false,
+          })
+          yield* session.resume(sessionID)
+          const summary =
+            `Keep model and effort. FINAL FINDING https://example.com/page-${pageCount - 1}: needs one independent check. Next: verify the source.`
+          if (covered) {
+            yield* sessionMemoryFixture(summary)
+            yield* runner.summarize(sessionID)
+            const extraction = requests.findLast((request) => request.querySource === "session_memory")!
+            expect(JSON.stringify(extraction.messages).includes("<persisted-output>")).toBe(pageCount === 22)
+            const sourceResults = extraction.messages.flatMap((message) => message.content
+              .flatMap((part) => part.type === "tool-result" && part.name === "webfetch" ? [part] : []))
+            const previewed = sourceResults.filter((part) => CompactionToolOutput.previews(part.result).length > 0)
+            expect(previewed.length > 0).toBe(pageCount === 22)
+            for (const part of previewed)
+              expect(JSON.stringify(part.result)).not.toContain(`FINAL FINDING https://example.com/page-${part.id.slice("fetch-".length)}:`)
+          }
+          const before = yield* session.context(sessionID)
+          expect(JSON.stringify(before)).toContain("REDUNDANT NAVIGATION")
+          const lastMain = requests.findLast((request) => request.querySource === "repl_main_thread")!
+          requests.length = 0
+          responses = undefined
+          response = fragmentFixture("text", "web-summary", [summary]).completeEvents
+          yield* session.compact({ sessionID })
+          expect(requests).toHaveLength(covered && pageCount === 6 ? 0 : 1)
+          if (!covered || pageCount === 22) {
+            for (let index = 0; index < pageCount; index++)
+              expect(
+                JSON.stringify(requests[0]!.messages).includes(`FINAL FINDING https://example.com/page-${index}:`),
+              ).toBe(true)
+            expect(requests[0]!.model).toEqual(lastMain.model)
+            expect(requests[0]!.effort).toBe("high")
+            expect(requests[0]!.thinking).toEqual(lastMain.thinking)
+            expect(requests[0]!.generation?.temperature).toBeUndefined()
+          }
+          const after = yield* session.context(sessionID)
+          const restored = JSON.stringify(toLLMMessages(after, currentModel))
+          expect(restored).not.toContain("REDUNDANT NAVIGATION")
+          expect(restored).toContain(`https://example.com/page-${pageCount - 1}`)
+          expect(restored).toContain("needs one independent check")
+          expect(restored).toContain("Keep model and effort")
+          yield* replaySessionProjection(sessionID)
+          expect(yield* session.context(sessionID)).toEqual(after)
+          requests.length = 0
+          response = fragmentFixture("text", "web-continued", ["Verifying the final finding"]).completeEvents
+          yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue verification" }), resume: false })
+          yield* session.resume(sessionID)
+          expect(requests[0]!.model).toEqual(lastMain.model)
+          expect(requests[0]!.effort).toBe(lastMain.effort)
+          expect(JSON.stringify(requests[0]!.messages)).not.toContain("REDUNDANT NAVIGATION")
+          expect(userTexts(requests[0]!).at(-1)).toBe("Continue verification")
+        }),
+      20_000,
+    )
+  }
+
+  it.effect("retains unresolved persisted-output references through model compaction, replay and repeated compaction", () =>
+    Effect.gen(function* () {
+      yield* setup
+      yield* seedCompactionHistory
+      const session = yield* SessionV2.Service
+      const registry = yield* ToolRegistry.Service
+      const runner = yield* sessionMemoryFixture("Source fetched; full output still needs verification.")
+      yield* registry.register({
+        webfetch: Tool.make({
+          description: "Fetch an output larger than the durable tool-output limit",
+          input: Schema.Struct({ url: Schema.String }), output: Schema.String,
+          execute: () => Effect.succeed("HEAD_PREVIEW ".repeat(7_000) + "UNSEEN_TAIL=ALPHA-902"),
+        }),
+      })
+      responses = [[
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "persisted-web", name: "webfetch", input: { url: "https://example.com/persisted" } }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
+      ], fragmentFixture("text", "persisted-answer", ["The source is stored for later verification."]).completeEvents]
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Fetch the source. Do not claim unseen facts were verified." }), resume: false })
+      yield* session.resume(sessionID)
+      yield* runner.summarize(sessionID)
+      const source = CompactionToolOutput.references(toLLMMessages(yield* session.context(sessionID), currentModel))
+      expect(source).toHaveLength(1)
+      expect(JSON.stringify(source)).toContain("<persisted-output>")
+      expect(JSON.stringify(source)).not.toContain("UNSEEN_TAIL")
+      const original = requests.findLast((request) => request.querySource === "repl_main_thread")!
+      for (let round = 0; round < 2; round++) {
+        requests.length = 0
+        responses = undefined
+        response = fragmentFixture("text", `persisted-summary-${round}`, ["The investigation remains unfinished."]).completeEvents
+        yield* session.compact({ sessionID })
+        expect(requests).toHaveLength(1)
+        expect(requests[0]!.querySource).toBe("compact")
+        expect(requests[0]!.model).toEqual(original.model)
+        expect(requests[0]!.effort).toBe(original.effort)
+        const context = yield* session.context(sessionID)
+        const projected = toLLMMessages(context, currentModel)
+        expect(CompactionToolOutput.references(projected)).toEqual(source)
+        expect(JSON.stringify(projected)).not.toContain("Recent conversation messages are retained.")
+        yield* replaySessionProjection(sessionID)
+        expect(yield* session.context(sessionID)).toEqual(context)
+        requests.length = 0
+        response = fragmentFixture("text", `persisted-continue-${round}`, ["Verification remains pending."]).completeEvents
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Keep the output reference available; do not read it yet." }), resume: false })
+        yield* session.resume(sessionID)
+        expect(CompactionToolOutput.references(requests[0]!.messages)).toEqual(source)
+      }
+    }),
+    20_000,
+  )
+
   it.effect("compacts from Claude Session Memory without a provider call and preserves recent API messages", () =>
     Effect.gen(function* () {
       yield* setup
@@ -6368,7 +6544,7 @@ describe("SessionRunnerLLM", () => {
       yield* session.resume(sessionID)
 
       expect(userTexts(requests[0]!)[0]).toContain("Current implementation state is preserved from Session Memory.")
-      expect(userTexts(requests[0]!)[0]).toContain("Recent messages are preserved verbatim.")
+      expect(userTexts(requests[0]!)[0]).toContain("Recent conversation messages are retained.")
       expect(userTexts(requests[0]!)).toContain("Earlier exact request")
       expect(userTexts(requests[0]!).at(-1)).toBe("Continue now")
       expect(
@@ -6491,7 +6667,7 @@ describe("SessionRunnerLLM", () => {
 
       expect(requests).toHaveLength(1)
       expect(lifecycle).toEqual([SessionEvent.Compaction.Started.type, SessionEvent.Compaction.Ended.type])
-      expect(order).toEqual(["SessionStart", "PreCompact", "PostCompact"])
+      expect(order).toEqual(["PreCompact", "SessionStart", "PostCompact"])
       const compacted = yield* session.context(sessionID)
       expect(compacted[0]).toMatchObject({ type: "compaction", recent: "", summary: "Fresh model summary." })
       expect(
@@ -6500,43 +6676,49 @@ describe("SessionRunnerLLM", () => {
       const boundary = compacted[0]
       if (boundary?.type !== "compaction") throw new Error("Missing model compact boundary")
       expect(boundary.tokenEstimate!.after).toBe(
-        Token.estimate(
-          JSON.stringify({
+        estimateRequestTokens({
             system: original.system,
             messages: toLLMMessages(compacted, model),
             tools: original.tools,
-          }),
-        ),
+        }),
       )
       yield* replaySessionProjection(sessionID)
       expect(yield* session.context(sessionID)).toEqual(compacted)
     }),
   )
 
-  it.effect("uses custom compact instructions even when Session Memory has a beneficial candidate", () =>
-    Effect.gen(function* () {
-      yield* setup
-      yield* seedCompactionHistory
-      const memory = yield* sessionMemoryFixture("Cached implementation state.")
-      const session = yield* SessionV2.Service
-      response = fragmentFixture("text", "memory-custom-before", ["Earlier answer"]).completeEvents
-      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
-      yield* session.resume(sessionID)
-      yield* memory.summarize(sessionID)
-      requests.length = 0
-      response = fragmentFixture("text", "memory-custom-summary", [
-        "Summary focusing on exact findings.",
-      ]).completeEvents
-      yield* session.compact({ sessionID, prompt: Prompt.make({ text: "Preserve exact findings and file paths" }) })
-      expect(requests).toHaveLength(1)
-      expect(userTexts(requests[0]!).at(-1)).toContain("Additional focus: Preserve exact findings and file paths")
-      expect((yield* session.context(sessionID))[0]).toMatchObject({
-        type: "compaction",
-        recent: "",
-        summary: "Summary focusing on exact findings.",
-      })
-    }),
-  )
+  for (const focus of ["user", "hook"]) {
+    it.effect(`uses ${focus} compact instructions even when Session Memory has a beneficial candidate`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        yield* seedCompactionHistory
+        const memory = yield* sessionMemoryFixture("Cached implementation state.")
+        const session = yield* SessionV2.Service
+        response = fragmentFixture("text", "memory-custom-before", ["Earlier answer"]).completeEvents
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue the investigation" }), resume: false })
+        yield* session.resume(sessionID)
+        yield* memory.summarize(sessionID)
+        requests.length = 0
+        response = fragmentFixture("text", "memory-custom-summary", [
+          "Summary focusing on exact findings.",
+        ]).completeEvents
+        if (focus === "hook")
+          runPreCompactHook = () =>
+            Effect.succeed({ executions: [], newCustomInstructions: "Preserve exact findings and file paths" })
+        yield* session.compact({
+          sessionID,
+          ...(focus === "user" ? { prompt: Prompt.make({ text: "Preserve exact findings and file paths" }) } : {}),
+        })
+        expect(requests).toHaveLength(1)
+        expect(userTexts(requests[0]!).at(-1)).toContain("Additional focus: Preserve exact findings and file paths")
+        expect((yield* session.context(sessionID))[0]).toMatchObject({
+          type: "compaction",
+          recent: "",
+          summary: "Summary focusing on exact findings.",
+        })
+      }),
+    )
+  }
 
   it.effect("falls back to model compaction when a beneficial memory candidate still exceeds the auto threshold", () =>
     Effect.gen(function* () {
@@ -8003,131 +8185,138 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("restores read and skill tool context after compaction and durable replay", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* SessionV2.Service
-      const registry = yield* ToolRegistry.Service
-      const skill = SkillV2.Info.make({
-        name: "effect",
-        description: "Effect guidance",
-        location: AbsolutePath.make("/skills/effect/SKILL.md"),
-        content: "skill source content",
-      })
-      availableSkills.push(skill)
+  for (const cached of [false, true]) {
+    it.effect(`restores read and skill tool context after compaction and durable replay (cached=${cached})`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* SessionV2.Service
+        const registry = yield* ToolRegistry.Service
+        const skill = SkillV2.Info.make({
+          name: "effect",
+          description: "Effect guidance",
+          location: AbsolutePath.make("/skills/effect/SKILL.md"),
+          content: "skill source content",
+        })
+        availableSkills.push(skill)
+        if (cached) yield* seedCompactionHistory
+        const memory = cached ? yield* sessionMemoryFixture("## Objective\n- Preserve restored context") : undefined
 
-      let readExecutions = 0
-      yield* registry.register({
-        read: Tool.make({
-          description: "Read a file",
-          input: Schema.Struct({ path: Schema.String }),
-          output: Schema.String,
-          execute: ({ path }) =>
-            Effect.sync(() => {
-              readExecutions++
-              return `${readExecutions === 1 ? "original" : "restored"} content from ${path}`
-            }),
-          toModelOutput: ({ output }) => [
-            { type: "text", text: output },
-            { type: "file", mime: "image/png", data: "aGVsbG8=", name: "preview.png" },
+        let readExecutions = 0
+        const readInputs: unknown[] = []
+        yield* registry.register({
+          read: Tool.make({
+            description: "Read a file",
+            input: Schema.Struct({ path: Schema.String, offset: Schema.optional(Schema.Number), limit: Schema.optional(Schema.Number) }),
+            output: Schema.String,
+            execute: (input) =>
+              Effect.sync(() => {
+                readExecutions++
+                readInputs.push(input)
+                return `${readExecutions === 1 ? "original" : "restored"} content from ${input.path}`
+              }),
+            toModelOutput: ({ output }) => [
+              { type: "text", text: output },
+              { type: "file", mime: "image/png", data: "aGVsbG8=", name: "preview.png" },
+            ],
+          }),
+          skill: Tool.make({
+            description: "Load a skill",
+            input: Schema.Struct({ name: Schema.String }),
+            output: Schema.String,
+            execute: ({ name }) => Effect.succeed(`model output for ${name} skill`),
+          }),
+        })
+
+        yield* session.prompt({
+          sessionID,
+          prompt: Prompt.make({ text: "Inspect src/main.ts using effect" }),
+          resume: false,
+        })
+        responses = [
+          [
+            LLMEvent.stepStart({ index: 0 }),
+            LLMEvent.toolCall({ id: "call-compact-read", name: "read", input: { path: "src/main.ts", offset: 100, limit: 40 } }),
+            LLMEvent.toolCall({ id: "call-compact-skill", name: "skill", input: { name: "effect" } }),
+            LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+            LLMEvent.finish({ reason: "tool-calls" }),
           ],
-        }),
-        skill: Tool.make({
-          description: "Load a skill",
-          input: Schema.Struct({ name: Schema.String }),
-          output: Schema.String,
-          execute: ({ name }) => Effect.succeed(`model output for ${name} skill`),
-        }),
-      })
+          fragmentFixture("text", "text-before-attachment-compact", ["Inspected"]).completeEvents,
+        ]
+        yield* session.resume(sessionID)
+        expect(readExecutions).toBe(1)
 
-      yield* session.prompt({
-        sessionID,
-        prompt: Prompt.make({ text: "Inspect src/main.ts using effect" }),
-        resume: false,
-      })
-      responses = [
-        [
-          LLMEvent.stepStart({ index: 0 }),
-          LLMEvent.toolCall({ id: "call-compact-read", name: "read", input: { path: "src/main.ts" } }),
-          LLMEvent.toolCall({ id: "call-compact-skill", name: "skill", input: { name: "effect" } }),
-          LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
-          LLMEvent.finish({ reason: "tool-calls" }),
-        ],
-        fragmentFixture("text", "text-before-attachment-compact", ["Inspected"]).completeEvents,
-      ]
-      yield* session.resume(sessionID)
-      expect(readExecutions).toBe(1)
+        const original = requests.at(-1)!
+        if (memory) yield* memory.summarize(sessionID)
+        requests.length = 0
+        responses = undefined
+        response = fragmentFixture("text", "text-attachment-summary", [
+          "## Objective\n- Preserve restored context",
+        ]).completeEvents
+        yield* session.compact({ sessionID })
+        expect(readExecutions).toBe(2)
+        expect(readInputs).toEqual(Array.from({ length: 2 }, () => ({ path: "src/main.ts", offset: 100, limit: 40 })))
+        expect(requests).toHaveLength(cached ? 0 : 1)
 
-      const original = requests.at(-1)!
-      requests.length = 0
-      responses = undefined
-      response = fragmentFixture("text", "text-attachment-summary", [
-        "## Objective\n- Preserve restored context",
-      ]).completeEvents
-      yield* session.compact({ sessionID })
-      expect(readExecutions).toBe(2)
-
-      const compacted = yield* session.context(sessionID)
-      const boundary = compacted[0]
-      if (boundary?.type !== "compaction") throw new Error("Missing model compact boundary")
-      expect(boundary.tokenEstimate!.after).toBe(
-        Token.estimate(
-          JSON.stringify({
+        const compacted = yield* session.context(sessionID)
+        const boundary = compacted[0]
+        if (boundary?.type !== "compaction") throw new Error("Missing model compact boundary")
+        expect(boundary.tokenEstimate!.after).toBe(
+          estimateRequestTokens({
             system: original.system,
             messages: toLLMMessages(compacted, model),
             tools: original.tools,
           }),
-        ),
-      )
-      expect(
-        toLLMMessages(compacted, model)
-          .flatMap((message) => message.content)
-          .filter((part) => part.type === "media"),
-      ).toHaveLength(1)
-      const beforeReplay = compacted.filter((message) => message.type === "synthetic")
-      expect(beforeReplay).toMatchObject([
-        { metadata: { compactionAttachmentPart: "file" } },
-        { metadata: { compactionAttachment: { type: "file", filename: "src/main.ts" } } },
-        {
-          metadata: {
-            compactionAttachment: {
-              type: "invoked_skills",
-              skills: [
-                {
-                  name: "effect",
-                  path: skill.location,
-                  content: "model output for effect skill",
-                },
-              ],
+        )
+        expect(
+          toLLMMessages(compacted, model)
+            .flatMap((message) => message.content)
+            .filter((part) => part.type === "media"),
+        ).toHaveLength(1)
+        const beforeReplay = compacted.filter((message) => message.type === "synthetic")
+        expect(beforeReplay).toMatchObject([
+          { metadata: { compactionAttachmentPart: "file" } },
+          { metadata: { compactionAttachment: { type: "file", filename: "src/main.ts" } } },
+          {
+            metadata: {
+              compactionAttachment: {
+                type: "invoked_skills",
+                skills: [
+                  {
+                    name: "effect",
+                    path: skill.location,
+                    content: "model output for effect skill",
+                  },
+                ],
+              },
             },
           },
-        },
-      ])
+        ])
 
-      yield* replaySessionProjection(sessionID)
-      expect((yield* session.context(sessionID)).filter((message) => message.type === "synthetic")).toEqual(
-        beforeReplay,
-      )
+        yield* replaySessionProjection(sessionID)
+        expect((yield* session.context(sessionID)).filter((message) => message.type === "synthetic")).toEqual(
+          beforeReplay,
+        )
 
-      requests.length = 0
-      response = fragmentFixture("text", "text-after-attachment-compact", ["Continued"]).completeEvents
-      yield* session.prompt({
-        sessionID,
-        prompt: Prompt.make({ text: "Continue with restored context" }),
-        resume: false,
-      })
-      yield* session.resume(sessionID)
+        requests.length = 0
+        response = fragmentFixture("text", "text-after-attachment-compact", ["Continued"]).completeEvents
+        yield* session.prompt({
+          sessionID,
+          prompt: Prompt.make({ text: "Continue with restored context" }),
+          resume: false,
+        })
+        yield* session.resume(sessionID)
 
-      const texts = userTexts(requests[0]!)
-      expect(texts.join("\n")).toContain("## Objective\n- Preserve restored context")
-      expect(texts.join("\n")).toContain('Called the read tool with the following input: {"path":"src/main.ts"}')
-      expect(texts.join("\n")).toContain("restored content from src/main.ts")
-      expect(texts.join("\n")).not.toContain("original content from src/main.ts")
-      expect(texts.join("\n")).toContain("The following skills were invoked in this session")
-      expect(texts.join("\n")).toContain("model output for effect skill")
-      expect(texts.at(-1)).toBe("Continue with restored context")
-    }),
-  )
+        const texts = userTexts(requests[0]!)
+        expect(texts.join("\n")).toContain("## Objective\n- Preserve restored context")
+        expect(texts.join("\n")).toContain('Called the read tool with the following input: {"path":"src/main.ts","offset":100,"limit":40}')
+        expect(texts.join("\n")).toContain("restored content from src/main.ts")
+        expect(texts.join("\n")).not.toContain("original content from src/main.ts")
+        expect(texts.join("\n")).toContain("The following skills were invoked in this session")
+        expect(texts.join("\n")).toContain("model output for effect skill")
+        expect(texts.at(-1)).toBe("Continue with restored context")
+      }),
+    )
+  }
 
   it.effect("durably clears nested-memory read triggers and preserves them through event replay", () =>
     Effect.gen(function* () {
@@ -8610,9 +8799,10 @@ describe("SessionRunnerLLM", () => {
       yield* setup
       const session = yield* SessionV2.Service
       response = fragmentFixture("text", "text-window-earlier", ["Earlier answer"]).completeEvents
+      const original = "EARLIEST TASK: preserve this. " + "examine file contents ".repeat(12000) + "END OF TASK"
       yield* session.prompt({
         sessionID,
-        prompt: Prompt.make({ text: "EARLIEST TASK: preserve this. " + "examine file contents ".repeat(12000) }),
+        prompt: Prompt.make({ text: original }),
         resume: false,
       })
       yield* session.resume(sessionID)
@@ -8623,20 +8813,25 @@ describe("SessionRunnerLLM", () => {
         defaults: { limits: { context: 64000, output: 4000 } },
       })
       requests.length = 0
+      const summaries = Array.from({ length: 12 }, (_, i) => "## Goal\n- EARLIEST TASK preserved, window " + (i + 1))
       responses = [
         [LLMEvent.providerError({ message: "prompt too long", classification: "context-overflow" })],
-        fragmentFixture("text", "text-window-1", ["## Goal\n- EARLIEST TASK preserved"]).completeEvents,
-        fragmentFixture("text", "text-window-2", ["## Goal\n- EARLIEST TASK preserved with earlier answer"])
-          .completeEvents,
+        ...summaries.map((summary, i) => fragmentFixture("text", "text-window-" + i, [summary]).completeEvents),
       ]
       yield* session.compact({ sessionID })
-      expect(requests.map((request) => request.querySource)).toEqual(["compact", "compact", "compact"])
-      expect(userTexts(requests[1]!)[0]).toContain("EARLIEST TASK")
-      expect(userTexts(requests[2]!)[0]).toContain("<previous-summary>")
-      expect(userTexts(requests[2]!)[0]).toContain("EARLIEST TASK preserved")
+      expect(requests.every((request) => request.querySource === "compact")).toBe(true)
+      expect(userTexts(requests[0]!)[0]).toContain("EARLIEST TASK")
+      const windows = requests.slice(1).map((request) => userTexts(request)[0]!)
+      expect(windows.length).toBeGreaterThan(1)
+      const conversation = windows.map((window, i) => {
+        if (i > 0) expect(window).toContain("<previous-summary>\n" + summaries[i - 1] + "\n</previous-summary>")
+        return window.match(/<conversation>\n([\s\S]*?)\n<\/conversation>/)![1]
+      }).join("")
+      expect(conversation).toContain(original)
+      expect(conversation.indexOf("Earlier answer")).toBeGreaterThan(conversation.indexOf("END OF TASK"))
       expect((yield* session.context(sessionID))[0]).toMatchObject({
         type: "compaction",
-        summary: "## Goal\n- EARLIEST TASK preserved with earlier answer",
+        summary: summaries[windows.length - 1],
       })
     }),
   )

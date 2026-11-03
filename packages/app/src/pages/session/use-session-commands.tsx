@@ -24,6 +24,7 @@ import { createSessionOwnership } from "./session-ownership"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { Identifier } from "@/utils/id"
 import { createEffect, createSignal } from "solid-js"
+import { createStore } from "solid-js/store"
 import { nextRevertedUser, revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import { formatServerError } from "@/utils/server-errors"
 import { useServerSDK } from "@/context/server-sdk"
@@ -67,6 +68,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const navigate = useNavigate()
   const { params, sessionKey, tabs, view } = useSessionLayout()
   const sessionOwnership = createSessionOwnership(sessionKey)
+  const [compaction, setCompaction] = createStore({ session: undefined as string | undefined })
   const [reverting, setReverting] = createSignal(false)
   createEffect(() => {
     sessionKey()
@@ -602,9 +604,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     })
   }
 
-  const compact = async () => {
+  const compact = async (customInstructions?: string) => {
     const sessionID = params.id
     if (!sessionID) return
+    if (compaction.session === sessionID || sync().data.session_compaction?.[sessionID]?.status === "running") return
+    const owner = sessionOwnership.capture()
 
     const model = local.model.current()
     if (!model) {
@@ -616,11 +620,32 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     }
 
     if (platform.platform === "web") {
+      const target = sync()
+      const requestID = Identifier.ascending("message")
+      setCompaction("session", sessionID)
       await webSessionRuntime(sdk().client, sdk().scope).compact({
         sessionID,
-        requestID: Identifier.ascending("message"),
+        requestID,
         model: { providerID: model.provider.id, modelID: model.id },
         variant: local.model.variant.current(),
+        customInstructions: customInstructions?.trim() || undefined,
+      }).then(async () => {
+        if (target.data.session_compaction?.[sessionID]?.status === "running")
+          await target.session.sync(sessionID, { force: true })
+      }).catch((error: unknown) => {
+        const message = formatServerError(error, language.t, language.t("common.requestFailed"))
+        const active = target.data.session_compaction?.[sessionID]
+        if (active?.status === "running" && active.requestID === requestID)
+          target.set("session_compaction", sessionID, { ...active, status: "failed", error: message })
+        if (!owner.current()) return
+        const insufficient = message.includes("Not enough messages to compact.")
+        showToast({
+          title: insufficient ? language.t("command.session.compact") : language.t("common.requestFailed"),
+          description: insufficient ? language.t("web.compaction.notEnough") : message,
+          ...(insufficient ? {} : { variant: "error" as const }),
+        })
+      }).finally(() => {
+        if (compaction.session === sessionID) setCompaction("session", undefined)
       })
       return
     }
@@ -777,7 +802,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       description: language.t("command.session.compact.description"),
       slash: "compact",
       disabled: !params.id || visibleUserMessages().length === 0,
-      onSelect: compact,
+      onSelect: () => { void compact().catch(historyFailure) },
+      ...(platform.platform === "web" ? { onSlash: (args: string) => { void compact(args).catch(historyFailure) } } : {}),
     }),
     sessionCommand({
       id: "session.fork",

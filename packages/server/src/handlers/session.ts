@@ -252,7 +252,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.compact",
         Effect.fn(function* (ctx) {
-          yield* session.compact({ sessionID: ctx.params.sessionID, requestID: ctx.query.requestID }).pipe(
+          yield* session.compact({
+            sessionID: ctx.params.sessionID,
+            requestID: ctx.query.requestID,
+            ...(ctx.query.customInstructions ? { prompt: { text: ctx.query.customInstructions } } : {}),
+          }).pipe(
             Effect.mapError((error) =>
               error._tag === "Session.NotFoundError"
                 ? error

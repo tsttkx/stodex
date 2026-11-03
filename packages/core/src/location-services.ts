@@ -1,4 +1,3 @@
-import { Context, Deferred, Effect, Layer } from "effect"
 import { AgentV2 } from "./agent"
 import { AISDK } from "./aisdk"
 import { BackgroundShellRegistry } from "./background-shell-registry"
@@ -6,7 +5,6 @@ import { Catalog } from "./catalog"
 import { CommandV2 } from "./command"
 import { Config } from "./config"
 import { LayerNode } from "./effect/layer-node"
-import { Node, makeGlobalNode } from "./effect/app-node"
 import { FileMutation } from "./file-mutation"
 import { FileMutationHooks } from "./file-mutation-hooks"
 import { FileSystem } from "./filesystem"
@@ -17,7 +15,6 @@ import { Integration } from "./integration"
 import { Hook } from "./hook"
 import { Location } from "./location"
 import { LocationMutation } from "./location-mutation"
-import { LocationServiceMap } from "./location-service-map"
 import { MCPInstructions } from "./mcp-instructions"
 import { MCPResource } from "./mcp-resource"
 import { MCPTools } from "./mcp-tools"
@@ -30,11 +27,10 @@ import { Pty } from "./pty"
 import { QuestionV2 } from "./question"
 import { Reference } from "./reference"
 import { ReferenceGuidance } from "./reference/guidance"
-import * as SessionRunnerLLM from "./session/runner/llm"
+import { SessionRunnerNode } from "./session/runner/node"
 import { SessionRunnerModel } from "./session/runner/model"
 import { SessionTodo } from "./session/todo"
 import { SessionShell } from "./session/shell"
-import { SessionExecution } from "./session/execution"
 import { SkillV2 } from "./skill"
 import { SkillGuidance } from "./skill/guidance"
 import { SkillSettings } from "./skill/settings"
@@ -50,6 +46,7 @@ import { TaskStore } from "./task-store"
 import { TeamStore } from "./team-store"
 
 export { LocationServiceMap } from "./location-service-map"
+export { buildLocationServiceMap, locationServiceMapLayer, type HostServices } from "./location-service-layer"
 
 export const locationServices = LayerNode.group([
   BackgroundShellRegistry.node,
@@ -98,70 +95,8 @@ export const locationServices = LayerNode.group([
   TeamStore.node,
   SessionRunnerModel.node,
   Snapshot.node,
-  SessionRunnerLLM.node,
+  SessionRunnerNode.node,
 ])
 
 export type LocationServices = LayerNode.Output<typeof locationServices>
 export type LocationError = LayerNode.Error<typeof locationServices>
-
-export function buildLocationServiceMap(
-  replacements: LayerNode.Replacements = [],
-  /** Host adapters may add Location-scoped services without coupling Core to the host package. */
-  extras: ReadonlyArray<LayerNode.Node<unknown, unknown, LayerNode.Tag | undefined>> = [],
-): Layer.Layer<LocationServiceMap.Service> {
-  return Layer.effect(
-    LocationServiceMap.Service,
-    Effect.gen(function* () {
-      const owners = replacements.some(([source]) => source.name === SessionExecution.node.name)
-        ? replacements
-        : replacements.concat([
-            [
-              SessionExecution.node,
-              yield* Effect.promise(async () => {
-                const { SessionExecutionLocal } = await import("./session/execution/local")
-                return SessionExecutionLocal.node
-              }),
-            ],
-          ])
-      const ready = yield* Deferred.make<Context.Service.Shape<typeof LocationServiceMap.Service>>()
-      // Location globals can themselves route Sessions. They must share this map, not build an unbound owner.
-      const globals = owners.some(([source]) => source.name === LocationServiceMap.node.name)
-        ? owners
-        : owners.concat([
-            [
-              LocationServiceMap.node,
-              makeGlobalNode({
-                service: LocationServiceMap.Service,
-                layer: Layer.effect(LocationServiceMap.Service, Deferred.await(ready)),
-                deps: [],
-              }),
-            ],
-          ])
-      const map = yield* LocationServiceMap.make((ref: Location.Ref) => {
-        const allReplacements = globals.concat([[Location.node, Location.boundNode(ref)]])
-        // Apply replacements during hoist, not afterward: replacements can
-        // introduce new tagged dependencies (Location.boundNode depends on
-        // Project), and the hoist walk is the only pass that can still slice
-        // those back out.
-        const root = LayerNode.group([locationServices, ...extras]) as unknown as typeof locationServices
-        const location = LayerNode.hoist(root, Node.tags.values.global, allReplacements)
-
-        return LayerNode.compile(location.node).pipe(
-          Layer.fresh,
-          Layer.tap(() =>
-            Effect.logInfo("booting location services", {
-              directory: ref.directory,
-              workspaceID: ref.workspaceID,
-            }),
-          ),
-          Layer.provide(LayerNode.compile(location.hoisted, undefined, { allowUnbound: true })),
-        )
-      })
-      yield* Deferred.succeed(ready, map)
-      return map
-    }),
-  )
-}
-
-// This is temporary for backwards compatibility
-export const locationServiceMapLayer = buildLocationServiceMap()

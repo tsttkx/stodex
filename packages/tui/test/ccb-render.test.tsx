@@ -129,6 +129,12 @@ test("context progress keeps dotted partial cells and the current grayscale pale
   expect(fortyThreePercent).not.toMatch(/[▏▎▍▌▋▊▉█]/)
 })
 
+test("context progress identifies a fallback window as a local budget", () => {
+  const output = stripAnsi(renderRaw(<ContextProgress used={32_768} limit={65_536} localBudget />))
+  expect(output.replace(/\s/g, "")).toContain("50%localbudget")
+  expect(stripAnsi(renderRaw(<ContextProgress used={32_768} limit={65_536} />)).replace(/\s/g, "")).not.toContain("localbudget")
+})
+
 test("Edit tool renders success color and muted red-green word diff", () => {
   const previous = process.env.COLORTERM
   const previousLevel = chalk.level

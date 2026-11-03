@@ -33,6 +33,7 @@ const part = (id: string, sessionID: string, messageID: string) =>
 describe("app session cache", () => {
   test("dropSessionCaches clears orphaned parts without message rows", () => {
     const store: {
+      session_compaction: Record<string, { status: string } | undefined>
       session_status: Record<string, SessionStatus | undefined>
       session_diff: Record<string, SnapshotFileDiff[] | undefined>
       todo: Record<string, Todo[] | undefined>
@@ -42,6 +43,7 @@ describe("app session cache", () => {
       question: Record<string, QuestionRequest[] | undefined>
       part_text_accum_delta: Record<string, string | undefined>
     } = {
+      session_compaction: { ses_1: { status: "running" }, ses_2: { status: "completed" } },
       session_status: { ses_1: { type: "busy" } as SessionStatus },
       session_diff: { ses_1: [] },
       todo: { ses_1: [] as Todo[] },
@@ -58,6 +60,8 @@ describe("app session cache", () => {
     dropSessionCaches(store, ["ses_1"])
 
     expect(store.message.ses_1).toBeUndefined()
+    expect(store.session_compaction.ses_1).toBeUndefined()
+    expect(store.session_compaction.ses_2?.status).toBe("completed")
     expect(store.part.msg_1).toBeUndefined()
     expect(store.part_text_accum_delta[partTextKey({ messageID: "msg_1", id: "prt_1" })]).toBeUndefined()
     expect(store.part_text_accum_delta[partTextKey({ messageID: "msg_2", id: "prt_1" })]).toBe("other stream")

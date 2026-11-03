@@ -1,0 +1,34 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,5 +1,4 @@
+ import { GitLabOAuthFlow } from './oauth-flow.js';
+-import { CallbackServer } from './callback-server.js';
+ import fs from 'fs';
+ import path from 'path';
+ import os from 'os';
+@@ -357,6 +356,7 @@
+                     const codeChallenge = generateCodeChallengeFromVerifier(codeVerifier);
+                     const state = generateSecret(32);
+                     // Create callback server for automatic OAuth flow
++                    const { CallbackServer } = await import('./callback-server.js');
+                     const callbackServer = new CallbackServer({
+                         port: 8080, // Fixed port matching OAuth app registration
+                         host: '127.0.0.1',
+diff --git a/dist/oauth-flow.js b/dist/oauth-flow.js
+--- a/dist/oauth-flow.js
++++ b/dist/oauth-flow.js
+@@ -1,5 +1,4 @@
+ import { generateSecret, generateCodeChallengeFromVerifier } from './pkce.js';
+-import { CallbackServer } from './callback-server.js';
+ /**
+  * GitLab OAuth flow implementation
+  * Combines patterns from gitlab-vscode-extension and gitlab-lsp
+@@ -30,6 +29,7 @@
+      */
+     async authorizeWithCallback(codeChallenge, state, codeVerifier) {
+         // Create callback server
++        const { CallbackServer } = await import('./callback-server.js');
+         const server = new CallbackServer({
+             port: 0, // Random port
+             host: '127.0.0.1',

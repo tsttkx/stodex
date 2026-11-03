@@ -21,6 +21,7 @@ import { dropSessionCaches, pickSessionCacheEvictions, SESSION_CACHE_LIMIT } fro
 import { loadSessionV2Page } from "./session-v2-history"
 import { createSessionV2Events } from "./session-v2-events"
 import { adaptSessionMessages } from "./session-v2-messages"
+import { updateWebCompaction, webCompaction, type WebCompactionEvent, type WebCompactionProgress } from "../utils/web-compaction"
 import { createSessionRequests } from "./session-requests"
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
@@ -153,6 +154,7 @@ export function createServerSession(
   const [data, setData] = createStore({
     info: {} as Record<string, Session | undefined>,
     session_status: {} as Record<string, SessionStatus>,
+    session_compaction: {} as Record<string, WebCompactionProgress | undefined>,
     session_diff: {} as Record<string, SnapshotFileDiff[]>,
     todo: {} as Record<string, Todo[]>,
     permission: {} as Record<string, PermissionRequest[]>,
@@ -571,6 +573,10 @@ export function createServerSession(
       })
       page.items.forEach((item) => {
         if (!page.projectedIDs.has(item.info.id)) return
+        const compact = webCompaction(item.info)
+        const progress = data.session_compaction[sessionID]
+        if (compact && progress?.messageID === item.info.id && progress.status === "running")
+          setData("session_compaction", sessionID, { ...progress, status: "completed", chars: compact.summary.length })
         if (item.info.role === "user" && optimistic.get(sessionID)?.has(item.info.id)) {
           const canonical = new Set(item.parts.map((part) => part.id))
           const optimisticIDs = new Set(
@@ -1039,6 +1045,12 @@ export function createServerSession(
         setData("session_status", props.sessionID, reconcile(props.status))
         if (options?.v2 && props.status.type === "idle" && data.message[props.sessionID])
           void refresh(props.sessionID).catch(() => {})
+        return
+      }
+      case "session.compaction": {
+        const compact = event.properties as WebCompactionEvent
+        const sessionID = compact.properties.sessionID
+        setData("session_compaction", sessionID, previous => updateWebCompaction(previous, compact))
         return
       }
       case "message.updated": {

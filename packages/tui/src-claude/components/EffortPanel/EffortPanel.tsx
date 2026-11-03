@@ -4,12 +4,12 @@ import { useKeybindings } from "../../keybindings/useKeybinding.js"
 import { Byline } from "../design-system/Byline.js"
 import { KeyboardShortcutHint } from "../design-system/KeyboardShortcutHint.js"
 import { Pane } from "../design-system/Pane.js"
-import { PANEL_POSITIONS, ULTRACODE_HINT } from "./effortPanelState.js"
+import { computeConfirmOutcome } from "./effortPanelState.js"
 import { selectModel, useAppActions, useAppState } from "../../../src-ink/state.js"
-import { displayedEffort, modelEffortLevels } from "../../../src-ink/effort-display.js"
+import { displayedEffort, effortCapabilityMessage, panelEffortLevels, ultracodeEffort } from "../../../src-ink/effort-display.js"
 
 // Reuse EffortPanel's centered horizontal cells and bounded navigation.
-// Stodex supplies model variants; CCB's ultracode position opens command guidance.
+// The workflow shortcut uses an actual variant supported by the current model.
 export function EffortPanel({
   appStateEffort,
   onDone,
@@ -20,63 +20,58 @@ export function EffortPanel({
   const actions = useAppActions()
   const model = useAppState(selectModel)
   const providers = useAppState((state) => state.providers)
-  const levels = useMemo(
-    () =>
-      modelEffortLevels(model).sort((left, right) => {
-        const order = (level: string) => {
-          const positions: readonly string[] = ["none", "minimal", ...PANEL_POSITIONS]
-          const index = positions.indexOf(level)
-          return index < 0 ? positions.length : index
-        }
-        return order(left) - order(right)
-      }),
-    [model],
-  )
+  const levels = useMemo(() => panelEffortLevels(model), [model])
+  const workingEffort = ultracodeEffort(levels)
   const modelDefaultEffort = displayedEffort(
     model,
     undefined,
     providers.find((provider) => provider.id === model?.providerID)?.options,
   )
   const defaultEffort = modelDefaultEffort && levels.includes(modelDefaultEffort) ? modelDefaultEffort : levels[0]
-  const currentEffort = typeof appStateEffort === "string" && levels.includes(appStateEffort) ? appStateEffort : defaultEffort
-  const positions = useMemo(() => (levels.length ? [...levels, "ultracode"] : []), [levels])
-  const [effort, setEffort] = useState<string | undefined>(
-    currentEffort,
+  const currentEffort = displayedEffort(
+    model,
+    typeof appStateEffort === "string" ? appStateEffort : undefined,
+    providers.find((provider) => provider.id === model?.providerID)?.options,
   )
-  const displayEffort = effort && positions.includes(effort) ? effort : defaultEffort
-  const displayEffortRef = useRef(displayEffort)
-  displayEffortRef.current = displayEffort
+  const positions = useMemo(() => workingEffort ? [...levels, "ultracode"] : levels, [levels, workingEffort])
+  const [effort, setEffort] = useState<string | undefined>()
+  const displayEffort = effort ?? currentEffort
+  const unavailable = displayEffort !== undefined && !positions.includes(displayEffort)
+  const capabilityMessage = effortCapabilityMessage(model)
+  // Navigation and Enter can arrive together, before React paints the new cursor.
+  const pending = useRef<string | undefined>(undefined)
+  function select(level: string | undefined) {
+    pending.current = level
+    setEffort(level)
+  }
 
   function handleCycleEffort(direction: "left" | "right") {
-    if (levels.length === 0) return
-    setEffort((current) => {
-      const idx = positions.indexOf(current ?? defaultEffort!)
-      const currentIndex = idx !== -1 ? idx : positions.indexOf(defaultEffort!)
-      return direction === "right"
-        ? positions[Math.min(currentIndex + 1, positions.length - 1)]
-        : positions[Math.max(currentIndex - 1, 0)]
-    })
+    if (!defaultEffort) return
+    const idx = positions.indexOf(pending.current ?? currentEffort ?? defaultEffort)
+    const currentIndex = idx !== -1 ? idx : positions.indexOf(defaultEffort)
+    select(direction === "right"
+      ? positions[Math.min(currentIndex + 1, positions.length - 1)]
+      : positions[Math.max(currentIndex - 1, 0)])
   }
 
   const bindings = useMemo(
     () => ({
       "effortPanel:decrease": () => handleCycleEffort("left"),
       "effortPanel:increase": () => handleCycleEffort("right"),
-      "effortPanel:home": () => setEffort(levels[0]),
-      "effortPanel:end": () => setEffort(positions.at(-1)),
+      "effortPanel:home": () => select(levels[0]),
+      "effortPanel:end": () => select(positions.at(-1)),
       "effortPanel:confirm": () => {
-        const selected = displayEffortRef.current
-        if (!selected) return
-        if (selected === "ultracode") {
-          onDone(ULTRACODE_HINT)
-          return
-        }
-        actions.setVariant(selected)
-        onDone(`Set effort level to ${selected}`)
+        const selected = pending.current ?? currentEffort
+        if (!selected || !positions.includes(selected)) return
+        const result = computeConfirmOutcome(selected, level => {
+          actions.setVariant(level)
+          return { message: `Set effort level to ${level}` }
+        }, levels)
+        onDone(result.message)
       },
       "effortPanel:cancel": () => onDone("Effort unchanged."),
     }),
-    [actions, defaultEffort, levels, onDone, positions],
+    [actions, currentEffort, defaultEffort, levels, onDone, positions],
   )
   useKeybindings(bindings, { context: "EffortPanel" })
 
@@ -89,14 +84,21 @@ export function EffortPanel({
           </Text>
         </Box>
         <Box marginBottom={2} flexDirection="column">
-          {displayEffort ? (
-            <EffortScale levels={levels} selected={displayEffort} current={currentEffort} />
-          ) : (
-            <Text color="subtle">
-              Effort not supported
-              {model ? ` for ${model.model.name}` : ""}
+          {unavailable ? (
+            <Text color="error">
+              {displayEffort} effort is unavailable for this model.{" "}
+              {levels.length ? "Use ← → to select a supported effort." : "Use /effort auto to clear the saved choice."}
             </Text>
-          )}
+          ) : null}
+          {levels.length > 0 && displayEffort ? (
+            <EffortScale levels={levels} selected={displayEffort} current={currentEffort} />
+          ) : null}
+          {capabilityMessage ? (
+            <Text color="subtle">
+              {capabilityMessage}
+              {model && levels.length === 0 ? ` for ${model.model.name}` : ""}
+            </Text>
+          ) : null}
         </Box>
         <Text color="subtle">
           <Byline>
@@ -112,9 +114,11 @@ export function EffortPanel({
 
 export function EffortScale({ levels, selected, current }: { levels: readonly string[]; selected: string; current?: string }) {
   const { columns } = useTerminalSize()
-  const segment = Math.max(...levels.map(level => level.length + 1), Math.floor((Math.min(64, columns - 4) - 22) / Math.max(1, levels.length)))
+  const workingEffort = ultracodeEffort(levels)
+  const shortcutWidth = workingEffort ? 22 : 0
+  const segment = Math.max(...levels.map(level => level.length + 1), Math.floor((Math.min(64, columns - 4) - shortcutWidth) / Math.max(1, levels.length)))
   return (
-    <Box flexDirection="row" flexWrap="wrap" width={segment * levels.length + 22} maxWidth="100%" alignSelf="center" justifyContent="center">
+    <Box flexDirection="row" flexWrap="wrap" width={segment * levels.length + shortcutWidth} maxWidth="100%" alignSelf="center" justifyContent="center">
       <Box flexDirection="column" width={segment * levels.length} flexShrink={0}>
         <Text color="subtle">Faster</Text>
         <Box flexDirection="row">
@@ -136,11 +140,11 @@ export function EffortScale({ levels, selected, current }: { levels: readonly st
           ))}
         </Box>
       </Box>
-      <Box width={3} flexDirection="column" flexShrink={0}>
+      {workingEffort && <Box width={3} flexDirection="column" flexShrink={0}>
         <Text> </Text>
         <Text color="subtle">{" ┊ "}</Text>
-      </Box>
-      <Box flexDirection="column" width={19} flexShrink={0}>
+      </Box>}
+      {workingEffort && <Box flexDirection="column" width={19} flexShrink={0}>
         <Box justifyContent="flex-end"><Text color="subtle">Smarter</Text></Box>
         <Box>
           <Text color="rgb(147,51,234)">{"─".repeat(9)}</Text>
@@ -153,9 +157,9 @@ export function EffortScale({ levels, selected, current }: { levels: readonly st
           </Text>
         </Box>
         <Box justifyContent="center">
-          <Text color="subtle">xhigh + workflows</Text>
+          <Text color="subtle">{workingEffort} + workflows</Text>
         </Box>
-      </Box>
+      </Box>}
     </Box>
   )
 }

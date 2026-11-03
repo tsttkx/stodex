@@ -73,6 +73,36 @@ const expectLLMError = (error: unknown) => {
 const errorHttp = (error: LLMError) => ("http" in error.reason ? error.reason.http : undefined)
 
 describe("RequestExecutor", () => {
+  it.effect("preserves a transport cause without exposing credentials", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(secretRequest, { state: RequestExecutor.makeRetryState(0) }).pipe(Effect.flip)
+      expect(error.message).toContain("socket connection was closed unexpectedly")
+      expect(error.message).not.toContain("header-secret-456")
+      expect(error.message).toContain("<redacted>")
+    }).pipe(
+      Effect.provide(
+        RequestExecutor.layer.pipe(
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.fail(
+                  new HttpClientError.HttpClientError({
+                    reason: new HttpClientError.TransportError({
+                      request,
+                      cause: new Error("socket connection was closed unexpectedly for header-secret-456"),
+                    }),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+
   test("redacts custom sensitive headers from stream read errors", () => {
     const error = RequestExecutor.streamReadError(request, "fixture", new Error("read failed for visible"), ["x-safe"])
     expect(error.message).not.toContain("visible")

@@ -1,28 +1,8 @@
-import nodePath from "path"
 import { customType } from "drizzle-orm/sqlite-core"
 import { AbsolutePath } from "../schema"
+import { absolute, directoryFromStorage, directoryToStorage, storagePath, toPlatform } from "./path-values"
 
-function storagePath(input: string) {
-  if (process.platform !== "win32") return input
-  return input.replaceAll("\\", "/")
-}
-
-function isWindowsStoragePath(input: string) {
-  return /^[A-Za-z]:\//.test(input) || input.startsWith("//")
-}
-
-function absolute(input: string) {
-  const result = storagePath(input)
-  if (!nodePath.posix.isAbsolute(result) && !(process.platform === "win32" && isWindowsStoragePath(result))) {
-    throw new Error(`Path is not absolute: ${input}`)
-  }
-  return result
-}
-
-function toPlatform(input: string) {
-  if (process.platform !== "win32" || !isWindowsStoragePath(input)) return input
-  return input.replaceAll("/", "\\")
-}
+export { directoryFromStorage, directoryToStorage } from "./path-values"
 
 export const absoluteColumn = customType<{
   data: AbsolutePath
@@ -51,10 +31,10 @@ export const directoryColumn = customType<{
     return "text"
   },
   toDriver(input) {
-    return input ? absolute(input) : input
+    return directoryToStorage(input)
   },
   fromDriver(input) {
-    return input ? toPlatform(absolute(input)) : input
+    return directoryFromStorage(input)
   },
 })
 

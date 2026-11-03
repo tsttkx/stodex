@@ -170,11 +170,20 @@ Shape notes worth being explicit about:
 
 ## Model APIs
 
-Stodex loads model metadata from Stodex's online `models.dev` catalog. Each
-entry under `models` configures one concrete model API. `catalogProvider` and
-`model` are matched exactly; Stodex never guesses from the provider name, model
-display name, or URL, and it never imports the catalog provider's sibling
-models.
+Each entry under `models` configures one concrete model API and is immediately
+available, even without a catalog match. Stodex discovers metadata from the
+configured endpoint's model list in the background and also uses its online
+`models.dev` catalog. Capability precedence is explicit configuration, exact
+endpoint metadata, exact catalog identity (including endpoint-declared canonical
+aliases and explicitly known aliases), then documented model-family controls.
+For `catalogProvider: "deepseek"`, the known names `deepseek-v4.1-flash` and
+`deepseek-v4.1-flash-1017` can use `deepseek-flash` catalog metadata without
+changing the configured request name. Provider names alone never establish
+capabilities. Discovery fetches the full paginated list for matching
+but only configured models enter the picker. Requests use the configured `model`
+verbatim after trimming surrounding whitespace, including its original case,
+slashes, and suffixes. Catalog API IDs
+and effort-based model routing do not replace that configured request name.
 
 Stodex Zen remains available as the single built-in service exception so its
 free model quota continues to work. Stodex does not restore `/connect`, the
@@ -215,15 +224,53 @@ they reference the same catalog model, so their URLs and keys cannot mix.
 not infer a protocol from the URL or catalog provider.
 
 `effort` accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and
-`max`. When omitted, Stodex keeps the online model's supported effort variants.
-When present, it filters those variants and preserves the configured order. An
-unsupported value is rejected by configuration validation, while an effort not
-supported by the exact catalog model is not fabricated.
+`max`, case-insensitively. Display spellings such as `Low`, `High`, and `Max`
+are normalized to API values in memory without rewriting the configuration file
+or the configured model name. When present, it declares the available controls in the configured order
+and takes precedence over discovered/catalog levels; an empty array disables
+the controls. Invalid configuration values are rejected. When omitted, Stodex
+uses endpoint/catalog levels, or verified family controls such as DeepSeek V4's
+`low`, `high`, and `max`. Family rules do not supply pricing or token limits.
+An endpoint's effort list does not imply a `none` toggle. Unknown capabilities
+are displayed separately from explicitly unsupported effort. Background refresh
+does not change the selected model or effort; an unavailable selection produces
+an explicit error until the user chooses another supported value.
+Explicit controls are sent using the selected protocol without lowering the
+requested effort. A protocol that cannot represent an effort reports an error.
+Anthropic effort controls alone do not imply adaptive thinking or a token budget.
+
+`defaultEffort` selects the default without reordering the available controls and
+accepts the same case-insensitive values. It must belong to the effective supported
+list; an explicitly configured `effort` list is checked when loading the config.
+Omitting `defaultEffort` preserves the first configured `effort` entry as the default,
+then the endpoint/catalog default when no list is configured. An existing session
+or agent effort selection takes precedence over the default.
+
+Discovery is cached for five minutes by normalized API URL, protocol, and a
+credential digest, with concurrent requests sharing one refresh. Network failure
+retains the last successful metadata and uses a short retry backoff. Discovery
+has a bounded timeout and pagination, never follows redirects or cross-origin
+pagination, and stores no API keys in the metadata cache.
 
 Use `{env:NAME}` or `{file:path}` for API keys. Plain-text keys are accepted but
-should not be committed to a project config. If either `catalogProvider` or
-`model` is absent from the online catalog, Stodex reports the exact missing pair
-and skips that entry instead of falling back to a similar model.
+should not be committed to a project config. Without a catalog match, Stodex
+initially registers the configured endpoint with text input/output and tool
+calls enabled. Its local context budget is `contextWindow` or 65,536 tokens;
+its output budget is 4,096 tokens, capped by the context budget. Endpoint
+discovery can subsequently replace these defaults. These defaults are client
+budgets, not verified provider limits. V2 pricing remains unknown until
+explicitly configured or supplied by an exact catalog match. Existing
+`autoCompactTokens` validation still applies.
+
+Context capacity records its origin in `contextInfo.source`: `config` for an
+explicit context limit, `endpoint` for discovered context metadata, `catalog`
+for a catalog match, and `fallback` for the local operating budget. The footer
+labels fallback usage as `local budget`, and `/context` states that the model's
+context limit is unknown. Other sources are shown in `/context` directly.
+Ordinary `/context` uses the currently selected model's limits for its budget;
+an older request snapshot still supplies request composition and usage evidence,
+but does not override current model limits. Snapshot limits are used only when
+current model metadata is unavailable.
 
 ## Skills
 

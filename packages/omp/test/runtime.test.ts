@@ -143,10 +143,10 @@ test("summary keeps fitting conversations in one call and retains the previous s
   expect(seen).toEqual(["first message\n\nsecond message"])
 })
 
-test("summary clamps only an oversized message and still processes the messages after it", async () => {
+test("summary processes an oversized message in full before the following messages", async () => {
   const tokenizer = await summaryTokenizer()
   const budget = summaryInputBudgetTokens({ contextWindow: 64_000 }, 13_107)
-  const oversized = "龘".repeat(12_000)
+  const oversized = "龘".repeat(12_000) + " IMPORTANT LATE FINDING"
   const seen: string[] = []
   const result = await generateSummary({
     messages: ["FIRST", oversized, "LAST complete message"],
@@ -160,22 +160,22 @@ test("summary clamps only an oversized message and still processes the messages 
       return [previous, text.includes("龘") ? "oversized" : text].filter(Boolean).join(" ")
     },
   })
-  expect(seen).toHaveLength(3)
+  expect(seen.length).toBeGreaterThan(3)
   expect(seen[0]).toBe("FIRST")
-  expect(seen[1]).toContain("more characters truncated]")
-  expect(seen[1]!.length).toBeLessThan(oversized.length)
-  expect(seen[2]).toBe("LAST complete message")
-  expect(result).toBe("FIRST oversized LAST complete message")
+  expect(seen.slice(1, -1).join("")).toBe(oversized)
+  expect(seen.at(-1)).toBe("LAST complete message")
+  expect(result).toStartWith("FIRST oversized")
+  expect(result).toEndWith("LAST complete message")
 })
 
 test.each([64_000, 4_000])(
-  "summary checks the actual token budget after truncating a mixed-density message (%d)",
+  "summary checks every segment of a mixed-density message without dropping content (%d)",
   async (contextWindow) => {
     const tokenizer = await summaryTokenizer()
     const budget = summaryInputBudgetTokens({ contextWindow }, 13_107)
     const message = "龘".repeat(6_000) + "step value ".repeat(10_000)
     expect(tokenizer.checkTokenBudget(message, budget).fits).toBe(false)
-    let calls = 0
+    const seen: string[] = []
     expect(
       await generateSummary({
         messages: [message],
@@ -184,13 +184,14 @@ test.each([64_000, 4_000])(
         tokenizer,
         isContextOverflow: () => false,
         summarize: async (text) => {
-          calls++
+          seen.push(text)
           expect(tokenizer.checkTokenBudget(text, budget).fits).toBe(true)
-          expect(text).toContain("more characters truncated]")
+          expect(text).not.toContain("more characters truncated]")
           return "summary"
         },
       }),
     ).toBe("summary")
-    expect(calls).toBe(1)
+    expect(seen.length).toBeGreaterThan(1)
+    expect(seen.join("")).toBe(message)
   },
 )
