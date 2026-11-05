@@ -504,6 +504,9 @@ export function AppStateProvider({ input, children, prepared, startup }: {
   const permissionRecovery = useRef(new Set<string>())
   const requiredPermissionWrites = useRef(new Set<Promise<void>>())
   const permissionModeConfig = useRef<Exclude<PermissionMode, "auto"> | undefined>(undefined)
+  const eventStream = useRef<AbortController | undefined>(undefined)
+  const closingRuntime = useRef(false)
+  const [streamRevision, setStreamRevision] = useState(0)
   const sessionRuntime = useMemo(() => {
     const runtime = createSessionRuntime(client, input.host?.close)
     if (prepared?.runtimeOpened) runtime.adopt(prepared.sessionID)
@@ -2130,9 +2133,10 @@ export function AppStateProvider({ input, children, prepared, startup }: {
   ])
 
   useEffect(() => {
-    if (input.startup) return
+    if (input.startup || closingRuntime.current) return
     const controller = new AbortController()
     let unsubscribe: (() => void) | undefined
+    eventStream.current = controller
     let recovery: Promise<void> | undefined
     let providersPending = false
     let providersRefreshing = false
@@ -3204,6 +3208,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
     return () => {
       unsubscribeProviders()
       controller.abort()
+      if (eventStream.current === controller) eventStream.current = undefined
       unsubscribe?.()
       for (const pending of sessionMessageControllers.current.values()) pending.abort()
       sessionMessageControllers.current.clear()
@@ -3225,6 +3230,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
     input.startup,
     input.directory,
     input.events,
+    streamRevision,
     input.host,
     input.navigateSession,
     input.args.sessionID,
@@ -4040,7 +4046,18 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           return result
         },
       },
-      closeRuntime: sessionRuntime.close,
+      closeRuntime: async () => {
+        // A deliberate host disconnect must not start the crash-recovery loop.
+        closingRuntime.current = true
+        eventStream.current?.abort()
+        try {
+          await sessionRuntime.close()
+        } catch (error) {
+          closingRuntime.current = false
+          setStreamRevision((revision) => revision + 1)
+          throw error
+        }
+      },
       retryStartup,
       cancelStartup,
       loadSession,

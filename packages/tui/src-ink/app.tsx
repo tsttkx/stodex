@@ -241,6 +241,7 @@ function TuiAppView({
     }
     if (exiting.current) return
     exiting.current = true
+    clearTransientError(store)
     if (store.getState().startupPending) {
       actions.cancelStartup()
       onStartupCancel?.()
@@ -377,7 +378,7 @@ function TuiAppView({
   const loading = useAppState((state) => state.loading)
   const startupPending = useAppState((state) => state.startupPending)
   const startupError = useAppState((state) => state.startupError)
-  const error = useAppState((state) => state.error)
+  const error = useAppState((state) => exiting.current ? undefined : state.error)
   const promptAppend = useAppState((state) => state.promptAppend)
   const rootHistorySessionIDs = useMemo(
     () => sessionID ? [sessionID] : [],

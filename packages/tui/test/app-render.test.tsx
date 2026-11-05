@@ -2807,20 +2807,32 @@ test("hosted /exit waits for its lease close and never sends a direct runtime cl
   const closed: string[] = []
   const requests: string[] = []
   const exits: string[] = []
+  let reconnect: (() => void) | undefined
+  let closing = false
+  const recoveryReads: string[] = []
   const harness = renderTestApp({
     args: { sessionID: current.id },
+    events: {
+      subscribe: async (_handler, onReconnect) => {
+        reconnect = onReconnect
+        return () => {}
+      },
+    },
     onExit: () => exits.push("exit"),
     host: {
       connect: async () => ({ url: "http://same-host.invalid", headers: {} }),
       release: async () => {},
       close: async (id) => {
         closed.push(id)
+        closing = true
+        reconnect?.()
         await pending.promise
       },
     },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (closing && pathname === `/session/${current.id}/message`) recoveryReads.push(pathname)
       requests.push(pathname)
       if (pathname === "/session") return Response.json([current])
       if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
@@ -2840,6 +2852,8 @@ test("hosted /exit waits for its lease close and never sends a direct runtime cl
     expect(requests.some((route) => route.endsWith("/runtime/close"))).toBe(false)
     pending.resolve()
     await waitFor(() => exits.length === 1)
+    expect(reconnect).toBeDefined()
+    expect(recoveryReads).toEqual([])
     expect(exits).toEqual(["exit"])
   } finally {
     pending.resolve()
