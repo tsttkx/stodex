@@ -11,6 +11,7 @@ export const Registration = Schema.Struct({
   version: Schema.String,
   background: Schema.Boolean,
   closing: Schema.optional(Schema.Boolean),
+  runtimeSettledAt: Schema.optional(Schema.Number),
   shared: Schema.optional(Schema.Boolean),
   startedAt: Schema.Number,
   processStartedAt: Schema.optional(Schema.Number),

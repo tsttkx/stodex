@@ -14,6 +14,8 @@ import { launchCommand } from "./session-host-launch"
 import { SessionHostProcess } from "./session-host-process"
 
 const idleRetentionMs = 5 * 60_000
+const transportDrainMs = 2_000
+const drainingHost = Symbol("draining Session host")
 
 export type Options = {
   stateDirectory?: string
@@ -130,6 +132,16 @@ export function manager(options: Options = {}) {
       signal,
       timeoutMs: (options.readyTimeout ?? 60_000) + 10_000,
     })
+  const admit = async <A>(sessionID: SessionID, operation: (signal: AbortSignal) => Promise<A | typeof drainingHost>, signal?: AbortSignal) => {
+    const deadline = performance.now() + transportDrainMs + 1_000
+    for (;;) {
+      const result = await locked(sessionID, operation, signal)
+      if (result !== drainingHost) return result
+      if (performance.now() >= deadline) throw new Error("The Session host is still finishing shutdown; retry connecting")
+      // Let graceful shutdown acquire the same lock to release its registration.
+      await Bun.sleep(75)
+    }
+  }
   const retire = (target: { record: Registration; live: AgentHost.Connection } | undefined, signal?: AbortSignal) => {
     // The Effect adapter previously checked interruption between its locked
     // operation and flatMap(retire). Keep that boundary for both callers.
@@ -147,7 +159,16 @@ export function manager(options: Options = {}) {
   const ensureLocked = async ({ sessionID, directory: cwd }: { sessionID: SessionID; directory: string }, signal: AbortSignal) => {
     signal.throwIfAborted()
     const previous = await read(sessionID, options)
-    const live = previous && (await connection(previous, options, signal))
+    // Recovery is safe only after the runtime acknowledged shutdown. A timeout,
+    // an old closing flag, or an unresponsive healthy owner cannot authorize a kill.
+    if (previous?.closing && previous.runtimeSettledAt !== undefined && await SessionHostProcess.matches(previous)) {
+      if (Date.now() - previous.runtimeSettledAt < transportDrainMs) return drainingHost
+      if (process.platform === "win32" && previous.processStartedAt !== undefined &&
+        previous.pid !== process.pid && !previous.shared && !previous.background && !(await attachment(sessionID, options)).attached) {
+        await terminateRetiredHost(previous)
+      }
+    }
+    const live = previous && previous.runtimeSettledAt === undefined && (await connection(previous, options, signal))
     signal.throwIfAborted()
     if (live && previous?.closing) throw new Error("The Session host is closing; wait for it to settle")
     if (live) return live
@@ -231,14 +252,15 @@ export function manager(options: Options = {}) {
   }
   return {
     ensure: (input: { sessionID: SessionID; directory: string }, signal?: AbortSignal) =>
-      locked(input.sessionID, (signal) => ensureLocked(input, signal), signal),
+      admit(input.sessionID, (signal) => ensureLocked(input, signal), signal),
     // A renderer must own its lease before another process can retire this host.
     // Health was authenticated under this same lock; standalone ensure never attaches.
     connect: async (input: { sessionID: SessionID; directory: string }, signal?: AbortSignal,
       existing?: { hostID: string; lease: Awaited<ReturnType<typeof rendererLease>> }) => {
       let issued: Awaited<ReturnType<typeof rendererLease>> | undefined
-      return locked(input.sessionID, async (active) => {
+      return admit(input.sessionID, async (active) => {
         const verified = await ensureLocked(input, active)
+        if (verified === drainingHost) return drainingHost
         // Another host can publish its own registration during the probe.
         // Recheck its identity without probing the same authenticated endpoint twice.
         const record = await read(input.sessionID, options)
@@ -414,13 +436,20 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
     signal: AbortSignal.timeout(60_000),
     redirect: "error",
   })
-  if (!response.ok && response.status !== 404) throw new Error(`Session runtime could not close (${response.status})`)
+  const result = await response.json().catch(() => undefined)
+  const settled = response.ok && typeof result?.data === "boolean"
+  const missing = response.status === 404 && result?._tag === "SessionNotFoundError" && result.sessionID === record.sessionID
+  if (!settled && !missing) throw new Error(`Session runtime could not close (${response.status})`)
   await FlockAsync.withLock(
     lockKey(record.sessionID),
     async () => {
-      if ((await read(record.sessionID, options))?.hostID !== record.hostID)
+      const current = await read(record.sessionID, options)
+      if (current?.hostID !== record.hostID)
         throw new Error("Session host ownership changed")
       if (!await SessionHostProcess.matches(record)) return
+      await write(files(record.sessionID, options).registration, {
+        ...current, closing: true, runtimeSettledAt: current.runtimeSettledAt ?? Date.now(),
+      })
       // Self-retirement must run the host's cleanup and cannot wait for its own PID to exit.
       // Windows SIGTERM would terminate immediately, bypassing those cleanup handlers.
       if (self) {
@@ -432,21 +461,20 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
     { dir: path.join(directory(options), "locks"), timeoutMs: 10_000 },
   )
   if (self) return
-  const deadline = Date.now() + 10_000
-  while (await connection(record, options)) {
-    if (Date.now() > deadline) throw new Error("Session host did not stop")
-    await Bun.sleep(50)
-  }
-  const exited = Date.now() + 2_000
-  while (SessionHostProcess.alive(record.pid) && Date.now() < exited) await Bun.sleep(50)
-  // Model ownership has already settled. A lingering transport/MCP handle must not leak the retired host.
+  const exited = Date.now() + transportDrainMs
+  while (await SessionHostProcess.matches(record) && Date.now() < exited) await Bun.sleep(50)
+  await terminateRetiredHost(record)
+  await removeRegistration(record, options)
+}
+
+async function terminateRetiredHost(record: Registration) {
+  if (!await SessionHostProcess.matches(record)) return
   await SessionHostProcess.signal(record, "SIGKILL")
   const killed = Date.now() + 5_000
   while (await SessionHostProcess.matches(record)) {
     if (Date.now() > killed) throw new Error("The retired Session host process did not exit")
     await Bun.sleep(50)
   }
-  await removeRegistration(record, options)
 }
 
 async function removeRegistration(record: Pick<Registration, "sessionID" | "hostID">, options: Options) {
@@ -631,8 +659,20 @@ export async function run(input: { sessionID: SessionID; directory: string; host
   })
   clearInterval(maintenance)
   preparing.abort()
-  await server.stop(true)
-  await pending.task
+  const registration = await read(input.sessionID, options)
+  const draining = server.stop(true).then(() => pending.task)
+  if (registration?.hostID === input.hostID && registration.runtimeSettledAt !== undefined) {
+    const timeout = Promise.withResolvers<boolean>()
+    const timer = setTimeout(() => timeout.resolve(false), transportDrainMs)
+    const drained = await Promise.race([draining.then(() => true), timeout.promise]).finally(() => clearTimeout(timer))
+    if (!drained) {
+      // The dedicated CLI exits when run returns. Keep ownership fenced until its PID exits.
+      console.warn("Session runtime settled; exiting after transport shutdown timed out")
+      return
+    }
+  } else {
+    await draining
+  }
   await removeRegistration(input, options)
 }
 

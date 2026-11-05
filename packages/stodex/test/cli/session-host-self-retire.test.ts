@@ -39,11 +39,25 @@ for (const mode of ["stop", "idle"] as const) {
           signal:AbortSignal.timeout(10000)
         });
         if (!response.ok) throw new Error("Session fixture creation failed: " + await response.text());
+        // A resumed Web client can still hold event streams when the terminal lease expires.
+        const streams = await Promise.all(Array.from({length: 12}, async () => {
+          const response = await fetch(record.url + "/global/event", {
+            headers: { Authorization: "Basic " + Buffer.from("stodex:fixture").toString("base64") },
+          });
+          if (!response.ok) throw new Error("Event stream did not open");
+          const reader = response.body.getReader();
+          await reader.read();
+          return reader;
+        }));
         const now = Date.now();
         for (let minute = 0; minute <= 5; minute++) {
           const retired = await Effect.runPromise(supervisor.collectIdle(sessionID, now + minute * 60000));
           if (retired !== (minute === 5)) throw new Error("Unexpected idle retirement decision at minute " + minute);
         }
+        await Promise.all(streams.map(async reader => {
+          // Force-close may end the response with EOF or a connection reset.
+          while (!(await reader.read().catch(() => ({ done: true }))).done) {}
+        }));
       } else {
         await Effect.runPromise(supervisor.stop(sessionID));
       }

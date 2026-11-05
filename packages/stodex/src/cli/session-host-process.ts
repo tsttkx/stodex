@@ -1,5 +1,9 @@
-export function alive(pid: number) {
+export async function alive(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid Session host PID")
+  if (process.platform === "win32") {
+    const { SessionHostWindows } = await import("./session-host-windows")
+    return SessionHostWindows.startedAt(pid) !== undefined
+  }
   try {
     process.kill(pid, 0)
     return true
@@ -12,8 +16,10 @@ export function alive(pid: number) {
 
 /** OS creation time, not the later time at which the host published its listener. */
 export async function startedAt(pid: number) {
-  if (!alive(pid)) return
-  if (process.platform !== "win32") return
+  if (process.platform !== "win32") {
+    await alive(pid)
+    return
+  }
   const { SessionHostWindows } = await import("./session-host-windows")
   return SessionHostWindows.startedAt(pid)
 }
@@ -33,12 +39,12 @@ export async function signal(
   record: { pid: number; startedAt: number; processStartedAt?: number },
   signal: "SIGTERM" | "SIGKILL",
 ) {
-  if (!alive(record.pid)) return
   if (process.platform === "win32") {
     const { SessionHostWindows } = await import("./session-host-windows")
     SessionHostWindows.signal(record)
     return
   }
+  if (!await alive(record.pid)) return
   try {
     process.kill(record.pid, signal)
   } catch (error) {

@@ -32,43 +32,50 @@ function cleanup(hosts: ReturnType<typeof SessionHost.manager>, sessionID: Sessi
 }
 
 describe("independent Session hosts (real CLI processes)", () => {
-  cliIt.live("Web reconnect replaces a recycled PID registration without signalling the unrelated process", ({ home, llm }) =>
-    Effect.gen(function* () {
-      if (process.platform !== "win32") return
-      const stateDirectory = path.join(home, "recycled-web-hosts")
-      const hosts = SessionHost.manager({ stateDirectory, env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))) })
-      const source = SessionSchema.ID.create()
-      const target = SessionSchema.ID.create()
-      yield* Effect.addFinalizer(() => Effect.all([cleanup(hosts, source, stateDirectory), cleanup(hosts, target, stateDirectory)]))
-      const a = yield* hosts.ensure({ sessionID: source, directory: home })
-      yield* Effect.promise(async () => {
-        const headers = { ...a.headers, Origin: a.url, "Content-Type": "application/json" }
-        const created = await fetch(`${a.url}/api/session`, {
-          method: "POST", headers, body: JSON.stringify({ id: target, location: { directory: home } }),
+  for (const kind of ["recycled", "exited"] as const) {
+    cliIt.live(`Web reconnect replaces a ${kind} PID registration without signalling an unrelated process`, ({ home, llm }) =>
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        const retired = kind === "exited" ? yield* Effect.promise(async () => {
+          const { retiredWindowsProcess } = await import("./fixtures/retired-windows-process")
+          return retiredWindowsProcess()
+        }) : undefined
+        yield* Effect.addFinalizer(() => Effect.sync(() => retired?.[Symbol.dispose]()))
+        const stateDirectory = path.join(home, "recycled-web-hosts")
+        const hosts = SessionHost.manager({ stateDirectory, env: isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))) })
+        const source = SessionSchema.ID.create()
+        const target = SessionSchema.ID.create()
+        yield* Effect.addFinalizer(() => Effect.all([cleanup(hosts, source, stateDirectory), cleanup(hosts, target, stateDirectory)]))
+        const a = yield* hosts.ensure({ sessionID: source, directory: home })
+        yield* Effect.promise(async () => {
+          const headers = { ...a.headers, Origin: a.url, "Content-Type": "application/json" }
+          const created = await fetch(`${a.url}/api/session`, {
+            method: "POST", headers, body: JSON.stringify({ id: target, location: { directory: home } }),
+          })
+          expect(created.ok).toBe(true)
+          // The test runner is a real, unrelated process occupying the historical PID.
+          const stale = { schemaVersion: 1, sessionID: target, hostID: "retired", pid: retired?.pid ?? process.pid,
+            url: "http://127.0.0.1:1", directory: home, version: "old", background: false, startedAt: 1 }
+          const file = path.join(stateDirectory, "agent-hosts", `${target}.json`)
+          await SessionHost.write(file, stale)
+          await SessionHost.write(path.join(stateDirectory, "agent-hosts", `${target}.secret`), { hostID: stale.hostID, password: "old" })
+          const connected = await fetch(`${a.url}/web/session/${target}/connect`, {
+            method: "POST", headers, signal: AbortSignal.timeout(70_000),
+          })
+          expect(connected.status).toBe(200)
+          const body = await connected.json()
+          const record = await Bun.file(file).json()
+          expect(body.connection.url).toBe(record.url)
+          expect(record.hostID).not.toBe(stale.hostID)
+          expect(record.pid).not.toBe(stale.pid)
+          expect(record.processStartedAt).toBeGreaterThan(0)
+          if (kind === "recycled") expect(() => process.kill(stale.pid, 0)).not.toThrow()
+          expect((await Effect.runPromise(hosts.ensure({ sessionID: target, directory: home }))).pid).toBe(record.pid)
+          expect((await fetch(`${record.url}/api/health`, { headers: { Authorization: body.connection.authorization } })).ok).toBe(true)
         })
-        expect(created.ok).toBe(true)
-        // The test runner is a real, unrelated process occupying the historical PID.
-        const stale = { schemaVersion: 1, sessionID: target, hostID: "retired", pid: process.pid,
-          url: "http://127.0.0.1:1", directory: home, version: "old", background: false, startedAt: 1 }
-        const file = path.join(stateDirectory, "agent-hosts", `${target}.json`)
-        await SessionHost.write(file, stale)
-        await SessionHost.write(path.join(stateDirectory, "agent-hosts", `${target}.secret`), { hostID: stale.hostID, password: "old" })
-        const connected = await fetch(`${a.url}/web/session/${target}/connect`, {
-          method: "POST", headers, signal: AbortSignal.timeout(70_000),
-        })
-        expect(connected.status).toBe(200)
-        const body = await connected.json()
-        const record = await Bun.file(file).json()
-        expect(body.connection.url).toBe(record.url)
-        expect(record.hostID).not.toBe(stale.hostID)
-        expect(record.pid).not.toBe(stale.pid)
-        expect(record.processStartedAt).toBeGreaterThan(0)
-        expect(() => process.kill(stale.pid, 0)).not.toThrow()
-        expect((await Effect.runPromise(hosts.ensure({ sessionID: target, directory: home }))).pid).toBe(record.pid)
-        expect((await fetch(`${record.url}/api/health`, { headers: { Authorization: body.connection.authorization } })).ok).toBe(true)
-      })
-      expect(yield* llm.calls).toBe(0)
-    }), 180_000)
+        expect(yield* llm.calls).toBe(0)
+      }), 180_000)
+  }
 
   cliIt.live("Web saves before cold host startup, cancels during handoff, and activates an exact retry once", ({ home, llm }) =>
     Effect.gen(function* () {

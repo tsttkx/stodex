@@ -8,6 +8,7 @@ import { SessionSchema } from "@stodex-ai/core/session/schema"
 import { SessionHost } from "../../src/cli/session-host"
 import { SessionHostProcess } from "../../src/cli/session-host-process"
 import { tmpdir } from "../fixture/fixture"
+import { isolatedEnv } from "../lib/cli-process"
 
 // This fixture owns a real HTTP server and process. No production host or database is used.
 async function start(directory: string) {
@@ -34,6 +35,8 @@ async function start(directory: string) {
       const latest = await Bun.file(process.env.STODEX_TEST_CONTROL).json();
       if (latest.close === "failure") return new Response("members still settling", {status:503});
       if (latest.close === "redirect") return Response.redirect(server.url.origin + "/redirected", 307);
+      if (latest.close === "invalid") return Response.json({});
+      if (latest.close === "missingRoute") return new Response("unknown route", {status:404});
       return Response.json({data:latest.result});
     }});
     console.log(server.url.origin);
@@ -75,7 +78,8 @@ async function start(directory: string) {
       await SessionHost.write(control, state)
     },
     async requests() {
-      return (await Bun.file(requests).text()).trim().split("\n").filter(Boolean)
+      const text = await Bun.file(requests).text()
+      return text.slice(0, text.lastIndexOf("\n") + 1).split("\n").filter(Boolean)
         .map((line) => JSON.parse(line) as { route: string; method: string })
     },
     async [Symbol.asyncDispose]() {
@@ -129,11 +133,16 @@ async function waitFor(input: () => Promise<boolean>) {
 
 test.skipIf(process.platform !== "win32")("process creation identity stays stable across repeated native queries and garbage collection", async () => {
   await using temp = await tmpdir()
-  const before = Date.now()
   await using host = await start(temp.path)
   const created = await SessionHostProcess.startedAt(host.record.pid)
-  expect(created).toBeGreaterThanOrEqual(before)
-  expect(created).toBeLessThanOrEqual(host.record.startedAt)
+  // Compare the same kernel timestamp through .NET. Date.now() can lead the
+  // process creation clock by several milliseconds even before spawn returns.
+  const query = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+    `([DateTimeOffset](Get-Process -Id ${host.record.pid}).StartTime).ToUnixTimeMilliseconds()`],
+    { stdout: "pipe", stderr: "pipe", windowsHide: true })
+  const output = await new Response(query.stdout).text()
+  expect(await query.exited, await new Response(query.stderr).text()).toBe(0)
+  expect(created).toBe(Number(output.trim()))
   for (let count = 0; count < 20; count++) {
     Bun.gc(true)
     expect(await SessionHostProcess.startedAt(host.record.pid)).toBe(created)
@@ -210,19 +219,71 @@ test.each(["shared", "background", "replaced"] as const)("unavailable host is pr
   }
 }, 20_000)
 
-test.each(["failure", "redirect"])("actual close %s retains the owner and permits retry without signalling", async (close) => {
+test.each(["failure", "redirect", "invalid", "missingRoute"])("actual close %s retains the owner and permits retry without signalling", async (close) => {
   await using temp = await tmpdir()
   await using host = await start(temp.path)
   await host.configure({ health: false, close })
   await expect(Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))).rejects.toThrow()
   expect(() => process.kill(host.record.pid, 0)).not.toThrow()
   expect((await Bun.file(host.registration).json()).closing).toBe(true)
+  expect((await Bun.file(host.registration).json()).runtimeSettledAt).toBeUndefined()
   expect((await host.requests()).every((item) => item.route.endsWith("/runtime/close"))).toBe(true)
   await host.configure({ close: "success", result: false })
   await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
   await host.exited
   expect((await host.requests()).filter((item) => item.route.endsWith("/runtime/close"))).toHaveLength(2)
 }, 20_000)
+
+test.skipIf(process.platform !== "win32")("concurrent resumes recover one settled host whose transport never exits", async () => {
+  await using temp = await tmpdir()
+  await using host = await start(temp.path)
+  await host.configure({ health: false })
+  const input = { sessionID: host.record.sessionID, directory: temp.path }
+  const launches: string[] = []
+  const options = {
+    stateDirectory: temp.path,
+    env: isolatedEnv(temp.path, "{}"),
+    onSpawn: (input: { hostID: string }) => launches.push(input.hostID),
+  }
+  const first = SessionHost.manager(options)
+  const second = SessionHost.manager(options)
+  await SessionHost.write(host.registration, {
+    ...host.record, closing: true, runtimeSettledAt: Date.now(),
+    processStartedAt: await SessionHostProcess.startedAt(host.record.pid),
+  })
+  try {
+    const connections = await Promise.all([Effect.runPromise(first.ensure(input)), Effect.runPromise(second.ensure(input))])
+    await host.exited
+    expect(launches).toEqual([connections[0].hostID])
+    expect(connections[1].hostID).toBe(connections[0].hostID)
+    expect(connections[0].hostID).not.toBe(host.record.hostID)
+    expect((await fetch(connections[0].url + "/api/health", { headers: connections[0].headers })).ok).toBe(true)
+  } finally {
+    await Effect.runPromise(first.stop(input.sessionID))
+  }
+}, 90_000)
+
+test.skipIf(process.platform !== "win32").each(["attached", "background", "shared", "unconfirmed"] as const)(
+  "resume preserves a closing %s owner even when health fails", async kind => {
+    await using temp = await tmpdir()
+    await using host = await start(temp.path)
+    const lease = kind === "attached" ? await SessionHost.attach(host.record.sessionID, { stateDirectory: temp.path }) : undefined
+    try {
+      await host.configure({ health: false })
+      await SessionHost.write(host.registration, {
+        ...host.record, closing: true, shared: kind === "shared", background: kind === "background",
+        runtimeSettledAt: kind === "unconfirmed" ? undefined : Date.now() - 10_000,
+        processStartedAt: await SessionHostProcess.startedAt(host.record.pid),
+      })
+      await expect(Effect.runPromise(host.manager.ensure({ sessionID: host.record.sessionID, directory: temp.path })))
+        .rejects.toThrow("alive but unavailable")
+      expect(await SessionHostProcess.matches(host.record)).toBe(true)
+      expect((await Bun.file(host.registration).json()).hostID).toBe(host.record.hostID)
+    } finally {
+      await lease?.release()
+    }
+  }, 20_000,
+)
 
 test("overlapping close requests share settlement and an exited owner can be closed again", async () => {
   await using temp = await tmpdir()
