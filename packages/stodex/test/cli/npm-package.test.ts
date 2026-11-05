@@ -74,27 +74,22 @@ test("single-platform local packages declare only the built platform and reject 
   expect(() => validateNpmRelease(prepared.binaries)).toThrow("stodex-darwin-arm64")
 })
 
-test("npm release requires every target in the complete twelve-package distribution", async () => {
+test("npm release requires every Windows and macOS target and excludes other build artifacts", async () => {
   await using temp = await tmpdir()
   const names = [
     "stodex-darwin-arm64",
     "stodex-darwin-x64",
     "stodex-darwin-x64-baseline",
-    "stodex-linux-arm64",
-    "stodex-linux-x64",
-    "stodex-linux-x64-baseline",
-    "stodex-linux-arm64-musl",
-    "stodex-linux-x64-musl",
-    "stodex-linux-x64-baseline-musl",
     "stodex-windows-arm64",
     "stodex-windows-x64",
     "stodex-windows-x64-baseline",
   ]
+  await platform(temp.path, "stodex-linux-x64")
   await Promise.all(names.map((name) => platform(temp.path, name)))
   const prepared = await prepareNpmPackage(temp.path)
   const manifest = await Bun.file(path.join(prepared.directory, "package.json")).json()
-  expect(Object.keys(prepared.binaries)).toHaveLength(12)
-  expect(manifest.os).toEqual(["darwin", "linux", "win32"])
+  expect(Object.keys(prepared.binaries)).toHaveLength(6)
+  expect(manifest.os).toEqual(["darwin", "win32"])
   expect(manifest.cpu).toEqual(["arm64", "x64"])
   expect(() => validateNpmRelease(prepared.binaries)).not.toThrow()
   for (const missing of names) {
