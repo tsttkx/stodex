@@ -196,9 +196,7 @@ const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProcess.Serv
 
         for (const check of checks) {
           const output = yield* check.command()
-          const installedName =
-            check.name === "brew" || check.name === "choco" || check.name === "scoop" ? "stodex" : "stodex-ai"
-          if (output.includes(installedName)) {
+          if (output.includes("stodex")) {
             return check.name
           }
         }
@@ -227,7 +225,7 @@ const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProcess.Serv
         if (detectedMethod === "npm" || detectedMethod === "bun" || detectedMethod === "pnpm" || detectedMethod === "yarn") {
           const response = yield* httpOk.execute(
             HttpClientRequest.get(
-              `${yield* NpmConfig.registry(process.cwd())}/stodex-ai/${InstallationChannel}`,
+              `${yield* NpmConfig.registry(process.cwd())}/stodex/${InstallationChannel}`,
             ).pipe(HttpClientRequest.acceptJson),
           )
           const data = yield* HttpClientResponse.schemaBodyJson(NpmPackage)(response)
@@ -269,16 +267,16 @@ const layer: Layer.Layer<Service, never, HttpClient.HttpClient | AppProcess.Serv
             upgradeResult = yield* upgradeCurl(target)
             break
           case "npm":
-            upgradeResult = yield* run(["npm", "install", "-g", `stodex-ai@${target}`])
+            upgradeResult = yield* run(["npm", "install", "-g", `stodex@${target}`])
             break
           case "yarn":
-            upgradeResult = yield* run(["yarn", "global", "add", `stodex-ai@${target}`])
+            upgradeResult = yield* run(["yarn", "global", "add", `stodex@${target}`])
             break
           case "pnpm":
-            upgradeResult = yield* run(["pnpm", "install", "-g", `stodex-ai@${target}`])
+            upgradeResult = yield* run(["pnpm", "install", "-g", `stodex@${target}`])
             break
           case "bun":
-            upgradeResult = yield* run(["bun", "install", "-g", `stodex-ai@${target}`])
+            upgradeResult = yield* run(["bun", "install", "-g", `stodex@${target}`])
             break
           case "brew": {
             const formula = yield* getBrewFormula()

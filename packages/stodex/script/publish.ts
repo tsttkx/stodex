@@ -38,7 +38,7 @@ const tasks = Object.entries(binaries).map(async ([name]) => {
   await publish(`./dist/${name}`, name, binaries[name])
 })
 await Promise.all(tasks)
-await publish(`./dist/${pkg.name}`, `${pkg.name}-ai`, version)
+await publish(`./dist/${pkg.name}`, pkg.name, version)
 
 const image = "ghcr.io/tsttkx/tech"
 const platforms = "linux/amd64,linux/arm64"

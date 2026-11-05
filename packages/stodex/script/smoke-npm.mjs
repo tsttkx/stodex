@@ -1,4 +1,4 @@
-// node script/smoke-npm.mjs <stodex-ai.tgz> <platform-package.tgz>
+// node script/smoke-npm.mjs <stodex.tgz> <platform-package.tgz>
 // Runs the installed release as a black box; no workspace modules or credentials.
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
@@ -40,9 +40,10 @@ try {
   } else {
     await exec("npm", args, options)
   }
-  const installed = path.join(prefix, "node_modules/stodex-ai")
+  const installed = path.join(prefix, "node_modules/stodex")
   const binary = path.join(installed, "bin/stodex.exe")
   const metadata = JSON.parse(await readFile(path.join(installed, "package.json"), "utf8"))
+  if (process.platform === "darwin") await exec("/usr/bin/codesign", ["--verify", "--strict", binary], options)
   assert.equal((await exec(binary, ["--version"], options)).stdout.trim(), metadata.version)
   for (const name of ["stodex.jsonc", "stodex.json"])
     await assert.rejects(readFile(path.join(config, name)), { code: "ENOENT" })

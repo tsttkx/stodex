@@ -10,7 +10,7 @@
 <p align="center">Stodex je open source AI agent za programiranje.</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/stodex-ai"><img alt="npm" src="https://img.shields.io/npm/v/stodex-ai?style=flat-square" /></a>
+  <a href="https://www.npmjs.com/package/stodex"><img alt="npm" src="https://img.shields.io/npm/v/stodex-ai?style=flat-square" /></a>
   <a href="https://github.com/tsttkx/tech/actions/workflows/publish.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/tsttkx/tech/publish.yml?style=flat-square&branch=dev" /></a>
 </p>
 
@@ -52,7 +52,7 @@ From this checkout, run `bun install` and `bun run dev`. The package-manager and
 curl -fsSL https://raw.githubusercontent.com/tsttkx/tech/dev/install | bash
 
 # Package manageri
-npm i -g stodex-ai@latest        # ili bun/pnpm/yarn
+npm i -g stodex@latest        # ili bun/pnpm/yarn
 scoop install stodex             # Windows
 choco install stodex             # Windows
 brew install anomalyco/tap/stodex # macOS i Linux (preporučeno, uvijek ažurno)

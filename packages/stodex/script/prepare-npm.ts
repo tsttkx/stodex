@@ -47,7 +47,7 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
     path.join(directory, "bin", "stodex.exe"),
     [
       'echo "The Stodex postinstall script has not installed the native binary." >&2',
-      'echo "Run npm rebuild stodex-ai, or run node postinstall.mjs in this package." >&2',
+      'echo "Run npm rebuild stodex, or run node postinstall.mjs in this package." >&2',
       "exit 1",
       "",
     ].join("\n"),
@@ -59,11 +59,11 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
     [
       "# Stodex",
       "",
-      "Install with `npm install -g stodex-ai`, then run `stodex`.",
+      "Install with `npm install -g stodex`, then run `stodex`.",
       "",
       "The installation starts with empty user configuration. Add your own models, credentials, MCP servers, agents and plugins after installation. Configuration and session data remain in user directories and are not included in this package.",
       "",
-      "Installation requires lifecycle scripts. If scripts were disabled, run `npm rebuild stodex-ai`, or run `node postinstall.mjs` inside the installed package directory.",
+      "Installation requires lifecycle scripts. If scripts were disabled, run `npm rebuild stodex`, or run `node postinstall.mjs` inside the installed package directory.",
       "",
     ].join("\n"),
   )
@@ -71,7 +71,7 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
     path.join(directory, "package.json"),
     JSON.stringify(
       {
-        name: pkg.name + "-ai",
+        name: pkg.name,
         version,
         description: "AI-powered development tool",
         bin: { [pkg.name]: "./bin/stodex.exe" },

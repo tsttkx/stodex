@@ -27,7 +27,7 @@ test("npm preparation keeps configuration empty and excludes its previous wrappe
   expect((await prepareNpmPackage(temp.path)).binaries).toEqual(prepared.binaries)
   expect(prepared.binaries).toEqual({ "stodex-darwin-arm64": "1.2.3", "stodex-windows-x64": "1.2.3" })
   const manifest = await Bun.file(path.join(prepared.directory, "package.json")).json()
-  expect(manifest.name).toBe("stodex-ai")
+  expect(manifest.name).toBe("stodex")
   expect(manifest.optionalDependencies[manifest.name]).toBeUndefined()
   expect(manifest.bin.stodex).toBe("./bin/stodex.exe")
   expect(manifest.files).toEqual(["bin/stodex.exe", "postinstall.mjs", "LICENSE", "README.md"])

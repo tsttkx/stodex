@@ -83,4 +83,4 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           version=$(node -p "require('./packages/stodex/package.json').version")
-          node packages/stodex/script/smoke-npm.mjs "candidate/stodex-ai-$version.tgz" "candidate/stodex-$TARGET-$version.tgz"
+          node packages/stodex/script/smoke-npm.mjs "candidate/stodex-$version.tgz" "candidate/stodex-$TARGET-$version.tgz"

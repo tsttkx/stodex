@@ -129,10 +129,10 @@ async function showRemovalSummary(targets: RemovalTargets, method: Installation.
 
   if (method !== "curl" && method !== "unknown") {
     const cmds: Record<string, string> = {
-      npm: "npm uninstall -g stodex-ai",
-      pnpm: "pnpm uninstall -g stodex-ai",
-      bun: "bun remove -g stodex-ai",
-      yarn: "yarn global remove stodex-ai",
+      npm: "npm uninstall -g stodex",
+      pnpm: "pnpm uninstall -g stodex",
+      bun: "bun remove -g stodex",
+      yarn: "yarn global remove stodex",
       brew: "brew uninstall stodex",
       choco: "choco uninstall stodex",
       scoop: "scoop uninstall stodex",
@@ -187,10 +187,10 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
 
   if (method !== "curl" && method !== "unknown") {
     const cmds: Record<string, string[]> = {
-      npm: ["npm", "uninstall", "-g", "stodex-ai"],
-      pnpm: ["pnpm", "uninstall", "-g", "stodex-ai"],
-      bun: ["bun", "remove", "-g", "stodex-ai"],
-      yarn: ["yarn", "global", "remove", "stodex-ai"],
+      npm: ["npm", "uninstall", "-g", "stodex"],
+      pnpm: ["pnpm", "uninstall", "-g", "stodex"],
+      bun: ["bun", "remove", "-g", "stodex"],
+      yarn: ["yarn", "global", "remove", "stodex"],
       brew: ["brew", "uninstall", "stodex"],
       choco: ["choco", "uninstall", "stodex"],
       scoop: ["scoop", "uninstall", "stodex"],

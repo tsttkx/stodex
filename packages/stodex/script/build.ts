@@ -157,6 +157,7 @@ for (const item of targets) {
   const workerPath = "./src/cli/tui/worker.ts"
 
   const result = await Bun.build({
+    target: "bun",
     conditions: ["bun", "node"],
     tsconfig: "./tsconfig.json",
     external: ["node-gyp"],
