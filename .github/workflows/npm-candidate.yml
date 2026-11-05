@@ -19,6 +19,8 @@ jobs:
     env:
       STODEX_CHANNEL: latest
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+      # Vite exceeds Node's default 2 GiB heap when bundling the embedded Web UI.
+      NODE_OPTIONS: --max-old-space-size=5120
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
