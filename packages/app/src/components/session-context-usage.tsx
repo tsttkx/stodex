@@ -22,6 +22,7 @@ interface SessionContextUsageProps {
   variant?: "button" | "indicator"
   buttonAppearance?: "default" | "v2"
   placement?: ComponentProps<typeof TooltipV2>["placement"]
+  compact?: boolean
 }
 
 function ContextTooltipRow(props: { name: JSX.Element; value: JSX.Element }) {
@@ -147,7 +148,31 @@ export function SessionContextUsage(props: SessionContextUsageProps) {
 
   return (
     <Show when={params.id}>
-      <TooltipV2 value={tooltipValue()} placement={props.placement ?? "top"} shift={-8}>
+      <TooltipV2
+        class={props.compact ? "web-composer-context" : undefined}
+        contentClass={props.compact ? "web-composer-context-tooltip" : undefined}
+        value={
+          props.compact ? (
+            <div>
+              <div>{language.locale().startsWith("zh") ? "背景信息窗口：" : "Context window:"}</div>
+              <div>
+                {context()?.usage == null ? "—" : `${context()!.estimated ? "≈ " : ""}${context()!.usage}%`}{" "}
+                {language.locale().startsWith("zh") ? "已用" : "used"}
+              </div>
+              <div>
+                {language.locale().startsWith("zh") ? "已用 " : "Used "}
+                {formatContextTokens(context()?.total)}
+                {language.locale().startsWith("zh") ? " 标记，共 " : " tokens, of "}
+                {formatContextTokens(context()?.limit)}
+              </div>
+            </div>
+          ) : (
+            tooltipValue()
+          )
+        }
+        placement={props.placement ?? "top"}
+        shift={props.compact ? 0 : -8}
+      >
         <Switch>
           <Match when={variant() === "indicator"}>{circle()}</Match>
           <Match when={buttonAppearance() === "v2"}>

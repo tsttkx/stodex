@@ -1,6 +1,26 @@
 import { expect, test } from "bun:test"
 import type { ToolPart } from "@stodex-ai/sdk/v2"
 import { webTurnDiffs } from "./web-turn-diffs"
+import { applyPatch } from "diff"
+
+test("native writes replay the recorded revisions without Git or a disk read", () => {
+  const name = "p02-color-sweep/color_sweep.cpp"
+  const source = Array.from({ length: 57 }, (_, i) => "// source " + i + "\r\n").join("")
+  const write = (originalFile: string | null, content: string): ToolPart => ({
+    type: "tool", tool: "write", id: "write", callID: "c", sessionID: "s", messageID: "m",
+    state: {
+      status: "completed", title: "write", input: {}, output: "done", time: { start: 1, end: 2 },
+      metadata: { resource: name, type: originalFile === null ? "create" : "update", originalFile, content },
+    },
+  })
+  const edited = source.replace("// source 10\r\n", "int answer = 42;\r\n")
+  const [created, changed] = [webTurnDiffs([write(null, source)])[0], webTurnDiffs([write(source, edited)])[0]]
+  expect(created).toMatchObject({ file: name, status: "added", additions: 57, deletions: 0 })
+  expect(changed).toMatchObject({ file: name, status: "modified", additions: 1, deletions: 1 })
+  expect(applyPatch("", created.patch!)).toBe(source)
+  expect(applyPatch(source, changed.patch!)).toBe(edited)
+  expect(webTurnDiffs([write(edited, edited)])).toEqual([])
+})
 
 test("turn summaries retain repeated edits in order and ignore failed or unrelated tools", () => {
   const part: ToolPart = {

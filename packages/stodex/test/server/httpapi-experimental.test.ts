@@ -519,6 +519,13 @@ describe("experimental HttpApi", () => {
           {
             id: SessionMessage.ID.create(),
             session_id: native.id,
+            type: "user",
+            seq: 0,
+            data: { text: "hi", time: { created: 0 } },
+          },
+          {
+            id: SessionMessage.ID.create(),
+            session_id: native.id,
             type: "synthetic",
             seq: 1,
             data: { text: "Hidden synthetic", time: { created: 1 }, sessionID: native.id },
@@ -604,6 +611,13 @@ describe("experimental HttpApi", () => {
           messageID: message.id,
           sessionID: legacy.id,
           type: "text",
+          text: "你好！",
+        })
+        yield* sessions.updatePart({
+          id: PartID.ascending(),
+          messageID: message.id,
+          sessionID: legacy.id,
+          type: "text",
           text: "  Legacy\tactual title ",
         })
         const base = { directory: tmp.directory, roots: "true", limit: "64" }
@@ -650,6 +664,32 @@ describe("experimental HttpApi", () => {
         ])
       }),
     { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance("greeting-only titles wait for a task while manual hi titles remain unchanged", () =>
+    Effect.gen(function* () {
+      const tmp = yield* TestInstance
+      const database = yield* Database.Service
+      const sessions = yield* Session.Service
+      const automatic = yield* createSession({ title: "hi" })
+      const manual = yield* createSession({ title: "hi" })
+      yield* sessions.setTitle({ sessionID: manual.id, title: "hi" })
+      yield* database.db.insert(SessionMessageTable).values([automatic, manual].map((session) => ({
+        id: SessionMessage.ID.create(), session_id: session.id, type: "user" as const, seq: 1,
+        data: { text: "hi", time: { created: 1 } },
+      }))).run().pipe(Effect.orDie)
+      const list = () => request(`${ExperimentalPaths.session}?${new URLSearchParams({ directory: tmp.directory, roots: "true" })}`, tmp.directory)
+        .pipe(Effect.flatMap(json<Session.GlobalInfo[]>))
+      expect((yield* list()).map((row) => row.title)).toEqual(["hi", "hi"])
+      yield* database.db.insert(SessionMessageTable).values([automatic, manual].map((session) => ({
+        id: SessionMessage.ID.create(), session_id: session.id, type: "user" as const, seq: 2,
+        data: { text: "修复登录按钮无响应", time: { created: 2 } },
+      }))).run().pipe(Effect.orDie)
+      const rows = yield* list()
+      expect(rows.find((row) => row.id === automatic.id)?.title).toBe("修复登录按钮无响应")
+      expect(rows.find((row) => row.id === manual.id)?.title).toBe("hi")
+      expect((yield* sessions.get(automatic.id)).title).toBe("hi")
+    }), { config: { formatter: false, lsp: false } },
   )
 
   it.instance(

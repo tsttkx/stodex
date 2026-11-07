@@ -5,8 +5,10 @@ import { SessionEvent } from "../event"
 import type { SessionSchema } from "../schema"
 import type { SessionStore } from "../store"
 import type { SessionRunnerModel } from "./model"
+import { isDefaultSessionTitle, isSessionTitlePrompt } from "../../util/session-title"
+export { isDefaultSessionTitle, isSessionTitlePrompt } from "../../util/session-title"
 
-const SESSION_TITLE_PROMPT = `Generate a concise, sentence-case title (3-7 words) that captures the main topic or goal of this coding session. The title should be clear enough that the user recognizes the session in a list. Use sentence case: capitalize only the first word and proper nouns.
+const SESSION_TITLE_PROMPT = `Generate a concise, sentence-case title (3-7 words, at most 50 characters) that captures the main topic or goal of this conversation. The title should be clear enough that the user recognizes the session in a list. Use sentence case: capitalize only the first word and proper nouns.
 
 Return JSON with a single "title" field.
 Use the language of the user's task. Base the title on a concrete request, not greetings, readiness, or starting a conversation. If no concrete topic is present, return {"title":""} so a later task can supply the title.
@@ -30,24 +32,6 @@ const TITLE_SCHEMA = {
 const decodeTitle = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ title: Schema.String })),
 )
-const DEFAULT_TITLE = /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
-const SYNTHETIC_PROMPT_PREFIXES = [
-  "<local-command-stdout>",
-  "<command-message>",
-  "<command-name>",
-  "<bash-input>",
-] as const
-
-export function isDefaultSessionTitle(title: string) {
-  // Older sessions stored these opening-only model titles permanently.
-  return DEFAULT_TITLE.test(title) || /^(?:Start a friendly conversation|Start a new conversation|Start coding session|Awaiting coding task|\/exit)$/i.test(title.trim())
-}
-
-export function isSessionTitlePrompt(text: string) {
-  const trimmed = text.trim()
-  return trimmed.length > 0 && !trimmed.startsWith("/") && !/^(?:[a-z]|h(?:i+|e+l+o*|ey+)|你好|您好)[!！.。\s]*$/i.test(trimmed) && !SYNTHETIC_PROMPT_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
-}
-
 export const generateSessionTitle = Effect.fn("SessionRunner.generateSessionTitle")(function* (input: {
   sessionID: SessionSchema.ID
   text: string

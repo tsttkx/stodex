@@ -1,10 +1,76 @@
-import type { ToolPart } from "@stodex-ai/sdk/v2"
+import type { FilePart, Message, Part, ToolPart } from "@stodex-ai/sdk/v2"
+import { partTextKey, readPartText } from "@stodex-ai/session-ui/message-part-text"
+
+export function isSentImage(part: Part): part is FilePart {
+  return part.type === "file" && part.mime.startsWith("image/") && /^(data:image\/|https?:\/\/)/i.test(part.url)
+}
+
+// Child transcripts virtualize provider messages separately. Keep consecutive
+// reads together even when a provider puts each read in a separate message.
+export function childImageGroups(
+  messages: Message[],
+  parts: (message: Message) => Part[],
+  deltas: Record<string, string>,
+) {
+  const groups = new Map<string, { name: string; url: string }[]>()
+  let run: { name: string; url: string }[] | undefined
+  let parent: string | undefined
+  for (const message of messages) {
+    const items = parts(message)
+    if (message.role === "user") {
+      run = undefined
+      const images = items.filter(isSentImage)
+      if (images.length) {
+        groups.set(
+          partTextKey(images[0]),
+          images.map((file) => ({ url: file.url, name: file.filename || file.mime })),
+        )
+        for (const image of images.slice(1)) groups.set(partTextKey(image), [])
+      }
+      continue
+    }
+    if (message.parentID !== parent) run = undefined
+    parent = message.parentID
+    for (const part of items) {
+      const images = webReadImages(part)
+      if (images.length) {
+        const key = partTextKey(part)
+        if (run) {
+          groups.set(key, [])
+          run.push(...images)
+          continue
+        }
+        groups.set(key, images)
+        run = images
+        continue
+      }
+      if (part.type === "step-start" || part.type === "step-finish") continue
+      if ((part.type === "text" || part.type === "reasoning") && !readPartText(deltas, part)) continue
+      run = undefined
+    }
+  }
+  return groups
+}
+
+export function webReadImages(part: Part) {
+  if (part.type !== "tool" || part.state.status !== "completed") return []
+  if (!/^(?:read|(?:.*(?:__|[./]))?(?:view_image|read_image|open_image))$/i.test(part.tool)) return []
+  const attachments = webToolAttachments(part)
+  if (attachments.length) return attachments.every((item) => item.image) ? attachments : []
+  const metadata = part.state.metadata
+  const file = metadata?.file
+  if (metadata?.type !== "image" || !file || typeof file !== "object") return []
+  if (!("base64" in file) || typeof file.base64 !== "string" || !file.base64) return []
+  if (!("type" in file) || typeof file.type !== "string" || !/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return []
+  const name = part.state.input.filePath ?? part.state.input.path
+  return [{ url: `data:${file.type};base64,${file.base64}`, name: typeof name === "string" ? name : file.type }]
+}
 
 export function webToolAttachments(part: ToolPart) {
   if (part.state.status !== "completed") return []
   const files: unknown[] = [
     ...(part.state.attachments ?? []),
-    ...(Array.isArray(part.state.metadata.contentFiles) ? part.state.metadata.contentFiles : []),
+    ...(Array.isArray(part.state.metadata?.contentFiles) ? part.state.metadata.contentFiles : []),
   ]
   const seen = new Set<string>()
   return files.flatMap((file) => {

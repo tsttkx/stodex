@@ -41,7 +41,7 @@ import { PromptInput } from "./prompt"
 import { Identifier } from "./id"
 import { SelectList } from "./select-list"
 import { selectAgent, selectModel, selectSession, selectSessionModel, selectVariant, useAppActions, useAppState, useAppStateStore } from "./state"
-import { captureTransientError, clearTransientError, setTransientErrorView } from "./transient-error"
+import { captureTransientError, clearTransientError, footerError, setTransientErrorView } from "./transient-error"
 import type { AppState, MessageBundle } from "./state"
 import { Transcript, messagesForAgentTranscript } from "./transcript"
 import { visibleSessionMessages } from "./session-revert"
@@ -241,6 +241,7 @@ function TuiAppView({
     }
     if (exiting.current) return
     exiting.current = true
+    clearTransientError(store)
     if (store.getState().startupPending) {
       actions.cancelStartup()
       onStartupCancel?.()
@@ -377,7 +378,7 @@ function TuiAppView({
   const loading = useAppState((state) => state.loading)
   const startupPending = useAppState((state) => state.startupPending)
   const startupError = useAppState((state) => state.startupError)
-  const error = useAppState((state) => state.error)
+  const error = useAppState((state) => exiting.current ? undefined : footerError(state.error, state.messages[viewingAgentID ?? state.sessionID ?? ""]))
   const promptAppend = useAppState((state) => state.promptAppend)
   const rootHistorySessionIDs = useMemo(
     () => sessionID ? [sessionID] : [],
@@ -2610,7 +2611,7 @@ function TuiAppView({
       {error ? (
               <Box paddingX={2} height={1} overflow="hidden">
                 <Text color="error" wrap="truncate-end">
-                  {displayError(error)}
+                  {error}
                 </Text>
               </Box>
             ) : null}
@@ -3716,14 +3717,6 @@ function relativeTime(timestamp: number) {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
-}
-
-function displayError(value: string) {
-  const lines = value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  return lines.findLast((line) => /^error:/i.test(line)) ?? lines[0] ?? value
 }
 
 function agentSnapshot(agent: ReturnType<typeof selectAgent>) {

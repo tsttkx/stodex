@@ -12,6 +12,7 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore, produce } from "solid-js/store"
+import { Binary } from "@stodex-ai/core/util/binary"
 import { Dynamic, Portal } from "solid-js/web"
 import { useNavigate } from "@solidjs/router"
 import { useMutation } from "@tanstack/solid-query"
@@ -23,6 +24,7 @@ import {
   ContextToolGroup,
   Message,
   MessageDivider,
+  TextPartActions,
   Part as MessagePart,
   ToolRegistry,
   partDefaultOpen,
@@ -61,6 +63,7 @@ import { useFileComponent } from "@stodex-ai/ui/context/file"
 import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/message-gesture"
 import { SessionContextUsage } from "@/components/session-context-usage"
 import { WebTaskNotification } from "@/components/web-task-notification"
+import { WebMemoryNotice } from "@/components/web-memory-notice"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { WebCompactionNotice } from "@/components/web-compaction"
 import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
@@ -83,9 +86,10 @@ import { revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import { MessageComment, SummaryDiff, TimelineRow, TimelineRowMap } from "./rows"
 import { filterVirtualIndexes } from "./virtual-items"
 import { observeTimelineOffset } from "./observe-offset"
-import { WebContextGroup, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
-import { isWebCompactionContext, isWebMemoryNotification } from "./web-process-rows"
+import { WebContextGroup, WebImageActivity, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
+import { isWebCompactionContext, isWebMemoryNotification, webMemoryUpdate } from "./web-process-rows"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
+import { isSentImage } from "./web-tool-files"
 
 const emptyMessages: MessageType[] = []
 const emptyTools: ToolPart[] = []
@@ -156,7 +160,7 @@ function TimelineThinkingRow(props: { reasoningHeading?: string; showReasoningSu
 function TimelineDiffSummaryRow(props: {
   diffs: SummaryDiff[]
   web?: boolean
-  onOpenReview?: () => void
+  onOpenReview?: (file?: string) => void
   onUndo?: () => void
 }) {
   const i18n = useI18n()
@@ -171,38 +175,60 @@ function TimelineDiffSummaryRow(props: {
   const overflow = createMemo(() => Math.max(0, props.diffs.length - maxFiles))
   const visible = createMemo(() => (showAll() ? props.diffs : props.diffs.slice(0, maxFiles)))
 
+  if (props.web) return (
+    <div class="web-edit-summary" data-slot="session-turn-diffs" data-component="session-turn-diffs-group" data-single={props.diffs.length === 1 || undefined}>
+      <div data-slot="session-turn-diffs-header">
+        <button type="button" class="web-edit-summary-main" onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}>
+          <span class="web-edit-summary-icon"><WebSessionCardIcon kind="changes" /></span>
+          <span class="web-edit-summary-description">
+            <span data-slot="session-turn-diffs-label">
+              {props.diffs.length === 1 ? language.t("web.changes.editedFile", { file: getFilename(props.diffs[0].file) }) : language.t("web.changes.editedFiles", { count: props.diffs.length })}
+            </span>
+            <span class="web-edit-summary-counts"><DiffChanges changes={props.diffs} /></span>
+            <Show when={props.diffs.length === 1}><span class="web-edit-summary-hint">{language.t("web.subagents.viewChanges")} ↗</span></Show>
+          </span>
+        </button>
+        <div class="web-edit-summary-actions">
+          <Show when={props.onUndo}>
+              <button type="button" onClick={props.onUndo}>{language.t("command.session.undo")} <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3 2 6l3 3M2 6h7a4 4 0 0 1 0 8H7" /></svg></button>
+          </Show>
+          <button type="button" class="web-change-summary" onClick={() => props.onOpenReview?.(props.diffs[0]?.file)}>{language.t("web.subagents.viewChanges")}</button>
+        </div>
+      </div>
+      <Show when={props.diffs.length > 1}>
+        <div data-component="session-turn-diffs-content">
+          <For each={visible()}>{diff => (
+            <button type="button" data-slot="session-turn-diff-trigger" title={diff.file} onClick={() => props.onOpenReview?.(diff.file)}>
+              <span data-slot="session-turn-diff-path">
+                <span data-slot="session-turn-diff-directory">{`\u202A${getDirectory(diff.file)}\u202C`}</span>
+                <span data-slot="session-turn-diff-filename">{getFilename(diff.file)}</span>
+              </span>
+              <span data-slot="session-turn-diff-meta"><DiffChanges changes={diff} /></span>
+            </button>
+          )}</For>
+          <Show when={overflow() > 0}>
+            <button type="button" data-slot="session-turn-diffs-more" aria-expanded={showAll()} onClick={() => setState("showAll", !showAll())}>
+              {showAll() ? i18n.t("ui.sessionTurn.diffs.showLess") : language.t("web.changes.moreFiles", { count: overflow() })}
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" classList={{ "rotate-180": showAll() }} aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+            </button>
+          </Show>
+        </div>
+      </Show>
+    </div>
+  )
+
   return (
     <div
       data-slot="session-turn-diffs"
       data-component="session-turn-diffs-group"
       data-show-all={showAll() || undefined}
-      classList={{ "web-edit-summary": !!props.web }}
     >
       <div data-slot="session-turn-diffs-header">
-        <Show when={props.web}>
-          <span class="web-edit-summary-icon">
-            <WebSessionCardIcon kind="changes" />
-          </span>
-        </Show>
         <span data-slot="session-turn-diffs-label">
           {i18n.plural("ui.sessionTurn.diffs.changed", props.diffs.length)}
         </span>
         <DiffChanges changes={props.diffs} />
-        <Show when={props.web}>
-          <div class="web-edit-summary-actions">
-            <Show when={props.onUndo}>
-              <button type="button" onClick={props.onUndo}>
-                {language.t("command.session.undo")} <Icon name="arrow-undo-down" size="small" />
-              </button>
-            </Show>
-            <Show when={props.onOpenReview}>
-              <button type="button" class="web-change-summary" onClick={() => props.onOpenReview?.()}>
-                {language.t("web.subagents.viewChanges")}
-              </button>
-            </Show>
-          </div>
-        </Show>
-        <Show when={!props.web && overflow() > 0}>
+        <Show when={overflow() > 0}>
           <span data-slot="session-turn-diffs-toggle" onClick={() => setState("showAll", !showAll())}>
             {showAll() ? i18n.t("ui.sessionTurn.diffs.showLess") : i18n.t("ui.sessionTurn.diffs.showAll")}
           </span>
@@ -251,7 +277,7 @@ function TimelineDiffSummaryRow(props: {
             }}
           </For>
         </Accordion>
-        <Show when={overflow() > 0 && (props.web || !showAll())}>
+        <Show when={overflow() > 0 && !showAll()}>
           <button
             type="button"
             data-slot="session-turn-diffs-more"
@@ -259,9 +285,6 @@ function TimelineDiffSummaryRow(props: {
             onClick={() => setState("showAll", !showAll())}
           >
             {showAll() ? i18n.t("ui.sessionTurn.diffs.showLess") : i18n.plural("ui.sessionTurn.diffs.more", overflow())}
-            <Show when={props.web}>
-              <Icon name="chevron-down" size="small" classList={{ "rotate-180": showAll() }} />
-            </Show>
           </button>
         </Show>
       </div>
@@ -285,7 +308,7 @@ function TimelineDiffView(props: { diff: SummaryDiff }) {
 
 export function MessageTimeline(props: {
   actions?: UserActions
-  onOpenReview?: (file?: string) => void
+  onOpenReview?: (file?: string, turn?: { messageID: string; diffs: SummaryDiff[] }) => void
   scroll: { overflow: boolean; bottom: boolean; jump: boolean }
   onResumeScroll: () => void
   setScrollRef: (el: HTMLDivElement | undefined) => void
@@ -362,7 +385,15 @@ export function MessageTimeline(props: {
   })
   const parentTitle = createMemo(() => sessionTitle(parent()?.title) ?? language.t("command.session.new"))
   const getMsgParts = (msgId: string) => visibleRevertParts(sync().session.parts(msgId), msgId, info()?.revert)
-  const getMsgPart = (messageID: string, partID: string) => getMsgParts(messageID).find((part) => part.id === partID)
+  const getMsgPart = (messageID: string, partID: string) => {
+    if (info()?.revert) return getMsgParts(messageID).find((part) => part.id === partID)
+    // The store is ID-sorted. A row lookup does not need to materialize provider
+    // order for every part in the message every time the row enters the viewport.
+    const parts = sync().data.part[messageID]
+    if (!parts) return
+    const result = Binary.search(parts, partID, (part) => part.id)
+    return result.found ? parts[result.index] : undefined
+  }
   const childTaskDescription = createMemo(() => {
     const id = sessionID()
     if (!id) return
@@ -412,16 +443,23 @@ export function MessageTimeline(props: {
     updatePrependAnchor()
   }
   const updatePrependAnchor = () => {
+    // Automatic history fill follows the latest reply. A reading anchor owns
+    // the viewport only after the user has actually scrolled away.
+    if (webLayout() && props.shouldAnchorBottom()) {
+      prependAnchor = undefined
+      return
+    }
     const root = listRoot()
     if (!root) return
     const view = root.getBoundingClientRect()
-    const anchor = [...root.querySelectorAll<HTMLElement>("[data-timeline-key]")]
-      .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-      .filter((item) => item.rect.bottom > view.top && item.rect.top < view.bottom)
-      .sort((a, b) => a.rect.top - b.rect.top)[0]
-    if (!anchor) return
-    if (!anchor.element.dataset.timelineKey) return
-    prependAnchor = { key: anchor.element.dataset.timelineKey, offset: anchor.rect.top - view.top }
+    // Virtual rows are in document order. Stop at the first visible row instead
+    // of forcing layout on every overscanned row for each scroll event.
+    for (const element of root.querySelectorAll<HTMLElement>("[data-timeline-key]")) {
+      const rect = element.getBoundingClientRect()
+      if (rect.bottom <= view.top || rect.top >= view.bottom || !element.dataset.timelineKey) continue
+      prependAnchor = { key: element.dataset.timelineKey, offset: rect.top - view.top }
+      return
+    }
   }
   const restorePrependAnchor = (done: boolean) => {
     if (done) setPrepend("loading", false)
@@ -436,7 +474,7 @@ export function MessageTimeline(props: {
     const apply = () => {
       prependAnchorFrame = undefined
       const anchor = prependAnchor
-      if (!anchor) return
+      if (!anchor || (webLayout() && props.shouldAnchorBottom())) return
       const element = root.querySelector<HTMLElement>(`[data-timeline-key="${CSS.escape(anchor.key)}"]`)
       const delta = element
         ? element.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset
@@ -489,7 +527,9 @@ export function MessageTimeline(props: {
       // Prepending shifts every index. Keep the visible key mounted before the DOM anchor correction runs.
       return webLayout() && !props.shouldAnchorBottom() && !prepend.loading ? "start" : "end"
     },
-    followOnAppend: true,
+    get followOnAppend() {
+      return !webLayout() || props.shouldAnchorBottom()
+    },
     scrollEndThreshold: 80,
     get scrollMargin() {
       return showHeader() ? 64 : 0
@@ -500,7 +540,7 @@ export function MessageTimeline(props: {
     },
     paddingEnd: 64,
     rangeExtractor: (range) => {
-      const id = activeMessageID()
+      const id = !webLayout() || props.shouldAnchorBottom() ? activeMessageID() : undefined
       const active = id ? (messageLastRowIndex().get(id) ?? -1) : -1
       const indexes = defaultRangeExtractor(range)
       return filterVirtualIndexes(
@@ -545,6 +585,9 @@ export function MessageTimeline(props: {
   }
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) => {
     if (props.shouldAnchorBottom()) return false
+    // Remeasured rows above the viewport must preserve the reading position in
+    // both directions. Skipping upward scrolls lets old height estimates move
+    // already visible text after the wheel gesture has stopped.
     const first = virtualizer.range?.startIndex
     return first !== undefined && item.index < first
   }
@@ -562,6 +605,12 @@ export function MessageTimeline(props: {
     () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
   )
   const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => item.key as string))
+  const naturalTail = createMemo(() => {
+    if (!webLayout() || !props.shouldAnchorBottom()) return false
+    const items = virtualizer.getVirtualItems()
+    const last = items.at(-1)
+    return !!last && last.index === timelineRows().length - 1 && last.index - items[0].index + 1 === items.length
+  })
   createEffect(() => {
     props.setRevealMessage?.((id) => {
       const index = messageRowIndex().get(id)
@@ -1083,18 +1132,17 @@ export function MessageTimeline(props: {
     return end - message.time.created
   }
 
-  const continuedWebTurns = createMemo(
-    () =>
-      new Set(
-        props.userMessages
-          .slice(0, -1)
-          .filter((_, index) => {
-            const next = props.userMessages[index + 1]
-            return webAgentNotification(next.id, webTaskNotification(next, getMsgParts(next.id)))
-          })
-          .map((message) => message.id),
-      ),
-  )
+  const continuedWebTurns = projection.continuedWebTurns
+
+  const webMemoryUpdates = createMemo(() => {
+    const result = new Map<string, string[]>()
+    if (!webLayout()) return result
+    assistantMessagesByParent().forEach((messages) => {
+      const memory = webMemoryUpdate(messages.flatMap((message) => getMsgParts(message.id)))
+      if (memory) result.set(memory.anchor, memory.paths)
+    })
+    return result
+  })
 
   const assistantCopyPartID = (userMessageID: string) => {
     if (workingTurn(userMessageID)) return null
@@ -1188,34 +1236,48 @@ export function MessageTimeline(props: {
           <Show when={part()}>
             {(part) => {
               const content = (expanded?: boolean) => (
-                <Show
-                  when={webLayout() && part().type === "compaction"}
-                  fallback={
-                    <MessagePart
-                      part={part()}
-                      message={message()}
-                      showAssistantCopyPartID={assistantCopyPartID(row().userMessageID)}
-                      turnDurationMs={turnDurationMs(row().userMessageID)}
-                      useV2Actions={settings.general.newLayoutDesigns()}
-                      defaultOpen={defaultOpen()}
-                      toolOpen={expanded ?? toolOpen[partTextKey(part())] ?? defaultOpen()}
-                      onToolOpenChange={(open) => {
-                        if (expanded === undefined) setToolOpen(partTextKey(part()), open)
-                      }}
-                      deferToolContent
-                      virtualizeDiff={false}
-                      onContentRendered={onSizeChange}
-                    />
-                  }
-                >
-                  <WebCompactionNotice message={message()} />
-                </Show>
+                <>
+                  <Show when={webMemoryUpdates().get(partTextKey(part()))}>
+                    {(paths) => <WebMemoryNotice paths={paths()} />}
+                  </Show>
+                  <Show when={!webLayout() || !isWebMemoryNotification(part())}>
+                    <Show
+                      when={webLayout() && part().type === "compaction"}
+                      fallback={
+                        <MessagePart
+                          part={part()}
+                          message={message()}
+                          showAssistantCopyPartID={webLayout() ? null : assistantCopyPartID(row().userMessageID)}
+                          turnDurationMs={turnDurationMs(row().userMessageID)}
+                          useV2Actions={settings.general.newLayoutDesigns()}
+                          defaultOpen={defaultOpen()}
+                          toolOpen={expanded ?? toolOpen[partTextKey(part())] ?? defaultOpen()}
+                          onToolOpenChange={(open) => {
+                            if (expanded === undefined) setToolOpen(partTextKey(part()), open)
+                          }}
+                          deferToolContent
+                          virtualizeDiff={false}
+                          onContentRendered={onSizeChange}
+                        />
+                      }
+                    >
+                      <WebCompactionNotice
+                        message={message()}
+                        auto={
+                          part().type === "compaction" && (part() as Extract<PartType, { type: "compaction" }>).auto
+                        }
+                      />
+                    </Show>
+                  </Show>
+                </>
               )
               const tool = createMemo(() => {
                 const value = part()
                 return process &&
                   value.type === "tool" &&
-                  (["write", "edit", "apply_patch", "bash", "skill", "task", "webfetch", "websearch"].includes(value.tool) ||
+                  (["write", "edit", "apply_patch", "bash", "skill", "task", "webfetch", "websearch"].includes(
+                    value.tool,
+                  ) ||
                     !ToolRegistry.render(value.tool))
                   ? value
                   : undefined
@@ -1345,6 +1407,27 @@ export function MessageTimeline(props: {
           const current = message()
           return webLayout() && current ? webTaskNotification(current, getMsgParts(current.id)) : undefined
         })
+        const parts = createMemo(() => getMsgParts(userMessageRow().userMessageID))
+        const images = createMemo(() => (webLayout() ? parts().filter(isSentImage) : []))
+        const timing = createMemo(() => {
+          const turn = userMessageRow().userMessageID
+          if (!webLayout() || notification() || workingTurn(turn)) return
+          const replies = assistantMessagesByParent().get(turn)
+          const last = replies?.findLast((reply) => {
+            const parts = getMsgParts(reply.id)
+            return !parts.length || !parts.every(isWebMemoryNotification)
+          })
+          if (!last || last.time.completed === undefined) return
+          const ms = turnDurationMs(turn)
+          if (ms === undefined) return
+          const total = Math.round(ms / 1000)
+          const unit = (n: number, unit: "minute" | "second") =>
+            new Intl.NumberFormat(language.intl(), { style: "unit", unit, unitDisplay: "short" }).format(n)
+          const duration = [total >= 60 ? unit(Math.floor(total / 60), "minute") : "", unit(total % 60, "second")]
+            .filter(Boolean).join(" ")
+          return language.t(last.error?.name === "MessageAbortedError" ? "web.turn.stopped" : "web.turn.worked", { duration })
+        })
+        const imageKey = () => `user-images:${userMessageRow().userMessageID}`
         return (
           <TimelineRowFrame row={userMessageRow}>
             <Show when={message()}>
@@ -1356,7 +1439,7 @@ export function MessageTimeline(props: {
                       fallback={
                         <Message
                           message={message()}
-                          parts={getMsgParts(userMessageRow().userMessageID)}
+                          parts={images().length ? parts().filter((part) => !isSentImage(part)) : parts()}
                           actions={props.actions}
                           useV2Actions={settings.general.newLayoutDesigns()}
                         />
@@ -1365,6 +1448,25 @@ export function MessageTimeline(props: {
                       {(value) => <WebTaskNotification notification={value()} />}
                     </Show>
                   </div>
+                  <Show when={images().length}>
+                    <WebImageActivity
+                      images={images().map((file) => ({ url: file.url, name: file.filename || file.mime }))}
+                      open={!!toolOpen[imageKey()]}
+                      onOpenChange={(open) => changeWebToolOpen(imageKey(), open)}
+                      sent={
+                        !(assistantMessagesByParent().get(userMessageRow().userMessageID) ?? []).some(
+                          (reply) =>
+                            !reply.error &&
+                            (reply.time.completed !== undefined ||
+                              reply.tokens.output > 0 ||
+                              getMsgParts(reply.id).some(
+                                (part) => part.type === "tool" || (part.type === "text" && !!part.text.trim()),
+                              )),
+                        )
+                      }
+                    />
+                  </Show>
+                  <Show when={timing()}>{(label) => <div class="web-turn-timing">{label()}</div>}</Show>
                 </div>
               )}
             </Show>
@@ -1422,6 +1524,7 @@ export function MessageTimeline(props: {
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
               <WebProcessGroup
                 directory={sdk().directory}
+                images={processRow().images}
                 groups={processRow().groups}
                 part={getMsgPart}
                 busy={
@@ -1438,6 +1541,36 @@ export function MessageTimeline(props: {
                   )
                 }
               />
+            </div>
+          </TimelineRowFrame>
+        )
+      }
+      case "Footer": {
+        const footer = row as Accessor<TimelineRowByTag<"Footer">>
+        const message = createMemo(() => messageByID().get(footer().messageID))
+        const part = createMemo(() => {
+          const value = getMsgPart(footer().messageID, footer().partID)
+          return value?.type === "text" ? value : undefined
+        })
+        return (
+          <TimelineRowFrame row={footer}>
+            <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
+              <div class="web-response-footer">
+                <Show when={message()}>
+                  {(message) => (
+                    <Show when={part()}>
+                      {(part) => (
+                        <TextPartActions
+                          part={part()}
+                          message={message()}
+                          turnDurationMs={turnDurationMs(footer().userMessageID)}
+                          useV2Actions={settings.general.newLayoutDesigns()}
+                        />
+                      )}
+                    </Show>
+                  )}
+                </Show>
+              </div>
             </div>
           </TimelineRowFrame>
         )
@@ -1474,7 +1607,7 @@ export function MessageTimeline(props: {
                 diffs={diffSummaryRow().diffs}
                 web={webLayout()}
                 onOpenReview={
-                  props.userMessages.at(-1)?.id === diffSummaryRow().userMessageID ? props.onOpenReview : undefined
+                  (file) => props.onOpenReview?.(file, { messageID: diffSummaryRow().userMessageID, diffs: diffSummaryRow().diffs })
                 }
                 onUndo={
                   props.actions?.revert
@@ -1541,12 +1674,13 @@ export function MessageTimeline(props: {
       <div
         data-timeline-key={props.rowKey}
         style={{
-          position: "absolute",
-          top: `${item().start - (showHeader() ? 64 : 0)}px`,
-          left: "0",
+          position: naturalTail() ? undefined : "absolute",
+          top: naturalTail() ? undefined : `${item().start - (showHeader() ? 64 : 0)}px`,
+          left: naturalTail() ? undefined : "0",
           width: "100%",
-          height: `${item().size}px`,
-          overflow: "clip",
+          height: naturalTail() ? undefined : `${item().size}px`,
+          overflow: naturalTail() ? undefined : "clip",
+          display: naturalTail() ? "flow-root" : undefined,
         }}
       >
         <div
@@ -1911,8 +2045,11 @@ export function MessageTimeline(props: {
     </Show>
   )
 
+  // The first page can be just one short turn. Keep its tail in place while
+  // older pages fill the viewport. Fully loaded short conversations start at the top.
+  const openedWithHistory = webLayout() && !!sessionID() && sync().session.history.more(sessionID()!)
   return (
-    <div data-component="session-timeline" class="relative w-full h-full min-w-0">
+    <div data-component="session-timeline" data-fill-history={openedWithHistory || undefined} class="relative w-full h-full min-w-0">
       <div
         data-slot="session-jump-to-latest"
         class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-all duration-200 ease-out"
@@ -2097,7 +2234,12 @@ export function MessageTimeline(props: {
             width: "100%",
           }}
         >
-          <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
+          {/* Keep consecutive mounted replies in document flow at the live end.
+              An old height estimate must never clip the preceding paragraph
+              while ResizeObserver measures memory notices or Markdown. */}
+          <div style={naturalTail() ? { position: "absolute", bottom: "64px", left: "0", right: "0" } : { display: "contents" }}>
+            <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
+          </div>
           <Show when={timelineRows().length > 0}>
             <div
               data-timeline-row="bottom-spacer"

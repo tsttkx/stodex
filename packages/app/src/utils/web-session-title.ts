@@ -16,10 +16,11 @@ export async function loadWebSessionTitle(client: StodexClient, session: Pick<Se
       if (response.response?.status === 404) return ""
       throw response.error
     }
-    const message = response.data.data.find(
-      (message) => message.type === "user" && message.metadata?.taskNotification !== true,
-    )
-    if (message?.type === "user") return taskTitle(message.text || message.files?.[0]?.name || "")
+    const title = response.data.data
+      .filter((message) => message.type === "user" && message.metadata?.taskNotification !== true)
+      .map((message) => message.type === "user" ? taskTitle(message.text) || taskTitle(message.files?.[0]?.name || "") : "")
+      .find(Boolean)
+    if (title) return title
     cursor = response.data.cursor.next
     if (cursor && seen.has(cursor)) return ""
     if (cursor) seen.add(cursor)

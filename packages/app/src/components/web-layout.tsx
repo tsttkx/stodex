@@ -125,6 +125,33 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
       : current
   })
 
+  const createProject = async () => {
+    const connection = agentServer()
+    if (!connection) return
+    const pathname = location.pathname
+    const search = location.search
+    const current = () => agentServer() === connection && location.pathname === pathname && location.search === search
+    const { DialogWebCreateProject } = await import("./dialog-web-create-project")
+    if (!current()) return
+    const context = global.ensureServerCtx(connection)
+    dialog.show(() => (
+      <DialogWebCreateProject
+        server={context.sdk}
+        start={context.sync.session.data.info[currentSessionID() ?? ""]?.directory ?? ""}
+        current={current}
+        save={async (directory, name) => {
+          if (!current()) return
+          context.sync.project.meta(directory, { name })
+          context.projects.open(directory)
+          context.projects.touch(directory)
+          setState("grouped", true)
+          tabs.newDraft({ server: ServerConnection.key(connection), directory }, undefined, { fresh: true })
+          close()
+        }}
+      />
+    ))
+  }
+
   command.register("web.agents.open", () => [
     {
       id: "web.agents.open",
@@ -316,11 +343,9 @@ export function WebLayout(props: ParentProps<{ update: TitlebarUpdate }>) {
                 <IconButtonV2
                   icon={<Icon name="plus" />}
                   variant="ghost-muted"
-                  aria-label={language.t("command.project.open")}
-                  onClick={() => {
-                    close()
-                    command.trigger("project.open")
-                  }}
+                  aria-label={language.t("web.project.create")}
+                  data-action="web-project-create"
+                  onClick={() => void createProject()}
                 />
               </div>
             }

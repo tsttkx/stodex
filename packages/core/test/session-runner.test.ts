@@ -1257,7 +1257,7 @@ describe("SessionRunnerLLM", () => {
         }),
       )
     }
-  for (const titleResponse of ['{"title":""}', 'invalid JSON'])
+  for (const titleResponse of ['{"title":""}', '{"title":"hi"}', 'invalid JSON'])
   it.effect(`retries title generation for a task admitted while an opening title is still pending: ${titleResponse}`, () =>
     Effect.gen(function* () {
       yield* setup
@@ -1281,19 +1281,20 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("preserves an explicitly named greeting title and skips command-only title input", () =>
+  for (const manualTitle of ["Start a new conversation", "hi"])
+  it.effect(`preserves an explicitly named greeting title and skips command-only title input: ${manualTitle}`, () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
       const id = SessionV2.ID.create()
       yield* session.create({
-        id, title: "Start a new conversation", metadata: { manualTitle: "Start a new conversation" },
+        id, title: manualTitle, metadata: { manualTitle },
         location: { directory: AbsolutePath.make("/project") },
       })
       response = fragmentFixture("text", "manual-title-answer", ["Done"]).completeEvents
       yield* session.prompt({ sessionID: id, prompt: Prompt.make({ text: "Fix resume titles" }), resume: false })
       yield* session.resume(id)
-      expect((yield* session.get(id)).title).toBe("Start a new conversation")
+      expect((yield* session.get(id)).title).toBe(manualTitle)
       const commandID = SessionV2.ID.create()
       const created = yield* session.create({ id: commandID, location: { directory: AbsolutePath.make("/project") } })
       yield* session.prompt({ sessionID: commandID, prompt: Prompt.make({ text: "/exit" }), resume: false })
@@ -1303,12 +1304,13 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("replaces a historical greeting title after a later real task", () =>
+  for (const openingTitle of ["Start a friendly conversation", "hi", "你好", "Respond to greeting"])
+  it.effect(`replaces a historical greeting title after a later real task: ${openingTitle}`, () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
       const id = SessionV2.ID.create()
-      yield* session.create({ id, title: "Start a friendly conversation", location: { directory: AbsolutePath.make("/project") } })
+      yield* session.create({ id, title: openingTitle, location: { directory: AbsolutePath.make("/project") } })
       response = fragmentFixture("text", "greeting-answer", ["Hello"]).completeEvents
       for (const text of ["你好", "helo", "i", "hel"]) {
         yield* session.prompt({ sessionID: id, prompt: Prompt.make({ text }), resume: false })

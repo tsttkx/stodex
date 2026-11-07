@@ -17906,6 +17906,7 @@ export type V2SessionMessagesData = {
   query?: {
     limit?: number
     order?: "asc" | "desc"
+    promptLimit?: number
     /**
      * Opaque pagination cursor returned as cursor.previous or cursor.next in the previous response. Do not combine with order.
      */

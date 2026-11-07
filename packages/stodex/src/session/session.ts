@@ -1202,19 +1202,20 @@ const listWithDisplayTitles = Effect.fn("Session.listWithDisplayTitles")(functio
     const unnamed = batch
       .filter((row) => isDefaultSessionTitle(row.title, row.metadata?.manualTitle))
       .map((row) => row.id)
-    // Read one visible user scalar per unnamed session, never whole transcripts
-    // or assistant/tool payloads. Native order matches the public asc history API.
+    // Skip opening greetings using a bounded set of user scalars, never whole
+    // transcripts or assistant/tool payloads. Native order matches the asc API.
     const prompts = unnamed.length
       ? yield* db
           .select({
             id: SessionTable.id,
-            text: sql<string | null>`coalesce(
-        (select case when coalesce(json_extract(m.data, '$.text'), '') != ''
+            texts: sql<string>`coalesce(
+        nullif((select json_group_array(text) from (select substr(case when coalesce(json_extract(m.data, '$.text'), '') != ''
           then json_extract(m.data, '$.text') else coalesce(json_extract(m.data, '$.files[0].name'), '') end
+          , 1, 1000) as text
           from ${SessionMessageTable} m where m.session_id = ${SessionTable}.id
           and m.type = 'user' and coalesce(json_extract(m.data, '$.metadata.taskNotification'), 0) != 1
-          order by m.seq limit 1),
-        (select json_extract(p.data, '$.text') from ${MessageTable} m
+          order by m.seq limit 20)), '[]'),
+        nullif((select json_group_array(text) from (select substr(json_extract(p.data, '$.text'), 1, 1000) as text from ${MessageTable} m
           join ${PartTable} p on p.message_id = m.id
           where m.session_id = ${SessionTable}.id and json_extract(m.data, '$.role') = 'user'
           and json_extract(p.data, '$.type') = 'text'
@@ -1222,12 +1223,13 @@ const listWithDisplayTitles = Effect.fn("Session.listWithDisplayTitles")(functio
           and coalesce(json_extract(p.data, '$.ignored'), 0) != 1
           and coalesce(json_extract(p.data, '$.metadata.taskNotification'), 0) != 1
           and coalesce(json_extract(p.data, '$.metadata.memoryCommandOutput'), 0) != 1
-          order by m.time_created, m.id, p.id limit 1),
-        (select case when coalesce(json_extract(i.prompt, '$.text'), '') != ''
+          order by m.time_created, m.id, p.id limit 20)), '[]'),
+        (select json_group_array(text) from (select substr(case when coalesce(json_extract(i.prompt, '$.text'), '') != ''
           then json_extract(i.prompt, '$.text') else coalesce(json_extract(i.prompt, '$.files[0].name'), '') end
+          , 1, 1000) as text
           from ${SessionInputTable} i where i.session_id = ${SessionTable}.id
           and i.promoted_seq is null and i.cancelled_seq is null
-          order by i.admitted_seq, i.id limit 1)
+          order by i.admitted_seq, i.id limit 20))
       )`,
           })
           .from(SessionTable)
@@ -1235,7 +1237,9 @@ const listWithDisplayTitles = Effect.fn("Session.listWithDisplayTitles")(functio
           .all()
           .pipe(Effect.orDie)
       : []
-    const titles = new Map(prompts.map((row) => [row.id, row.text ? taskTitle(row.text) : ""]))
+    const titles = new Map(prompts.map((row) => [row.id,
+      (JSON.parse(row.texts) as (string | null)[]).map((text) => taskTitle(text ?? "")).find(Boolean) ?? "",
+    ]))
     for (const row of batch) {
       const title = titles.get(row.id) || row.title
       if (search && !title.toLowerCase().includes(search)) continue

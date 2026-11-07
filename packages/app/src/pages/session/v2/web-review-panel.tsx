@@ -1,5 +1,16 @@
 import { createVirtualizer } from "@tanstack/solid-virtual"
-import { createEffect, on, onCleanup, createMemo, createResource, createUniqueId, For, Show } from "solid-js"
+import {
+  batch,
+  createEffect,
+  on,
+  onMount,
+  onCleanup,
+  createMemo,
+  createResource,
+  createUniqueId,
+  For,
+  Show,
+} from "solid-js"
 import { useQuery } from "@tanstack/solid-query"
 import { useParams } from "@solidjs/router"
 import { DropdownMenu } from "@stodex-ai/ui/dropdown-menu"
@@ -8,28 +19,39 @@ import type { VcsReviewResult } from "@stodex-ai/sdk/v2"
 import { formatServerError } from "@/utils/server-errors"
 import { createStore } from "solid-js/store"
 import { SessionReviewFilePreviewV2 } from "@stodex-ai/session-ui/v2/session-review-file-preview-v2"
+import { getWorkerPool } from "@stodex-ai/session-ui/pierre/worker"
 import { DiffChanges } from "@stodex-ai/ui/v2/diff-changes-v2"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { Icon } from "@stodex-ai/ui/icon"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
 import { ScrollView } from "@stodex-ai/ui/scroll-view"
 import FileTreeV2 from "@/components/file-tree-v2"
+import { WebResizeHandle } from "@/components/web-resize-handle"
 import { webEditorUrl } from "./web-editor-url"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useSessionLayout } from "../session-layout"
+import { WebReviewToolbarButton, WebReviewToolbarIcon } from "@/components/web-review-toolbar-icon"
 import { filterRenderableDiff, filterReviewFiles, reviewDiffNeedsLoad, type RenderDiff } from "./review-diff-kinds"
 import type { ReviewPanelV2Props } from "./review-panel-v2"
 
 export function WebReviewPanel(props: ReviewPanelV2Props) {
+  // Match SessionReviewV2: initialize highlighting while review data is fetched.
+  onMount(() => getWorkerPool("unified"))
   const language = useLanguage()
   const session = useSessionLayout()
   const sdk = useSDK()
   const params = useParams()
   const [state, setState] = createStore({
-    diffStyle: "unified" as "unified" | "split",
+    diffStyle: "auto" as "unified" | "split" | "auto",
+    wrap: false,
+    wide: false,
     search: !!props.state.filter(),
     tree: false,
+    bodyWidth: 0,
+    treeWidth: undefined as number | undefined,
+    treeCollapsed: false,
+    fileStatus: "all" as "all" | "added" | "modified" | "deleted",
     target: undefined as string | undefined,
     reverse: false,
     extra: props.webScope?.mode,
@@ -66,6 +88,15 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
     on(
       () => [state.extra, state.commit] as const,
       ([mode, commit]) => props.onWebScopeChange?.(mode, commit),
+    ),
+  )
+  createEffect(
+    on(
+      () => props.webScope?.mode,
+      (mode) => {
+        if (mode !== state.extra) setState({ extra: mode, commit: props.webScope?.commit ?? "" })
+      },
+      { defer: true },
     ),
   )
   const query = useQuery(() => ({
@@ -174,11 +205,34 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
       ),
     )
     return diffs()
-      .filter((diff) => files.has(diff.file))
+      .filter(
+        (diff) =>
+          files.has(diff.file) && (state.fileStatus === "all" || (diff.status ?? "modified") === state.fileStatus),
+      )
       .toSorted((a, b) => (state.reverse ? b.file.localeCompare(a.file) : a.file.localeCompare(b.file)))
   })
   let scroller: HTMLDivElement | undefined
+  let body: HTMLDivElement | undefined
+  const treeMin = () => Math.min(160, state.bodyWidth * 0.4)
+  const treeMax = () => Math.max(treeMin(), state.bodyWidth - Math.min(240, state.bodyWidth * 0.5))
+  const treeWidth = () => Math.min(treeMax(), Math.max(treeMin(), state.treeWidth ?? Math.min(380, state.bodyWidth * 0.4)))
   let treeFilter: HTMLInputElement | undefined
+  let searchFilter: HTMLInputElement | undefined
+  const diffStyle = () => (state.diffStyle === "auto" ? (state.wide ? "split" : "unified") : state.diffStyle)
+  const allExpanded = () =>
+    props.state.expandMode() === "expand" &&
+    visible().length > 0 &&
+    visible().every((diff) => session.view().review.open().includes(diff.file))
+  onMount(() => {
+    const observer = new ResizeObserver(([entry]) => setState("wide", entry.contentRect.width >= 900))
+    if (scroller) observer.observe(scroller)
+    const container = new ResizeObserver(([entry]) => setState("bodyWidth", entry.contentRect.width))
+    if (body) container.observe(body)
+    onCleanup(() => {
+      observer.disconnect()
+      container.disconnect()
+    })
+  })
   const virtual = () => visible().length > 100
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLElement>({
     get count() {
@@ -234,17 +288,27 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
         <div class="web-review-mode">
           <DropdownMenu>
             <DropdownMenu.Trigger class="web-review-scope" aria-label={language.t("web.review.scope")}>
-              {state.extra === "commit" ? state.commit.slice(0, 7) : label(state.extra ?? props.mode ?? "git")}
+              {state.extra === "commit"
+                ? state.commit.slice(0, 7)
+                : !state.extra && props.mode === "turn" && props.selectedTurn
+                  ? language.t("web.review.mode.selectedTurn")
+                  : label(state.extra ?? props.mode ?? "git")}
               <Icon name="chevron-down" size="small" />
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content class="web-review-scope-menu">
-                <For each={["turn", "git", "unstaged", "staged"] as const}>
+                <For
+                  each={
+                    props.noGit
+                      ? (["turn", "session"] as const)
+                      : (["turn", "session", "git", "unstaged", "staged"] as const)
+                  }
+                >
                   {(mode) => (
                     <DropdownMenu.Item
                       onSelect={() => {
                         setState("error", "")
-                        if (mode === "turn" || mode === "git") {
+                        if (mode === "turn" || mode === "session" || mode === "git") {
                           setState("extra", undefined)
                           props.onModeChange?.(mode)
                           return
@@ -259,46 +323,48 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                     </DropdownMenu.Item>
                   )}
                 </For>
-                <DropdownMenu.Separator />
-                <DropdownMenu.Sub>
-                  <DropdownMenu.SubTrigger onPointerEnter={() => void history()} onFocus={() => void history()}>
-                    {label("commit")}
-                    <Icon name="chevron-right" size="small" />
-                  </DropdownMenu.SubTrigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.SubContent class="web-review-commits">
-                      <Show when={state.historyLoading}>
-                        <p role="status">{language.t("common.loading")}</p>
-                      </Show>
-                      <For each={state.commits}>
-                        {(commit) => (
-                          <DropdownMenu.Item
-                            onSelect={() => setState({ extra: "commit", commit: commit.id, error: "" })}
-                          >
-                            <span title={commit.title}>{commit.title}</span>
-                            <code>{commit.id.slice(0, 7)}</code>
+                <Show when={!props.noGit}>
+                  <DropdownMenu.Separator />
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger onPointerEnter={() => void history()} onFocus={() => void history()}>
+                      {label("commit")}
+                      <Icon name="chevron-right" size="small" />
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.SubContent class="web-review-commits">
+                        <Show when={state.historyLoading}>
+                          <p role="status">{language.t("common.loading")}</p>
+                        </Show>
+                        <For each={state.commits}>
+                          {(commit) => (
+                            <DropdownMenu.Item
+                              onSelect={() => setState({ extra: "commit", commit: commit.id, error: "" })}
+                            >
+                              <span title={commit.title}>{commit.title}</span>
+                              <code>{commit.id.slice(0, 7)}</code>
+                            </DropdownMenu.Item>
+                          )}
+                        </For>
+                        <Show when={!state.historyLoading && !state.commits.length}>
+                          <p>{language.t("web.review.noCommits")}</p>
+                        </Show>
+                        <Show when={state.more}>
+                          <DropdownMenu.Item closeOnSelect={false} onSelect={() => void history(true)}>
+                            {language.t("common.loadMore")}
                           </DropdownMenu.Item>
-                        )}
-                      </For>
-                      <Show when={!state.historyLoading && !state.commits.length}>
-                        <p>{language.t("web.review.noCommits")}</p>
-                      </Show>
-                      <Show when={state.more}>
-                        <DropdownMenu.Item closeOnSelect={false} onSelect={() => void history(true)}>
-                          {language.t("common.loadMore")}
-                        </DropdownMenu.Item>
-                      </Show>
-                    </DropdownMenu.SubContent>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Sub>
-                <DropdownMenu.Item
-                  onSelect={() => {
-                    setState("extra", undefined)
-                    props.onModeChange?.("branch")
-                  }}
-                >
-                  {label("branch")}
-                </DropdownMenu.Item>
+                        </Show>
+                      </DropdownMenu.SubContent>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Sub>
+                  <DropdownMenu.Item
+                    onSelect={() => {
+                      setState("extra", undefined)
+                      props.onModeChange?.("branch")
+                    }}
+                  >
+                    {label("branch")}
+                  </DropdownMenu.Item>
+                </Show>
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu>
@@ -307,21 +373,22 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
         <div class="web-review-actions">
           <DropdownMenu>
             <DropdownMenu.Trigger aria-label={language.t("web.review.more")}>
-              <span aria-hidden="true">···</span>
+              <WebReviewToolbarIcon kind="more" />
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content>
                 <DropdownMenu.Item onSelect={() => void copyDiffs(diffs())}>
                   {language.t("web.review.copyAll")}
                 </DropdownMenu.Item>
+                <DropdownMenu.Item onSelect={() => setState("reverse", !state.reverse)}>
+                  {language.t("web.review.sort")}
+                </DropdownMenu.Item>
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu>
-          <button
-            type="button"
-            aria-label={language.t("web.review.search")}
-            title={language.t("web.review.search")}
-            aria-expanded={state.search || state.tree}
+          <WebReviewToolbarButton
+            label={language.t("web.review.jumpToFile")}
+            aria-expanded={state.search && !state.tree}
             onClick={() => {
               if (state.tree) {
                 treeFilter?.focus()
@@ -329,80 +396,62 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
               }
               setState("search", !state.search)
               if (!state.search) props.state.setFilter("")
+              if (state.search) searchFilter?.focus()
             }}
           >
-            <Icon name="magnifying-glass" size="small" />
-          </button>
-          <button
-            type="button"
-            aria-label={language.t("common.refresh")}
-            title={language.t("common.refresh")}
+            <WebReviewToolbarIcon kind="search" />
+          </WebReviewToolbarButton>
+          <WebReviewToolbarButton
+            label={language.t("common.refresh")}
             onClick={refresh}
             disabled={state.refreshing}
             aria-busy={state.refreshing}
             data-refreshing={state.refreshing}
           >
-            <Show
-              when={state.refreshed}
-              fallback={
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M13 6A5.2 5.2 0 1 0 13 10M13 2.5V6H9.5" />
-                </svg>
-              }
-            >
+            <Show when={state.refreshed} fallback={<WebReviewToolbarIcon kind="refresh" />}>
               <Icon name="check" size="small" />
               <span class="sr-only" role="status">
                 {language.t("web.review.refreshed")}
               </span>
             </Show>
-          </button>
-          <button
-            type="button"
-            aria-label={language.t("web.review.collapseAll")}
-            title={language.t("web.review.collapseAll")}
-            disabled={!session.view().review.open().length}
+          </WebReviewToolbarButton>
+          <WebReviewToolbarButton
+            label={language.t("web.review.wrap")}
+            aria-pressed={state.wrap}
+            onClick={() => setState("wrap", !state.wrap)}
+          >
+            <WebReviewToolbarIcon kind="wrap" />
+          </WebReviewToolbarButton>
+          <WebReviewToolbarButton
+            label={language.t(allExpanded() ? "web.review.collapseDiffs" : "web.review.expandDiffs")}
+            disabled={!visible().length}
+            onClick={() => {
+              const collapse = allExpanded()
+              batch(() => {
+                props.state.setExpandMode(collapse ? "collapse" : "expand")
+                session.view().review.setOpen(collapse ? [] : visible().map((diff) => diff.file))
+              })
+            }}
+          >
+            <WebReviewToolbarIcon kind="expand" />
+          </WebReviewToolbarButton>
+          <WebReviewToolbarButton
+            label={language.t(
+              state.diffStyle === "auto"
+                ? "web.review.diffAuto"
+                : state.diffStyle === "unified"
+                  ? "web.review.diffSplit"
+                  : "web.review.diffAutomatic",
+            )}
+            data-diff-layout={state.diffStyle}
             onClick={() =>
-              session
-                .view()
-                .review.open()
-                .forEach((file) => session.view().review.closePath(file))
+              setState("diffStyle", (style) => (style === "auto" ? "unified" : style === "unified" ? "split" : "auto"))
             }
           >
-            <Icon name="arrow-up" size="small" />
-          </button>
-          <button
-            type="button"
-            aria-label={language.t("web.review.sort")}
-            title={language.t("web.review.sort")}
-            aria-pressed={state.reverse}
-            disabled={visible().length < 2}
-            onClick={() => setState("reverse", !state.reverse)}
-          >
-            <Icon name="selector" size="small" />
-          </button>
-          <button
-            type="button"
-            aria-label={language.t("web.review.diffStyle")}
-            title={language.t("web.review.diffStyle")}
-            aria-pressed={state.diffStyle === "split"}
-            onClick={() => setState("diffStyle", (style) => (style === "split" ? "unified" : "split"))}
-          >
-            <Icon name="layout-right" size="small" />
-          </button>
-          <button
-            type="button"
-            aria-label={language.t("web.review.fileTree")}
-            title={language.t("web.review.fileTree")}
+            <WebReviewToolbarIcon kind="diff" layout={state.diffStyle} />
+          </WebReviewToolbarButton>
+          <WebReviewToolbarButton
+            label={language.t("web.review.showFiles")}
             aria-expanded={state.tree}
             aria-controls={treeID}
             onClick={() => {
@@ -410,8 +459,8 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
               if (!state.tree && props.state.filter()) setState("search", true)
             }}
           >
-            <Icon name="folder" size="small" />
-          </button>
+            <WebReviewToolbarIcon kind="folder" />
+          </WebReviewToolbarButton>
         </div>
       </header>
       <Show when={state.error || (state.extra && query.error)}>
@@ -421,15 +470,27 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
       </Show>
       <Show when={state.search && !state.tree}>
         <input
+          ref={searchFilter}
           class="web-review-search"
           type="search"
           value={props.state.filter()}
           aria-label={language.t("web.review.search")}
           placeholder={language.t("web.review.search")}
           onInput={(event) => props.state.setFilter(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              props.state.setFilter("")
+              setState("search", false)
+            }
+            if (event.key !== "Enter" || !visible()[0]) return
+            const file = visible()[0].file
+            props.state.setFilter("")
+            setState("search", false)
+            select(file)
+          }}
         />
       </Show>
-      <div class="web-review-body">
+      <div class="web-review-body" ref={body}>
         <div ref={scroller} class="web-review-files" data-scrollable>
           <Show when={ready()} fallback={<p role="status">{language.t("common.loading")}</p>}>
             <Show when={virtual()}>
@@ -459,18 +520,7 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                         title={file}
                         onClick={() => toggle(file)}
                       >
-                        <Show
-                          when={/\.(?:ts|js|css)$/i.test(file)}
-                          fallback={<FileIcon node={{ path: file, type: "file" }} />}
-                        >
-                          <span
-                            class="web-review-file-badge"
-                            data-extension={file.split(".").at(-1)?.toLowerCase()}
-                            aria-hidden="true"
-                          >
-                            {file.split(".").at(-1)?.toUpperCase()}
-                          </span>
-                        </Show>
+                        <WebReviewFileIcon file={file} />
                         <span class="web-review-path">
                           <span>
                             <bdi dir="ltr">
@@ -494,23 +544,18 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                           </button>
                         </Tooltip>
                       </Show>
-                      <Tooltip value={language.t("web.review.openEditor")} placement="top">
-                        <a
-                          href={webEditorUrl(sdk().directory, file)}
-                          aria-label={language.t("web.review.openEditor") + ": " + file}
-                        >
-                          <span aria-hidden="true">‹/›</span>
-                        </a>
-                      </Tooltip>
                       <DropdownMenu>
                         <DropdownMenu.Trigger
                           class="web-review-file-menu"
                           aria-label={language.t("web.review.more") + ": " + file}
                         >
-                          <span aria-hidden="true">···</span>
+                          <WebReviewToolbarIcon kind="more" />
                         </DropdownMenu.Trigger>
                         <DropdownMenu.Portal>
                           <DropdownMenu.Content class="web-review-row-menu">
+                            <DropdownMenu.Item as="a" href={webEditorUrl(sdk().directory, file)}>
+                              {language.t("web.review.openEditor")}
+                            </DropdownMenu.Item>
                             <DropdownMenu.Item onSelect={() => copy(file)}>
                               {language.t("web.review.copyPath")}
                             </DropdownMenu.Item>
@@ -532,7 +577,8 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
                       <div id={id} class="web-review-detail" data-component="session-review-v2">
                         <WebReviewFile
                           {...props}
-                          diffStyle={state.diffStyle}
+                          diffStyle={diffStyle()}
+                          overflow={state.wrap ? "wrap" : "scroll"}
                           diff={diff()}
                           loadDiff={state.extra ? undefined : props.loadDiff}
                         />
@@ -555,31 +601,102 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
           </Show>
         </div>
         <Show when={state.tree}>
-          <aside id={treeID} class="web-review-tree" aria-label={language.t("web.review.fileTree")}>
-            <label class="web-review-tree-filter">
-              <Icon name="magnifying-glass" size="small" />
-              <input
-                ref={treeFilter}
-                type="search"
-                aria-label={language.t("web.review.search")}
-                placeholder={language.t("web.review.search")}
-                value={props.state.filter()}
-                onInput={(event) => props.state.setFilter(event.currentTarget.value)}
-              />
-            </label>
-            <ScrollView class="web-review-tree-files">
-              <Show when={ready()} fallback={<p role="status">{language.t("common.loading")}</p>}>
-                <FileTreeV2
-                  allowed={visible().map((diff) => diff.file)}
-                  active={active()}
-                  draggable={false}
-                  onFileClick={(node) => select(node.path)}
-                  metadata={(path) => (
-                    <Show when={byFile().get(path)}>{(diff) => <DiffChanges changes={diff()} />}</Show>
-                  )}
+          <aside id={treeID} class="web-review-tree" aria-label={language.t("web.review.fileTree")} style={{ "flex-basis": `${treeWidth()}px` }}>
+            <WebResizeHandle
+              label={language.t("web.review.fileTree")}
+              edge="start"
+              size={treeWidth()}
+              min={treeMin()}
+              max={treeMax()}
+              onResize={(width) => setState("treeWidth", width)}
+            />
+            <div class="web-review-tree-search">
+              <label class="web-review-tree-filter">
+                <Icon name="magnifying-glass" size="small" />
+                <input
+                  ref={treeFilter}
+                  type="search"
+                  aria-label={language.t("web.review.search")}
+                  placeholder={language.t("web.review.filterFiles")}
+                  value={props.state.filter()}
+                  onInput={(event) => props.state.setFilter(event.currentTarget.value)}
                 />
-                <Show when={!visible().length}>
-                  <p>{language.t("palette.empty")}</p>
+              </label>
+              <DropdownMenu>
+                <Tooltip
+                  value={language.t("web.review.filterChanges")}
+                  placement="top"
+                  contentClass="web-review-tooltip"
+                >
+                  <DropdownMenu.Trigger
+                    aria-label={language.t("web.review.filterChanges")}
+                    data-active={state.fileStatus !== "all"}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.1"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M2 3h12L9.5 8v5L6.5 12V8z" />
+                    </svg>
+                  </DropdownMenu.Trigger>
+                </Tooltip>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content>
+                    <For each={["all", "added", "modified", "deleted"] as const}>
+                      {(status) => (
+                        <DropdownMenu.Item onSelect={() => setState("fileStatus", status)}>
+                          {language.t(`web.review.status.${status}`)}
+                          <Show when={state.fileStatus === status}>
+                            <Icon name="check" size="small" />
+                          </Show>
+                        </DropdownMenu.Item>
+                      )}
+                    </For>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu>
+            </div>
+            <button
+              type="button"
+              class="web-review-tree-root"
+              aria-expanded={!state.treeCollapsed}
+              onClick={() => setState("treeCollapsed", !state.treeCollapsed)}
+            >
+              <Icon name={state.treeCollapsed ? "chevron-right" : "chevron-down"} size="small" />
+              {language.t("web.review.changedFiles")}
+              <span class="web-review-tree-dot" aria-hidden="true" />
+            </button>
+            <ScrollView class="web-review-tree-files">
+              <Show when={!state.treeCollapsed}>
+                <Show when={ready()} fallback={<p role="status">{language.t("common.loading")}</p>}>
+                  <FileTreeV2
+                    allowed={visible().map((diff) => diff.file)}
+                    active={active()}
+                    draggable={false}
+                    icon={(node) => <WebReviewFileIcon file={node.path} />}
+                    onFileClick={(node) => select(node.path)}
+                    metadata={(path) => (
+                      <Show when={byFile().get(path)}>
+                        {(diff) => (
+                          <>
+                            <DiffChanges changes={diff()} />
+                            <span class="web-review-tree-status" data-status={diff().status} aria-label={diff().status}>
+                              {diff().status === "added" ? "+" : diff().status === "deleted" ? "−" : "•"}
+                            </span>
+                          </>
+                        )}
+                      </Show>
+                    )}
+                  />
+                  <Show when={!visible().length}>
+                    <p>{language.t("palette.empty")}</p>
+                  </Show>
                 </Show>
               </Show>
             </ScrollView>
@@ -590,7 +707,21 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
   )
 }
 
-function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff }) {
+function WebReviewFileIcon(props: { file: string }) {
+  return (
+    <Show when={/\.(?:ts|js|css)$/i.test(props.file)} fallback={<FileIcon node={{ path: props.file, type: "file" }} />}>
+      <span
+        class="web-review-file-badge"
+        data-extension={props.file.split(".").at(-1)?.toLowerCase()}
+        aria-hidden="true"
+      >
+        {props.file.split(".").at(-1)?.toUpperCase()}
+      </span>
+    </Show>
+  )
+}
+
+function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff; overflow: "wrap" | "scroll" }) {
   const sdk = useSDK()
   const language = useLanguage()
   const source = createMemo(() => {
@@ -629,6 +760,7 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff }) {
                   file={props.diff.file}
                   diff={edit}
                   diffStyle={props.diffStyle}
+                  overflow={props.overflow}
                   expandMode={props.state.expandMode()}
                   readFile={(path) =>
                     sdk()
@@ -636,6 +768,7 @@ function WebReviewFile(props: ReviewPanelV2Props & { diff: RenderDiff }) {
                       .then((result) => result.data)
                   }
                   onLineComment={props.onLineComment}
+                  commentTrigger="gutter"
                   onLineCommentUpdate={props.onLineCommentUpdate}
                   onLineCommentDelete={props.onLineCommentDelete}
                   lineCommentActions={props.lineCommentActions}

@@ -1,4 +1,4 @@
-import { marked, type MarkedExtension, type Tokens } from "marked"
+import { Marked, type MarkedExtension, type Token, type Tokens } from "marked"
 import markedShiki from "marked-shiki"
 import katex from "katex"
 import { bundledLanguages, type BundledLanguage } from "shiki"
@@ -412,6 +412,7 @@ function renderMathInText(text: string): string {
 
 const inlineMathRegex = /^\\\(((?:\\.|[^\\\n])*?)\\\)/
 const blockMathRegex = /^\$\$\n([\s\S]+?)\n\$\$(?:\n|$)/
+const bracketMathRegex = /^\\\[([\s\S]+?)\\\][ \t]*(?:\n|$)/
 
 const katexExtension: MarkedExtension = {
   extensions: [
@@ -439,7 +440,7 @@ const katexExtension: MarkedExtension = {
       name: "blockKatex",
       level: "block",
       tokenizer(src) {
-        const match = src.match(blockMathRegex)
+        const match = src.match(blockMathRegex) ?? src.match(bracketMathRegex)
         if (!match) return
         return {
           type: "blockKatex",
@@ -504,6 +505,13 @@ async function highlightCodeBlocks(html: string): Promise<string> {
       lang: language,
       theme: "Stodex",
       tabindex: false,
+      transformers: [
+        {
+          pre(node) {
+            node.properties["data-language"] = language
+          },
+        },
+      ],
     })
     result = result.replace(fullMatch, () => highlighted)
   }
@@ -516,12 +524,18 @@ export type NativeMarkdownParser = (markdown: string) => Promise<string>
 export const { use: useMarked, provider: MarkedProvider } = createSimpleContext({
   name: "Marked",
   init: (props: { nativeParser?: NativeMarkdownParser }) => {
-    const jsParser = marked.use(
+    const jsParser = new Marked(
       {
         renderer: {
-          link({ href, title, text }) {
+          code(token) {
+            const name = token.lang?.split(/\s+/, 1)[0] ?? ""
+            const language = Object.hasOwn(bundledLanguages, name) ? name : "text"
+            const text = token.text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+            return `<pre class="shiki" data-language="${language}"><code>${text}</code></pre>\n`
+          },
+          link({ href, title, tokens }) {
             const titleAttr = title ? ` title="${title}"` : ""
-            return `<a href="${href}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${text}</a>`
+            return `<a href="${href}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${this.parser.parseInline(tokens)}</a>`
           },
         },
       },
@@ -543,6 +557,13 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
             lang: lang || "text",
             theme: "Stodex",
             tabindex: false,
+            transformers: [
+              {
+                pre(node) {
+                  node.properties["data-language"] = lang || "text"
+                },
+              },
+            ],
           })
         },
       }),
@@ -559,6 +580,26 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
       }
     }
 
-    return jsParser
+    return {
+      async parse(markdown: string, onLayout?: (html: string) => void): Promise<string> {
+        if (!onLayout) return jsParser.parse(markdown)
+        const tokens = jsParser.lexer(markdown)
+        const code: Token[] = []
+        jsParser.walkTokens(tokens, (token) => {
+          if (token.type === "code") code.push(token)
+        })
+        if (!code.length) return jsParser.parser(tokens)
+
+        // Lay out the same token tree before the asynchronous language grammar is available.
+        const layout = jsParser.parser(tokens)
+        onLayout(layout)
+        try {
+          await Promise.all(jsParser.walkTokens(code, jsParser.defaults.walkTokens!))
+        } catch {
+          return layout
+        }
+        return jsParser.parser(tokens)
+      },
+    }
   },
 })

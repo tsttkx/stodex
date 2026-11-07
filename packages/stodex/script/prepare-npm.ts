@@ -14,7 +14,7 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
           cpu?: string[]
           files?: string[]
         }
-        const target = input.name?.match(/^stodex-(darwin|windows|linux)-(x64|arm64)(-baseline)?(-musl)?$/)
+        const target = input.name?.match(/^stodex-(darwin|windows)-(x64|arm64)(-baseline)?$/)
         if (!target) return
         if (
           path.basename(path.dirname(file)) !== input.name ||
@@ -22,8 +22,7 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
           input.os[0] !== (target[1] === "windows" ? "win32" : target[1]) ||
           input.cpu?.length !== 1 ||
           input.cpu[0] !== target[2] ||
-          (target[3] && target[2] !== "x64") ||
-          (target[4] && target[1] !== "linux")
+          (target[3] && target[2] !== "x64")
         )
           throw new Error(`Invalid platform package: ${file}`)
         if (!input.version || !semver.valid(input.version)) throw new Error(`Invalid platform version: ${file}`)
@@ -42,7 +41,7 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
   if (versions.size !== 1)
     throw new Error("Platform package versions differ; rebuild the intended targets with one version")
   const version = binaries[0]!.version
-  const directory = path.join(dist, pkg.name)
+  const directory = path.join(dist, "stodex-ai")
   await rm(path.join(directory, "bin", "stodex.exe"), { force: true })
   await Bun.write(
     path.join(directory, "bin", "stodex.exe"),
@@ -72,10 +71,10 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
     path.join(directory, "package.json"),
     JSON.stringify(
       {
-        name: pkg.name + "-ai",
+        name: "stodex-ai",
         version,
         description: "AI-powered development tool",
-        bin: { [pkg.name]: "./bin/stodex.exe" },
+        bin: { stodex: "./bin/stodex.exe" },
         files: ["bin/stodex.exe", "postinstall.mjs", "LICENSE", "README.md"],
         scripts: { postinstall: "node ./postinstall.mjs" },
         license: pkg.license,
@@ -91,12 +90,8 @@ export async function prepareNpmPackage(dist = path.resolve(import.meta.dir, "..
 }
 
 export function validateNpmRelease(binaries: Record<string, string>) {
-  const missing = ["darwin", "linux", "windows"]
-    .flatMap((os) =>
-      ["arm64", "x64", "x64-baseline", ...(os === "linux" ? ["arm64-musl", "x64-musl", "x64-baseline-musl"] : [])].map(
-        (target) => `stodex-${os}-${target}`,
-      ),
-    )
+  const missing = ["darwin", "windows"]
+    .flatMap((os) => ["arm64", "x64", "x64-baseline"].map((target) => `stodex-${os}-${target}`))
     .filter((name) => !binaries[name])
   if (missing.length) throw new Error(`Missing release platform packages: ${missing.join(", ")}`)
 }

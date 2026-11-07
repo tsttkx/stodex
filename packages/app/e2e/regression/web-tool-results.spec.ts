@@ -15,6 +15,94 @@ import {
   userMessage,
 } from "../performance/timeline-stability/fixture"
 
+for (const width of [1440, 390]) {
+  test(`sent images and consecutive image reads form independent thumbnail rows at ${width}px`, async ({
+    page,
+  }, info) => {
+    const files = await Promise.all(
+      ["favicon-96x96-v3.png", "apple-touch-icon.png"].map(async (filename) => ({
+        filename,
+        mime: "image/png",
+        url: `data:image/png;base64,${(await readFile(new URL(`../../public/${filename}`, import.meta.url))).toString("base64")}`,
+      })),
+    )
+    const reads = files.map((file, i) =>
+      toolPart(
+        `prt_02_read_${i}`,
+        "read",
+        "completed",
+        { path: file.filename },
+        {
+          metadata: { contentFiles: [file] },
+          output: "Image read successfully",
+        },
+      ),
+    )
+    await page.setViewportSize({ width, height: 900 })
+    await mockStodexServer(page, {
+      sessions: [session()],
+      directory: session().directory,
+      project: fixture.project,
+      provider: fixture.provider,
+      pageMessages: () => ({
+        items: [
+          userMessage([
+            textPart("prt_prompt", "请核对这两张图。"),
+            ...files.map((file, i) => ({ id: `prt_attachment_${i}`, type: "file" as const, ...file })),
+          ]),
+          assistantMessage([
+            toolPart("prt_01_cmd", "bash", "completed", { command: "pwd" }, { output: "/workspace" }),
+            ...reads,
+            toolPart("prt_03_edit", "edit", "completed", { filePath: "report.md" }, { output: "Edited" }),
+            toolPart("prt_04_failure", "read", "error", { path: "unavailable.png" }, { error: "Access denied" }),
+            textPart("prt_05_result", "已核对。"),
+          ]),
+        ],
+      }),
+    })
+    await page.addInitScript(() => {
+      localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
+      localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" }))
+    })
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+    const activities = page.locator('[data-component="web-image-activity"]')
+    const toggle = (i: number) => activities.nth(i).getByRole("button", { name: "已查看 2 张图像" })
+    await expect(activities).toHaveCount(2)
+    await expect(page.locator(".assistant-process-header .assistant-process-title")).toHaveText([
+      "已查看 2 张图像",
+      /命令/,
+      "已查看 2 张图像",
+      /编辑|文件/,
+    ])
+    await expect(activities.locator("img")).toHaveCount(0)
+    for (const i of [0, 1]) {
+      await toggle(i).press("Enter")
+      const thumbs = activities.nth(i).getByRole("img")
+      await expect(thumbs).toHaveCount(2)
+      for (const [j, file] of files.entries()) {
+        await expect(thumbs.nth(j)).toHaveAttribute("src", file.url)
+        await expect.poll(() => thumbs.nth(j).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
+      }
+      const first = (await thumbs.nth(0).boundingBox())!
+      const next = (await thumbs.nth(1).boundingBox())!
+      expect(next.y).toBe(first.y)
+      expect(next.x).toBeGreaterThan(first.x + first.width)
+      expect(first.width).toBeCloseTo(first.height, 0)
+      await activities.nth(i).getByRole("button", { name: files[1].filename }).press("Enter")
+      await expect(page.getByRole("dialog").getByRole("img")).toHaveAttribute("src", files[1].url)
+      await page.keyboard.press("Escape")
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+      if (i === 1) await page.screenshot({ path: info.outputPath(`images-expanded-${width}.png`) })
+      await toggle(i).click()
+      await expect(activities.nth(i).locator("img")).toHaveCount(0)
+    }
+    await page.reload()
+    await expect(activities).toHaveCount(2)
+    await expect(activities.locator("img")).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+}
+
 for (const format of ["legacy", "native", "resource"] as const)
   test(`${format} MCP image output opens a preview by mouse and keyboard after collapse and reload`, async ({
     page,

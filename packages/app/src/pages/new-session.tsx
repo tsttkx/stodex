@@ -55,6 +55,7 @@ export default function NewSessionPage() {
   const platform = usePlatform()
   const providers = useProviders(() => sdk().directory)
   const openProviderSettings = useSettingsDialog("providers")
+  const openSettings = useSettingsDialog("general")
   const route = useSessionKey()
   const [searchParams, setSearchParams] = useSearchParams<{ draftId?: string; prompt?: string }>()
 
@@ -165,7 +166,11 @@ export default function NewSessionPage() {
       <div class="flex-1 min-h-0 flex flex-col gap-2 p-2">
         <div class="@container relative flex flex-col min-h-0 h-full flex-1">
           <div data-component="session-panel" class="flex-1 min-h-0 overflow-hidden rounded-[10px]">
-            <NewSessionDesignView web={platform.platform === "web"} directory={sdk().directory}>
+            <NewSessionDesignView
+              web={platform.platform === "web"}
+              directory={sdk().directory}
+              projectName={projectController.selected()?.name}
+            >
               <div class={NEW_SESSION_CONTENT_WIDTH}>
                 <Show
                   when={prompt.ready() || promptReady()}
@@ -210,6 +215,20 @@ export default function NewSessionPage() {
                             platform.platform === "web" ? "top-start" : showWorkspaceBar() ? "bottom" : "bottom-start"
                           }
                         />
+                        <Show when={platform.platform === "web"}>
+                          <span class="web-new-session-computer">
+                            <IconV2 name="monitor" />
+                            {language.t("web.project.computer")}
+                          </span>
+                          <button
+                            type="button"
+                            class="web-new-session-settings"
+                            aria-label={language.t("sidebar.settings")}
+                            onClick={openSettings}
+                          >
+                            <IconV2 name="settings-gear" />
+                          </button>
+                        </Show>
                         <Show when={showWorkspaceBar()}>
                           <PromptWorkspaceSelector
                             value={newSessionWorktree()}

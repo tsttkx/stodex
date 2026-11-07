@@ -2774,6 +2774,53 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "prompt-bounded message pages stop before older payloads and preserve forward and reverse cursors",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const database = yield* Database.Service
+        const session = yield* createSession({ title: "Bounded child transcript" })
+        const headers = { "x-stodex-directory": test.directory }
+        // Any accidental decode of the previous turn would fail this request.
+        yield* insertCorruptV2Message(session.id)
+        const prompt = SessionMessage.ID.create()
+        const synthetic = SessionMessage.ID.create()
+        const question = { text: "First", time: { created: 2 } }
+        const interaction = {
+          sessionID: session.id,
+          text: "Second",
+          metadata: { displayRole: "user" },
+          time: { created: 4 },
+        }
+        yield* database.db
+          .insert(SessionMessageTable)
+          .values([
+            { id: prompt, session_id: session.id, type: "user", seq: 2, time_created: 2, data: question },
+            { id: synthetic, session_id: session.id, type: "synthetic", seq: 4, time_created: 4, data: interaction },
+          ])
+          .pipe(Effect.orDie)
+        const first = yield* insertLegacyAssistantMessage(session.id, 3)
+        const second = yield* insertLegacyAssistantMessage(session.id, 5)
+        const last = yield* insertLegacyAssistantMessage(session.id, 6)
+        const page = (query: string) =>
+          requestJson<{
+            data: { id: string }[]
+            cursor: { next: string; previous: string }
+          }>(`/api/session/${session.id}/message?${query}`, { headers })
+        const head = yield* page("order=desc&limit=2&promptLimit=32")
+        expect(head.data.map((row) => row.id)).toEqual([last.id, second.id, synthetic])
+        const older = yield* page(`promptLimit=32&cursor=${head.cursor.next}`)
+        expect(older.data.map((row) => row.id)).toEqual([first.id, prompt])
+        const newer = yield* page(`promptLimit=32&cursor=${older.cursor.previous}`)
+        expect(newer.data.map((row) => row.id)).toEqual([synthetic])
+        expect((yield* page("order=desc&promptLimit=1")).data.map((row) => row.id)).toEqual([last.id])
+        expect((yield* page("order=desc&limit=2")).data.map((row) => row.id)).toEqual([last.id, second.id])
+        expect((yield* request(`/api/session/${session.id}/message?promptLimit=201`, { headers })).status).toBe(400)
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
     "returns safe v2 unknown errors for corrupt projected messages",
     () =>
       Effect.gen(function* () {

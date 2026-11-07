@@ -40,6 +40,47 @@ const expectToolOutput = (body: OpenAIResponses.OpenAIResponsesBody): OpenAITool
 }
 
 describe("OpenAI Responses route", () => {
+  for (const provider of ["openai", "deepseek"]) {
+    it.effect(`keeps blank streamed fragments out of parallel tool replay on ${provider}`, () =>
+      Effect.gen(function* () {
+        const selected = OpenAIResponses.route.with({ provider }).model({ id: "test" })
+        const call = (id: string) => ToolCallPart.make({ id, name: "read", input: { path: id } })
+        const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(LLM.request({
+          model: selected,
+          messages: [
+            Message.assistant([{ type: "text", text: "  Inspecting.\n" }, call("a"), { type: "text", text: "\n\n" }, call("b"), { type: "text", text: " " }]),
+            Message.tool({ id: "a", name: "read", result: "Read A" }),
+            Message.tool({ id: "b", name: "read", result: "Interrupted", resultType: "error" }),
+            Message.user("Continue"),
+          ],
+        }))
+        expect(prepared.body.input.map(item => "type" in item ? [item.type, "call_id" in item && item.call_id] : [item.role, item.content]))
+          .toEqual([
+            ["assistant", [{ type: "output_text", text: "  Inspecting.\n" }]],
+            ["function_call", "a"], ["function_call", "b"], ["function_call_output", "a"], ["function_call_output", "b"],
+            ["user", [{ type: "input_text", text: "Continue" }]],
+          ])
+      }),
+    )
+  }
+
+  it.effect("keeps real trailing assistant prose in the same DeepSeek turn before tool results", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIResponses.OpenAIResponsesBody>(LLM.request({
+        model: OpenAIResponses.route.with({ provider: "deepseek" }).model({ id: "deepseek-flash" }),
+        messages: [
+          Message.assistant([ToolCallPart.make({ id: "c", name: "bash", input: {} }), { type: "text", text: "Checking both files." }]),
+          Message.tool({ id: "c", name: "bash", result: "done", resultType: "text" }),
+        ],
+      }))
+      expect(prepared.body.input).toEqual([
+        { role: "assistant", content: [{ type: "output_text", text: "Checking both files." }] },
+        { type: "function_call", call_id: "c", name: "bash", arguments: "{}" },
+        { type: "function_call_output", call_id: "c", output: "done" },
+      ])
+    }),
+  )
+
   it.effect("DeepSeek explicit disabled thinking stays off for named tool choice without altering normal effort", () =>
     Effect.gen(function* () {
       const selected = OpenAIResponses.route.with({ provider: "deepseek", endpoint: { baseURL: "https://api.deepseek.com" } }).model({

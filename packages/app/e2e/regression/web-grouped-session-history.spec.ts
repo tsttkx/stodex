@@ -188,7 +188,8 @@ test("a directory can discover older Windows aliases beyond the global first pag
   await expect(row(page, root.id)).toBeVisible()
   await expect(row(page, alias.id)).toHaveCount(0)
   await expect.poll(() => state.lists.some((url) => url.searchParams.get("directory") === root.directory)).toBe(true)
-  await group(page, "d:/repo/app").locator('[data-action="history-directory-more"]').click()
+  await expect(group(page, "d:/repo/app").locator('[data-action="history-directory-more"]')).toHaveCount(0)
+  await page.locator('[data-action="history-session-more"]').click()
   await expect(row(page, alias.id)).toBeVisible()
   await expect(group(page, "d:/repo/app").locator('[data-action="history-session-select"]')).toHaveCount(2)
   await expect(row(page, root.id)).toHaveCount(1)
@@ -271,13 +272,13 @@ test("deleting every conversation clears known directory groups and keeps the em
       payload: { type: "session.deleted", properties: { info } },
     })),
   )
-  await expect(page.locator(`${panel} [data-component="web-history-directory"]`)).toHaveCount(0)
+  await expect(page.locator(`${panel} [data-action="history-directory-more"]`)).toHaveCount(0)
   await expect(page.locator(`${panel} [data-action="history-session-select"]`)).toHaveCount(0)
   await expect(page.locator(panel).getByText("Nothing here yet", { exact: true })).toBeVisible()
   await page.reload()
   await page.locator('[data-action="history-projects"]').click()
   await expect(page.locator(panel).getByText("Nothing here yet", { exact: true })).toBeVisible()
-  await expect(page.locator(`${panel} [data-component="web-history-directory"]`)).toHaveCount(0)
+  await expect(page.locator(`${panel} [data-action="history-directory-more"]`)).toHaveCount(0)
   await expect(page.locator(`${panel} [data-action="history-session-select"]`)).toHaveCount(0)
 })
 
@@ -330,9 +331,7 @@ test("a failed directory request retries independently while other conversation 
   await expect(row(page, root.id)).toBeVisible()
 })
 
-test("directory discovery reports a failed global next page inside the requesting group and retries it", async ({
-  page,
-}) => {
+test("directory discovery reports a failed global next page in the global history and retries it", async ({ page }) => {
   const state = await setup(page)
   const response = { failed: true, nextRequests: 0 }
   await page.route(
@@ -365,8 +364,9 @@ test("directory discovery reports a failed global next page inside the requestin
   await group(page, "d:/repo/app").locator('[data-action="history-directory-toggle"]').click()
   await expect(row(page, root.id)).toBeVisible()
   const directory = group(page, "d:/repo/app")
-  await directory.locator('[data-action="history-directory-more"]').click()
-  await expect(directory.getByRole("alert")).toBeVisible()
+  await expect(directory.locator('[data-action="history-directory-more"]')).toHaveCount(0)
+  await page.locator('[data-action="history-session-more"]').click()
+  await expect(page.locator(panel).getByRole("alert")).toBeVisible()
   await expect(row(page, alias.id)).toHaveCount(0)
   await expect(row(page, root.id)).toHaveAttribute("aria-current", "page")
   await expect(group(page, "d:/another/app")).toBeVisible()
@@ -374,14 +374,70 @@ test("directory discovery reports a failed global next page inside the requestin
   await expect(page.locator(panel).getByText("Nothing here yet", { exact: true })).toHaveCount(0)
   response.failed = false
   const requests = response.nextRequests
-  await directory.locator('[data-action="history-directory-retry"]').click()
+  await page.locator('[data-action="history-session-retry"]').click()
   await expect(row(page, alias.id)).toBeVisible()
   expect(response.nextRequests).toBeGreaterThan(requests)
-  await expect(directory.getByRole("alert")).toHaveCount(0)
+  await expect(page.locator(panel).getByRole("alert")).toHaveCount(0)
   await expect(directory.locator('[data-action="history-directory-more"]')).toHaveCount(0)
   await expect(row(page, root.id)).toHaveAttribute("aria-current", "page")
   await expect(directory.locator('[data-action="history-session-select"]')).toHaveCount(2)
   await expect(group(page, "d:/repo/app/tools")).toBeVisible()
+})
+
+test("project rows show five conversations then reveal more, and create a draft in the selected project", async ({
+  page,
+}, info) => {
+  const state = await setup(page)
+  state.records.splice(
+    0,
+    state.records.length,
+    ...Array.from({ length: 7 }, (_, i) =>
+      session({
+        ...root,
+        id: `ses_project_${i}`,
+        title: `Project conversation ${i + 1}`,
+        time: { created: 100 - i, updated: 100 - i },
+      }),
+    ),
+    other,
+  )
+  await page.goto(href("ses_project_0"))
+  await page.locator('[data-action="history-projects"]').click()
+  const project = group(page, "d:/repo/app")
+  await project.locator('[data-action="history-directory-toggle"]').click()
+  await expect(project.locator('[data-action="history-session-select"]')).toHaveCount(5)
+  const more = project.locator('[data-action="history-directory-more"]')
+  await expect(more).toBeVisible()
+  await more.hover()
+  await more.click()
+  await expect(project.locator('[data-action="history-session-select"]')).toHaveCount(7)
+  await expect(more).toHaveCount(0)
+  await group(page, "d:/another/app").locator('[data-action="history-directory-toggle"]').click()
+  await expect(group(page, "d:/another/app").locator('[data-action="history-directory-more"]')).toHaveCount(0)
+  await project.locator(".web-history-directory-heading").hover()
+  await page.screenshot({ path: info.outputPath("project-history.png") })
+  await project.locator('[data-action="history-directory-new"]').click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+  await expect(page.locator(".web-welcome h1")).toContainText("app")
+  await expect(page.locator('[data-action="prompt-project"]')).toContainText("app")
+  await expect(page.locator(".web-new-session-computer")).toHaveText("This computer")
+  await expect(page.locator(".web-welcome-mark path")).toHaveCSS("fill", "rgb(188, 188, 188)")
+  await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
+  const tip = page.locator('[data-component="provider-tip"]')
+  await expect(tip).toBeVisible()
+  const tipBox = await tip.boundingBox()
+  const composerBox = await page.locator('[data-component="session-new-composer"]').boundingBox()
+  expect(tipBox!.y).toBeGreaterThanOrEqual(composerBox!.y + composerBox!.height)
+  await expect(page.locator('[data-component="session-timeline"]')).toHaveCount(0)
+  const draft = await page.evaluate(() => {
+    const id = new URL(location.href).searchParams.get("draftId")
+    return JSON.parse(localStorage.getItem("stodex.window.browser.dat:tabs") ?? "[]").find(
+      (tab: { draftID: string }) => tab.draftID === id,
+    )
+  })
+  expect(draft.directory).toBe(root.directory)
+  expect(draft.server).toBe(fixture.serverKey)
+  await page.screenshot({ path: info.outputPath("project-new-session.png") })
 })
 
 test("recent rows keep their DOM and scroll position when session metadata refreshes", async ({ page }) => {
@@ -458,9 +514,11 @@ async function setup(page: Page) {
       })
     },
   )
-  await page.addInitScript(() => {
+  await page.addInitScript((server) => {
+    if (!localStorage.getItem("stodex.global.dat:server"))
+      localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-  })
+  }, fixture.serverKey)
   return state
 }

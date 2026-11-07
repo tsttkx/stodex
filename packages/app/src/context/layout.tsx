@@ -78,7 +78,7 @@ export type LocalProject = Partial<Project> & { worktree: string; expanded: bool
 export type HomeProjectSelection = { server: ServerConnection.Key; directory?: string }
 
 export type ReviewDiffStyle = "unified" | "split"
-export type ReviewChangeMode = "git" | "branch" | "turn"
+export type ReviewChangeMode = "git" | "branch" | "turn" | "session"
 export type ReviewPanelSource = "context-button" | "other"
 
 export type LayoutRoute =
@@ -114,6 +114,7 @@ const normalizeSessionTabList = (path: ReturnType<typeof createPathHelpers> | un
 const normalizeStoredSessionTabs = (key: string, tabs: SessionTabs) => {
   const path = sessionPath(key)
   return {
+    ...(tabs.reviewOpened && { reviewOpened: true }),
     all: normalizeSessionTabList(path, tabs.all),
     active: tabs.active ? normalizeSessionTab(path, tabs.active) : tabs.active,
   }
@@ -226,6 +227,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
             if (!isRecord(tabs) || !Array.isArray(tabs.all)) return [key, tabs]
 
             const current = {
+              reviewOpened: tabs.reviewOpened === true,
               all: tabs.all.filter((tab): tab is string => typeof tab === "string"),
               active: typeof tabs.active === "string" ? tabs.active : undefined,
             }
@@ -791,7 +793,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         const s = createMemo(() => store.sessionView[key()] ?? { scroll: {} })
         const reviewMode = createMemo(() => {
           const mode = s().reviewMode
-          if (mode === "git" || mode === "branch" || mode === "turn") return mode
+          if (mode === "git" || mode === "branch" || mode === "turn" || mode === "session") return mode
         })
         const reviewFile = createMemo(() => {
           const file = s().reviewFile
@@ -977,25 +979,30 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         const tabs = createMemo(() => store.sessionTabs[key()] ?? { all: [] })
         const normalize = (tab: string) => normalizeSessionTab(path(), tab)
         const normalizeAll = (all: string[]) => normalizeSessionTabList(path(), all)
-        const apply = (session: string, next: ReturnType<typeof openSessionTab>) => {
+        const apply = (session: string, next: ReturnType<typeof openSessionTab>, closed?: string) => {
+          const previous = store.sessionTabs[session]
+          const reviewOpened = closed !== "review" &&
+            (next.tabs.active === "review" || previous?.active === "review" || previous?.reviewOpened)
           batch(() => {
-            setStore("sessionTabs", session, next.tabs)
+            setStore("sessionTabs", session, { ...next.tabs, reviewOpened: reviewOpened || undefined })
             setEphemeral("sessionTabPreview", session, next.preview)
           })
         }
         return {
           tabs,
+          showReviewTab: createMemo(() => !!tabs().reviewOpened || tabs().active === "review" || !tabs().all.includes("sources")),
           active: createMemo(() => tabs().active),
           all: createMemo(() => tabs().all.filter((tab) => tab !== "review")),
           preview: createMemo(() => ephemeral.sessionTabPreview[key()]),
           setActive(tab: string | undefined) {
             const session = key()
             const next = tab ? normalize(tab) : tab
-            if (!store.sessionTabs[session]) {
-              setStore("sessionTabs", session, { all: [], active: next })
-            } else {
-              setStore("sessionTabs", session, "active", next)
-            }
+            setStore("sessionTabs", session, (current) => ({
+              ...current,
+              all: current?.all ?? [],
+              active: next,
+              ...((next === "review" || current?.active === "review") && { reviewOpened: true }),
+            }))
           },
           setAll(all: string[]) {
             const session = key()
@@ -1037,6 +1044,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
             apply(
               session,
               closeSessionTab({ tabs: current, preview: ephemeral.sessionTabPreview[session] }, normalize(tab)),
+              tab,
             )
           },
           move(tab: string, to: number) {

@@ -19,7 +19,7 @@ export function createTimelineModel(input: {
   let refreshFrame: number | undefined
   let refreshTimer: number | undefined
 
-  const [resource] = createResource(
+  const [resource, { refetch }] = createResource(
     () => input.sessionID(),
     (id) => {
       clearRefresh()
@@ -34,7 +34,7 @@ export function createTimelineModel(input: {
           refreshTimer = undefined
           if (input.sessionID() !== id) return
           untrack(() => {
-            if (stale) void sync().session.sync(id, { force: true })
+            if (stale) void sync().session.sync(id, { force: true }).catch(() => {})
           })
         }, 0)
       })
@@ -88,6 +88,7 @@ export function createTimelineModel(input: {
     messages,
     ready,
     resource,
+    refetch,
     userMessages,
     visibleUserMessages,
   }

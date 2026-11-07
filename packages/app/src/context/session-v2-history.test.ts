@@ -121,6 +121,71 @@ test.each(["synthetic", "shell"] as const)("native %s user boundaries do not loa
   expect(page.cursor).toBe("projected=older")
 })
 
+test.each([undefined, "parent"])("a hidden workflow input cannot orphan its visible answer (parent: %s)", async (parentID) => {
+  const saved = { type: "assistant", id: "answer", time: { created: 3 }, agent: "general",
+    model: { providerID: "provider", id: "model" }, content: [] }
+  const hidden = { type: "user", id: "msg_workflow_notification_1", time: { created: 2 }, text: "internal",
+    metadata: { workflowNotification: true, taskNotification: true, workflowInteractionNotification: true,
+      origin: { kind: "task-notification" } } }
+  const client = serve((request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith("/api/")) return response([])
+    expect(url.searchParams.get("promptLimit")).toBe("32")
+    return url.searchParams.has("cursor")
+      ? response({ data: [{ type: "user", id: "prompt", text: "Question", time: { created: 1 } }], cursor: {} })
+      : response({ data: [saved, hidden], cursor: { next: "older" } })
+  })
+  const result = await loadSessionV2Page(client, { ...session, parentID }, 2)
+  expect(result.items.map((item) => item.info.id)).toEqual(["prompt", "answer"])
+  expect(result.items[1].info).toMatchObject({ parentID: "prompt" })
+})
+
+test.each([undefined, "parent"])("older hosts retain the exact turn and older cursor (parent: %s)", async (parentID) => {
+  const client = serve((request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith("/api/")) return response([])
+    const cursor = url.searchParams.get("cursor")
+    const count = Number(url.searchParams.get("limit"))
+    const start = Number(cursor ?? 0)
+    const records = [
+      { id: "final", type: "synthetic", time: { created: 4 }, text: "Final", sessionID: session.id },
+      { id: "step", type: "synthetic", time: { created: 3 }, text: "Step", sessionID: session.id },
+      { id: "question", type: "user", time: { created: 2 }, text: "Question" },
+      { id: "older", type: "user", time: { created: 1 }, text: "Older" },
+    ]
+    return response({ data: records.slice(start, start + count), cursor: { next: String(start + count) } })
+  })
+  const page = await loadSessionV2Page(client, { ...session, parentID }, 2)
+  expect(page.items.map((item) => item.info.id)).toEqual(["question", "step", "final"])
+  expect(page.cursor).toBe("projected=3")
+})
+
+test.each([undefined, "parent"])("long latest turns use bounded prompt pages without loading older turns (parent: %s)", async (parentID) => {
+  const records = [
+    ...Array.from({ length: 45 }, (_, i) => ({
+      type: "synthetic", id: `step_${i}`, sessionID: session.id, text: `Step ${i}`, time: { created: 50 - i },
+    })),
+    { type: "user", id: "question", text: "Question", time: { created: 2 } },
+    { type: "user", id: "older", text: "Older turn", time: { created: 1 } },
+  ]
+  const cursors: number[] = []
+  const client = serve((request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith("/api/")) return response([])
+    const start = Number(url.searchParams.get("cursor") ?? 0)
+    cursors.push(start)
+    expect(url.searchParams.get("promptLimit")).toBe("32")
+    const end = Math.min(start + 32, 46)
+    return response({ data: records.slice(start, end), cursor: { next: String(end) } })
+  })
+  const page = await loadSessionV2Page(client, { ...session, parentID }, 2)
+  expect(cursors).toEqual([0, 32])
+  expect(page.items).toHaveLength(46)
+  expect(page.items[0].info.id).toBe("question")
+  expect(page.items.slice(1).every((item) => item.info.role === "assistant" && item.info.parentID === "question")).toBe(true)
+  expect(page.cursor).toBe("projected=46")
+})
+
 function serve(fetch: (request: Request) => Response | Promise<Response>) {
   const server = Bun.serve({
     port: 0,

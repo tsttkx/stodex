@@ -1,4 +1,21 @@
 import { decodeFilePath } from "@/context/file/path"
+import type { Part } from "@stodex-ai/sdk/v2"
+
+export function recordedFilePaths(parts: readonly Part[]) {
+  return parts.flatMap(part => {
+    if (part.type !== "tool" || part.state.status !== "completed") return []
+    const input = part.state.input
+    const paths = [input.path, input.filePath, input.file_path].filter((path): path is string => typeof path === "string")
+    // Older shell-based deliveries have no file metadata. Reuse only literal,
+    // quoted absolute paths from completed commands; never evaluate shell text.
+    if (part.tool === "bash" && typeof input.command === "string") {
+      for (const match of input.command.matchAll(/(["'])((?:[a-z]:[\\/]|\/)[^\r\n"']+)\1/gi)) {
+        if (!/[$`]/.test(match[2]!)) paths.push(match[2]!)
+      }
+    }
+    return paths
+  })
+}
 
 export function localFileLink(href: string, directory: string) {
   if (!href || /[\u0000-\u001f]/.test(href) || href.startsWith("#")) return
@@ -20,6 +37,29 @@ export function localFileLink(href: string, directory: string) {
 
 export function fileExtension(path: string) {
   return path.split(".").at(-1)?.toLowerCase() ?? ""
+}
+
+// Only use paths already recorded by this session. A basename alone must never
+// guess a directory outside the project, or choose between duplicate filenames.
+export function knownFileLink(text: string, paths: readonly string[], directory: string) {
+  const literal = text.replace(/\\/g, "/")
+  const target = localFileLink(text, directory) ??
+    (/^(?:[a-z]:\/|\/)[^\u0000-\u001f]+\.[a-z\d]{1,12}$/i.test(literal) &&
+      !literal.startsWith("//") && !literal.split("/").includes("..") ? literal : undefined)
+  if (!target) return
+  const windows = /^[a-z]:/i.test(directory)
+  const canonical = (value: string) => windows ? value.toLowerCase() : value
+  const matches = new Map<string, string>()
+  for (const input of paths) {
+    const path = input.replace(/\\/g, "/")
+    if (/[\u0000-\u001f]/.test(path) || path.split("/").includes("..") || path.startsWith("//")) continue
+    const relative = localFileLink(path, directory)
+    if (!relative && !/^(?:[a-z]:\/|\/)[^\u0000-\u001f]+\.[a-z\d]{1,12}$/i.test(path)) continue
+    if (canonical(relative ?? path) !== canonical(target) &&
+      (target.includes("/") || canonical(path.split("/").at(-1)!) !== canonical(target))) continue
+    matches.set(canonical(relative ?? path), relative ?? path)
+  }
+  return matches.size === 1 ? [...matches.values()][0] : undefined
 }
 
 // Document links are relative to the document, but must stay inside its workspace.

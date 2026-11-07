@@ -39,6 +39,10 @@ describe("Web task titles", () => {
     expect(isDefaultSessionTitle("New session", "Other title")).toBe(true)
     expect(isDefaultSessionTitle("New session", { title: "New session" })).toBe(true)
     expect(isDefaultSessionTitle(undefined)).toBe(true)
+    for (const title of ["hi", "Hi!", "hello", "你好", "Respond to greeting"]) {
+      expect(isDefaultSessionTitle(title)).toBe(true)
+      expect(isDefaultSessionTitle(title, title)).toBe(false)
+    }
   })
 
   test("normalizes whitespace and truncates without splitting surrogate pairs", () => {
@@ -77,6 +81,25 @@ describe("Web task titles", () => {
       Response.json({ data: [{ type: "user", text: "", files: [{ name: "方案.png" }] }], cursor: {} }),
     )
     expect(await loadWebSessionTitle(server.client, { id: "session" })).toBe("方案.png")
+  })
+
+  test("skips greetings across pages and uses the first actual task", async () => {
+    using server = await fixture((request) => Response.json(
+      new URL(request.url).searchParams.has("cursor")
+        ? { data: [{ type: "user", text: "检查订单接口重复扣款" }], cursor: {} }
+        : { data: [{ type: "user", text: "hi" }, { type: "user", text: "你好！" }], cursor: { next: "task" } },
+    ))
+    expect(await loadWebSessionTitle(server.client, { id: "session" })).toBe("检查订单接口重复扣款")
+  })
+
+  test("keeps greeting-only chats unnamed without using assistant replies as their task", async () => {
+    using server = await fixture(() => Response.json({
+      data: [{ type: "user", text: "hi" }, { type: "assistant", text: "What can I do for you?" }], cursor: {},
+    }))
+    expect(await loadWebSessionTitle(server.client, { id: "session" })).toBe("")
+    expect(taskTitle("你好！")).toBe("")
+    expect(taskTitle("/exit")).toBe("")
+    expect(taskTitle("hi，帮我检查登录错误")).toBe("hi，帮我检查登录错误")
   })
 
   test("legacy absence can fall back without swallowing server errors", async () => {

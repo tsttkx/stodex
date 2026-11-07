@@ -6,7 +6,7 @@ import { BULLET_OPERATOR } from '../../../constants/figures.js';
 import { Text } from '../../../ink.js';
 import { filterToolProgressMessages, type Tool, type Tools } from '../../../Tool.js';
 import type { ProgressMessage } from '../../../types/message.js';
-import { INTERRUPT_MESSAGE_FOR_TOOL_USE, isClassifierDenial, PLAN_REJECTION_PREFIX, REJECT_MESSAGE_WITH_REASON_PREFIX } from '../../../utils/uiMessages.js';
+import { classifierDenialReason, INTERRUPT_MESSAGE_FOR_TOOL_USE, PLAN_REJECTION_PREFIX, REJECT_MESSAGE_WITH_REASON_PREFIX } from '../../../utils/uiMessages.js';
 import { FallbackToolUseErrorMessage } from '../../FallbackToolUseErrorMessage.js';
 import { InterruptedByUser } from '../../InterruptedByUser.js';
 import { MessageResponse } from '../../MessageResponse.js';
@@ -27,7 +27,6 @@ export function UserToolErrorMessage(t0: Props): React.ReactNode {
   2: (string);
   4: (React.JSX.Element);
   5: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
-  6: (React.JSX.Element) | typeof MEMO_CACHE_SENTINEL;
 };
   const {
     progressMessagesForMessage,
@@ -77,15 +76,9 @@ export function UserToolErrorMessage(t0: Props): React.ReactNode {
     }
     return t1;
   }
-  if (typeof param.content === "string" && isClassifierDenial(param.content)) {
-    let t1;
-    if ($[6] === MEMO_CACHE_SENTINEL) {
-      t1 = <MessageResponse height={1}><Text dimColor={true}>Denied by auto mode classifier {BULLET_OPERATOR} /feedback if incorrect</Text></MessageResponse>;
-      $[6] = t1;
-    } else {
-      t1 = $[6];
-    }
-    return t1;
+  const denial = typeof param.content === "string" ? classifierDenialReason(param.content) : undefined;
+  if (denial !== undefined) {
+    return <MessageResponse><Text dimColor>Denied by auto mode classifier{denial && `: ${denial}`} {BULLET_OPERATOR} /feedback if incorrect</Text></MessageResponse>;
   }
   let t1;
   if ($[7] !== isTranscriptMode || $[8] !== param.content || $[9] !== progressMessagesForMessage || $[10] !== tool || $[11] !== tools || $[12] !== verbose) {

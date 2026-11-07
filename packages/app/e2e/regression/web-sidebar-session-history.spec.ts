@@ -25,6 +25,7 @@ for (const handoff of [false, true]) {
     const state = await setup(page)
     const target = handoff ? `http://localhost:${new URL(fixture.serverKey).port}` : fixture.serverKey
     const stream = await installSseTransport(page, { server: fixture.serverKey })
+    const connections: string[] = []
     let status: "busy" | "retry" | "idle" = "busy"
     await page.route("**/session/status*", (route) =>
       route.fulfill({
@@ -42,6 +43,7 @@ for (const handoff of [false, true]) {
     await page.route("**/web/session/*/connect", (route) => {
       const url = new URL(route.request().url())
       const owner = url.pathname.includes(other.id) ? target : fixture.serverKey
+      connections.push(owner)
       return route.fulfill({
         json: {
           connection:
@@ -60,7 +62,9 @@ for (const handoff of [false, true]) {
     const ring = () => row(page, root.id).locator(".web-running-ring")
     await expect(ring()).toBeVisible()
     await row(page, other.id).click()
-    await expect(page).toHaveURL(href(other.id, target))
+    // Host handoff changes the execution connection, not the stable Web bookmark.
+    await expect(page).toHaveURL(href(other.id))
+    await expect.poll(() => connections.includes(target)).toBe(true)
     await expect(row(page, other.id)).toHaveAttribute("aria-current", "page")
     await expect(ring()).toBeVisible()
     await expect(row(page, other.id).locator(".web-running-ring")).toHaveCount(0)
@@ -350,6 +354,31 @@ test("sidebar metadata failure offers Retry without pretending history is empty"
   await expect(row(page, other.id)).toBeVisible()
   await expect(retry).toBeHidden()
   expect(state.writes).toEqual([])
+})
+
+test("sidebar replaces automatic greetings with task summaries and preserves a manual hi title", async ({ page }, testInfo) => {
+  const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
+  const state = await setup(page)
+  const automatic = session({ ...other, id: "ses_greeting_automatic", title: "hi" })
+  const manual = session({ ...other, id: "ses_greeting_manual", title: "hi", metadata: { manualTitle: "hi" } })
+  state.records.splice(0, state.records.length, root, automatic, manual)
+  await page.goto(href(root.id))
+  await transport.waitForConnection()
+  await expandHistorySession(row(page, automatic.id))
+  await expect(row(page, automatic.id)).toHaveText(/新建会话|New session/)
+  await expect(row(page, manual.id)).toHaveText("hi")
+  automatic.title = "修复登录按钮无响应"
+  await transport.send({
+    directory: automatic.directory,
+    payload: { id: "evt_task_title", type: "session.updated", properties: { info: automatic } },
+  })
+  await expect(row(page, automatic.id)).toHaveText(automatic.title)
+  await page.reload()
+  await expandHistorySession(row(page, automatic.id))
+  await expect(row(page, automatic.id)).toHaveText(automatic.title)
+  await expect(row(page, manual.id)).toHaveText("hi")
+  expect(state.writes).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath("greeting-title.png") })
 })
 
 test("sidebar applies created, renamed and deleted conversation events without reload", async ({ page }) => {

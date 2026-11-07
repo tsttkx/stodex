@@ -27,6 +27,45 @@ await plugin({
 const { Timeline } = await import("../src/pages/session/timeline/rows")
 const { createTimelineProjection } = await import("../src/pages/session/timeline/projection")
 
+test("Web response actions finish the whole turn after trailing tools and changed files", () => {
+  const message = assistant("final", 2, 10)
+  const parts: Part[] = [
+    { id: "text", sessionID: "session", messageID: "final", type: "text", text: "Opening the result for verification" },
+    {
+      id: "browser",
+      sessionID: "session",
+      messageID: "final",
+      type: "tool",
+      tool: "webfetch",
+      callID: "browser",
+      state: {
+        status: "completed",
+        input: { url: "https://example.com" },
+        output: "Verified",
+        title: "Browser",
+        metadata: {},
+        time: { start: 5, end: 9 },
+      },
+    },
+  ]
+  const request = {
+    ...user,
+    summary: { diffs: [{ file: "src/a.ts", before: "", after: "const a = 1", additions: 1, deletions: 0 }] },
+  }
+  const project = (web: boolean, status: "busy" | "idle") =>
+    Timeline.constructMessageRows(request, (id) => (id === "final" ? parts : []), [message], 0, true, status, true, web)
+  expect(project(true, "idle").map((row) => row._tag)).toEqual([
+    "UserMessage",
+    "AssistantPart",
+    "Process",
+    "DiffSummary",
+    "Footer",
+  ])
+  expect(project(true, "idle").at(-1)).toMatchObject({ messageID: "final", partID: "text" })
+  expect(project(true, "busy").some((row) => row._tag === "Footer")).toBe(false)
+  expect(project(false, "idle").some((row) => row._tag === "Footer")).toBe(false)
+})
+
 const user: UserMessage = {
   id: "user",
   sessionID: "session",
@@ -48,6 +87,39 @@ const assistant = (id: string, created: number, completed?: number): AssistantMe
   path: { cwd: "/project", root: "/project" },
   cost: 0,
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+})
+
+test("a background notification continuation keeps one footer and correct row indexes", () => {
+  createRoot((dispose) => {
+    const notice = { ...user, id: "msg_task_notification_review", time: { created: 4 } }
+    const first = assistant("first", 2, 3)
+    const last = { ...assistant("last", 5, 6), parentID: notice.id }
+    const projection = createTimelineProjection({
+      messages: () => [user, first, notice, last],
+      userMessages: () => [user, notice],
+      parts: (id): Part[] => [
+        {
+          id: `text_${id}`,
+          sessionID: "session",
+          messageID: id,
+          type: "text",
+          text:
+            id === notice.id
+              ? '<task-notification><task-id>task_review</task-id><status>completed</status><summary>Agent "Review" completed</summary></task-notification>'
+              : `Visible ${id}`,
+        },
+      ],
+      status: () => ({ type: "idle" }),
+      showReasoningSummaries: () => true,
+      groupProcess: () => true,
+    })
+    expect(projection.rows().filter((row) => row._tag === "Footer")).toEqual([
+      expect.objectContaining({ messageID: last.id, userMessageID: notice.id }),
+    ])
+    expect(projection.rows()[projection.messageLastRowIndex().get(notice.id)!]._tag).toBe("Footer")
+    expect(projection.rows().filter((row) => row._tag === "AssistantPart")).toHaveLength(2)
+    dispose()
+  })
 })
 const reasoning = (messageID: string, id: string, text: string, start: number, end?: number): ReasoningPart => ({
   id,

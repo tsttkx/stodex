@@ -1,4 +1,4 @@
-import { createMemo, lazy, Match, Show, Suspense, Switch } from "solid-js"
+import { createEffect, createMemo, lazy, Match, Show, Suspense, Switch } from "solid-js"
 import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { fileExtension, previewImageSource } from "@/utils/web-file-link"
@@ -15,6 +15,9 @@ export default function WebFilePreview(props: { path: string }) {
   const content = () => state()?.content
   const extension = () => fileExtension(props.path)
   const pdf = () => extension() === "pdf" || content()?.mimeType === "application/pdf"
+  createEffect(() => {
+    if (pdf()) void WebPdfPreview.preload().catch(() => {})
+  })
   const text = createMemo(() => {
     const current = content()
     if (!current || pdf()) return ""
@@ -23,7 +26,7 @@ export default function WebFilePreview(props: { path: string }) {
     if (!current.mimeType?.startsWith("text/")) return ""
     return new TextDecoder().decode(Uint8Array.from(atob(current.content), (value) => value.charCodeAt(0)))
   })
-  const blob = createMemo(() => (content() ? filePreviewBlob(props.path, content()!) : undefined))
+  const blob = createMemo(() => (pdf() && content() ? filePreviewBlob(props.path, content()!) : undefined))
   const image = createMemo(() => {
     const current = content()
     return current ? previewImageSource(current) : undefined

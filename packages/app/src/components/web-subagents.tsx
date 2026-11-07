@@ -1,4 +1,4 @@
-import { Popover } from "@kobalte/core/popover"
+import { WebSessionDetailsPopover } from "./web-session-details-popover"
 import { createEffect, createMemo, For, lazy, on, onCleanup, Show, Suspense } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
@@ -35,7 +35,10 @@ type Props = {
   panelMount?: HTMLElement
   onKindChange?: (kind: "subagents" | "workflows") => void
   onOpenChange: (open: boolean) => void
+  onOpenSources: () => void
   onOpenReview: () => void
+  onChangesVisible: (visible: boolean) => void
+  changes: () => readonly { additions: number; deletions: number }[]
   onOpenFile: (path: string) => void
 }
 
@@ -54,7 +57,10 @@ export function WebSubagents(props: Props) {
               onKindChange={props.onKindChange}
               panelMount={props.panelMount}
               onOpenChange={props.onOpenChange}
+              onOpenSources={props.onOpenSources}
               onOpenReview={props.onOpenReview}
+              changes={props.changes}
+              onChangesVisible={props.onChangesVisible}
               onOpenFile={props.onOpenFile}
               current={() => owner() === key}
             />
@@ -70,7 +76,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
   const mount = useTitlebarRightMount("stodex-session-details-toggle")
   const [state, setState] = createStore({
     popup: false,
-    keyboard: false,
+    changesExpanded: true,
     selected: undefined as WebSubagent | undefined,
     limit: 10,
     workflow: "",
@@ -80,28 +86,14 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     inlineMount: undefined as HTMLDivElement | undefined,
   })
   const cardVisible = () => state.popup
+  createEffect(() => props.onChangesVisible(state.popup && state.changesExpanded))
+  onCleanup(() => props.onChangesVisible(false))
   const workflows = createWebWorkflowQuery({
     ...props,
     enabled: () => !state.workflow && (cardVisible() || props.opened),
   })
   let panel: HTMLElement | undefined
   let cardToggle: HTMLButtonElement | undefined
-  let cardElement: HTMLDivElement | undefined
-  createEffect(() => {
-    if (!state.popup) return
-    // Listen immediately: the popover's deferred outside listener can miss a rapid second click.
-    const dismiss = (event: PointerEvent) => {
-      if (!(event.target instanceof Element)) return
-      if (
-        cardElement?.contains(event.target) ||
-        event.target.closest('[data-action="subagents-menu"], [role="menu"], [role="dialog"]')
-      )
-        return
-      setState("popup", false)
-    }
-    document.addEventListener("pointerdown", dismiss, true)
-    onCleanup(() => document.removeEventListener("pointerdown", dismiss, true))
-  })
   const tasks = useQuery(() => ({
     queryKey: [props.sdk.scope, props.sdk.directory, "web-subagents", props.sessionID],
     queryFn: async ({ signal }) => {
@@ -222,6 +214,16 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       }))
       .toSorted((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
   })
+  const countLabel = createMemo(() => {
+    const entries = subagentEntries()
+    const active = entries.filter(entry => entry.active).length
+    const done = entries.length - active
+    if (!done) return active + " " + language.t("web.subagents.active")
+    if (!active && entries.every(entry => entry.task.outcome?.status === "completed"))
+      return language.t("web.subagents.completedCount", { count: done })
+    if (!active) return done + " " + language.t("web.subagents.done")
+    return language.t("web.subagents.count", { active, done })
+  })
   const entries = createMemo(() =>
     (props.kind ?? state.kind) === "workflows"
       ? workflows
@@ -282,9 +284,11 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     })
   }
   const open = (kind: "subagents" | "workflows" = "subagents") => {
-    setState({ popup: false, selected: undefined, workflow: "", kind })
+    if (kind === "subagents" && subagentEntries().length) void Detail.preload().catch(() => {})
+    setState({ selected: undefined, workflow: "", kind })
     props.onKindChange?.(kind)
     props.onOpenChange(true)
+    if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
     queueMicrotask(() => panel?.focus({ preventScroll: true }))
   }
   const card = () => (
@@ -293,14 +297,20 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       sync={props.sync}
       sessionID={props.sessionID}
       visible={cardVisible()}
-      onDismiss={() => setState("popup", false)}
+      changesExpanded={state.changesExpanded}
+      onToggleChanges={() => setState("changesExpanded", (value) => !value)}
+      changes={props.changes}
+      onOpenSources={() => {
+        props.onOpenSources()
+        if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
+      }}
       onOpenReview={() => {
-        setState("popup", false)
         props.onOpenReview()
+        if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
       }}
       onOpenFile={(path) => {
-        setState("popup", false)
         props.onOpenFile(path)
+        if (!window.matchMedia("(min-width: 768px)").matches) setState("popup", false)
       }}
     >
       <Suspense>
@@ -318,10 +328,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
           <span>
             {queryError() && !subagentEntries().length
               ? language.t("web.subagents.title")
-              : language.t("web.subagents.count", {
-                  active: subagentEntries().filter((entry) => entry.active).length,
-                  done: subagentEntries().filter((entry) => !entry.active).length,
-                })}
+              : countLabel()}
           </span>
         </button>
       </WebSessionCardSection>
@@ -460,7 +467,13 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                                 data-run-id={entry().workflow?.id}
                                 data-status={entry().workflow?.status}
                                 title={`${entry().task?.description ?? entry().workflow?.description ?? entry().name}\n${label()}`}
-                                onClick={(event) =>
+                                onPointerEnter={() => { if (entry().task) void Detail.preload().catch(() => {}) }}
+                                onFocus={() => { if (entry().task) void Detail.preload().catch(() => {}) }}
+                                onClick={(event) => {
+                                  const task = entry().task
+                                  // Start the selected transcript while its lazy view is loading.
+                                  // The view joins this read and owns errors and stale-cache refreshes.
+                                  if (task && task.state !== "preparing") void props.sync.session.sync(task.childID).catch(() => {})
                                   setState({
                                     scroll:
                                       event.currentTarget.closest(".web-subagents-list")?.scrollTop ?? state.scroll,
@@ -468,7 +481,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                                     workflow: entry().workflow?.id ?? "",
                                     selection: key,
                                   })
-                                }
+                                }}
                               >
                                 <WebSubagentIcon seed={key} />
                                 <strong>{entry().name}</strong>
@@ -534,37 +547,9 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
     <>
       <Show when={mount()}>
         <Portal mount={mount()!}>
-          <Popover
-            open={state.popup}
-            onOpenChange={(open) => setState("popup", open)}
-            placement="bottom-end"
-            gutter={10}
-          >
-            <Popover.Trigger
-              onPointerDown={() => setState("keyboard", false)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") setState("keyboard", true)
-              }}
-              class="web-header-button web-session-card-toggle"
-              data-action="subagents-menu"
-              aria-label={language.t("web.sessionCard.title")}
-              aria-expanded={cardVisible()}
-            >
-              <WebSessionCardIcon kind="details" />
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content
-                ref={cardElement}
-                class="web-subagents-popover web-session-card-popup"
-                onOpenAutoFocus={(event) => {
-                  if (!state.keyboard) event.preventDefault()
-                }}
-                aria-label={language.t("web.sessionCard.title")}
-              >
-                {card()}
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover>
+          <WebSessionDetailsPopover open={state.popup} onOpenChange={(value) => setState("popup", value)}>
+            {card()}
+          </WebSessionDetailsPopover>
         </Portal>
       </Show>
       <div class="web-subagents-inline" ref={(element) => setState("inlineMount", element)} />

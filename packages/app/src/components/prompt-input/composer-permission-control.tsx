@@ -28,6 +28,7 @@ export function ComposerPermissionControl(props: { sessionID?: string }) {
         variant="ghost-muted"
         size="normal"
         data-action="prompt-permission"
+        data-mode={mode()}
         aria-label={language.t("settings.permissions.title")}
         aria-busy={permission.saving(props.sessionID, sdk().directory)}
         disabled={managed() || permission.saving(props.sessionID, sdk().directory)}

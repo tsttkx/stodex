@@ -1,10 +1,12 @@
-import { createEffect, createMemo, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, For, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useParams } from "@solidjs/router"
 import { createMediaQuery } from "@solid-primitives/media"
+import { HoverCard } from "@kobalte/core/hover-card"
 import { useQueryClient } from "@tanstack/solid-query"
-import { Popover } from "@kobalte/core/popover"
+import { WebSessionDetailsPopover } from "./web-session-details-popover"
+import { createSessionHeaderOverlay, dismissSessionHeaderOverlay } from "./web-session-header-overlay"
 import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { Icon } from "@stodex-ai/ui/v2/icon"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
@@ -15,6 +17,7 @@ import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { useGlobal } from "@/context/global"
 import { useTabs } from "@/context/tabs"
+import { decodeFilePath } from "@/context/file/path"
 import { ServerConnection } from "@/context/server"
 import { archiveHomeSession } from "@/pages/home-session-archive"
 import { formatServerError } from "@/utils/server-errors"
@@ -43,13 +46,43 @@ export function WebSessionHeader() {
   const panel = useSessionLayout()
   const browserTabs = createMemo(() => panel.tabs().all().filter(tab => tab.startsWith("browser:")))
   const browserOpen = () => browserTabs().length > 0 && panel.view().reviewPanel.opened()
+  const openTabs = createMemo(() => {
+    if (!params.id || !desktop()) return []
+    const tabs = panel.tabs().all()
+    if (!tabs.length && !panel.tabs().active()) return []
+    return panel.tabs().showReviewTab() ? ["review", ...tabs] : tabs
+  })
+  const tabName = (tab: string) => {
+    if (tab === "review") return language.t("web.sessionCard.changes")
+    if (tab === "open-file" || tab === "files") return language.t("session.workbench.files")
+    if (tab === "workflows") return language.t("web.workflow.title")
+    if (tab === "sources") return language.t("web.sessionCard.sources")
+    if (tab === "subagents") return language.t("web.subagents.title")
+    if (tab.startsWith("browser:")) return language.t("web.header.newTab")
+    if (tab.startsWith("terminal:")) return language.t("terminal.title")
+    if (tab === "context") return language.t("session.tab.context")
+    const path = tab.startsWith("file://") ? decodeFilePath(tab) : tab
+    return path.split(/[\\/]/).at(-1) || path
+  }
   const context = () => global.ensureServerCtx(server().server)
   const session = () => (params.id ? context().sync.session.get(params.id) : undefined)
-  const [state, setState] = createStore({ menu: false, details: false, busy: false, keyboard: false })
+  const [state, setState] = createStore({ menu: false, details: false, preview: false, busy: false })
+  let header: HTMLDivElement | undefined
+  const menuChange = createSessionHeaderOverlay(() => header, (open) => setState("menu", open))
+  const previewChange = createSessionHeaderOverlay(() => header, (open) => setState("preview", open))
+  const openWorkbench = (tab?: string) => {
+    dismissSessionHeaderOverlay(header)
+    if (tab) panel.tabs().setActive(tab)
+    if (!panel.tabs().active()) panel.tabs().setActive(openTabs()[0])
+    panel.view().reviewPanel.open()
+  }
+  createEffect(() => {
+    if (!desktop() || panel.view().reviewPanel.opened() || !openTabs().length) previewChange(false)
+  })
   createEffect(() => {
     params.id
     server().scope
-    setState({ menu: false, details: false })
+    setState({ menu: false, details: false, preview: false })
   })
   const failure = (error: unknown) =>
     showToast({ title: language.t("common.requestFailed"), description: formatServerError(error, language.t) })
@@ -121,12 +154,12 @@ export function WebSessionHeader() {
     <Show when={mount()}>
       {(target) => (
         <Portal mount={target()}>
-          <div class="web-session-header" data-component="web-session-header">
+          <div ref={header} class="web-session-header" data-component="web-session-header">
             <MenuV2
               placement="bottom-end"
               gutter={8}
               open={state.menu}
-              onOpenChange={(value) => setState("menu", value)}
+              onOpenChange={menuChange}
             >
               <MenuV2.Trigger class="web-header-button" aria-label={language.t("common.moreOptions")}>
                 <Icon name="outline-dots" />
@@ -228,52 +261,54 @@ export function WebSessionHeader() {
               </MenuV2.Portal>
             </MenuV2>
             <div id="stodex-session-details-toggle">
-              <Popover
+              <WebSessionDetailsPopover
+                draft
+                disabled={!!params.id}
                 open={state.details}
                 onOpenChange={(value) => setState("details", value)}
-                placement="bottom-end"
-                gutter={10}
               >
-                <Popover.Trigger
-                  onPointerDown={() => setState("keyboard", false)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") setState("keyboard", true)
-                  }}
-                  class="web-header-button web-header-details-fallback"
-                  disabled={!!params.id}
-                  aria-label={language.t("web.sessionCard.title")}
-                >
-                  <WebSessionCardIcon kind="details" />
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Content
-                    class="web-subagents-popover web-session-card-popup"
-                    onOpenAutoFocus={(event) => {
-                      if (!state.keyboard) event.preventDefault()
-                    }}
-                  >
-                    <div class="web-session-card">
-                      <header>
-                        <span>
-                          {sdk()
-                            .directory.replace(/[\\/]+$/, "")
-                            .split(/[\\/]/)
-                            .at(-1)}
-                        </span>
-                      </header>
-                      <p class="web-header-empty">{language.t(params.id ? "common.loading" : "web.header.empty")}</p>
-                    </div>
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover>
+                <div class="web-session-card">
+                  <header>
+                    <span>
+                      {sdk()
+                        .directory.replace(/[\\/]+$/, "")
+                        .split(/[\\/]/)
+                        .at(-1)}
+                    </span>
+                  </header>
+                  <p class="web-header-empty">{language.t(params.id ? "common.loading" : "web.header.empty")}</p>
+                </div>
+              </WebSessionDetailsPopover>
             </div>
-            <Show when={!browserOpen()}>
+            <Show when={(!params.id || !desktop() || !panel.view().reviewPanel.opened()) && !browserOpen()}>
               <span class="web-header-divider" aria-hidden="true" />
+              <Show when={openTabs().length} fallback={
               <Tooltip value={`${language.t("web.header.newTab")} ${command.keybind("web.tab.new")}`} placement="bottom">
                 <button class="web-header-button" aria-label={language.t("web.header.newTab")} onClick={panel.openBrowserTab}>
                   <HeaderIcon kind="new" />
                 </button>
               </Tooltip>
+              }>
+                <HoverCard placement="bottom-end" gutter={6} openDelay={180} closeDelay={120}
+                  open={state.preview} onOpenChange={previewChange}>
+                  <HoverCard.Trigger as="button" type="button" role="button" class="web-header-button"
+                    aria-label={language.t("web.header.openTabs")} data-action="open-workbench-tabs"
+                    onClick={() => openWorkbench()}>
+                    <span class="web-tab-count">{openTabs().length}</span>
+                  </HoverCard.Trigger>
+                  <HoverCard.Portal>
+                    <HoverCard.Content class="web-open-tabs-menu" role="region" aria-label={language.t("web.header.openTabs")}>
+                      <div class="web-open-tabs-caption">{language.t("web.header.openTabs")}</div>
+                      <For each={openTabs()}>{tab => (
+                        <button type="button" class="web-open-tab" onClick={() => openWorkbench(tab)}>
+                          <WebSessionCardIcon kind={tab === "sources" ? "sources" : tab === "review" ? "changes" : tab.startsWith("browser:") ? "preview" : tab.startsWith("terminal:") ? "terminal" : tab === "subagents" ? "subagents" : tab === "workflows" ? "workflow" : "read"} />
+                          <span class="web-open-tab-name" title={tabName(tab)}>{tabName(tab)}</span>
+                        </button>
+                      )}</For>
+                    </HoverCard.Content>
+                  </HoverCard.Portal>
+                </HoverCard>
+              </Show>
             </Show>
           </div>
           <Show when={browserOpen() && (!params.id || !desktop()) && browserMount()}>

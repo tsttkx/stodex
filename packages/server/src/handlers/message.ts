@@ -41,8 +41,9 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
         const messages = yield* session
           .messages({
             sessionID: ctx.params.sessionID,
-            limit: ctx.query.limit ?? DefaultMessagesLimit,
+            limit: ctx.query.promptLimit ?? ctx.query.limit ?? DefaultMessagesLimit,
             order,
+            boundary: ctx.query.promptLimit === undefined ? undefined : "prompt",
             cursor: decoded ? { id: decoded.id, direction: decoded.direction } : undefined,
           })
           .pipe(

@@ -1,6 +1,8 @@
 import type { GlobalSession, Session } from "@stodex-ai/sdk/v2"
 import { createStodexClient } from "@stodex-ai/sdk/v2/client"
 import type { TuiInput } from "./types"
+import { isDefaultSessionTitle, isSessionTitlePrompt } from "@stodex-ai/core/util/session-title"
+export { isDefaultSessionTitle } from "@stodex-ai/core/util/session-title"
 
 export type ResumeSessionQuery = { search?: string; cursor?: number; cursorID?: string }
 export type ResumeSession = Session & Pick<GlobalSession, "fileSize">
@@ -60,26 +62,13 @@ export function claudeSessionDisplayTitle(session: Pick<Session, "id" | "title" 
     /^ses_[A-Za-z0-9_-]+$/.test(title) ||
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(title)
   if (!isDefaultSessionTitle(title) && !opaque) return title
-  return firstPrompt?.trim() || (isGenericSessionTitle(title) ? title : "")
+  return firstPrompt && isSessionTitlePrompt(firstPrompt) ? firstPrompt.trim() : ""
 }
 
 export function claudeFirstPromptTitle(prompt: string) {
   const firstLine = prompt.split("\n")[0]?.trim() ?? ""
   if (!firstLine) return ""
   return firstLine.slice(0, 50) + (prompt.length > 50 ? "…" : "")
-}
-
-export function isDefaultSessionTitle(title: string) {
-  return (
-    !title.trim() || /^(?:New session|Child session)(?: - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)?$/.test(title.trim()) ||
-    isGenericSessionTitle(title)
-  )
-}
-
-function isGenericSessionTitle(title: string) {
-  return /^(?:Start a friendly conversation|Start a new conversation|Start coding session|Awaiting coding task|\/exit)$/i.test(
-    title.trim(),
-  )
 }
 
 export function resumePromptText(
@@ -94,5 +83,5 @@ export function resumePromptText(
         !text.startsWith("/") &&
         !/^<(?:local-command-stdout|command-message|command-name|bash-input)>/.test(text),
     )
-  return texts.find((text) => !/^(?:[a-z]|h(?:i+|e+l+o*|ey+)|你好|您好)[!！.。\s]*$/i.test(text)) ?? texts[0]
+  return texts.find(isSessionTitlePrompt)
 }

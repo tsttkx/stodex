@@ -5531,16 +5531,25 @@ export type MessagesListInput = {
   readonly limit?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["limit"]
   readonly order?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["order"]
+  readonly promptLimit?: {
+    readonly limit?: number | undefined
+    readonly order?: "asc" | "desc" | undefined
+    readonly promptLimit?: number | undefined
+    readonly cursor?: string | undefined
+  }["promptLimit"]
   readonly cursor?: {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
+    readonly promptLimit?: number | undefined
     readonly cursor?: string | undefined
   }["cursor"]
 }

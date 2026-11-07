@@ -79,6 +79,7 @@ import { createPromptInputTransientState } from "./prompt-input/transient-state"
 import { showToast } from "@/utils/toast"
 import { ImagePreview } from "@stodex-ai/ui/image-preview"
 import { ComposerPermissionControl } from "./prompt-input/composer-permission-control"
+import { WebEffortControl } from "./prompt-input/web-effort-control"
 import { SessionContextUsage } from "@/components/session-context-usage"
 import { WebCompactionProgressView } from "@/components/web-compaction"
 import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command"
@@ -642,7 +643,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const restoreFocus = (isCurrent?: () => boolean) => {
     requestAnimationFrame(() => {
       if (isCurrent && !isCurrent()) return
-      const cursor = savedCursor ?? prompt.cursor() ?? promptLength(prompt.current())
+      // Menu exit animations may finish after the user has resumed typing.
+      if (document.activeElement === editorRef) return
+      const cursor = currentCursor() ?? savedCursor ?? prompt.cursor() ?? promptLength(prompt.current())
       editorRef.focus()
       setCursorPosition(editorRef, cursor)
       queueScroll()
@@ -712,6 +715,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     onKeyDown: atOnKeyDown,
   } = useFilteredList<AtOption>({
     items: async (query) => {
+      if (platform.platform === "web" && store.popover !== "at") return []
       const open = recent()
       const seen = new Set(open)
       const pinned: AtOption[] = open.map((path) => ({ type: "file", path, display: path, recent: true }))
@@ -1894,7 +1898,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         </>
                       }
                     >
-                      <MenuV2 gutter={6} modal={false} placement="top-start">
+                      <MenuV2 gutter={6} modal={false} placement="top-start"
+                        getAnchorRect={platform.platform === "web" ? () => editorRef?.closest("form")?.getBoundingClientRect() : undefined}
+                        sameWidth={platform.platform === "web"}>
                         <MenuV2.Trigger
                           as={IconButton}
                           data-action="prompt-attach"
@@ -1910,6 +1916,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         <MenuV2.Portal>
                           <MenuV2.Content
                             class="[&_[data-slot=menu-v2-item-shortcut]]:w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
+                            classList={{ "web-composer-add-menu": platform.platform === "web" }}
                             style={{ "min-width": "180px" }}
                             onCloseAutoFocus={(event) => {
                               if (!store.popover) return
@@ -1923,19 +1930,31 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               })
                             }}
                           >
+                            <MenuV2.Group>
+                            <Show when={platform.platform === "web"}><MenuV2.GroupLabel>{language.locale().startsWith("zh") ? "添加" : "Add"}</MenuV2.GroupLabel></Show>
                             <MenuV2.Item onSelect={pick} shortcut={command.keybind("file.attach")}>
+                              <Show when={platform.platform === "web"}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><path d="M6 6v5a2 2 0 0 0 4 0V4a3 3 0 0 0-6 0v7a4 4 0 0 0 8 0V5" /></svg></Show>
                               {language.t("prompt.menu.imagesAndFiles")}
                             </MenuV2.Item>
-                            <MenuV2.Separator />
+                            </MenuV2.Group>
+                            <MenuV2.Group>
+                            <Show when={platform.platform === "web"} fallback={<MenuV2.Separator />}><MenuV2.GroupLabel>{language.locale().startsWith("zh") ? "工具" : "Tools"}</MenuV2.GroupLabel></Show>
                             <MenuV2.Item onSelect={() => openCommands()} shortcut="/">
+                              <Show when={platform.platform === "web"}><Icon name="terminal" size="small" /></Show>
                               {language.t("prompt.menu.commands")}
+                              <Show when={platform.platform === "web"}><span class="web-add-hint">{language.locale().startsWith("zh") ? "浏览可用命令" : "Browse available commands"}</span></Show>
                             </MenuV2.Item>
                             <MenuV2.Item onSelect={openContext} shortcut="@">
+                              <Show when={platform.platform === "web"}><span aria-hidden="true">@</span></Show>
                               {language.t("prompt.menu.context")}
+                              <Show when={platform.platform === "web"}><span class="web-add-hint">{language.locale().startsWith("zh") ? "引用项目文件" : "Mention a project file"}</span></Show>
                             </MenuV2.Item>
                             <MenuV2.Item onSelect={() => setMode("shell")} shortcut="!">
+                              <Show when={platform.platform === "web"}><Icon name="console" size="small" /></Show>
                               {language.t("prompt.menu.shellCommand")}
+                              <Show when={platform.platform === "web"}><span class="web-add-hint">{language.locale().startsWith("zh") ? "在终端中运行" : "Run in the terminal"}</span></Show>
                             </MenuV2.Item>
+                            </MenuV2.Group>
                           </MenuV2.Content>
                         </MenuV2.Portal>
                       </MenuV2>
@@ -1948,9 +1967,25 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </Show>
                     {props.toolbar}
                   </div>
+                </div>
+                <div class="contents" data-slot="composer-send-controls">
                   <div data-slot="composer-model-controls" class="contents">
-                    <ComposerModelControl state={modelControlState()} />
-                    <Show when={!providersLoading() && store.mode !== "shell" && showVariantControl()}>
+                    <Show when={platform.platform === "web" && !!props.controls.session.id}>
+                      <SessionContextUsage placement="top" buttonAppearance="v2" compact />
+                    </Show>
+                    <Show
+                      when={platform.platform === "web" && !providersLoading()}
+                      fallback={<ComposerModelControl state={modelControlState()} />}
+                    >
+                      <WebEffortControl
+                        model={props.controls.model.selection}
+                        hasEffort={store.mode !== "shell" && showVariantControl()}
+                        paid={props.controls.model.paid}
+                        onUnpaidClick={modelControlState().onUnpaidClick}
+                        onClose={modelControlState().onClose}
+                      />
+                    </Show>
+                    <Show when={platform.platform !== "web" && !providersLoading() && store.mode !== "shell" && showVariantControl()}>
                       <div
                         data-component="prompt-variant-control"
                         class="[&_[data-action=prompt-model-variant]]:![font-weight:440]"
@@ -2015,26 +2050,24 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </div>
                     </Show>
                   </div>
+                  <TooltipV2 placement="top" inactive={!working() && blank()} value={tip()}>
+                    <IconButton
+                      data-action="prompt-submit"
+                      data-stopping={stopping()}
+                      type="submit"
+                      disabled={!stopping() && (catalogPending() || !!store.slashRequest || (!working() && blank()))}
+                      tabIndex={store.mode === "normal" ? undefined : -1}
+                      icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
+                      variant="primary"
+                      class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted shadow-[var(--v2-elevation-button-contrast)] disabled:opacity-50"
+                      style={{
+                        "background-image":
+                          "linear-gradient(180deg,var(--v2-alpha-light-20) 0%,var(--v2-alpha-light-0) 100%),linear-gradient(90deg,var(--v2-background-bg-contrast) 0%,var(--v2-background-bg-contrast) 100%)",
+                      }}
+                      aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                    />
+                  </TooltipV2>
                 </div>
-                <Show when={platform.platform === "web" && !!props.controls.session.id}>
-                  <SessionContextUsage placement="top" buttonAppearance="v2" />
-                </Show>
-                <TooltipV2 placement="top" inactive={!working() && blank()} value={tip()}>
-                  <IconButton
-                    data-action="prompt-submit"
-                    type="submit"
-                    disabled={!stopping() && (catalogPending() || !!store.slashRequest || (!working() && blank()))}
-                    tabIndex={store.mode === "normal" ? undefined : -1}
-                    icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
-                    variant="primary"
-                    class="size-7 rounded-md p-[6px] text-v2-icon-icon-muted shadow-[var(--v2-elevation-button-contrast)] disabled:opacity-50"
-                    style={{
-                      "background-image":
-                        "linear-gradient(180deg,var(--v2-alpha-light-20) 0%,var(--v2-alpha-light-0) 100%),linear-gradient(90deg,var(--v2-background-bg-contrast) 0%,var(--v2-background-bg-contrast) 100%)",
-                    }}
-                    aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
-                  />
-                </TooltipV2>
               </div>
             </DockShellForm>
           </div>

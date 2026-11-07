@@ -2807,20 +2807,32 @@ test("hosted /exit waits for its lease close and never sends a direct runtime cl
   const closed: string[] = []
   const requests: string[] = []
   const exits: string[] = []
+  let reconnect: (() => void) | undefined
+  let closing = false
+  const recoveryReads: string[] = []
   const harness = renderTestApp({
     args: { sessionID: current.id },
+    events: {
+      subscribe: async (_handler, onReconnect) => {
+        reconnect = onReconnect
+        return () => {}
+      },
+    },
     onExit: () => exits.push("exit"),
     host: {
       connect: async () => ({ url: "http://same-host.invalid", headers: {} }),
       release: async () => {},
       close: async (id) => {
         closed.push(id)
+        closing = true
+        reconnect?.()
         await pending.promise
       },
     },
     fetch: async (request, init) => {
       const value = request instanceof Request ? request : new Request(request, init)
       const pathname = new URL(value.url).pathname
+      if (closing && pathname === `/session/${current.id}/message`) recoveryReads.push(pathname)
       requests.push(pathname)
       if (pathname === "/session") return Response.json([current])
       if (pathname === `/session/${current.id}` && (request instanceof Request ? request.method : "GET") === "GET")
@@ -2840,6 +2852,8 @@ test("hosted /exit waits for its lease close and never sends a direct runtime cl
     expect(requests.some((route) => route.endsWith("/runtime/close"))).toBe(false)
     pending.resolve()
     await waitFor(() => exits.length === 1)
+    expect(reconnect).toBeDefined()
+    expect(recoveryReads).toEqual([])
     expect(exits).toEqual(["exit"])
   } finally {
     pending.resolve()
@@ -19861,6 +19875,59 @@ test.each(["replaced", "same", "unavailable", "left"] as const)("idle host disco
     expect(prompts).toEqual([])
   } finally {
     connection.resolve({ url: "http://stodex.test", headers: {} })
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+}, 15000)
+
+test.each([80, 140])("tool activity keeps its hint row across provider handoffs at %s columns", async (columns) => {
+  const current = session("hint-handoff", "Stable activity")
+  const fallback = agentsFetch()
+  let emit: (event: GlobalEvent) => void = () => {}
+  let busy = true
+  const harness = renderTestApp({
+    columns,
+    rows: 35,
+    args: { sessionID: current.id },
+    trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === "/session/status") return Response.json({ [current.id]: { type: busy ? "busy" : "idle" } })
+      if (pathname === `/session/${current.id}/message`) return Response.json([
+        userMessage(current.id, "Inspect files"),
+        assistantMessage(current.id, "Checking the documents.", 0, 0, 0, "READ_RESULT", "read", "read", { file_path: "src/HINT_ANCHOR.md" }),
+      ])
+      return fallback(value)
+    },
+  })
+  try {
+    await waitForFrame(harness, frame => frame.includes("HINT_ANCHOR.md"))
+    const row = frontScreen(harness).split("\n").findIndex(line => line.includes("HINT_ANCHOR.md"))
+    for (const index of [1, 2, 3]) {
+      const properties = { timestamp: Date.now(), sessionID: current.id, assistantMessageID: `next-${index}`, agent: "general", model: { providerID: "test", id: "model" } }
+      emit({ payload: { type: "session.next.step.started", properties } })
+      await waitFor(() => harness.appState()?.liveActivity[current.id]?.assistantMessageID === properties.assistantMessageID)
+      // Allow both the renderer and the hint's minimum-display timer to settle.
+      await Bun.sleep(800)
+      const screen = frontScreen(harness)
+      expect(screen).toContain("Reading 1 file")
+      expect(screen.split("\n").findIndex(line => line.includes("HINT_ANCHOR.md"))).toBe(row)
+      emit({ payload: { type: "session.next.reasoning.delta", properties: { ...properties, reasoningID: `thinking-${index}`, delta: "Checking the next file" } } })
+      await Bun.sleep(100)
+      expect(frontScreen(harness).split("\n").findIndex(line => line.includes("HINT_ANCHOR.md"))).toBe(row)
+    }
+    busy = false
+    emit({ payload: { type: "session.next.step.ended", properties: {
+      sessionID: current.id, assistantMessageID: "next-3", step: 3, finish: "stop", timestamp: Date.now(),
+      cost: 0, tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+    } } })
+    emit({ payload: { type: "session.status", properties: { sessionID: current.id, status: { type: "idle" } } } })
+    await waitForFrame(harness, frame => frame.includes("Read1file") && !frame.includes("HINT_ANCHOR.md"))
+  } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
   }

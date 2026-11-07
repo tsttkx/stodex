@@ -8,7 +8,7 @@ import { ListAnchor } from "@stodex-ai/schema/session"
 import { SessionContext } from "@stodex-ai/schema/session-context"
 import { Permission } from "@stodex-ai/schema/permission"
 import type { QuerySource } from "@stodex-ai/llm"
-import { and, asc, desc, eq, gt, like, lt, or, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, like, lt, or, sql, type SQL } from "drizzle-orm"
 import { ProjectV2 } from "./project"
 import { WorkspaceV2 } from "./workspace"
 import { ModelV2 } from "./model"
@@ -199,6 +199,7 @@ export interface Interface {
     sessionID: SessionSchema.ID
     limit?: number
     order?: "asc" | "desc"
+    boundary?: "prompt"
     cursor?: {
       id: SessionMessage.ID
       direction: "previous" | "next"
@@ -609,11 +610,38 @@ ${input.question}`,
         const where = boundary
           ? and(eq(SessionMessageTable.session_id, input.sessionID), boundary)
           : eq(SessionMessageTable.session_id, input.sessionID)
-        const query = db
-          .select()
-          .from(SessionMessageTable)
-          .where(where)
-          .orderBy(order === "asc" ? asc(SessionMessageTable.seq) : desc(SessionMessageTable.seq))
+        const sort = order === "asc" ? asc(SessionMessageTable.seq) : desc(SessionMessageTable.seq)
+        // Locate the prompt by sequence before reading payloads. A single tool
+        // result in the preceding turn may hold several megabytes of images.
+        const candidates =
+          input.boundary &&
+          db
+            .select({
+              seq: SessionMessageTable.seq,
+              prompt: sql<number>`case ${SessionMessageTable.type}
+            when 'user' then 1 when 'shell' then 1
+            when 'synthetic' then json_extract(${SessionMessageTable.data}, '$.metadata.displayRole') = 'user'
+            else 0 end`.as("is_prompt"),
+            })
+            .from(SessionMessageTable)
+            .where(where)
+            .orderBy(sort)
+            .limit(input.limit ?? 200)
+            .as("candidates")
+        const end =
+          candidates &&
+          db
+            .select({
+              seq:
+                order === "asc"
+                  ? sql`coalesce(min(${candidates.seq}) filter (where ${candidates.prompt}), max(${candidates.seq}))`
+                  : sql`coalesce(max(${candidates.seq}) filter (where ${candidates.prompt}), min(${candidates.seq}))`,
+            })
+            .from(candidates)
+        const withinPrompt =
+          end &&
+          (order === "asc" ? sql`${SessionMessageTable.seq} <= (${end})` : sql`${SessionMessageTable.seq} >= (${end})`)
+        const query = db.select().from(SessionMessageTable).where(and(where, withinPrompt)).orderBy(sort)
         const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(
           Effect.orDie,
         )

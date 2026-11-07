@@ -88,6 +88,7 @@ async function setup(
   compact = false,
   shell = { output: "Typecheck passed", exit: 0 },
   longEdit = false,
+  answer = true,
 ) {
   const state = { records: [current, other], fail: false, writes: [] as unknown[], searches: [] as string[] }
   await mockStodexServer(page.context(), {
@@ -171,10 +172,14 @@ async function setup(
             { command: "bun typecheck", ...(commandDescription ? { description: commandDescription } : {}) },
             { output: shell.output, metadata: { exit: shell.exit } },
           ),
-          textPart(
-            "prt_chat_99_answer",
-            "## Conversation layout\n\nThe final answer stays outside the process details.\n\n- Clear message hierarchy\n- Keyboard accessible actions\n\n```ts\nconst layout = 'chat'\n```",
-          ),
+          ...(answer
+            ? [
+                textPart(
+                  "prt_chat_99_answer",
+                  "## Conversation layout\n\nThe final answer stays outside the process details.\n\n- Clear message hierarchy\n- Keyboard accessible actions\n\n```ts\nconst layout = 'chat'\n```",
+                ),
+              ]
+            : []),
         ]),
       ],
     }),
@@ -205,7 +210,8 @@ async function setup(
       return route.fulfill({ json: updated })
     },
   )
-  await page.context().addInitScript(() => {
+  await page.context().addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
     localStorage.setItem(
       "settings.v3",
       JSON.stringify({
@@ -213,7 +219,7 @@ async function setup(
       }),
     )
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "en" }))
-  })
+  }, fixture.serverKey)
   await page.goto(href(sessionID))
   if ((page.viewportSize()?.width ?? 1440) >= 1024)
     await expect(page.locator('.web-session-sidebar [data-action="history-session-select"]')).toHaveCount(2)
@@ -301,7 +307,7 @@ test("failed rename preserves the original title and allows retry", async ({ pag
 
 test("an explicit process disclosure choice survives execution state changes", async ({ page }) => {
   const transport = await installSseTransport<unknown>(page, { server: fixture.serverKey })
-  await setup(page)
+  await setup(page, undefined, false, undefined, false, false)
   await transport.waitForConnection()
   const process = page.locator(".assistant-process")
   const header = process.locator(".assistant-process-header")
@@ -354,9 +360,11 @@ for (const width of [1920, 390]) {
     const answer = page.locator('[data-component="text-part"]').filter({ hasText: "The final answer stays outside" })
     await expect(answer).toBeVisible()
     await expect(header).toHaveAttribute("aria-expanded", "false")
-    const copy = answer.getByRole("button", { name: "Copy response", exact: true })
+    const footer = page.locator(".web-response-footer")
+    const copy = footer.getByRole("button", { name: "Copy response", exact: true })
+    await footer.hover()
     await expect(copy).toBeVisible()
-    expect(await copy.evaluate((element) => getComputedStyle(element.parentElement!).opacity)).toBe("1")
+    await expect(footer.locator('[data-slot="text-part-copy-wrapper"]')).toHaveCSS("opacity", "1")
     await header.focus()
     await page.keyboard.press("Enter")
     const read = process.locator('[data-timeline-part-id="prt_chat_01_read"] > button')
@@ -370,7 +378,7 @@ for (const width of [1920, 390]) {
       output: element.querySelector(".web-tool-output")!.getBoundingClientRect().left,
     }))
     expect(hierarchy.step).toBe(hierarchy.process)
-    expect(hierarchy.output).toBeGreaterThan(hierarchy.step)
+    expect(hierarchy.output).toBe(hierarchy.step)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await header.click()
     await process.locator(".assistant-process-steps-outer").evaluate(async (element) => {
@@ -445,7 +453,6 @@ test("narration stays visible and edits open inline diffs or the matching review
   const review = page.locator('[data-component="web-review-panel"]')
   await expect(review).toBeVisible()
   const file = review.locator('.web-review-file[data-file="src/layout.tsx"]')
-  await file.locator(".web-review-file-toggle").click()
   await expect(file.locator(".web-review-file-toggle")).toHaveAttribute("aria-expanded", "true")
   await expect(file.locator('[data-slot="session-review-v2-file-name"]')).toHaveText("layout.tsx")
   await file.locator(".web-review-file-toggle").click()
@@ -518,24 +525,23 @@ test("Web changes toolbar filters, sorts, collapses and copies real displayed di
   const rows = review.locator(".web-review-file")
   await expect(rows).toHaveCount(2)
   await expect(rows.first()).toHaveAttribute("data-file", "src/a.ts")
-  await review.getByRole("button", { name: "Reverse file order", exact: true }).click()
+  await review.getByRole("button", { name: "More options", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Reverse file order", exact: true }).click()
   await expect(rows.first()).toHaveAttribute("data-file", change.file)
-  await review.getByRole("button", { name: "Search changed files", exact: true }).click()
+  await review.getByRole("button", { name: "Go to file", exact: true }).click()
   await review.getByRole("searchbox").fill("layout")
   await expect(rows).toHaveCount(1)
-  await rows.locator(".web-review-file-toggle").click()
+  await review.getByRole("button", { name: "Expand all diffs", exact: true }).click()
   await expect(rows.locator(".web-review-detail")).toBeVisible()
-  await review.getByRole("button", { name: "Collapse all files", exact: true }).click()
+  await review.getByRole("button", { name: "Collapse all diffs", exact: true }).click()
   await expect(rows.locator(".web-review-detail")).toHaveCount(0)
   const openTab = rows.getByRole("button", { name: `Open file in a tab: ${change.file}`, exact: true })
   await openTab.hover()
   await expect(page.getByRole("tooltip")).toHaveText("Open file in a tab")
-  const editor = rows.getByRole("link", { name: `Open in editor: ${change.file}`, exact: true })
-  await editor.hover()
-  await expect(page.getByRole("tooltip")).toHaveText("Open in editor")
-  await expect(editor).toHaveAttribute("href", /^vscode:\/\/file\/.*\/src\/layout.tsx$/)
+  await expect(rows.getByRole("link", { name: `Open in editor: ${change.file}`, exact: true })).toHaveCount(0)
   await rows.getByRole("button", { name: `More options: ${change.file}`, exact: true }).click()
-  await expect(page.getByRole("menuitem")).toHaveText(["Copy path", "Open file in a tab", "Expand file"])
+  await expect(page.getByRole("menuitem", { name: "Open in editor", exact: true })).toHaveAttribute("href", /^vscode:\/\/file\/.*\/src\/layout.tsx$/)
+  await expect(page.getByRole("menuitem")).toHaveText(["Open in editor", "Copy path", "Open file in a tab", "Expand file"])
   await page.getByRole("menuitem", { name: "Copy path", exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(change.file)
   await rows.getByRole("button", { name: `More options: ${change.file}`, exact: true }).click()
@@ -566,12 +572,12 @@ test("review toolbar refresh, diff layout and file browser perform visible actio
   await review.getByRole("button", { name: "Change scope", exact: true }).click()
   await page.getByRole("menuitem", { name: "Unstaged", exact: true }).click()
   await expect(review.locator(".web-review-file")).toHaveCount(1)
-  await expect(review.getByRole("button", { name: "Collapse all files", exact: true })).toBeDisabled()
+  await expect(review.getByRole("button", { name: "Expand all diffs", exact: true })).toBeEnabled()
   await review.getByRole("button", { name: "Refresh", exact: true }).click()
   await expect(review.getByRole("status")).toHaveText("Refreshed")
   await expect.poll(() => requests).toBe(2)
   await expect(review.locator(".web-review-file")).toContainText("+2")
-  await review.locator(".web-review-file-toggle").click()
+  await review.getByRole("button", { name: "Expand all diffs", exact: true }).click()
   await expect(review.locator('diffs-container [data-diff-type="single"]')).toBeVisible()
   const addition = review.locator('diffs-container [data-line][data-line-type="change-addition"]').first()
   const deletion = review.locator('diffs-container [data-line][data-line-type="change-deletion"]').first()
@@ -580,13 +586,14 @@ test("review toolbar refresh, diff layout and file browser perform visible actio
     await deletion.evaluate((el) => getComputedStyle(el).backgroundColor),
   )
   await page.screenshot({ path: ".tmp/toolbar-contrast-unified.png" })
-  await review.getByRole("button", { name: "Toggle split or unified diff", exact: true }).click()
+  await review.getByRole("button", { name: "Automatic diff view: switch to unified diff", exact: true }).click()
+  await review.getByRole("button", { name: "Switch to split diff view", exact: true }).click()
   await expect(review.locator('diffs-container [data-diff-type="split"]')).toBeVisible()
-  await expect(review.getByRole("button", { name: "Toggle split or unified diff", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
+  await expect(review.getByRole("button", { name: "Switch diff view to automatic layout", exact: true })).toHaveAttribute(
+    "data-diff-layout",
+    "split",
   )
-  await review.getByRole("button", { name: "Show file tree", exact: true }).click()
+  await review.getByRole("button", { name: "Show files", exact: true }).click()
   await expect(page.getByRole("tab", { name: "Open file", exact: true })).toHaveCount(0)
   await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("data-selected", "")
   const tree = review.locator(".web-review-tree")
@@ -594,7 +601,7 @@ test("review toolbar refresh, diff layout and file browser perform visible actio
   await expect(tree.getByRole("button", { name: /layout.tsx/ })).toContainText("+2")
   await tree.getByRole("button", { name: /layout.tsx/ }).click()
   await expect(review.locator(".web-review-detail")).toBeVisible()
-  await review.getByRole("button", { name: "Show file tree", exact: true }).click()
+  await review.getByRole("button", { name: "Show files", exact: true }).click()
   await expect(tree).toHaveCount(0)
   await expect(review.locator(".web-review-detail")).toBeVisible()
 })
@@ -621,7 +628,7 @@ test("review file tree filters and locates changed files within the current revi
   const scope = review.getByRole("button", { name: "Change scope", exact: true })
   await scope.click()
   await page.getByRole("menuitem", { name: "Unstaged", exact: true }).click()
-  const toggle = review.getByRole("button", { name: "Show file tree", exact: true })
+  const toggle = review.getByRole("button", { name: "Show files", exact: true })
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
   const tree = review.locator(".web-review-tree")
@@ -669,7 +676,7 @@ test("review file tree filters and locates changed files within the current revi
 test("multi-file edits have independent one-click diffs, accurate counts and bounded scrolling", async ({ page }) => {
   await setup(page, undefined, true, undefined, true)
   const header = page.locator(".assistant-process-header")
-  await expect(header).toContainText("Edited files · 4")
+  await expect(header).toContainText("Edited 4 files")
   await header.click()
   const patch = page.locator('[data-tool-part-id="prt_chat_02_patch"]')
   await expect(patch.locator("[data-edit-file]")).toHaveCount(4)
@@ -704,7 +711,7 @@ test("read pagination is a joined footer rather than a second JSON block", async
   await page.locator(".assistant-process-header").click()
   const read = page.locator('[data-timeline-part-id="prt_chat_01_read"]')
   await read.locator(".web-tool-row").click()
-  await expect(read.locator(".web-tool-output > pre")).toHaveCount(1)
+  await expect(read.locator(".web-tool-output pre")).toHaveCount(1)
   await expect(read.locator(".web-read-pagination")).toContainText("Next offset 1650")
   await expect(read.locator(".web-read-pagination")).not.toContainText('"truncated"')
   // Both edges must come from the same animation frame during disclosure.
@@ -784,6 +791,9 @@ for (const width of [390, 1100])
     expect(menu!.x).toBeGreaterThanOrEqual(0)
     expect(menu!.x + menu!.width).toBeLessThanOrEqual(width)
     await page.keyboard.press("Escape")
+    await expect(review.locator(".web-review-detail")).toBeVisible()
+    await review.locator(".web-review-file-toggle").click()
+    await expect(review.locator(".web-review-detail")).toHaveCount(0)
     await review.locator(".web-review-file-toggle").click()
     await expect(review.locator(".web-review-detail")).toBeVisible()
     await page.screenshot({ path: `.tmp/web-luna-acceptance/review-${width}-fixture.png` })
@@ -852,6 +862,9 @@ test("a narrow desktop keeps all three columns with contained messages and reach
   }
   expect(result[0].right).toBeLessThanOrEqual(result[1].left + 1)
   expect(result[1].right).toBeLessThanOrEqual(result[2].left + 1)
+  await expect(review.locator('[data-component="file"][data-mode="diff"]')).toBeVisible()
+  await review.locator(".web-review-file-toggle").click()
+  await expect(review.locator('[data-component="file"][data-mode="diff"]')).toHaveCount(0)
   await review.locator(".web-review-file-toggle").click()
   await expect(review.locator('[data-component="file"][data-mode="diff"]')).toBeVisible()
   await page.screenshot({ path: ".tmp/chat-reference-narrow.png" })
@@ -880,7 +893,7 @@ test("narration and operation summaries use compact spacing at desktop and phone
   }
 })
 
-test("operation rows explain their action and prefer the supplied description while retaining full command output", async ({
+test("operation rows show the executed shell command and retain full output", async ({
   page,
 }) => {
   await setup(page, "Check application types")
@@ -890,7 +903,7 @@ test("operation rows explain their action and prefer the supplied description wh
     "Read src/layout.tsx",
   )
   const command = page.locator('[data-tool-part-id="prt_chat_03_bash"]')
-  await expect(command.locator(".web-tool-row")).toHaveText(/Ran Check application types in \d+s/)
+  await expect(command.locator(".web-tool-row")).toHaveText(/Ran bun typecheck in \d+s/)
   await command.locator(".web-tool-row").click()
   await expect(command.locator('[data-slot="bash-pre"]')).toContainText("Typecheck passed")
   await expect(command).toContainText("bun typecheck")
@@ -902,12 +915,13 @@ test("edit disclosures show exact diffs and compact context never becomes an ans
   await expect(page.locator(".web-compaction-notice")).toContainText("compacted")
   const summary = page.locator(".web-edit-summary")
   await expect(summary).toContainText("layout.tsx")
-  await expect(summary.locator('[data-slot="accordion-item"]')).toHaveCount(3)
+  await expect(summary.locator('button[data-slot="session-turn-diff-trigger"]')).toHaveCount(3)
   await summary.locator('[data-slot="session-turn-diffs-more"]').click()
-  await expect(summary.locator('[data-slot="accordion-item"]')).toHaveCount(4)
+  await expect(summary.locator('button[data-slot="session-turn-diff-trigger"]')).toHaveCount(4)
   await page.locator(".assistant-process-header").click()
   const edit = page.locator('[data-tool-part-id="prt_chat_02_edit"]')
   const arrow = edit.locator(".web-disclosure-chevron")
+  await edit.locator(".web-tool-row").hover()
   await expect(arrow).toHaveCSS("opacity", "1")
   await arrow.click()
   await expect(edit.locator('.web-tool-detail [data-component="file"][data-mode="diff"]')).toBeVisible()
@@ -917,7 +931,6 @@ test("edit disclosures show exact diffs and compact context never becomes an ans
   await page.locator(".web-change-summary").click()
   const review = page.locator('[data-component="web-review-panel"]')
   await expect(review.locator('.web-review-file[data-file="src/layout.tsx"]')).toBeVisible()
-  await review.locator('.web-review-file[data-file="src/layout.tsx"] .web-review-file-toggle').click()
   await expect(
     review.locator('.web-review-file[data-file="src/layout.tsx"] [data-component="file"][data-mode="diff"]'),
   ).toHaveCount(2)
@@ -925,7 +938,7 @@ test("edit disclosures show exact diffs and compact context never becomes an ans
   await expect(page.getByText("Workbench", { exact: true })).toHaveCount(0)
   await page.screenshot({ path: ".tmp/edit-layout-verified.png" })
   await page.getByRole("button", { name: "Change scope", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Uncommitted", exact: true }).click()
+  await page.getByRole("menuitem", { name: "This session", exact: true }).click()
   await expect(review.getByRole("status")).toHaveCount(0)
 })
 
@@ -982,10 +995,12 @@ for (const width of [390, 1280, 1920]) {
     await expect(card).toHaveCount(0)
     await expect(details).toBeFocused()
     await details.press("Enter")
-    await expect(card.getByRole("button", { name: "All files", exact: true })).toBeFocused()
+    await expect(card.locator(".web-session-card-project")).toBeFocused()
     await page.keyboard.press("Escape")
     await details.click()
     await page.locator('[data-component="prompt-input"]').click()
+    await expect(card).toBeVisible()
+    await details.click()
     await expect(card).toHaveCount(0)
     await header.getByRole("button", { name: "More options", exact: true }).click()
     await expect(page.getByRole("menuitem", { name: "New side chat", exact: true })).toBeDisabled()
@@ -1006,19 +1021,28 @@ for (const width of [390, 1280, 1920]) {
       await expect(add).toBeHidden()
       await expect(page).toHaveURL(before)
       expect(page.context().pages()).toHaveLength(count)
-      await page.route("https://sidebar-example.test/**", route =>
+      await page.route("https://sidebar-example.test/**", (route) =>
         route.fulfill({ contentType: "text/html", body: "<body>Page inside the sidebar</body>" }),
       )
       const address = browser.getByRole("textbox")
       await address.fill("https://sidebar-example.test/loaded")
       await address.press("Enter")
       await expect(browser.frameLocator("iframe").locator("body")).toHaveText("Page inside the sidebar")
-      await page.locator('[data-slot="tabs-trigger-wrapper"][data-value^="browser:"]:visible').getByRole("button", { name: "Close tab" }).click()
+      await page
+        .locator('[data-slot="tabs-trigger-wrapper"][data-value^="browser:"]:visible')
+        .getByRole("button", { name: "Close tab" })
+        .click()
       await expect(browser).toHaveCount(0)
-      await expect(add).toBeVisible()
+      if ((await page.locator(".web-workbench-header").isVisible()) && width >= 768) {
+        await expect(page.locator(".web-workbench-header").getByRole("button", { name: "Add to workbench" })).toBeVisible()
+      } else {
+        await expect(add).toBeVisible()
+      }
     }
     await verifyBrowser()
-    await page.goto(`/new-session?serverKey=${base64Encode(fixture.serverKey)}&directory=${encodeURIComponent(current.directory)}`)
+    await page.goto(
+      `/new-session?serverKey=${base64Encode(fixture.serverKey)}&directory=${encodeURIComponent(current.directory)}`,
+    )
     await expect(page).toHaveURL(/new-session\?draftId=/)
     await header.getByRole("button", { name: "Session details", exact: true }).click()
     await expect(card).toContainText("Session details will appear here")

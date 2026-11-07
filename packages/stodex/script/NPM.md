@@ -32,4 +32,4 @@ SDK 的 `build:dist` 只编译当前源码及声明，不重新生成 SDK。SDK/
 
 `--single` 只构建执行机当前 OS/架构。wrapper 的 `os`、`cpu` 和平台依赖根据 `dist` 中实际存在的产物生成；本地单平台打包不代表全平台可用。macOS arm64、x64 及 baseline 的安装选择、执行权限与 SDK exports 已做代码审查，仍须在对应 macOS runner 实机验证安装、配置、插件、PTY 和启动。
 
-真实发布须先发布同版本 `@stodex-ai/sdk`，再发布 `@stodex-ai/plugin` 并确认二者可安装。CLI 发布入口会在这两个包不可查询，或 12 个平台变体不齐全时拒绝继续。本地 tarball 验证不能替代正式 registry 依赖与各平台实机验收；此说明不执行发布。
+真实发布须先发布同版本 `@stodex-ai/sdk`，再发布 `@stodex-ai/plugin` 并确认二者可安装。CLI 发布入口会在这两个包不可查询，或 Windows 和 macOS 的 6 个平台变体不齐全时拒绝继续。本地 tarball 验证不能替代正式 registry 依赖与各平台实机验收；此说明不执行发布。

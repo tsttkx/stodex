@@ -521,7 +521,7 @@ for (const phase of ["closing", "detached"] as const) {
     try {
       await trigger.click()
       await page.locator('[data-option-key="local:luna"]').click()
-      await expect(trigger).toHaveText("Local Luna")
+      await expect(trigger).toHaveAccessibleName("Local Luna")
       const closing = await page.locator('[data-component="menu-v2-content"][data-closed]').elementHandle()
       if (!closing) throw new Error("The selected model's closing menu must still be mounted")
       // Exercise both the still-closing layer and the delayed-focus window after
@@ -534,9 +534,10 @@ for (const phase of ["closing", "detached"] as const) {
       // Model variants can resize the toolbar after selection. Target the real
       // trigger rather than coordinates captured before that layout update.
       await trigger.click()
+      await page.locator(".web-effort-model").click()
       await expect(trigger).toHaveAttribute("aria-expanded", "true")
       await expect(menu).toBeVisible()
-      const search = menu.getByPlaceholder("Search models")
+      const search = menu.getByRole("textbox")
       await expect(search).toBeFocused()
       await page.evaluate(
         () =>

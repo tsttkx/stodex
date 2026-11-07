@@ -1,5 +1,7 @@
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
+import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebFileLinksProvider } from "@/components/web-file-card"
+import { recordedFilePaths } from "@/utils/web-file-link"
 import { SessionFileView } from "@/pages/session/file-tabs"
 import { WebSessionLoading } from "@/components/web-session-loading"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
@@ -42,11 +44,15 @@ import { previewSelectedLines } from "@stodex-ai/session-ui/pierre/selection-bri
 import { Button } from "@stodex-ai/ui/button"
 import { showToast } from "@/utils/toast"
 import { base64Encode, checksum } from "@stodex-ai/core/util/encode"
+import { isTransientError } from "@stodex-ai/core/util/retry"
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { WebWorkbenchHeader } from "@/components/session/web-workbench-header"
+import { createWebSessionChanges } from "./session/web-session-changes"
+import type { SummaryDiff } from "@/pages/session/timeline/rows"
 import { webTurnDiffs } from "@/pages/session/timeline/web-turn-diffs"
 import { useWebSessionTransport, WebSessionConnectionNotice } from "@/components/web-session-transport"
+import { WebSessionSources } from "@/components/web-session-sources"
 import { WebSubagents } from "@/components/web-subagents"
 import { ErrorPage } from "@/pages/error"
 import { CommentsProvider, useComments } from "@/context/comments"
@@ -109,7 +115,7 @@ import { Persist, persisted } from "@/utils/persist"
 import { WebResizeHandle } from "@/components/web-resize-handle"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
-import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/session-route"
+import { isHttpServerKey, legacySessionHref, parseServerKey, requireServerKey, sessionHref } from "@/utils/session-route"
 import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
 import { createSessionOwnership } from "./session/session-ownership"
 import { createSessionLineage } from "./session/session-lineage"
@@ -121,7 +127,7 @@ type FollowupItem = FollowupDraft & { id: string }
 type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
 const emptyFollowups: FollowupItem[] = []
 
-type ChangeMode = "git" | "branch" | "turn"
+type ChangeMode = "git" | "branch" | "turn" | "session"
 type VcsMode = "git" | "branch"
 
 const sessionViewState = () => ({
@@ -182,27 +188,54 @@ export function SessionRouteErrorBoundary(
   props: ParentProps<{ sessionID?: string; serverKey?: ServerConnection.Key; padded?: boolean }>,
 ) {
   const settings = useSettings()
+  const platform = usePlatform()
   return (
     <ErrorBoundary
-      fallback={(error) =>
-        settings.general.newLayoutDesigns() ? (
+      fallback={(error, reset) => {
+        createEffect(on(() => [props.sessionID, props.serverKey] as const, reset, { defer: true }))
+        return settings.general.newLayoutDesigns() || (platform.platform === "web" && isTransientError(error)) ? (
           <SessionRouteFrame padded={props.padded}>
             <SessionPanelFrame newLayout raised={!!props.sessionID}>
-              <SessionErrorFallback error={error} sessionID={props.sessionID} serverKey={props.serverKey} />
+              <SessionErrorFallback error={error} sessionID={props.sessionID} serverKey={props.serverKey} onRetry={reset} />
             </SessionPanelFrame>
           </SessionRouteFrame>
         ) : (
           <ErrorPage error={error} />
         )
-      }
+      }}
     >
       {props.children}
     </ErrorBoundary>
   )
 }
 
-function SessionErrorFallback(props: { error: unknown; sessionID?: string; serverKey?: ServerConnection.Key }) {
+function SessionReadRecovery(props: { onRetry: () => void }) {
   const language = useLanguage()
+  const server = useServer()
+  const params = useParams<{ serverKey?: string; id?: string }>()
+  const localSession = createMemo(() => {
+    const old = parseServerKey(params.serverKey)
+    const local = ["127.0.0.1", "localhost", "[::1]"]
+    if (!params.id || !old || old === window.location.origin || !isHttpServerKey(old)) return
+    if (!local.includes(window.location.hostname) || !local.includes(new URL(old).hostname)) return
+    const entry = server.list.find((item) => ServerConnection.key(item) === window.location.origin)
+    if (entry) return sessionHref(ServerConnection.key(entry), params.id)
+  })
+  makeEventListener(window, "online", () => props.onRetry())
+  return (
+    <div data-testid="session-read-recovery" role="status" class="flex flex-1 items-center justify-center gap-3 p-6 text-13-regular text-text-weak">
+      <span>{language.t("session.error.connection")}</span>
+      <ButtonV2 variant="neutral" size="normal" onClick={() => props.onRetry()}>{language.t("web.connection.retry")}</ButtonV2>
+      <Show when={localSession()}>{(href) => (
+        <a class="underline" href={href()}>{language.t("session.error.openLocal")}</a>
+      )}</Show>
+    </div>
+  )
+}
+
+function SessionErrorFallback(props: { error: unknown; sessionID?: string; serverKey?: ServerConnection.Key; onRetry: () => void }) {
+  const language = useLanguage()
+  const platform = usePlatform()
   const server = useServer()
   const tabs = useTabs()
   const displayServer = createMemo(() => {
@@ -214,6 +247,7 @@ function SessionErrorFallback(props: { error: unknown; sessionID?: string; serve
     if (!props.sessionID) return
     tabs.removeSessionTab({ server: props.serverKey ?? server.key, sessionId: props.sessionID })
   }
+  if (platform.platform === "web" && isTransientError(props.error)) return <SessionReadRecovery onRetry={props.onRetry} />
   if (isCurrentSessionNotFoundError(props.error, props.sessionID)) {
     return (
       <div class="flex-1 min-h-0 overflow-hidden">
@@ -383,7 +417,6 @@ export default function Page() {
   const location = useLocation()
   const navigate = useNavigate()
   const { params, sessionKey, workspaceKey, tabs, view } = useSessionLayout()
-  const reviewMode = () => view().review.mode() ?? (platform.platform === "web" ? "turn" : "git")
   const reviewFile = () => view().review.file()
   const sessionOwnership = createSessionOwnership(sessionKey)
   const directoryStatus = () => webDirectoryStatus(sync().data.path, sdk().directory)
@@ -405,6 +438,7 @@ export default function Page() {
   })
 
   const [ui, setUi] = createStore({
+    cardChanges: false,
     webReviewOwner: "",
     webReviewMode: undefined as "unstaged" | "staged" | "commit" | undefined,
     webReviewCommit: "",
@@ -473,13 +507,17 @@ export default function Page() {
     ),
   )
 
+  const isDesktop = createMediaQuery("(min-width: 768px)")
+  const subagentsTabOpen = () =>
+    view().reviewPanel.opened() && ["subagents", "workflows"].includes(tabs().active() ?? "")
   createEffect(
     on(
       () => [sdk().scope, sdk().directory, params.id],
-      () => setUi("subagentsOpen", false),
+      // A restored desktop tab is already visible. Do not disable its history
+      // loader when the session owner is initialized after tab hydration.
+      () => setUi("subagentsOpen", platform.platform === "web" && isDesktop() && subagentsTabOpen()),
     ),
   )
-  const isDesktop = createMediaQuery("(min-width: 768px)")
   const openSubagents = (open: boolean) => {
     const tab = ui.subagentsKind
     setUi("subagentsOpen", open)
@@ -500,7 +538,7 @@ export default function Page() {
       () => ({
         desktop: isDesktop(),
         tab: tabs().active(),
-        opened: view().reviewPanel.opened() && ["subagents", "workflows"].includes(tabs().active() ?? ""),
+        opened: subagentsTabOpen(),
       }),
       (current, previous) => {
         if (platform.platform !== "web") return
@@ -664,6 +702,12 @@ export default function Page() {
   const lastUserMessage = timeline.lastUserMessage
   const messages = timeline.messages
   const messagesReady = timeline.ready
+  const referenceFiles = createMemo(() => [...new Set([
+    ...diffs().map(diff => diff.file),
+    ...(info()?.summary?.diffs ?? []).map(diff => diff.file),
+    ...messages().flatMap(message => message.role === "user" ? (message.summary?.diffs ?? []).map(diff => diff.file) : []),
+    ...recordedFilePaths(messages().flatMap(message => sync().session.parts(message.id))),
+  ].filter((path): path is string => !!path))], [], { equals: (a, b) => a.length === b.length && a.every((path, index) => path === b[index]) })
   const sessionSync = timeline.resource
   const userMessages = timeline.userMessages
   const visibleUserMessages = timeline.visibleUserMessages
@@ -786,9 +830,15 @@ export default function Page() {
     return open
   }, desktopReviewOpen())
 
+  const [reviewTurn, setReviewTurn] = createSignal<{ sessionID: string; messageID: string; diffs: SummaryDiff[] }>()
+  const selectedReviewTurn = () => reviewTurn()?.sessionID === params.id ? reviewTurn() : undefined
+  const selectReviewMode = (mode: ChangeMode) => {
+    setReviewTurn(undefined)
+    view().review.setMode(mode)
+  }
   const turnDiffs = createMemo(() => {
     const last = lastUserMessage()
-    if (last?.summary?.diffs || platform.platform !== "web") return list(last?.summary?.diffs)
+    if (last?.summary?.diffs?.length || platform.platform !== "web") return list(last?.summary?.diffs)
     return webTurnDiffs(
       messages().flatMap((message) =>
         message.role === "assistant" && message.parentID === last?.id ? sync().session.parts(message.id) : [],
@@ -797,10 +847,22 @@ export default function Page() {
   })
   const nogit = createMemo(() => {
     const project = sync().project
+    if (platform.platform === "web") {
+      const directoryVcs = sync().data.projectVcs
+      if (directoryVcs !== undefined) return directoryVcs !== "git"
+      if (!project && !sync().data.vcs?.branch)
+        return info()?.projectID === "global" || sync().data.project === "global"
+    }
     return !!project && project.vcs !== "git"
   })
+  const reviewMode = () => {
+    const saved = view().review.mode()
+    if (platform.platform !== "web" || !nogit()) return saved ?? "git"
+    if (saved === "session" || saved === "turn") return saved
+    return turnDiffs().length ? "turn" : "session"
+  }
   const changesOptions = createMemo<ChangeMode[]>(() => {
-    if (platform.platform === "web") return ["turn", "git", "branch"]
+    if (platform.platform === "web") return nogit() ? ["turn", "session"] : ["turn", "session", "git", "branch"]
     const list: ChangeMode[] = []
     const project = sync().project
     const vcs = sync().data.vcs
@@ -825,7 +887,7 @@ export default function Page() {
   })
   const vcsKey = createMemo(
     () =>
-      ["session-vcs", sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
+      ["session-vcs", sdk().scope, sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
   )
   const vcsQuery = createQuery(() => {
     const mode = vcsMode()
@@ -835,23 +897,30 @@ export default function Page() {
       queryKey: [...vcsKey(), mode] as const,
       enabled,
       queryFn: mode
-        ? () =>
-            sdk()
-              .client.vcs.diff({ mode })
-              .then((result) => list(result.data))
-              .catch((error) => {
-                console.debug("[session-review] failed to load vcs diff", { mode, error })
-                return []
-              })
+        ? async ({ signal }) => list((await sdk().client.vcs.diff({ mode }, { signal, throwOnError: true })).data)
         : skipToken,
     }
   })
+  const projectChanges = createQuery(() => ({
+    queryKey: [...vcsKey(), "git"] as const,
+    enabled: ui.cardChanges && directoryReady() && sync().project?.vcs === "git",
+    queryFn: async ({ signal }) => list((await sdk().client.vcs.diff({ mode: "git" }, { signal, throwOnError: true })).data),
+    staleTime: 15000,
+  }))
+  const wantSessionChanges = () => platform.platform === "web" && directoryReady() &&
+    ((ui.cardChanges && (sync().project?.vcs !== "git" || (projectChanges.isSuccess && !projectChanges.data.length))) || (wantsReview() && reviewMode() === "session"))
+  const sessionChanges = createWebSessionChanges({
+    sdk, id: () => params.id, info, enabled: wantSessionChanges, loadArchive: () => platform.platform === "web" && wantsReview() && reviewMode() === "session" && historyMore() && !diffs().length && !info()?.summary?.diffs?.length,
+    messages, parts: id => sync().session.parts(id),
+    snapshot: () => diffs().length ? diffs() : info()?.summary?.diffs ?? [],
+  })
+  const cardMode = () => sync().project?.vcs !== "git" || (projectChanges.isSuccess && !projectChanges.data.length && (sessionChanges.files().length || historyMore())) ? "session" : "git"
   const refreshVcs = debounce(() => void queryClient.invalidateQueries({ queryKey: vcsKey() }), 100)
   const reviewDiffs = () => {
     if (reviewMode() === "git" || reviewMode() === "branch")
       // avoids suspense
       return vcsQuery.isFetched ? (vcsQuery.data ?? []) : []
-    return turnDiffs()
+    return reviewMode() === "session" ? sessionChanges.files() : selectedReviewTurn()?.diffs ?? turnDiffs()
   }
   const activeReviewFile = () => {
     const diffs = reviewDiffs()
@@ -862,6 +931,7 @@ export default function Page() {
   const reviewCount = () => reviewDiffs().length
   const hasReview = () => reviewCount() > 0
   const reviewReady = () => {
+    if (reviewMode() === "session") return messagesReady() && (sessionChanges.files().length > 0 || !sessionChanges.archive.isFetching)
     if (nogit()) return true
     if (reviewMode() === "git" || reviewMode() === "branch") return !vcsQuery.isPending
     return true
@@ -1303,9 +1373,10 @@ export default function Page() {
   })
 
   const changesLabel = (option: ChangeMode) => {
+    if (option === "session") return language.t("web.review.mode.session")
     if (option === "git") return language.t("ui.sessionReview.title.git")
     if (option === "branch") return language.t("ui.sessionReview.title.branch")
-    return language.t("ui.sessionReview.title.lastTurn")
+    return selectedReviewTurn() ? language.t("web.review.mode.selectedTurn") : language.t("ui.sessionReview.title.lastTurn")
   }
 
   const changesTitle = () => {
@@ -1318,7 +1389,7 @@ export default function Page() {
         options={changesOptions()}
         current={reviewMode()}
         label={changesLabel}
-        onSelect={(option) => option && view().review.setMode(option)}
+        onSelect={(option) => option && selectReviewMode(option)}
         variant="ghost"
         size="small"
         valueClass="text-14-medium"
@@ -1339,7 +1410,7 @@ export default function Page() {
         label={changesLabel}
         placement="bottom-start"
         gutter={6}
-        onSelect={(option) => option && view().review.setMode(option)}
+        onSelect={(option) => option && selectReviewMode(option)}
       />
     )
   }
@@ -1379,7 +1450,7 @@ export default function Page() {
     }
 
     if (reviewMode() === "turn") {
-      if (nogit()) return createGit(input)
+      if (platform.platform !== "web" && nogit()) return createGit(input)
       return empty(reviewEmptyText())
     }
 
@@ -1391,10 +1462,12 @@ export default function Page() {
   }
 
   const reviewEmptyV2 = () => {
+    if (vcsMode() && vcsQuery.error) return <p role="alert">{formatServerError(vcsQuery.error, language.t)}</p>
     if ((reviewMode() === "git" || reviewMode() === "branch") && !reviewReady()) {
       return <div class="px-6 py-4 text-text-weak">{language.t("session.review.loadingChanges")}</div>
     }
-    if (reviewMode() === "turn" && nogit()) {
+    if (reviewMode() === "session" && sessionChanges.archive.error) return <p role="alert">{formatServerError(sessionChanges.archive.error, language.t)}</p>
+    if (platform.platform !== "web" && reviewMode() === "turn" && nogit()) {
       return <SessionReviewEmptyNoGitV2 pending={gitMutation.isPending} onInitGit={initGit} />
     }
     return <SessionReviewEmptyChangesV2 />
@@ -1439,8 +1512,11 @@ export default function Page() {
   // the side panel's Show children and remounted the whole review panel on unrelated
   // updates such as session switches.
   const reviewPanelV2Props = () => ({
+    get noGit() {
+      return nogit()
+    },
     get webScope() {
-      if (ui.webReviewOwner !== params.id) return
+      if (nogit() || ui.webReviewOwner !== params.id) return
       return { mode: ui.webReviewMode, commit: ui.webReviewCommit }
     },
     onWebScopeChange: (mode: "unstaged" | "staged" | "commit" | undefined, commit: string) =>
@@ -1448,7 +1524,10 @@ export default function Page() {
     get mode() {
       return reviewMode()
     },
-    onModeChange: (mode: ChangeMode) => view().review.setMode(mode),
+    get selectedTurn() {
+      return !!selectedReviewTurn()
+    },
+    onModeChange: selectReviewMode,
     onRefresh: () => {
       if (vcsMode()) return vcsQuery.refetch({ throwOnError: true })
       return serverSync().session.sync(params.id!, { force: true })
@@ -2304,6 +2383,28 @@ export default function Page() {
               inert={platform.platform === "web" && (!directoryReady() || !prompt.ready())}
               aria-busy={!directoryReady() || !prompt.ready()}
             >
+              <Show when={platform.platform === "web" && newSessionDesign() && params.id}>
+                <div class="web-composer-changes-slot">
+                  <Show when={turnDiffs().length > 0}>
+                    <button
+                      type="button"
+                      class="web-composer-changes"
+                      title={language.t("session.tab.changes")}
+                      onClick={() => batch(() => {
+                        setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                        reviewV2State.setFilter("")
+                        selectReviewMode("turn")
+                        tabs().setActive("review")
+                        if (!isDesktop()) setStore("mobileTab", "changes")
+                        openReviewPanel()
+                      })}
+                    >
+                      <span>{language.plural("session.review.filesChanged", turnDiffs().length)}</span>
+                      <DiffChanges changes={turnDiffs()} />
+                    </button>
+                  </Show>
+                </div>
+              </Show>
               <PromptInput
                 disabled={platform.platform === "web" && (!directoryReady() || !prompt.ready())}
                 controls={inputController()}
@@ -2378,15 +2479,18 @@ export default function Page() {
 
   const sessionErrorFallback = (error: unknown, reset: () => void) => {
     createEffect(on(sessionKey, reset, { defer: true }))
-    return <SessionErrorFallback error={error} sessionID={params.id} />
+    return <SessionErrorFallback error={error} sessionID={params.id} onRetry={reset} />
   }
 
   const sessionPanelContent = () => (
-    <>
+    <Show
+      when={platform.platform !== "web" || !isTransientError(sessionSync.error) || messagesReady()}
+      fallback={<SessionReadRecovery onRetry={() => void timeline.refetch()} />}
+    >
       {platform.platform === "web"
         ? (() => {
             // Reading the resource itself suspends the router transition and retains the old conversation.
-            if (sessionSync.error) throw sessionSync.error
+            if (sessionSync.error && !isTransientError(sessionSync.error)) throw sessionSync.error
             return ""
           })()
         : (sessionSync() ?? "")}
@@ -2401,7 +2505,7 @@ export default function Page() {
                 when={platform.platform === "web" && activePreviewPath() && activeFileTab()}
                 fallback={
                   platform.platform === "web"
-                    ? reviewPanelV2()
+                    ? (activeTab() === "sources" ? sourcesPanel() : reviewPanelV2())
                     : reviewContent({
                         diffStyle: "unified",
                         classes: {
@@ -2438,7 +2542,20 @@ export default function Page() {
               {(_id) => (
                 <MessageTimeline
                   actions={actions}
-                  onOpenReview={(path) => {
+                  onOpenReview={(path, turn) => {
+                    if (turn && platform.platform === "web") {
+                      batch(() => {
+                        setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                        reviewV2State.setFilter("")
+                        setReviewTurn(turn.messageID === lastUserMessage()?.id ? undefined : { ...turn, sessionID: params.id! })
+                        view().review.setMode("turn")
+                        tabs().setActive("review")
+                        if (!isDesktop()) setStore("mobileTab", "changes")
+                        openReviewPanel()
+                        if (path) focusReviewDiff(path)
+                      })
+                      return
+                    }
                     if (path) {
                       if (!isDesktop()) setStore("mobileTab", "changes")
                       openReviewPanel()
@@ -2506,21 +2623,22 @@ export default function Page() {
       </Show>
       <Show when={(params.id || !newSessionDesign()) && !mobileChanges()}>{(_) => composerRegion()}</Show>
       <Show when={!!params.id && mobileTabsBottom()}>{mobileTabs(true, true)}</Show>
-    </>
+    </Show>
   )
 
+  const sourcesPanel = () => <WebSessionSources sdk={sdk()} sync={serverSync()} sessionID={params.id!} onOpenFile={openWebFile} />
+
+  const openWebFile = (path: string) => {
+    setUi("subagentsOpen", false)
+    const tab = file.tab(path)
+    tabs().open(tab)
+    tabs().setActive(tab)
+    openReviewPanel()
+    if (!isDesktop()) setStore("mobileTab", "changes")
+  }
+
   return (
-    <WebFileLinksProvider
-      enabled={platform.platform === "web"}
-      onOpen={(path) => {
-        setUi("subagentsOpen", false)
-        const tab = file.tab(path)
-        tabs().open(tab)
-        tabs().setActive(tab)
-        openReviewPanel()
-        if (!isDesktop()) setStore("mobileTab", "changes")
-      }}
-    >
+    <WebFileLinksProvider enabled={platform.platform === "web"} references={referenceFiles()} onOpen={openWebFile}>
       <SessionRouteFrame>
         <SessionHeader />
         <Show when={webWorkbench()}>
@@ -2530,6 +2648,7 @@ export default function Page() {
             expanded={ui.workbenchExpanded}
             expand={() => setUi("workbenchExpanded", (value) => !value)}
             close={() => {
+              if (!tabs().active()) tabs().setActive("review")
               view().reviewPanel.close()
               view().terminal.close()
               layout.fileTree.close()
@@ -2620,6 +2739,7 @@ export default function Page() {
 
           <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
             <SessionSidePanel
+              sourcesPanel={sourcesPanel}
               subagentsKind={ui.subagentsKind}
               subagentsMount={platform.platform === "web" ? (element) => setUi("subagentsMount", element) : undefined}
               canReview={canReview}
@@ -2651,7 +2771,8 @@ export default function Page() {
                 <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
                   <div class="min-h-0 flex-1">
                     <SessionSidePanel
-                      subagentsKind={ui.subagentsKind}
+                      sourcesPanel={sourcesPanel}
+              subagentsKind={ui.subagentsKind}
                       workbenchTerminals={webTerminalTabs()}
                       tabMount={platform.platform === "web" ? ui.workbenchTabs : undefined}
                       subagentsMount={
@@ -2707,6 +2828,8 @@ export default function Page() {
           <Show when={platform.platform === "web" && directoryReady() && params.id}>
             <WebSubagents
               sdk={sdk()}
+              changes={() => cardMode() === "git" ? (projectChanges.isSuccess ? projectChanges.data : []) : sessionChanges.files()}
+              onChangesVisible={(visible) => setUi("cardChanges", visible)}
               sync={serverSync()}
               sessionID={params.id!}
               opened={ui.subagentsOpen}
@@ -2714,14 +2837,21 @@ export default function Page() {
               onKindChange={(kind) => setUi("subagentsKind", kind)}
               panelMount={ui.subagentsMount}
               onOpenChange={openSubagents}
-              onOpenFile={(path) => {
+              onOpenFile={openWebFile}
+              onOpenSources={() => {
                 setUi("subagentsOpen", false)
-                openReviewFile(path)
+                tabs().open("sources")
+                openReviewPanel()
+                if (!isDesktop()) setStore("mobileTab", "changes")
+                // Select after the workbench has registered the new tab trigger.
+                queueMicrotask(() => tabs().setActive("sources"))
               }}
               onOpenReview={() => {
                 setUi("subagentsOpen", false)
                 if (!isDesktop()) setStore("mobileTab", "changes")
-                view().review.setMode("turn")
+                setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                reviewV2State.setFilter("")
+                view().review.setMode(cardMode())
                 tabs().setActive("review")
                 openReviewPanel()
               }}

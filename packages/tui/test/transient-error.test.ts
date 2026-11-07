@@ -1,12 +1,31 @@
 import { expect, test } from "bun:test"
 import type { AppState } from "../src-ink/state"
+import { adaptSessionMessages } from "../src-ink/state"
 import { createStore } from "../src-ink/store"
 import {
   captureTransientError,
   clearTransientError,
+  footerError,
   isTransientErrorSession,
   setTransientErrorView,
 } from "../src-ink/transient-error"
+
+test("a provider failure leaves the fixed footer when the same error reaches the transcript", () => {
+  const cause = 'Provider request failed with HTTP 400: {"request_id":"first","message":"No tool output found"}'
+  const notice = "RequestExecutor.execute: " + cause
+  const prompt = { type: "user" as const, id: "user", text: "Continue", time: { created: 1 } }
+  const failed = { type: "assistant" as const, id: "failed", agent: "general", model: { providerID: "test", id: "test" },
+    content: [], time: { created: 2, completed: 3 }, error: { type: "unknown" as const, message: cause } }
+  const history = adaptSessionMessages([prompt, failed], undefined)
+  expect(footerError(notice, undefined)).toBe(notice)
+  expect(footerError(notice, history.slice(0, 1))).toBe(notice)
+  expect(footerError(notice, history)).toBeUndefined()
+  expect(footerError(cause, history)).toBeUndefined()
+  const other = notice.replace("first", "second")
+  expect(footerError(other, history)).toBe(other)
+  expect(footerError("Failed to load history", history)).toBe("Failed to load history")
+  expect(footerError(notice, adaptSessionMessages([prompt, failed, { ...prompt, id: "retry" }], undefined))).toBe(notice)
+})
 
 test("capturing and clearing empty transient scopes do not notify the UI", () => {
   const initial = { sessionID: undefined, error: undefined } as AppState

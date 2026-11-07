@@ -11,8 +11,11 @@ import { reply } from "../lib/llm-server"
 cliIt.live("Web roots share a host, isolate Stop and history, and reconnect after retirement", ({ home, llm }) =>
   Effect.gen(function* () {
     const stateDirectory = path.join(home, "shared-host")
+    const config = testProviderConfig(llm.url)
+    // Both fake replies wait behind the same gate, so the test provider must admit two concurrent requests.
+    Object.assign(config.provider.test.options, { concurrency: { max: 2 } })
     const hosts = SessionHost.manager({ stateDirectory,
-      env: { ...isolatedEnv(home, JSON.stringify(testProviderConfig(llm.url))), STODEX_DISABLE_AUTO_MEMORY: "1" } })
+      env: { ...isolatedEnv(home, JSON.stringify(config)), STODEX_DISABLE_AUTO_MEMORY: "1" } })
     const owner = SessionSchema.ID.create()
     yield* Effect.addFinalizer(() => hosts.stop(owner).pipe(Effect.ignore))
     const host = yield* hosts.ensure({ sessionID: owner, directory: home })

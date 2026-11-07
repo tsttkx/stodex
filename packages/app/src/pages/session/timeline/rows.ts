@@ -2,9 +2,11 @@ import { parseCommentNote, readCommentMetadata } from "@/utils/comment-note"
 import { AssistantMessage, Part, SessionStatus, SnapshotFileDiff, UserMessage } from "@stodex-ai/sdk/v2"
 import { groupParts, renderable, type PartGroup } from "@stodex-ai/session-ui/message-part"
 import { TimelineRow, type SummaryDiff } from "./timeline-row"
-import { isWebCompactionContext, webProcessRows } from "./web-process-rows"
+import { isWebCompactionContext, isWebMemoryNotification, webProcessRows } from "./web-process-rows"
 import { webAgentNotification, webAgentPart, webTaskNotification } from "@/utils/web-task-notification"
 import { webTurnDiffs } from "./web-turn-diffs"
+import { webAgentActivity, webAgentNotice } from "@/utils/web-activity"
+import { webReadImages } from "./web-tool-files"
 
 export { TimelineRow, type SummaryDiff } from "./timeline-row"
 
@@ -27,9 +29,10 @@ export type TimelineRowMap = {
     previousAssistantPart: boolean
   }
   Thinking: { userMessageID: string; reasoningHeading?: string }
-  Process: { userMessageID: string; groups: PartGroup[]; previousAssistantPart: boolean }
+  Process: { userMessageID: string; groups: PartGroup[]; images?: boolean; previousAssistantPart: boolean }
   Retry: { userMessageID: string }
   DiffSummary: { userMessageID: string; diffs: SummaryDiff[] }
+  Footer: { userMessageID: string; messageID: string; partID: string }
   Error: { userMessageID: string; text: string }
 }
 
@@ -57,27 +60,33 @@ export namespace Timeline {
     const assistantPartRefs = assistantMessages.flatMap((message, messageIndex) =>
       getMessageParts(message.id)
         .filter((part) => renderable(part, showReasoning))
-        .filter((part) => !groupProcess || (!webAgentPart(part) && !isWebCompactionContext(part)))
+        .filter(
+          (part) => !groupProcess || ((!webAgentPart(part) || webAgentActivity(part)) && !isWebCompactionContext(part)),
+        )
         .map((part) => ({ messageID: message.id, messageIndex, part })),
     )
+    const imageReads = new Set(
+      groupProcess ? assistantPartRefs.filter(({ part }) => webReadImages(part).length).map(({ part }) => part) : [],
+    )
+    const group = (refs: typeof assistantPartRefs) => groupParts(refs, (part) => imageReads.has(part))
     const assistantItems =
       interrupted && !compaction
         ? [
-            ...groupParts(assistantPartRefs.filter((ref) => ref.messageIndex <= interruptedMessageIndex)).map(
+            ...group(assistantPartRefs.filter((ref) => ref.messageIndex <= interruptedMessageIndex)).map(
               (group) => ({
                 type: "part" as const,
                 group,
               }),
             ),
             { type: "interrupted" as const },
-            ...groupParts(assistantPartRefs.filter((ref) => ref.messageIndex > interruptedMessageIndex)).map(
+            ...group(assistantPartRefs.filter((ref) => ref.messageIndex > interruptedMessageIndex)).map(
               (group) => ({
                 type: "part" as const,
                 group,
               }),
             ),
           ]
-        : groupParts(assistantPartRefs).map((group) => ({ type: "part" as const, group }))
+        : group(assistantPartRefs).map((group) => ({ type: "part" as const, group }))
     const agentNotice =
       groupProcess && webAgentNotification(userMessage.id, webTaskNotification(userMessage, userParts))
     if (previousUserMessage && !agentNotice) rows.push(new TimelineRow.TurnGap({ userMessageID: userMessage.id }))
@@ -89,7 +98,7 @@ export namespace Timeline {
         }),
       )
 
-    if (!agentNotice)
+    if (!agentNotice || webAgentNotice(webTaskNotification(userMessage, userParts)))
       rows.push(
         new TimelineRow.UserMessage({
           userMessageID: userMessage.id,
@@ -128,7 +137,7 @@ export namespace Timeline {
       assistantGroupIndex += 1
     })
 
-    if (isActive && status === "busy" && !error && (showReasoning ? assistantPartRefs.length === 0 : true)) {
+    if (isActive && status === "busy" && (groupProcess || (!error && (!showReasoning || assistantPartRefs.length === 0)))) {
       const latest = groupProcess
         ? assistantMessages.reduce<AssistantMessage | undefined>(
             (previous, message) => (previous && previous.time.created > message.time.created ? previous : message),
@@ -197,7 +206,18 @@ export namespace Timeline {
       )
     }
 
-    return groupProcess ? webProcessRows(rows, assistantPartRefs) : rows
+    if (!groupProcess) return rows
+    const projected = webProcessRows(rows, assistantPartRefs, imageReads)
+    const answer = assistantPartRefs.findLast(
+      ({ part }) => part.type === "text" && !!part.text.trim() && !isWebMemoryNotification(part),
+    )
+    // A provider turn may end with tools after its final text. The response
+    // actions belong after the whole user turn, including its change summary.
+    if (answer && (!isActive || status === "idle"))
+      projected.push(
+        new TimelineRow.Footer({ userMessageID: userMessage.id, messageID: answer.messageID, partID: answer.part.id }),
+      )
+    return projected
   }
 
   function isSummaryDiff(value: SnapshotFileDiff): value is SummaryDiff {

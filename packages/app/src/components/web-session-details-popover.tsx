@@ -1,0 +1,172 @@
+import { Popover } from "@kobalte/core/popover"
+import { onCleanup, type ParentProps } from "solid-js"
+import { useLanguage } from "@/context/language"
+import { WebSessionCardIcon } from "./web-session-card-icon"
+import { createSessionHeaderOverlay } from "./web-session-header-overlay"
+
+export function WebSessionDetailsPopover(
+  props: ParentProps<{
+    open: boolean
+    onOpenChange: (open: boolean) => void
+    draft?: boolean
+    disabled?: boolean
+  }>,
+) {
+  const language = useLanguage()
+  let trigger: HTMLButtonElement | undefined
+  let keyboard = false
+  let restoreFocus = false
+  const change = createSessionHeaderOverlay(() => trigger, (open) => props.onOpenChange(open))
+  return (
+    <Popover
+      open={props.open}
+      onOpenChange={change}
+      placement="bottom-end"
+      gutter={8}
+      flip={false}
+      anchorRef={() =>
+        props.open
+          ? (document.querySelector<HTMLElement>('[data-component="session-conversation"]') ??
+            trigger?.closest<HTMLElement>(".web-session-header") ??
+            undefined)
+          : undefined
+      }
+      getAnchorRect={(element) => {
+        if (!element) return
+        const rect = element.getBoundingClientRect()
+        const bar = trigger?.closest("header")?.getBoundingClientRect()
+        return {
+          x: rect.right - 8,
+          y: bar?.bottom ?? (element.matches(".web-session-header") ? rect.bottom : rect.top),
+        }
+      }}
+    >
+      <Popover.Trigger
+        ref={trigger}
+        onPointerDown={() => {
+          keyboard = false
+        }}
+        onKeyDown={(event: KeyboardEvent) => {
+          if (event.key === "Enter" || event.key === " ") keyboard = true
+        }}
+        class={
+          props.draft ? "web-header-button web-header-details-fallback" : "web-header-button web-session-card-toggle"
+        }
+        data-action={props.draft ? undefined : "subagents-menu"}
+        disabled={props.disabled}
+        aria-label={language.t("web.sessionCard.title")}
+      >
+        <WebSessionCardIcon kind="details" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          ref={(popup: HTMLElement) => {
+            const column =
+              trigger?.closest('[data-component="session-conversation"]') ??
+              document.querySelector('[data-component="session-conversation"]')
+            const timeline = column?.querySelector('[data-component="session-timeline"]')
+            if (!column || !timeline) return
+            const viewport = timeline.querySelector(".scroll-view__viewport") ?? timeline
+            let frame = 0
+            let width = column.clientWidth
+            let scrollIntent = 0
+            let userScrolled = false
+            const intent = () => { scrollIntent = performance.now() + 700 }
+            const keyIntent = (event: Event) => {
+              if (event instanceof KeyboardEvent && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) intent()
+            }
+            const measure = () => {
+              frame = 0
+              if (!props.open || !popup.isConnected || !popup.offsetWidth) return
+              const moved = width !== column.clientWidth || userScrolled
+              width = column.clientWidth
+              userScrolled = false
+              // Opening is intentional, even over text. Background history hydration
+              // can scroll the chat without the reader moving it.
+              if (!moved) return
+              const bounds = column.getBoundingClientRect()
+              // Measure the resting bounds, not the scale/translate of the entrance animation.
+              const right = bounds.right - 8
+              const top = (trigger?.closest("header")?.getBoundingClientRect().bottom ?? bounds.top) + 8
+              const visible = viewport.getBoundingClientRect()
+              const box = {
+                left: Math.max(visible.left, right - popup.offsetWidth),
+                right: Math.min(visible.right, right),
+                top: Math.max(visible.top, top),
+                bottom: Math.min(visible.bottom, top + popup.offsetHeight),
+              }
+              if (box.left < box.right && box.top < box.bottom && coversTimelineText(timeline, box)) props.onOpenChange(false)
+            }
+            const schedule = () => {
+              if (!frame) frame = requestAnimationFrame(measure)
+            }
+            const sizes = new ResizeObserver(schedule)
+            sizes.observe(column)
+            const scroll = () => {
+              if (performance.now() >= scrollIntent) return
+              intent()
+              userScrolled = true
+              schedule()
+            }
+            const events = new AbortController()
+            const options = { capture: true, passive: true, signal: events.signal }
+            for (const name of ["wheel", "touchmove", "pointerdown"]) viewport.addEventListener(name, intent, options)
+            viewport.addEventListener("keydown", keyIntent, options)
+            viewport.addEventListener("scroll", scroll, options)
+            onCleanup(() => {
+              sizes.disconnect()
+              events.abort()
+              cancelAnimationFrame(frame)
+            })
+          }}
+          class="web-subagents-popover web-session-card-popup"
+          aria-label={language.t("web.sessionCard.title")}
+          onOpenAutoFocus={(event) => {
+            restoreFocus = false
+            if (!keyboard) event.preventDefault()
+          }}
+          onEscapeKeyDown={() => {
+            restoreFocus = true
+          }}
+          onCloseAutoFocus={(event) => {
+            if (!restoreFocus) event.preventDefault()
+          }}
+          onInteractOutside={(event) => event.preventDefault()}
+        >
+          {props.children}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover>
+  )
+}
+
+function coversTimelineText(timeline: Element, box: Pick<DOMRect, "left" | "right" | "top" | "bottom">) {
+  const overlaps = (rect: DOMRect) =>
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.left < box.right &&
+    rect.right > box.left &&
+    rect.top < box.bottom &&
+    rect.bottom > box.top
+  const range = document.createRange()
+  for (const row of timeline.querySelectorAll("[data-timeline-row]")) {
+    if (!overlaps(row.getBoundingClientRect())) continue
+    const nodes = document.createTreeWalker(row, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node instanceof Element) {
+          if (node.matches('[hidden], [aria-hidden="true"], .sr-only')) return NodeFilter.FILTER_REJECT
+          const bounds = node.getBoundingClientRect()
+          if (bounds.width && bounds.height && !overlaps(bounds)) return NodeFilter.FILTER_REJECT
+          if (getComputedStyle(node).opacity === "0") return NodeFilter.FILTER_REJECT
+          return NodeFilter.FILTER_SKIP
+        }
+        return node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+      },
+    })
+    while (nodes.nextNode()) {
+      range.selectNodeContents(nodes.currentNode)
+      if (Array.from(range.getClientRects()).some(overlaps)) return true
+    }
+  }
+  return false
+}

@@ -36,10 +36,12 @@ import { applyFileListKeyDown, SessionFileListV2 } from "@/pages/session/v2/sess
 type ReviewDiff = SnapshotFileDiff | VcsFileDiff
 
 export type ReviewPanelV2Props = {
+  noGit?: boolean
   webScope?: { mode: "unstaged" | "staged" | "commit" | undefined; commit: string }
   onWebScopeChange?: (mode: "unstaged" | "staged" | "commit" | undefined, commit: string) => void
-  mode?: "git" | "branch" | "turn"
-  onModeChange?: (mode: "git" | "branch" | "turn") => void
+  mode?: "git" | "branch" | "turn" | "session"
+  selectedTurn?: boolean
+  onModeChange?: (mode: "git" | "branch" | "turn" | "session") => void
   onRefresh?: () => void | Promise<unknown>
   title?: JSX.Element
   empty?: JSX.Element

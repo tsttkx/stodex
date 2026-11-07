@@ -139,6 +139,12 @@ function SessionHistory(props: {
       if (!group) groups.set(key, { paths, sessions: [] })
       if (group) group.paths = [...new Set([...group.paths, ...paths])]
     })
+    ;[context, ...related()]
+      .flatMap((source) => source.projects.list())
+      .forEach((project) => {
+        const key = historyDirectoryKey(project.worktree)
+        if (!groups.has(key)) groups.set(key, { paths: [project.worktree], sessions: [] })
+      })
     return groups
   })
   createEffect(() => {
@@ -214,6 +220,9 @@ function SessionHistory(props: {
             {(directory) => (
               <DirectoryHistory
                 directory={directory}
+                project={[context, ...related()]
+                  .flatMap((source) => source.projects.list())
+                  .find((project) => historyDirectoryKey(project.worktree) === directory)}
                 paths={directories().get(directory)?.paths ?? []}
                 context={context}
                 server={key}
@@ -226,11 +235,6 @@ function SessionHistory(props: {
                 visible={props.visible}
                 currentSessionID={props.currentSessionID}
                 current={historyDirectoryKey(currentDirectory() ?? "") === directory}
-                discoveryHasNext={history.hasNextPage}
-                discoveryFetching={history.isFetchingNextPage}
-                discoveryFailed={history.isFetchNextPageError}
-                discoveryError={history.error}
-                onDiscover={() => void history.fetchNextPage()}
                 onToggle={() => setPreferences("expandedByUser", directory, (value) => !value)}
                 onNavigate={props.onNavigate}
                 onArchive={(id) => setState("deleted", id, true)}
@@ -273,7 +277,11 @@ function SessionHistory(props: {
         <Show when={history.isError}>
           <div class="web-history-message" role="alert">
             <p>{formatServerError(history.error, language.t)}</p>
-            <button type="button" data-action="history-session-retry" onClick={() => void history.refetch()}>
+            <button
+              type="button"
+              data-action="history-session-retry"
+              onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}
+            >
               {language.t("web.settings.retry")}
             </button>
           </div>
@@ -313,6 +321,9 @@ function HistoryRow(props: {
   const navigate = useNavigate()
   const global = useGlobal()
   const [state, setState] = createStore({ menu: false, hover: false, hoverTime: Date.now() })
+  const displayTitle = () => isDefaultSessionTitle(props.session.title, props.session.metadata?.manualTitle)
+    ? language.t("command.session.new")
+    : sessionTitle(props.session.title)
   const unread = () => {
     if (props.currentSessionID === props.session.id) return false
     const owner = global.webSessions.owner(props.context.sdk, props.session.id)
@@ -376,12 +387,13 @@ function HistoryRow(props: {
             if (!target.sync.session.peek(props.session.id)) target.sync.session.remember(props.session)
             notification.ensureServerState(props.server).session.markViewed(props.session.id)
             notification.ensureServerState(server).session.markViewed(props.session.id)
-            tabs.addSessionTab({ server, sessionId: props.session.id })
-            navigate(sessionHref(server, props.session.id))
+            if (!props.context.sync.session.peek(props.session.id)) props.context.sync.session.remember(props.session)
+            tabs.addSessionTab({ server: props.server, sessionId: props.session.id })
+            navigate(sessionHref(props.server, props.session.id))
             props.onNavigate()
           }}
         >
-          <span>{sessionTitle(props.session.title) || language.t("command.session.new")}</span>
+          <span>{displayTitle()}</span>
           <Show when={unread()}>
             <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
           </Show>
@@ -392,7 +404,7 @@ function HistoryRow(props: {
         <Tooltip.Portal>
           <Tooltip.Content class="web-history-preview" data-component="web-history-preview">
             <header>
-              <strong>{sessionTitle(props.session.title) || language.t("command.session.new")}</strong>
+              <strong>{displayTitle()}</strong>
               <time
                 datetime={new Date(props.session.time.updated).toISOString()}
                 title={new Date(props.session.time.updated).toLocaleString(language.intl())}
@@ -425,6 +437,7 @@ function HistoryRow(props: {
 
 function DirectoryHistory(props: {
   directory: string
+  project?: { name?: string; worktree: string }
   paths: string[]
   context: ServerCtx
   server: ServerConnection.Key
@@ -437,34 +450,21 @@ function DirectoryHistory(props: {
   current: boolean
   visible: boolean
   currentSessionID?: string
-  discoveryHasNext: boolean
-  discoveryFetching: boolean
-  discoveryFailed: boolean
-  discoveryError: unknown
-  onDiscover: () => void
   onToggle: () => void
   onNavigate: () => void
   onArchive: (id: string) => void
 }) {
   const language = useLanguage()
+  const tabs = useTabs()
   const notification = useNotification()
   const id = createUniqueId()
   const [sources, setSources] = createStore<Record<string, DirectoryHistoryPage | undefined>>({})
-  const [state, setState] = createStore({ discoveryRequested: false, count: 15 })
+  const [state, setState] = createStore({ count: 5 })
   const histories = createMemo(() => props.paths.flatMap((path) => sources[path] ?? []))
   const loading = () => histories().some((source) => source.loading)
   const failed = () => histories().find((source) => source.failed)
   const next = () => histories().find((source) => source.hasNext)
   const fetching = () => histories().some((source) => source.fetching)
-  const discoveryFailed = () => state.discoveryRequested && props.discoveryFailed
-  createEffect(() => {
-    if (!props.discoveryFetching && !props.discoveryFailed) setState("discoveryRequested", false)
-  })
-  const discover = () => {
-    if (props.discoveryFetching) return
-    setState("discoveryRequested", true)
-    props.onDiscover()
-  }
   const sessions = createMemo(() =>
     mergeHistory([...props.seed, ...histories().flatMap((source) => source.sessions)], props.context, props.deleted)
       .filter((session) => historyDirectoryKey(session.directory) === props.directory)
@@ -485,28 +485,49 @@ function DirectoryHistory(props: {
           />
         )}
       </For>
-      <Show when={sessions().length || loading() || failed() || props.current}>
+      <Show when={sessions().length || loading() || failed() || props.current || props.project}>
         <section class="web-history-directory" data-component="web-history-directory" data-directory={props.directory}>
-          <button
-            class="web-history-directory-toggle"
-            type="button"
-            data-action="history-directory-toggle"
-            data-active={props.current}
-            title={props.paths[0]}
-            aria-expanded={props.expanded}
-            aria-controls={id}
-            onClick={props.onToggle}
-          >
-            <Icon name="folder" size="small" />
-            <span>{props.paths[0]?.split(/[\\/]/).filter(Boolean).at(-1) || props.paths[0]}</span>
-            <Show
-              when={props.paths.some(
-                (path) => notification.ensureServerState(props.server).project.unseenCount(path) > 0,
-              )}
+          <div class="web-history-directory-heading">
+            <button
+              class="web-history-directory-toggle"
+              type="button"
+              data-action="history-directory-toggle"
+              data-active={props.current}
+              title={props.paths[0]}
+              aria-expanded={props.expanded}
+              aria-controls={id}
+              onClick={props.onToggle}
             >
-              <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
-            </Show>
-          </button>
+              <Icon name="folder" size="small" />
+              <span>
+                {props.project?.name || props.paths[0]?.split(/[\\/]/).filter(Boolean).at(-1) || props.paths[0]}
+              </span>
+              <Show
+                when={props.paths.some(
+                  (path) => notification.ensureServerState(props.server).project.unseenCount(path) > 0,
+                )}
+              >
+                <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
+              </Show>
+            </button>
+            <button
+              type="button"
+              class="web-project-new-session"
+              data-action="history-directory-new"
+              aria-label={language.t("web.project.newSession")}
+              title={language.t("web.project.newSession")}
+              onClick={() => {
+                const directory = props.paths[0]
+                if (!directory) return
+                props.context.projects.open(directory)
+                props.context.projects.touch(directory)
+                tabs.newDraft({ server: props.server, directory }, undefined, { fresh: true })
+                props.onNavigate()
+              }}
+            >
+              <Icon name="edit" />
+            </button>
+          </div>
           <div id={id} class="web-history-directory-sessions" hidden={!props.expanded}>
             <Show when={props.expanded}>
               <For
@@ -536,47 +557,42 @@ function DirectoryHistory(props: {
                   {language.t("common.loading")}
                 </p>
               </Show>
-              <Show when={failed() || discoveryFailed()}>
+              <Show when={failed()}>
                 <div class="web-history-message" role="alert">
-                  <p>{formatServerError(failed()?.error ?? props.discoveryError, language.t)}</p>
+                  <p>{formatServerError(failed()?.error, language.t)}</p>
                   <button
                     type="button"
                     data-action="history-directory-retry"
-                    disabled={props.discoveryFetching}
                     onClick={() => {
                       histories()
                         .filter((source) => source.failed)
                         .forEach((source) => source.retry())
-                      if (discoveryFailed()) discover()
                     }}
                   >
                     {language.t("web.settings.retry")}
                   </button>
                 </div>
               </Show>
-              <Show when={state.count < sessions().length || next() || props.discoveryHasNext}>
+              <Show when={state.count < sessions().length || next()}>
                 <button
                   class="web-history-more"
                   type="button"
                   data-action="history-directory-more"
-                  disabled={loading() || !!failed() || fetching() || props.discoveryFetching}
+                  disabled={loading() || !!failed() || fetching()}
                   onClick={() => {
                     if (state.count < sessions().length) {
-                      setState("count", state.count + 15)
+                      setState("count", state.count + 5)
                       return
                     }
-                    setState("count", state.count + 15)
+                    setState("count", state.count + 5)
                     const source = next()
                     if (source) {
                       source.fetchNext()
                       return
                     }
-                    discover()
                   }}
                 >
-                  {language.t(
-                    loading() || fetching() || props.discoveryFetching ? "common.loading" : "web.sidebar.showMore",
-                  )}
+                  {language.t(loading() || fetching() ? "common.loading" : "web.sidebar.showMore")}
                 </button>
               </Show>
             </Show>
@@ -697,7 +713,7 @@ function mergeHistory(
         project: null,
         title:
           isDefaultSessionTitle(info.title, info.metadata?.manualTitle) && text?.type === "text" && text.text.trim()
-            ? taskTitle(text.text)
+            ? taskTitle(text.text) || info.title
             : info.title,
       })
     }),

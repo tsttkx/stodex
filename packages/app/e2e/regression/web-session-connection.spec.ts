@@ -1,11 +1,14 @@
 import { expect, test } from "@playwright/test"
 import { base64Encode } from "@stodex-ai/core/util/encode"
-import { session, project, userMessage } from "../performance/timeline-stability/fixture"
+import { session, project, userMessage, historyMessages } from "../performance/timeline-stability/fixture"
 import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript((server) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   await mockStodexServer(page, {
     provider: fixture.provider,
     directory: session().directory,
@@ -13,6 +16,57 @@ test.beforeEach(async ({ page }) => {
     sessions: [session()],
     pageMessages: () => ({ items: [userMessage()] }),
   })
+})
+
+for (const endpoint of ["session info", "projected history"] as const) {
+  test(`a dropped ${endpoint} read recovers in the session without reloading the app`, async ({ page }) => {
+    const id = session().id
+    const path = endpoint === "session info" ? `/session/${id}` : `/api/session/${id}/message`
+    let offline = true
+    let failures = 0
+    await page.route((url) => url.pathname === path, (route) => {
+      if (!offline) return route.fallback()
+      failures++
+      return route.abort("connectionreset")
+    })
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${id}`)
+    const recovery = page.getByTestId("session-read-recovery")
+    await expect(recovery).toBeVisible({ timeout: 12_000 })
+    expect(failures).toBeGreaterThan(1)
+    await expect(page.getByText(/TypeError:|Failed to fetch/)).toHaveCount(0)
+    const navigation = await page.locator(".web-navigation").elementHandle()
+    offline = false
+    await recovery.getByRole("button").click()
+    await expect(page.getByText("Build the timeline stability matrix.", { exact: true })).toBeVisible()
+    await expect(recovery).toHaveCount(0)
+    expect(await navigation!.evaluate((element) => element.isConnected)).toBe(true)
+  })
+}
+
+test("a transient session info failure retries the read automatically", async ({ page }) => {
+  const id = session().id
+  let reads = 0
+  await page.route((url) => url.pathname === `/session/${id}`, (route) =>
+    ++reads === 1 ? route.abort("connectionreset") : route.fallback(),
+  )
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${id}`)
+  await expect(page.getByText("Build the timeline stability matrix.", { exact: true })).toBeVisible()
+  expect(reads).toBeGreaterThan(1)
+  await expect(page.getByRole("button", { name: "Restart" })).toHaveCount(0)
+})
+
+test("a legacy link to a closed local port can reopen the same session on the Web service", async ({ page }) => {
+  const id = session().id
+  const old = `http://localhost:${new URL(fixture.serverKey).port}`
+  await page.addInitScript((servers) => {
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: servers }))
+  }, [fixture.serverKey, old])
+  await page.route((url) => url.origin === old, (route) => route.abort("connectionrefused"))
+  await page.goto(`/server/${base64Encode(old)}/session/${id}`)
+  const link = page.getByRole("link", { name: "Open on the current Web server" })
+  await expect(link).toHaveAttribute("href", `/server/${base64Encode(fixture.serverKey)}/session/${id}`)
+  await link.click()
+  await expect(page.getByText("Build the timeline stability matrix.", { exact: true })).toBeVisible()
 })
 
 test("slow connection shows history immediately but never opens or submits to the old host", async ({ page }) => {
@@ -75,7 +129,7 @@ test("leaving a slow session prevents its late connection from changing the sele
   await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(fixture.serverKey)}/session/${second.id}`))
 })
 
-test("historical Web session changes to its CLI transport before submitting", async ({ page }) => {
+test("historical Web session keeps its service URL while submitting to its authenticated CLI host", async ({ page }) => {
   await page.route(/\/api\/session\/[^/]+\/(?:model|agent|prompt)$/, (route) => route.fulfill({ json: { data: true } }))
   const target = `http://localhost:${new URL(fixture.serverKey).port}`
   const authorization = `Basic ${Buffer.from("stodex:test-only-handoff").toString("base64")}`
@@ -90,14 +144,87 @@ test("historical Web session changes to its CLI transport before submitting", as
     }),
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${session().id}`)
-  await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(target)}/session/${session().id}`))
+  await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(fixture.serverKey)}/session/${session().id}$`))
+  await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
   const editor = page.locator('[data-component="prompt-input"]')
   await editor.fill("Continue this historical conversation")
   await expect(page.locator('[data-action="prompt-submit"]:visible')).toBeEnabled()
   await editor.press("Enter")
   await expect.poll(() => sent.length).toBe(1)
   expect(sent).toEqual([{ origin: target, authorization }])
-  await expect(page.locator(".web-connection-status")).toHaveAttribute("title", new RegExp("localhost"))
+  await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
+  await expect(page.getByText("Connection failed", { exact: true })).toHaveCount(0)
+})
+
+test("binding an execution host preserves the history already visible above the last reply", async ({ page }) => {
+  const turns = historyMessages(6)
+  const id = session().id
+  const owner = `http://localhost:${new URL(fixture.serverKey).port}`
+  const connect = Promise.withResolvers<void>()
+  const older = Promise.withResolvers<void>()
+  await mockStodexServer(page, {
+    provider: fixture.provider, directory: session().directory, project: project(), sessions: [session()],
+    pageMessages: (_id, limit, before) => {
+      const end = before ? turns.findIndex(message => message.info.id === before) : turns.length
+      const start = Math.max(0, end - (limit ?? 2))
+      return { items: turns.slice(start, end), cursor: start ? turns[start].info.id : undefined }
+    },
+  })
+  await page.route(`**/web/session/${id}/connect`, async route => {
+    await connect.promise
+    await route.fulfill({ json: { connection: { url: owner, authorization: "Basic " + btoa("stodex:test-owner") } } })
+  })
+  await page.route(url => url.origin === owner && url.searchParams.has("before"), async route => {
+    await older.promise
+    await route.fallback()
+  })
+  try {
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${id}`)
+    const priorReply = page.locator(`[data-timeline-part-id="${turns.at(-3)!.parts[0]!.id}"]`)
+    await expect(priorReply).toBeInViewport()
+    const top = await priorReply.evaluate(el => el.getBoundingClientRect().top)
+    connect.resolve()
+    await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
+    await expect(priorReply).toBeInViewport()
+    expect(Math.abs(await priorReply.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThan(2)
+  } finally {
+    connect.resolve()
+    older.resolve()
+  }
+})
+
+test("losing the execution host keeps the bookmark and draft and re-resolves through the Web service", async ({ page }) => {
+  const id = session().id
+  const url = `/server/${base64Encode(fixture.serverKey)}/session/${id}`
+  const old = `http://localhost:${new URL(fixture.serverKey).port}`
+  const stream = await installSseTransport(page, { server: old })
+  const requests: string[] = []
+  let closed = false
+  let verified = 0
+  await page.route(`**/web/session/${id}/connect`, (route) => {
+    if (new URL(route.request().url()).origin === fixture.serverKey) verified++
+    return route.fulfill({ json: { connection: closed ? null : {
+      url: old, authorization: `Basic ${Buffer.from("stodex:owner").toString("base64")}`,
+    } } })
+  })
+  page.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith("/prompt")) requests.push(new URL(r.url()).origin)
+  })
+  await page.goto(url)
+  await stream.waitForConnection()
+  await stream.send({ directory: "global", payload: { type: "server.connected", properties: {} } })
+  const editor = page.locator('[data-component="prompt-input"]')
+  await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
+  await editor.fill("Keep my unsent draft when the CLI closes")
+  closed = true
+  await stream.disconnect()
+  await expect.poll(() => verified).toBeGreaterThan(1)
+  await expect(page).toHaveURL(new RegExp(url + "$"))
+  await expect(editor).toHaveText("Keep my unsent draft when the CLI closes")
+  await page.reload()
+  await expect(page.getByText("Build the timeline stability matrix.", { exact: true })).toBeVisible()
+  await expect(editor).toHaveText("Keep my unsent draft when the CLI closes")
+  expect(requests).toEqual([])
 })
 
 test("failed session handoff blocks sending and can be retried", async ({ page }) => {
@@ -112,6 +239,52 @@ test("failed session handoff blocks sending and can be retried", async ({ page }
   failed = false
   await page.getByRole("button", { name: "Retry", exact: true }).click()
   await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
+})
+
+test("a transient handoff failure recovers without manual Retry or duplicate submission", async ({ page }) => {
+  let attempts = 0
+  const prompts: string[] = []
+  await page.route(`**/web/session/${session().id}/connect`, (route) => {
+    attempts++
+    if (attempts === 1) return route.abort("connectionreset")
+    return route.fulfill({
+      status: attempts < 3 ? 503 : 200,
+      json: attempts < 3 ? { message: "Starting" } : { connection: null },
+    })
+  })
+  await page.route(/\/api\/session\/[^/]+\/(?:model|agent|prompt)$/, (route) => {
+    if (route.request().url().endsWith("/prompt")) prompts.push(route.request().postData() ?? "")
+    return route.fulfill({ json: { data: true } })
+  })
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${session().id}`)
+  await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
+  expect(attempts).toBe(3)
+  await expect(page.getByText("Connection failed", { exact: true })).toHaveCount(0)
+  const editor = page.locator('[data-component="prompt-input"]')
+  await editor.fill("Continue after connection recovery")
+  await editor.press("Enter")
+  await expect.poll(() => prompts.length).toBe(1)
+})
+
+test("a recovered event stream clears an exhausted transient connection failure", async ({ page }) => {
+  const stream = await installSseTransport(page, { server: fixture.serverKey })
+  let unavailable = true
+  await page.route(`**/web/session/${session().id}/connect`, (route) =>
+    route.fulfill({
+      status: unavailable ? 503 : 200,
+      json: unavailable ? { message: "Unavailable" } : { connection: null },
+    }),
+  )
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${session().id}`)
+  await stream.waitForConnection()
+  await stream.send({ directory: "global", payload: { type: "server.connected", properties: {} } })
+  await expect(page.getByRole("alert")).toContainText("Connection failed")
+  unavailable = false
+  await stream.disconnect()
+  await stream.waitForConnection({ after: 1 })
+  await stream.send({ directory: "global", payload: { type: "server.connected", properties: {} } })
+  await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
+  await expect(page.getByText("Connection failed", { exact: true })).toHaveCount(0)
 })
 
 test("an expired credential returns an inline connection error instead of blocking the browser", async ({ page }) => {
@@ -175,8 +348,7 @@ test("returning to cached sessions across owners keeps the composer connected", 
   const historyRow = await page.locator(`[data-session-id="${first.id}"]`).elementHandle()
   for (const current of [second, first, second, first, second, first]) {
     await page.locator(`a[href$="/session/${current.id}"]`).first().click()
-    const owner = current.id === second.id ? target : fixture.serverKey
-    await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(owner)}/session/${current.id}$`))
+    await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(fixture.serverKey)}/session/${current.id}$`))
     await expect(page.getByText("Build the timeline stability matrix.", { exact: true })).toBeVisible()
     await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
     await expect(page.getByText("Connecting to session…", { exact: true })).toHaveCount(0)
@@ -219,19 +391,28 @@ test("live connections are reused, but a stream reconnect invalidates session ve
   expect(connections).toHaveLength(3)
 })
 
-test("Web connection label follows stream loss and recovery", async ({ page }) => {
+test("event stream reconnect preserves the draft and allows one subsequent submission", async ({ page }) => {
   const stream = await installSseTransport(page, { server: fixture.serverKey })
+  const prompts: string[] = []
+  await page.route(/\/api\/session\/[^/]+\/(?:model|agent|prompt)$/, (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/prompt")) prompts.push(route.request().postData() ?? "")
+    return route.fulfill({ json: { data: true } })
+  })
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${session().id}`)
   await stream.waitForConnection()
   await stream.send({ directory: "global", payload: { type: "server.connected", properties: {} } })
-  const label = page.locator(".web-connection-status")
-  await expect(label).toHaveAttribute("data-state", "connected")
+  const editor = page.locator('[data-component="prompt-input"]')
+  await expect(page.locator('[data-component="session-composer-availability"]')).not.toHaveAttribute("inert")
+  await editor.fill("Keep this draft through reconnection")
   await stream.disconnect()
-  await expect(label).toHaveAttribute("data-state", "disconnected")
+  await expect(editor).toHaveText("Keep this draft through reconnection")
   await stream.waitForConnection({ after: 1 })
   await stream.send({ directory: "global", payload: { type: "server.connected", properties: {} } })
-  await expect(label).toHaveAttribute("data-state", "connected")
-  await page.screenshot({ path: ".tmp/web-luna-acceptance/web-connected-status.png" })
+  await expect(editor).toHaveText("Keep this draft through reconnection")
+  expect(prompts).toHaveLength(0)
+  await expect(page.getByText("Connection failed", { exact: true })).toHaveCount(0)
+  await editor.press("Enter")
+  await expect.poll(() => prompts.length).toBe(1)
 })
 
 test("session navigation retains the composer and shows only a centered loading spinner until history arrives", async ({

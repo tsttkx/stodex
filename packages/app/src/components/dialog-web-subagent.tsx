@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { DataProvider } from "@stodex-ai/session-ui/context"
@@ -47,9 +47,13 @@ export function WebSubagentConversation(props: {
     }
     const selection = { alive: true }
     props.sync.session.pin(id)
+    const force = untrack(
+      () =>
+        !!state.error || (props.sync.session.data.message[id] !== undefined && !props.sync.session.fresh(id, 15_000)),
+    )
     setState({ loading: true, error: "" })
     void props.sync.session
-      .sync(id, { force: true })
+      .sync(id, { force })
       .catch((error: unknown) => {
         if (selection.alive && current()) setState("error", formatServerError(error, language.t))
       })
@@ -133,10 +137,10 @@ export function WebSubagentConversation(props: {
             {language.t("web.settings.retry")}
           </button>
         </Show>
-        <Show when={state.loading}>
+        <Show when={state.loading && !messages().length}>
           <p role="status">{language.t("common.loading")}</p>
         </Show>
-        <Show when={preparing() && !messages().length}>
+        <Show when={!state.loading && !state.error && !messages().length}>
           <p>{language.t("web.workflow.noTranscript")}</p>
         </Show>
         <DataProvider
@@ -157,10 +161,11 @@ export function WebSubagentConversation(props: {
                 sync={props.sync}
                 sessionID={id}
                 messages={messages()}
-                renderMessage={(message) => {
+                renderMessage={(message, imageGroups) => {
                   const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
                   return (
                     <WebSubagentMessage
+                      imageGroups={imageGroups()}
                       message={message}
                       messages={messages()}
                       sync={props.sync}

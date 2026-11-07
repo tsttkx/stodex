@@ -3,6 +3,8 @@ import type { AssistantMessage, Message, Part, SessionStatus, UserMessage } from
 import { createMemo, mapArray, type Accessor } from "solid-js"
 import { reuseTimelineRows } from "./row-reconciliation"
 import { Timeline, TimelineRow } from "./rows"
+import { webAgentNotification, webTaskNotification } from "@/utils/web-task-notification"
+import { same } from "@/utils/same"
 
 export { reuseTimelineRows } from "./row-reconciliation"
 
@@ -57,28 +59,51 @@ export function createTimelineProjection(input: {
     return input.messages().findLast((message) => message.role === "user")?.id
   })
   const messageRowMemos = createMemo(
-    mapArray(input.userMessages, (userMessage, indexAccessor) =>
-      createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
+    mapArray(input.userMessages, (userMessage, indexAccessor) => {
+      const replies = createMemo(
+        () => assistantMessagesByParent().get(userMessage.id) ?? emptyAssistantMessages,
+        undefined,
+        { equals: same },
+      )
+      const active = createMemo(() => activeMessageID() === userMessage.id)
+      return createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
         reuseTimelineRows(
           previous,
           Timeline.constructMessageRows(
             userMessage,
             input.parts,
-            assistantMessagesByParent().get(userMessage.id) ?? emptyAssistantMessages,
+            replies(),
             indexAccessor(),
             input.showReasoningSummaries(),
-            input.status().type,
-            activeMessageID() === userMessage.id,
+            active() ? input.status().type : "idle",
+            active(),
             input.groupProcess?.(),
           ),
         ),
+      )
+    }),
+  )
+  const continuedWebTurns = createMemo(
+    () =>
+      new Set(
+        input.groupProcess?.()
+          ? input
+              .userMessages()
+              .slice(0, -1)
+              .filter((_, index) => {
+                const next = input.userMessages()[index + 1]
+                return webAgentNotification(next.id, webTaskNotification(next, input.parts(next.id)))
+              })
+              .map((message) => message.id)
+          : [],
       ),
-    ),
   )
   const rows = createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
     reuseTimelineRows(
       previous,
-      messageRowMemos().flatMap((memo) => memo()),
+      messageRowMemos().flatMap((memo) =>
+        memo().filter((row) => row._tag !== "Footer" || !continuedWebTurns().has(row.userMessageID)),
+      ),
     ),
   )
   const rowByKey = createMemo(() => new Map(rows().map((row) => [TimelineRow.key(row), row] as const)))
@@ -109,12 +134,14 @@ export function createTimelineProjection(input: {
     const result = new Map<string, string>()
     rows().forEach((row) => {
       if (row._tag === "Process") result.set(row.userMessageID, TimelineRow.key(row))
-      if (row._tag === "AssistantPart" || row._tag === "TurnDivider") result.delete(row.userMessageID)
+      if (row._tag === "AssistantPart" || row._tag === "TurnDivider" || row._tag === "Thinking")
+        result.delete(row.userMessageID)
     })
     return result
   })
 
   return {
+    continuedWebTurns,
     activeMessageID,
     assistantMessagesByParent,
     lastAssistantGroupKey,

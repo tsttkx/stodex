@@ -82,12 +82,9 @@ export function DialogWebCreateProject(props: {
       })
   }
   return (
-    <Dialog
-      title={<span class="text-[18px] font-semibold">{language.t("web.project.create")}</span>}
-      class="w-full max-w-[520px] mx-auto !rounded-[20px]"
-    >
+    <Dialog title={<span>{language.t("web.project.create")}</span>} class="web-create-project-dialog">
       <form data-component="web-create-project" class="flex flex-col gap-4 px-5 pb-5" onSubmit={save}>
-        <label class="flex items-center gap-3 rounded-xl border border-border-base px-3 h-10 focus-within:border-border-focus">
+        <label class="web-project-name">
           <Icon name="folder" size="small" />
           <input
             autofocus
@@ -99,8 +96,8 @@ export function DialogWebCreateProject(props: {
             onInput={(event) => setState("name", event.currentTarget.value)}
           />
         </label>
-        <span class="text-13-medium">{language.t("web.project.folders")}</span>
-        <div class="flex min-h-[104px] flex-col justify-center items-center gap-3 rounded-xl border border-border-weak-base px-4 py-4">
+        <span class="web-project-folder-label">{language.t("web.project.folders")}</span>
+        <div class="web-project-folder-picker">
           <Show
             when={state.directory}
             fallback={<span class="text-13-regular text-text-weak">{language.t("web.project.choose")}</span>}
@@ -109,8 +106,15 @@ export function DialogWebCreateProject(props: {
               {state.directory}
             </span>
           </Show>
-          <Button type="button" size="small" variant="secondary" disabled={state.busy} onClick={() => void choose()}>
-            <Icon name={state.directory ? "folder" : "plus"} size="small" />
+          <Button
+            type="button"
+            class="web-project-add-folder"
+            size="small"
+            variant="secondary"
+            disabled={state.busy}
+            onClick={() => void choose()}
+          >
+            <Icon name={state.directory ? "folder" : "folder-add-left"} size="small" />
             {language.t(state.directory ? "web.project.change" : "web.project.add")}
           </Button>
         </div>
@@ -119,7 +123,7 @@ export function DialogWebCreateProject(props: {
             {state.error}
           </p>
         </Show>
-        <div class="flex justify-end gap-3 pt-3">
+        <div class="web-project-dialog-actions">
           <Button type="button" variant="ghost" disabled={state.busy} onClick={() => modal.close()}>
             {language.t("common.cancel")}
           </Button>

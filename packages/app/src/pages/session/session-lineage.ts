@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { sessionNotFoundError } from "@/utils/server-errors"
+import { retry } from "@stodex-ai/core/util/retry"
 
 type LineageStore<T> = { peek: (id: string) => T | undefined; resolve: (id: string) => Promise<unknown> }
 
@@ -40,8 +41,7 @@ export function createSessionLineage<T>(sessionID: () => string, lineage: () => 
         return
       }
       setStatus({ id, store, state: "pending" })
-      store
-        .resolve(id)
+      retry(() => stale ? Promise.resolve() : store.resolve(id))
         .then(() => {
           if (!stale) setStatus({ id, store, state: "settled" })
         })

@@ -9,7 +9,26 @@ import type {
   Part,
   Session,
   SessionStatus,
+  StodexClient,
 } from "@stodex-ai/sdk/v2"
+
+export async function loadWebWorkflowSnapshot(client: StodexClient, sessionID: string, signal: AbortSignal) {
+  const options = { signal, throwOnError: true as const }
+  const [coordinator, dynamic] = await Promise.all([
+    client.experimental.coordinator.state({ sessionID, history: "include" }, options),
+    client.experimental.dynamicWorkflow.state({}, options),
+  ])
+  if (!Array.isArray(dynamic.data.runs)) throw new Error("Invalid Workflow response")
+  const runs = dynamic.data.runs.filter((run) => !run.hostSessionID || run.hostSessionID === sessionID)
+  // Legacy runs without a host ID need child metadata to establish ownership.
+  // Inherited transcripts can be hundreds of MB and are never part of that lookup.
+  const children =
+    coordinator.data?.execution || coordinator.data?.executions?.length || runs.length
+      ? (await client.session.children({ sessionID, includeForkTranscript: "false" }, options)).data
+      : []
+  if (!Array.isArray(children)) throw new Error("Invalid Workflow response")
+  return { coordinator: coordinator.data, dynamic: runs, children }
+}
 
 export type MessageBundle = { info: Message; parts: Part[] }
 type AppState = {

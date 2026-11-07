@@ -36,7 +36,8 @@ export function WebWorkbenchHeader(props: {
             <MenuV2 placement="bottom-end">
               <MenuV2.Trigger
                 as={IconButtonV2}
-                icon={<Icon name="plus" />}
+                icon={<WebSessionCardIcon kind="plus" />}
+                data-action="workbench-add"
                 variant="ghost-muted"
                 aria-label={language.t("session.workbench.add")}
               />
@@ -86,20 +87,12 @@ export function WebWorkbenchHeader(props: {
             >
               <IconButtonV2
                 icon={
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.1"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <Show when={props.expanded} fallback={<path d="M10 2h4v4M14 2l-4 4M6 14H2v-4M2 14l4-4" />}>
+                  <Show when={props.expanded} fallback={<WebSessionCardIcon kind="expand" />}>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                      stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M14 6h-4V2M10 6l4-4M2 10h4v4M6 10l-4 4" />
-                    </Show>
-                  </svg>
+                    </svg>
+                  </Show>
                 }
                 variant="ghost-muted"
                 aria-label={language.t(props.expanded ? "session.workbench.restore" : "session.workbench.expand")}
@@ -108,9 +101,8 @@ export function WebWorkbenchHeader(props: {
             </TooltipV2>
             <TooltipV2 placement="bottom" value={language.t("session.workbench.close")}>
               <IconButtonV2
-                icon={<Icon name="sidebar-right" />}
+                icon={<WebSessionCardIcon kind="close" />}
                 variant="ghost-muted"
-                state="pressed"
                 aria-label={language.t("session.workbench.close")}
                 onClick={props.close}
               />

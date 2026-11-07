@@ -8497,6 +8497,7 @@ export class Session4 extends HeyApiClient {
       sessionID: string
       limit?: number
       order?: "asc" | "desc"
+      promptLimit?: number
       cursor?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -8509,6 +8510,7 @@ export class Session4 extends HeyApiClient {
             { in: "path", key: "sessionID" },
             { in: "query", key: "limit" },
             { in: "query", key: "order" },
+            { in: "query", key: "promptLimit" },
             { in: "query", key: "cursor" },
           ],
         },

@@ -129,7 +129,7 @@ const targets = singleFlag
 
       return true
     })
-  : allTargets
+  : allTargets.filter((item) => item.os === "darwin" || item.os === "win32")
 
 const binaries: Record<string, string> = {}
 if (!skipInstall) {

@@ -1,8 +1,40 @@
-import { Switch, Match } from "solid-js"
+import { Switch, Match, createUniqueId } from "solid-js"
+import sourcesMask from "./session-icons/sources-mask.png"
+import disclosureMask from "./session-icons/disclosure-mask.png"
+import moreMask from "./session-icons/more-mask.png"
+import plusMask from "./session-icons/plus-mask.png"
+import expandMask from "./session-icons/expand-mask.png"
+import closeMask from "./session-icons/close-mask.png"
+import tabCloseMask from "./session-icons/tab-close-mask.png"
+
+const referenceMasks = {
+  sources: sourcesMask, disclosure: disclosureMask, more: moreMask, plus: plusMask,
+  expand: expandMask, close: closeMask, "tab-close": tabCloseMask,
+}
 
 export function WebSessionCardIcon(props: {
-  kind: "changes" | "terminal" | "preview" | "details" | "edit" | "context" | "subagents" | "workflow"
+  kind:
+    | "sources"
+    | "disclosure"
+    | "plus"
+    | "expand"
+    | "close"
+    | "tab-close"
+    | "more"
+    | "changes"
+    | "terminal"
+    | "preview"
+    | "details"
+    | "edit"
+    | "context"
+    | "subagents"
+    | "workflow"
+    | "activity"
+    | "read"
+    | "images"
+    | "memory"
 }) {
+  const mask = createUniqueId()
   return (
     <svg
       width="16"
@@ -14,8 +46,37 @@ export function WebSessionCardIcon(props: {
       stroke-linecap="round"
       stroke-linejoin="round"
       aria-hidden="true"
+      data-activity-icon={props.kind}
     >
       <Switch>
+        <Match when={Object.hasOwn(referenceMasks, props.kind) && referenceMasks[props.kind as keyof typeof referenceMasks]}>
+          {asset => <>
+            <defs>
+              <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+                <image href={asset()} width="16" height="16" />
+              </mask>
+            </defs>
+            <rect width="16" height="16" stroke="none" fill="currentColor" mask={`url(#${mask})`} />
+          </>}
+        </Match>
+        <Match when={props.kind === "images"}>
+          <rect x="5.8" y="1.7" width="8.5" height="9" rx="1.7" />
+          <rect x="1.6" y="5.3" width="9" height="9" rx="1.7" fill="var(--v2-background-bg-base)" />
+          <circle cx="7.8" cy="8.1" r=".65" />
+          <path d="m2.5 12 2.6-2.8 3.6 4.1" />
+        </Match>
+        <Match when={props.kind === "memory"}>
+          <path d="M8 3.5C6.7 1.2 3.2 2 3.5 4.5 1 5 1 8 2.8 9c-1 2.2.7 4.2 2.8 3.6C6 14.4 8 14.4 8 12V3.5Zm0 0c1.3-2.3 4.8-1.5 4.5 1 2.5.5 2.5 3.5.7 4.5 1 2.2-.7 4.2-2.8 3.6C10 14.4 8 14.4 8 12M3.5 4.5l1.8.6M2.8 9l2-.5M12.5 4.5l-1.8.6M13.2 9l-2-.5" />
+        </Match>
+        <Match when={props.kind === "activity"}>
+          <circle cx="4.5" cy="4.5" r="2.2" />
+          <circle cx="11.5" cy="4.5" r="2.2" />
+          <circle cx="4.5" cy="11.5" r="2.2" />
+          <circle cx="11.5" cy="11.5" r="2.2" />
+        </Match>
+        <Match when={props.kind === "read"}>
+          <path d="M4 1.5h5l3 3v10H4zM9 1.5v3h3M6 7h4M6 9.5h4M6 12h2.5" />
+        </Match>
         <Match when={props.kind === "workflow"}>
           <rect x="6" y="1" width="4" height="4" rx="1" />
           <rect x="1" y="11" width="4" height="4" rx="1" />

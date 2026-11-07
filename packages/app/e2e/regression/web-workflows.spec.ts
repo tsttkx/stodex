@@ -354,31 +354,30 @@ for (const action of ["Send", "Enter"] as const) {
   })
 }
 
-test("compact card folds Workflow details independently from the unified subagents entry", async ({ page }) => {
+test("compact card folds Workflow details without duplicating workflow agents and fetches compact metadata", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
+  const childQueries: string[] = []
+  page.on("request", (request) => {
+    const url = new URL(request.url())
+    if (request.method() === "GET" && url.pathname === `/session/${sessionID}/children`) childQueries.push(url.search)
+  })
   const state = await setup(page)
   await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   const toggle = card.locator('[data-card-section="workflows"] .web-session-card-disclosure')
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
+  await expect.poll(() => childQueries.length).toBeGreaterThan(0)
+  expect(childQueries.every((query) => new URLSearchParams(query).get("includeForkTranscript") === "false")).toBe(true)
   await toggle.click()
   await expect(card.locator('[data-action="workflows-toggle"]')).toBeHidden()
-  await expect(card.locator('[data-action="subagents-toggle"]')).toBeVisible()
+  await expect(card.locator('[data-action="subagents-toggle"]')).toHaveCount(0)
   await toggle.press("Enter")
   await expect(card.locator('[data-action="workflows-toggle"]')).toBeVisible()
   const workflowIcon = card.locator('[data-action="workflows-toggle"] .web-subagents-avatar').first()
   await expect(workflowIcon).toBeVisible()
   await expect(workflowIcon).toHaveCSS("width", "17px")
   await expect(workflowIcon).toHaveCSS("height", "17px")
-  expect(
-    await card
-      .locator('[data-action="workflows-toggle"] .web-subagents-avatar')
-      .evaluateAll((icons) => icons.map((icon) => icon.outerHTML).sort()),
-  ).toEqual(
-    await card
-      .locator('[data-action="subagents-toggle"] .web-subagents-avatar')
-      .evaluateAll((icons) => icons.map((icon) => icon.outerHTML).sort()),
-  )
+  await expect(card.locator('[data-action="workflows-toggle"] .web-subagents-avatar')).toHaveCount(3)
   await card.locator('[data-action="workflows-toggle"]').click()
   await expect(page.getByRole("tab", { name: "Workflow", exact: true })).toBeVisible()
   await expect(page.locator('[data-component="web-subagents"]')).toHaveAttribute("aria-label", "Workflow")
@@ -850,7 +849,10 @@ for (const width of [1920, 390]) {
     if (width === 1920)
       await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(initialWidth + 120, 0)
     await expect(page).toHaveURL(new RegExp(`${href}$`))
-    await page.locator('[data-action="subagents-close"]').click()
+    const close = width === 1920
+      ? page.getByRole("tab", { name: "Workflow", exact: true }).locator("..").getByRole("button", { name: "Close tab" })
+      : page.locator('[data-action="subagents-close"]')
+    await close.click()
     await expect(panel).toHaveCount(0)
     await expect(editor).toHaveText("Keep this unsent draft")
     expect(state.writes).toEqual([])
@@ -1102,14 +1104,16 @@ test("unified subagents use the real workbench tabs and retain their hierarchy a
   await expect.poll(async () => (await workbench.boundingBox())!.width).toBeCloseTo(width, 0)
   await header.getByRole("button", { name: "Collapse workbench" }).click()
   await expect(workbench).toBeHidden()
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await page.getByRole("button", { name: "Session details", exact: true }).click()
+  await page.locator('[data-action="workflows-toggle"]').click()
   await expect(header.getByRole("tab", { name: "Workflow", exact: true })).toBeVisible()
   await header.getByRole("button", { name: "Enter full screen" }).click()
   await expect(page.locator(".web-navigation")).toBeHidden()
   await header.getByRole("button", { name: "Collapse workbench" }).click()
   await expect(page.locator(".web-navigation")).toBeVisible()
   await expect(page.locator('[data-component="session-conversation"]')).toBeVisible()
-  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await page.getByRole("button", { name: "Session details", exact: true }).click()
+  await page.locator('[data-action="workflows-toggle"]').click()
   await page.screenshot({ path: ".tmp/subagents-workbench-tabs.png" })
   await expect(page).toHaveURL(href)
 })

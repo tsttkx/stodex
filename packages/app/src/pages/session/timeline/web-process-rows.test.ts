@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { Part, SessionMessage } from "@stodex-ai/sdk/v2"
+import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { TimelineRow } from "./timeline-row"
 import {
   isWebCompactionContext,
   isWebMemoryNotification,
   webAssistantRowKeys,
   webProcessRows,
+  webMemoryUpdate,
 } from "./web-process-rows"
 import { adaptSessionMessages } from "@/context/session-v2-messages"
 import { webTaskNotification } from "@/utils/web-task-notification"
@@ -49,6 +51,34 @@ const rows = parts.map(
 )
 
 describe("Web activity projection", () => {
+  test("a relocated memory notice does not split adjacent tool activity", () => {
+    const notice: Part = {
+      sessionID: "session",
+      messageID: "assistant",
+      type: "text",
+      id: "saved",
+      text: "Saved 1 memory",
+      synthetic: true,
+      metadata: { modelVisible: false, memorySavedVerb: "Saved", memorySavedPaths: ["D:/memory/a.md"] },
+    }
+    const later = { ...parts[1], id: "browser-2", messageID: "later" }
+    const input = [parts[1], notice, later, parts[3]]
+    const grouped = webProcessRows(
+      input.map(
+        (part) =>
+          new TimelineRow.AssistantPart({
+            userMessageID: "user",
+            previousAssistantPart: true,
+            group: { type: "part", key: partTextKey(part), ref: { messageID: part.messageID, partID: part.id } },
+          }),
+      ),
+      input.map((part) => ({ part })),
+    )
+    expect(grouped.map((row) => row._tag)).toEqual(["Process", "AssistantPart"])
+    const process = grouped[0]
+    if (process._tag !== "Process") throw new Error("Missing activity")
+    expect(process.groups).toHaveLength(2)
+  })
   test("the trailing process owns activity instead of a duplicate thinking row", () => {
     const thinking = new TimelineRow.Thinking({ userMessageID: "user" })
     expect(webProcessRows([rows[0], rows[1], thinking], refs).map((row) => row._tag)).toEqual(["Process"])
@@ -263,7 +293,7 @@ describe("Web activity projection", () => {
       const projected = webProcessRows(input, refs)
       expect(projected.map((row) => row._tag)).toEqual(
         adjacent
-          ? ["UserMessage", "Process", "AssistantPart", "Process", "AssistantPart", "AssistantPart", "Error"]
+          ? ["UserMessage", "Process", "AssistantPart", "Process", "AssistantPart", "Error"]
           : ["UserMessage", "Process", "AssistantPart", "Process", "AssistantPart"],
       )
       const process = projected.find((row) => row._tag === "Process")
@@ -282,7 +312,7 @@ describe("Web activity projection", () => {
   )
 
   test.each(["Saved", "Improved"])(
-    "keeps the final answer and a durable %s memory notice independently visible",
+    "attaches a durable %s memory notice to the final answer without another transcript row",
     (verb) => {
       const notice = adaptSessionMessages(
         [
@@ -308,8 +338,12 @@ describe("Web activity projection", () => {
       })
       const result = webProcessRows([...rows, row], [...refs, { part: notice }])
       expect(isWebMemoryNotification(notice)).toBe(true)
-      expect(result.map((item) => item._tag)).toEqual(["Process", "AssistantPart", "AssistantPart", "AssistantPart"])
-      expect(result.slice(1)).toEqual([rows[2], rows[3], row])
+      expect(result.map((item) => item._tag)).toEqual(["Process", "AssistantPart", "AssistantPart"])
+      expect(result.slice(1)).toEqual([rows[2], rows[3]])
+      expect(webMemoryUpdate([...parts, notice, notice])).toEqual({
+        anchor: '["assistant","answer"]',
+        paths: ["D:/project/memory/feedback.md", "D:/project/memory/review.md"],
+      })
       const process = result[0]
       if (process._tag !== "Process") throw new Error("Process row missing")
       expect(process.groups.map((group) => group.key)).toEqual(["part:reason", "part:read"])

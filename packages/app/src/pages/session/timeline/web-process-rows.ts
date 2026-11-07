@@ -1,6 +1,8 @@
 import type { Part } from "@stodex-ai/sdk/v2"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
 import { TimelineRow } from "./timeline-row"
+import { webAgentActivity } from "@/utils/web-activity"
+import { webToolFiles } from "./web-tool-files"
 
 // Restored files and skills are provider context, not another answer.
 // Match their durable metadata; ordinary messages quoting this text stay visible.
@@ -35,7 +37,11 @@ export function webAssistantRowKeys(
   return result
 }
 
-export function webProcessRows(rows: TimelineRow.TimelineRow[], parts: { part: Part }[]) {
+export function webProcessRows(
+  rows: TimelineRow.TimelineRow[],
+  parts: { part: Part }[],
+  imageReads?: ReadonlySet<Part>,
+) {
   const permissions = parts.flatMap(({ part }) => {
     if (part.type !== "text" || !part.synthetic || part.metadata?.modelVisible !== false) return []
     const event = part.metadata.workflowInteraction
@@ -55,6 +61,12 @@ export function webProcessRows(rows: TimelineRow.TimelineRow[], parts: { part: P
   const obsolete = new Set(
     permissions.filter((item) => item.event === "requested" && answered.has(item.id)).map((item) => item.key),
   )
+  const memory = webMemoryUpdate(parts.map(({ part }) => part))
+  // Remove relocated notices before grouping. Removing them afterwards leaves
+  // two adjacent tool disclosures where there is no visible narration boundary.
+  parts.forEach(({ part }) => {
+    if (isWebMemoryNotification(part) && partTextKey(part) !== memory?.anchor) obsolete.add(partTextKey(part))
+  })
   // Narration stays in chronological order. Only reasoning and tool details
   // belong behind a disclosure, including while another provider turn streams.
   const ids = new Set(
@@ -63,8 +75,10 @@ export function webProcessRows(rows: TimelineRow.TimelineRow[], parts: { part: P
       .map((ref) => partTextKey(ref.part)),
   )
   const result: TimelineRow.TimelineRow[] = []
+  const agents = new Set(parts.filter(({ part }) => webAgentActivity(part)).map(({ part }) => partTextKey(part)))
+  const images = new Set(Array.from(imageReads ?? [], (part) => partTextKey(part)))
   let pending:
-    | { userMessageID: string; groups: TimelineRow.Process["groups"]; previousAssistantPart: boolean }
+    | { userMessageID: string; groups: TimelineRow.Process["groups"]; previousAssistantPart: boolean; images?: boolean }
     | undefined
   const flush = () => {
     if (!pending) return
@@ -84,18 +98,57 @@ export function webProcessRows(rows: TimelineRow.TimelineRow[], parts: { part: P
         !ids.has(partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID })))
     ) {
       flush()
-      // The final process header already reports this turn's current activity.
-      // Keep the standalone indicator for an empty turn or after narration.
       const previous = result.at(-1)
-      if (row._tag === "Thinking" && previous?._tag === "Process" && previous.userMessageID === row.userMessageID) return
+      if (row._tag === "Thinking" && previous?._tag === "Process" && previous.userMessageID === row.userMessageID) {
+        const first = previous.groups[0]
+        const firstKey = first?.type === "part" ? partTextKey({ messageID: first.ref.messageID, id: first.ref.partID }) : undefined
+        const single =
+          firstKey && previous.groups.length === 1 ? parts.find(({ part }) => partTextKey(part) === firstKey)?.part : undefined
+        // Image, agent and changed-file rows report the completed action. Only the
+        // ordinary process header can take over the live thinking/reading label.
+        if (!previous.images && !(firstKey && agents.has(firstKey)) && !(single?.type === "tool" && webToolFiles(single).length))
+          return
+      }
       result.push(row)
       return
     }
-    pending ??= { userMessageID: row.userMessageID, groups: [], previousAssistantPart: row.previousAssistantPart }
+    // Keep consecutive agent events together, distinct from ordinary tool batches.
+    const first = pending?.groups[0]
+    const agent =
+      row.group.type === "part" &&
+      agents.has(partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID }))
+    const previousAgent =
+      first?.type === "part" && agents.has(partTextKey({ messageID: first.ref.messageID, id: first.ref.partID }))
+    const image =
+      row.group.type === "part" &&
+      images.has(partTextKey({ messageID: row.group.ref.messageID, id: row.group.ref.partID }))
+    if (pending && (agent !== !!previousAgent || image !== !!pending.images)) flush()
+    pending ??= {
+      userMessageID: row.userMessageID,
+      groups: [],
+      previousAssistantPart: row.previousAssistantPart,
+      ...(image && { images: true }),
+    }
     pending.groups.push(row.group)
   })
   flush()
   return result
+}
+
+// Saved-memory messages arrive after the answer. Attach their presentation to
+// that answer while leaving durable history and ordinary quoted text untouched.
+export function webMemoryUpdate(parts: Part[]) {
+  const notices = parts.filter(isWebMemoryNotification)
+  if (!notices.length) return
+  const anchor = parts.findLast((part) => part.type === "text" && !part.synthetic && !!part.text.trim()) ?? notices[0]
+  return {
+    anchor: partTextKey(anchor),
+    paths: [
+      ...new Set(
+        notices.flatMap((part) => (part.type === "text" ? (part.metadata!.memorySavedPaths as string[]) : [])),
+      ),
+    ],
+  }
 }
 
 export function isWebMemoryNotification(part: Part) {

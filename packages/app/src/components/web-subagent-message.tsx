@@ -1,17 +1,26 @@
 import { createMemo, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import type { Message, ToolPart } from "@stodex-ai/sdk/v2"
+import type { Message, ReasoningPart, TextPart, ToolPart } from "@stodex-ai/sdk/v2"
 import { Part } from "@stodex-ai/session-ui/message-part"
+import { partTextKey, readPartText } from "@stodex-ai/session-ui/message-part-text"
 import { Icon } from "@stodex-ai/ui/icon"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { visibleRevertParts } from "@/utils/session-revert"
-import { WebToolStep, WebThinkingStep, WebEditDiff, webToolFiles } from "@/pages/session/timeline/web-process-group"
+import {
+  WebToolStep,
+  WebThinkingStep,
+  WebEditDiff,
+  WebImageActivity,
+  webToolFiles,
+} from "@/pages/session/timeline/web-process-group"
+import type { childImageGroups } from "@/pages/session/timeline/web-tool-files"
 
 export function WebSubagentMessage(props: {
   message: Message
   messages: Message[]
+  imageGroups: ReturnType<typeof childImageGroups>
   sync: ServerSync
   sessionID: string
   processOpen: boolean
@@ -24,12 +33,15 @@ export function WebSubagentMessage(props: {
   const toolOpen = (id: string) => !!(props.toolState ?? state.tools)[id]
   const setToolOpen = (id: string, open: boolean) =>
     props.onToolChange ? props.onToolChange(id, open) : setState("tools", id, open)
-  const parts = createMemo(() =>
+  const text = (part: TextPart | ReasoningPart) => readPartText(props.sync.session.data.part_text_accum_delta, part)
+  const visibleParts = (message: Message) =>
     visibleRevertParts(
-      props.sync.session.parts(props.message.id),
-      props.message.id,
+      props.sync.session.parts(message.id),
+      message.id,
       props.sync.session.data.info[props.sessionID]?.revert,
-    ),
+    )
+  const parts = createMemo(() =>
+    visibleParts(props.message).filter((part) => (part.type !== "text" && part.type !== "reasoning") || !!text(part)),
   )
   const siblings = createMemo(() => {
     const message = props.message
@@ -39,11 +51,7 @@ export function WebSubagentMessage(props: {
   })
   const tools = createMemo(() =>
     siblings().flatMap((message) =>
-      visibleRevertParts(
-        props.sync.session.parts(message.id),
-        message.id,
-        props.sync.session.data.info[props.sessionID]?.revert,
-      )
+      visibleParts(message)
         .filter((part): part is ToolPart => part.type === "tool")
         .map((part) => ({ part, message })),
     ),
@@ -72,13 +80,13 @@ export function WebSubagentMessage(props: {
   }
   const work = () =>
     siblings().some((message) =>
-      props.sync.session.parts(message.id).some((part) => part.type === "reasoning" || part.type === "tool"),
+      visibleParts(message).some((part) => part.type === "tool" || (part.type === "reasoning" && !!text(part))),
     )
   const copyPartID = createMemo(
     () =>
       siblings()
-        .flatMap((message) => props.sync.session.parts(message.id))
-        .findLast((part) => part.type === "text" && !!part.text.trim() && !part.synthetic)?.id ?? null,
+        .flatMap(visibleParts)
+        .findLast((part) => part.type === "text" && !part.synthetic && !!text(part))?.id ?? null,
   )
   return (
     <>
@@ -103,77 +111,98 @@ export function WebSubagentMessage(props: {
         {(part) => (
           <Show when={part.type === "text" || part.type === "file" || props.processOpen}>
             <Show
-              when={part.type === "tool" ? part : undefined}
+              when={props.imageGroups.get(partTextKey(part))}
               fallback={
                 <Show
-                  when={part.type === "reasoning" ? part : undefined}
+                  when={part.type === "tool" ? part : undefined}
                   fallback={
                     <Show
-                      when={part.type === "text" && props.message.role === "assistant"}
+                      when={part.type === "reasoning" ? part : undefined}
                       fallback={
-                        <Part
-                          part={part}
-                          message={props.message}
-                          virtualizeDiff
-                          showAssistantCopyPartID={copyPartID()}
-                        />
-                      }
-                    >
-                      <div class="web-subagent-prose">
-                        <Part
-                          part={part}
-                          message={props.message}
-                          virtualizeDiff
-                          showAssistantCopyPartID={copyPartID()}
-                        />
                         <Show
-                          when={
-                            part.id === copyPartID() &&
-                            props.message.role === "assistant" &&
-                            props.message.time.completed
+                          when={part.type === "text" && props.message.role === "assistant"}
+                          fallback={
+                            <Part
+                              part={part}
+                              message={props.message}
+                              virtualizeDiff
+                              showAssistantCopyPartID={copyPartID()}
+                            />
                           }
                         >
-                          {(completed) => (
-                            <time dateTime={new Date(completed()).toISOString()}>
-                              {new Date(completed()).toLocaleTimeString(language.intl(), {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </time>
-                          )}
+                          <div class="web-subagent-prose">
+                            <Part
+                              part={part}
+                              message={props.message}
+                              virtualizeDiff
+                              showAssistantCopyPartID={copyPartID()}
+                            />
+                            <Show
+                              when={
+                                part.id === copyPartID() &&
+                                props.message.role === "assistant" &&
+                                props.message.time.completed
+                              }
+                            >
+                              {(completed) => (
+                                <time dateTime={new Date(completed()).toISOString()}>
+                                  {new Date(completed()).toLocaleTimeString(language.intl(), {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </time>
+                              )}
+                            </Show>
+                          </div>
                         </Show>
-                      </div>
+                      }
+                    >
+                      {(reasoning) => (
+                        <WebThinkingStep
+                          text={text(reasoning())}
+                          note={false}
+                          open={toolOpen(part.id)}
+                          onOpenChange={(open) => setToolOpen(part.id, open)}
+                        >
+                          <Part part={part} message={props.message} />
+                        </WebThinkingStep>
+                      )}
                     </Show>
                   }
                 >
-                  {(reasoning) => (
-                    <WebThinkingStep
-                      text={reasoning().text}
-                      note={false}
+                  {(tool) => (
+                    <WebToolStep
+                      part={tool()}
                       open={toolOpen(part.id)}
                       onOpenChange={(open) => setToolOpen(part.id, open)}
+                      onOpenFile={() => setToolOpen(part.id, true)}
                     >
-                      <Part part={part} message={props.message} />
-                    </WebThinkingStep>
+                      <Part
+                        part={part}
+                        message={props.message}
+                        virtualizeDiff
+                        toolOpen={true}
+                        onToolOpenChange={(open) => setToolOpen(part.id, open)}
+                      />
+                    </WebToolStep>
                   )}
                 </Show>
               }
             >
-              {(tool) => (
-                <WebToolStep
-                  part={tool()}
-                  open={toolOpen(part.id)}
-                  onOpenChange={(open) => setToolOpen(part.id, open)}
-                  onOpenFile={() => setToolOpen(part.id, true)}
-                >
-                  <Part
-                    part={part}
-                    message={props.message}
-                    virtualizeDiff
-                    toolOpen={true}
-                    onToolOpenChange={(open) => setToolOpen(part.id, open)}
+              {(images) => (
+                <Show when={images().length}>
+                  <WebImageActivity
+                    images={images()}
+                    open={toolOpen(partTextKey(part))}
+                    onOpenChange={(open) => setToolOpen(partTextKey(part), open)}
+                    sent={
+                      props.message.role === "user" &&
+                      !props.messages.some(
+                        (reply) => reply.role === "assistant" && reply.parentID === props.message.id && !reply.error,
+                      )
+                    }
                   />
-                </WebToolStep>
+                </Show>
               )}
             </Show>
           </Show>

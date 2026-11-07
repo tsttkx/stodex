@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { $ } from "bun"
-import pkg from "../package.json"
 import { Script } from "@stodex-ai/script"
 import { fileURLToPath } from "url"
 import { prepareNpmPackage, validateNpmRelease } from "./prepare-npm"
@@ -38,7 +37,7 @@ const tasks = Object.entries(binaries).map(async ([name]) => {
   await publish(`./dist/${name}`, name, binaries[name])
 })
 await Promise.all(tasks)
-await publish(`./dist/${pkg.name}`, `${pkg.name}-ai`, version)
+await publish(prepared.directory, "stodex-ai", version)
 
 const image = "ghcr.io/tsttkx/tech"
 const platforms = "linux/amd64,linux/arm64"

@@ -1,5 +1,27 @@
 import { describe, expect, test } from "bun:test"
-import { localFileLink, previewFileLink, previewImageSource } from "./web-file-link"
+import { knownFileLink, localFileLink, previewFileLink, previewImageSource, recordedFilePaths } from "./web-file-link"
+import type { ToolPart } from "@stodex-ai/sdk/v2"
+
+test("legacy completed shell deliveries supply literal paths without evaluating expressions", () => {
+  const part: ToolPart = { id: "p", sessionID: "s", messageID: "m", callID: "c", type: "tool", tool: "bash", state: {
+    status: "completed", input: { command: `python convert.py 'C:\\Users\\PC\\Downloads\\试卷（模板版）.md'; cat '/Users/ts/Downloads/notes.md'; cat "$dir/secret.md"` },
+    output: "", title: "", metadata: {}, time: { start: 1, end: 2 },
+  } }
+  expect(recordedFilePaths([part])).toEqual(["C:\\Users\\PC\\Downloads\\试卷（模板版）.md", "/Users/ts/Downloads/notes.md"])
+  expect(recordedFilePaths([{ ...part, state: { status: "pending", input: part.state.input, raw: "" } }])).toEqual([])
+})
+
+test("resolves recorded session documents outside the workspace without guessing", () => {
+  const name = "已审核-NCT信息学专项测评三级模拟卷（模板版）.md"
+  const path = `C:/Users/PC/Downloads/${name}`
+  expect(knownFileLink(name, [path, path.replaceAll("/", "\\")], "D:/project")).toBe(path)
+  expect(knownFileLink(path.replaceAll("/", "\\"), [path], "D:/project")).toBe(path)
+  expect(knownFileLink(path, [], "D:/project")).toBeUndefined()
+  expect(knownFileLink(name, [path, `D:/other/${name}`], "D:/project")).toBeUndefined()
+  expect(knownFileLink(name, [], "D:/project")).toBeUndefined()
+  expect(knownFileLink(name, [`C:/Users/../Downloads/${name}`], "D:/project")).toBeUndefined()
+  expect(knownFileLink("notes.md", ["/Users/ts/Downloads/notes.md"], "/Users/ts/project")).toBe("/Users/ts/Downloads/notes.md")
+})
 
 describe("message file targets", () => {
   test("accepts encoded and Windows paths inside the current workspace", () => {

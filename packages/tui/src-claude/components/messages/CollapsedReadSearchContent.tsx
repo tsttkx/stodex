@@ -497,12 +497,12 @@ export function CollapsedReadSearchContent({
           {isActiveGroup && <Text key="ellipsis">…</Text>} <CtrlOToExpand />
         </Text>
       </Box>
-      {isActiveGroup && (displayedHint !== undefined || shellProgressSuffix !== '') &&
+      {isActiveGroup && (hasNonMemoryOps || displayedHint !== undefined || shellProgressSuffix !== '') &&
     // Keep the live hint to one row as paths and commands change. Full input
     // remains available in the expanded group.
-    <Box flexDirection="row">
+    <Box flexDirection="row" height={1} flexShrink={0}>
           <Box width={5} flexShrink={0}>
-            <Text dimColor>{'  ⎿  '}</Text>
+            <Text dimColor>{displayedHint !== undefined || shellProgressSuffix !== '' ? '  ⎿  ' : '     '}</Text>
           </Box>
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
             <Text dimColor wrap="truncate-end">{displayedHint?.replace(/[\r\n]+/g, ' ')}{shellProgressSuffix}</Text>

@@ -151,11 +151,11 @@ for (const failure of ["none", "connection", "prompt"] as const) {
       expect(writes).toEqual([])
       connectionFailed = false
       await page.getByRole("button", { name: "Retry", exact: true }).click()
-      await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(target)}/session/${created.id}$`))
+      await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(fixture.serverKey)}/session/${created.id}$`))
       await expect(editor).toHaveText(text)
       return
     }
-    await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(target)}/session/${created.id}$`))
+    await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(fixture.serverKey)}/session/${created.id}$`))
     await expect.poll(() => writes.filter((item) => item.path.endsWith("/prompt")).length).toBe(1)
     expect(toolConnections).toBe(1)
     toolsReady.resolve()

@@ -207,6 +207,17 @@ export function SessionFileView(props: { tab: string }) {
   }
 
   const path = createMemo(() => file.pathFromTab(props.tab))
+  createEffect(() => {
+    const target = path()
+    if (platform.platform !== "web" || !target || activeFileTab() !== props.tab) return
+    // Load the selected viewer alongside the file request, not after its data arrives.
+    const viewer = /\.(md|markdown)$/i.test(target) && !target.startsWith("__attachments__/")
+      ? WebMarkdownFile
+      : file.isPreview(target) || /\.pdf$/i.test(target)
+        ? WebFilePreview
+        : WebFileEditor
+    void viewer.preload().catch(() => {})
+  })
   const state = createMemo(() => {
     const p = path()
     if (!p) return

@@ -23,8 +23,10 @@ test("navigates to a subagent child session missing from the session list", asyn
   await expectSessionTitle(page, taskDescription)
   await expect(page.getByRole("heading", { name: parentTitle })).toHaveCount(0)
 
-  const titlebarRight = page.locator("#stodex-titlebar-right")
-  await expect(titlebarRight.getByRole("button", { name: "Toggle review" })).toHaveCount(1)
+  const details = page.getByRole("button", { name: "Session details", exact: true })
+  await expect(details).toHaveCount(1)
+  await details.click()
+  await expect(page.locator('[data-component="web-session-card"]')).toBeVisible()
 })
 
 test("shows the not found fallback when the viewed session is deleted", async ({ page }) => {
@@ -92,7 +94,7 @@ async function openChildFromParent(page: Page) {
   await expectSessionTitle(page, parentTitle)
 
   await page.locator(".assistant-process-header").click()
-  await page.locator('[data-tool-part-id="prt_tool_task_0001"] > .web-tool-row').click()
+  await page.getByRole("button", { name: `${taskDescription} completed`, expanded: false, exact: true }).click()
   const card = page.locator(`a[href="${sessionHref(childID)}"]`)
   await expect(card).toBeVisible()
   await card.click()
@@ -169,7 +171,7 @@ function parentMessages() {
             input: { description: taskDescription, subagent_type: "explore" },
             output: "Subagent finished",
             title: taskDescription,
-            metadata: { sessionId: childID },
+            metadata: { sessionId: childID, taskID: "task_child", status: "completed" },
             time: { start: 1700000001000, end: 1700000002000 },
           },
         },

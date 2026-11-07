@@ -38,13 +38,15 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
               ...(scenario === "narration" ? [textPart("prt_narration", "构建完成，正在核对结果。")] : []),
             ]
     const transport = await installSseTransport(page, { server: fixture.serverKey })
+    const status = { [sessionID]: { type: scenario === "settled" ? "idle" : "busy" } }
+    const history = { message: assistantMessage(parts, { completed: scenario === "settled" }) }
     await mockStodexServer(page, {
       sessions: [current],
       directory: current.directory,
       provider: fixture.provider,
       project: { ...fixture.project, vcs: undefined },
-      sessionStatus: { [sessionID]: { type: scenario === "settled" ? "idle" : "busy" } },
-      pageMessages: () => ({ items: [userMessage(), assistantMessage(parts, { completed: scenario === "settled" })] }),
+      sessionStatus: status,
+      pageMessages: () => ({ items: [userMessage(), history.message] }),
     })
     await page.addInitScript(({ server, showReasoningSummaries }) => {
       localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
@@ -54,16 +56,17 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
     const start = performance.now()
     await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
     await expect(page.locator('[data-component="session-timeline"]')).toBeVisible()
-    const activity = page.locator('.assistant-process[data-active="true"], [data-slot="session-turn-thinking"]')
-    if (scenario !== "initial" && scenario !== "reasoning-hidden") await expect(page.locator(".assistant-process-header")).toBeVisible()
+    const activity = page.locator('.assistant-process[data-active="true"], .web-live-command-list[data-active="true"], [data-slot="session-turn-thinking"]')
+    const header = page.locator(".assistant-process-header, .web-live-command-list .web-tool-row")
+    if (scenario !== "initial" && scenario !== "reasoning-hidden") await expect(header).toBeVisible()
     else await expect(activity).toBeVisible()
     if (scenario === "tool") {
-      await expect(page.locator(".assistant-process-header")).toContainText("正在运行 bun run build")
+      await expect(header).toContainText("正在运行 bun run build")
       await expect(activity).toHaveCount(1)
       await expect(page.locator('[data-slot="session-turn-thinking"]')).toHaveCount(0)
-      await expect(page.locator(".assistant-process-title")).toHaveCSS("overflow", "hidden")
+      await expect(header.locator(":scope > span").first()).toHaveCSS("overflow", "hidden")
     } else if (scenario === "settled") {
-      await expect(page.locator(".assistant-process-header")).toContainText("运行了 1 个命令")
+      await expect(header).toContainText("运行了命令")
       await expect(activity).toHaveCount(0)
     } else {
       await expect(activity).toHaveCount(1)
@@ -72,26 +75,32 @@ for (const scenario of ["tool", "waiting", "narration", "initial", "reasoning", 
     console.log("RUNNING_STATUS_METRICS", JSON.stringify({ scenario, readyMs: performance.now() - start }))
     await page.screenshot({ path: info.outputPath("running-status.png") })
     if (scenario === "tool") {
-      const header = page.locator(".assistant-process-header")
       await expect(header).toHaveAttribute("aria-expanded", "false")
       await header.click()
       await expect(header).toHaveAttribute("aria-expanded", "true")
       await transport.waitForConnection()
+      history.message = assistantMessage([
+        textPart("prt_note", "继续查找公开资料。"),
+        toolPart("prt_running", "bash", "completed", { command }, { output: "Done" }),
+      ])
       await transport.send(
         event("message.part.updated", {
           sessionID,
           time: Date.now(),
-          part: assistantMessage([toolPart("prt_running", "bash", "completed", { command }, { output: "Done" })])
-            .parts[0],
+          part: history.message.parts[1],
         }),
       )
-      await expect(header).toContainText("思考中")
+      await expect(activity).toContainText("思考中")
       await expect(activity).toHaveCount(1)
       await expect(header).toHaveAttribute("aria-expanded", "true")
+      await expect(page.locator('[data-slot="bash-pre"]')).toContainText("Done")
+      status[sessionID].type = "idle"
       await transport.send(event("session.status", { sessionID, status: { type: "idle" } }))
       await expect(activity).toHaveCount(0)
-      await expect(header).toContainText("运行了 1 个命令")
-      await expect(header).toHaveAttribute("aria-expanded", "true")
+      await expect(header).toContainText("运行了命令")
+      await header.click()
+      await expect(page.locator('.web-tool-row[aria-expanded="true"]')).toContainText("bun run build")
+      await expect(page.locator('[data-slot="bash-pre"]')).toContainText("Done")
     }
   })
 }

@@ -37,10 +37,13 @@ test.each([
   "Awaiting coding task",
   "Start coding session",
   "/exit",
+  "hi",
+  "你好",
+  "Respond to greeting",
 ])("resume recovers real context for %s without hiding sessions or replacing manual titles", (title) => {
   const value = session("ses_historical", title)
   expect(claudeSessionDisplayTitle(value, "修复网页搜索结果排版")).toBe("修复网页搜索结果排版")
-  expect(claudeSessionDisplayTitle(value)).toBe(title)
+  expect(claudeSessionDisplayTitle(value)).toBe("")
   expect(claudeSessionDisplayTitle({ ...value, metadata: { manualTitle: title } }, "Other task")).toBe(title)
 })
 
@@ -56,7 +59,7 @@ test("resume selects real user task text after greetings and command output", ()
       { type: "text", text: "继续" },
     ]),
   ).toBe("修复网页搜索结果排版")
-  expect(resumePromptText([{ type: "text", text: "hello" }])).toBe("hello")
+  expect(resumePromptText([{ type: "text", text: "hello" }])).toBeUndefined()
   expect(resumePromptText([{ type: "text", text: "/exit" }])).toBeUndefined()
 })
 

@@ -57,8 +57,13 @@ export const SYNTHETIC_MESSAGES = new Set([
 const AUTO_MODE_REJECTION_PREFIX =
   'Permission for this action has been denied. Reason: '
 
-export function isClassifierDenial(content: string): boolean {
-  return content.startsWith(AUTO_MODE_REJECTION_PREFIX)
+export function classifierDenialReason(content: string): string | undefined {
+  if (!content.startsWith(AUTO_MODE_REJECTION_PREFIX)) return
+  // Current and legacy hosts append recovery instructions addressed to the model.
+  return content.slice(AUTO_MODE_REJECTION_PREFIX.length)
+    .split(/ (?:Continue work that does not depend on this action\.|If you have other tasks that don't depend on this action, continue working on those\.)/, 1)[0]
+    .trim()
+    .replace(/([.!?。！？])\.$/, "$1")
 }
 
 export function isSyntheticMessage(message: Message): boolean {

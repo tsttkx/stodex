@@ -577,12 +577,13 @@ type Endpoint6_0Input = {
   readonly sessionID: Endpoint6_0Request["params"]["sessionID"]
   readonly limit?: Endpoint6_0Request["query"]["limit"]
   readonly order?: Endpoint6_0Request["query"]["order"]
+  readonly promptLimit?: Endpoint6_0Request["query"]["promptLimit"]
   readonly cursor?: Endpoint6_0Request["query"]["cursor"]
 }
 const Endpoint6_0 = (raw: RawClient["server.message"]) => (input: Endpoint6_0Input) =>
   raw["session.messages"]({
     params: { sessionID: input["sessionID"] },
-    query: { limit: input["limit"], order: input["order"], cursor: input["cursor"] },
+    query: { limit: input["limit"], order: input["order"], promptLimit: input["promptLimit"], cursor: input["cursor"] },
   }).pipe(Effect.mapError(mapClientError))
 
 const adaptGroup6 = (raw: RawClient["server.message"]) => ({ list: Endpoint6_0(raw) })

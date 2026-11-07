@@ -86,19 +86,75 @@
   width: 100%;
 }
 .web-file-link {
-  display: inline;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
   max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: light-dark(#245bc4, #8ab4f8);
   font: inherit;
   text-align: inherit;
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 3px;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.web-file-link > svg { width: 14px; height: 14px; flex: none; align-self: center; }
+.web-file-link:hover { text-decoration: underline; }
+.web-file-path-tooltip {
+  z-index: 1000;
+  max-width: min(560px, calc(100vw - 24px));
+  overflow-wrap: anywhere;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: #202123;
+  color: #fff;
+  box-shadow: 0 6px 18px #0002;
+  font: 12px/18px var(--font-family-sans);
+}
+[data-popper-positioner]:has(.web-file-path-tooltip) { z-index: 1000; }
+[data-component="markdown"] .web-file-link code,
+[data-component="markdown"] .web-page-link code {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+}
+[data-component="markdown"] a.web-page-link {
+  color: light-dark(#245bc4, #8ab4f8);
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+[data-component="markdown"] a.web-page-link:hover { text-decoration: underline; }
+.web-link-preview {
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 360px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  border: 1px solid light-dark(#e7e7e7, #414141);
+  border-radius: 14px;
+  background: light-dark(#fff, #262626);
+  color: light-dark(#202123, #eee);
+  box-shadow: 0 4px 12px #00000012;
+  font: 12px/20px var(--font-family-sans);
+  transform-origin: var(--kb-hovercard-content-transform-origin);
+  animation: web-link-appear 120ms ease-out;
+}
+.web-link-preview-site { display: flex; gap: 9px; align-items: center; min-width: 0; flex: 1; color: light-dark(#707070, #aaa); }
+.web-link-preview-site > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.web-link-preview-icon { width: 16px; height: 16px; flex: none; position: relative; }
+.web-link-preview-icon img { position: absolute; inset: 0; width: 16px; height: 16px; background: light-dark(#fff, #262626); }
+.web-link-preview > a { display: inline-flex; align-items: center; gap: 5px; flex: none; color: inherit; text-decoration: none; border-radius: 5px; }
+.web-link-preview > a:hover { text-decoration: underline; }
+.web-link-preview a:focus-visible, .web-page-link:focus-visible { outline: 2px solid #245bc4; outline-offset: 3px; }
+@keyframes web-link-appear { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .web-link-preview { animation: none; } }
 .web-file-link:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 3px;

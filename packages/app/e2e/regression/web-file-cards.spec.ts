@@ -6,7 +6,7 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { session, sessionID, userMessage, assistantMessage, textPart } from "../performance/timeline-stability/fixture"
 
-async function setup(page: Page, attached = false, pages = 2, thinking = false, prose = "") {
+async function setup(page: Page, attached = false, pages = 2, thinking = false, prose = "", count = 1) {
   const current = session({ title: "File preview acceptance" })
   await mockStodexServer(page, {
     sessions: [current],
@@ -70,8 +70,47 @@ async function setup(page: Page, attached = false, pages = 2, thinking = false, 
     localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" }))
   }, fixture.serverKey)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
-  await expect(page.locator('[data-component="web-file-card"]')).toHaveCount(prose ? 1 : attached ? 4 : 3)
+  await expect(page.locator('[data-component="web-file-card"]')).toHaveCount(prose ? count : attached ? 4 : 3)
 }
+
+for (const width of [1440, 390])
+  test(`standalone file lists align with the reply without bullets at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await setup(
+      page,
+      false,
+      2,
+      false,
+      [
+        "文件已准备好。",
+        "- [二级试卷](./docs/level2.docx)\n- [三级试卷](./docs/level3.docx)",
+        "备份文件：",
+        "- [二级备份](./docs/backup2.docx)\n\n- [三级备份](./docs/backup3.docx)",
+        "普通列表：",
+        "- 保留普通项目符号\n- 详见 [文本说明](./docs/notes.txt)，保留说明文字。",
+        "有序步骤：",
+        "1. [编号文件](./docs/notes.txt)\n2. 检查文件内容",
+      ].join("\n\n"),
+      5,
+    )
+    const markdown = page.locator('[data-component="markdown"]').filter({ hasText: "文件已准备好。" })
+    const lists = markdown.locator("ul")
+    await expect(lists.nth(0)).toHaveCSS("list-style-type", "none")
+    await expect(lists.nth(1)).toHaveCSS("list-style-type", "none")
+    const left = (await markdown.getByText("文件已准备好。", { exact: true }).boundingBox())!.x
+    for (const card of await lists.locator('[data-component="web-file-card"]').all()) {
+      const bounds = (await card.boundingBox())!
+      expect(Math.abs(bounds.x - left)).toBeLessThan(1)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+    }
+    await expect(lists.nth(2)).toHaveCSS("list-style-type", "disc")
+    await expect(lists.nth(2).locator('[data-component="web-file-link"]')).toHaveCount(1)
+    await expect(markdown.locator("ol")).toHaveCSS("list-style-type", "decimal")
+    await expect(markdown.locator("ol")).not.toHaveAttribute("data-markdown-file-list")
+    await lists.first().getByRole("button", { name: "二级试卷 DOCX 文件", exact: true }).press("Enter")
+    await expect(page.locator('[data-component="web-file-preview"]')).toBeVisible()
+    await page.screenshot({ path: info.outputPath(`file-lists-${width}.png`) })
+  })
 
 test("file cards match the reference, open text once, download original bytes and report missing files", async ({
   page,

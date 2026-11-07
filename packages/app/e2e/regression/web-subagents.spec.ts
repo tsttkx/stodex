@@ -6,6 +6,7 @@ import { fixture } from "../smoke/session-timeline.fixture"
 import { session, sessionID } from "../performance/timeline-stability/fixture"
 import { mockStodexServer } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
+import { previewPdf } from "../utils/preview-pdf"
 import { dragColumn } from "../utils/resize"
 
 const childA = "ses_subagents_parallel_a"
@@ -153,6 +154,11 @@ async function setup(
     copy?: boolean
     sources?: boolean
     changes?: boolean
+    noGit?: boolean
+    deliverable?: boolean
+    nativeWrite?: boolean
+    unlistedFolder?: boolean
+    collision?: "short" | "mixed"
     patch?: "snapshot" | "live"
   } = {},
 ) {
@@ -202,15 +208,20 @@ async function setup(
     title: `Task ${id}`,
   }))
   const sessions = [
-    session(options.changes ? { summary: { additions: 2, deletions: 1, files: 1 } } : {}),
+    session({ ...(options.unlistedFolder ? { projectID: "global" } : {}), ...(options.changes ? { summary: { additions: 2, deletions: 1, files: 1 } } : {}) }),
     { ...session(), id: otherHost, title: "Other task host" },
     ...children,
   ]
-  const project = { ...fixture.project, icon: { color: "purple" } }
+  const project = { ...fixture.project, ...(options.unlistedFolder ? { id: "global" } : {}), ...(options.noGit ? { vcs: undefined } : {}), icon: { color: "purple" } }
   await mockStodexServer(page, {
     sessions,
     directory: session().directory,
     project,
+    vcsDiff: options.changes ? nativePatch.files : [],
+    ...(options.deliverable ? {
+      fileList: () => [{ name: "exam.pdf", path: "exam.pdf", type: "file", ignored: false }],
+      fileContent: () => ({ type: "binary", content: previewPdf(2), encoding: "base64", mimeType: "application/pdf" }),
+    } : {}),
     provider: fixture.provider,
     pageMessages: () => ({ items: [] }),
     sessionStatus: { [sessionID]: { type: "idle" }, [childA]: { type: "busy" }, [childB]: { type: "busy" } },
@@ -237,6 +248,7 @@ async function setup(
           "access-control-allow-methods": "*",
         },
       })
+    if (options.unlistedFolder && path === "/project") return json([])
     if (path === "/teams") return json(url.origin === fixture.serverKey ? state.teams : [])
     if (path === `/api/session/${sessionID}/shell`) return json({ data: state.shells })
     if (path === `/api/session/${sessionID}/shell/shell_fixture/output`)
@@ -271,7 +283,7 @@ async function setup(
         if (options.sources && messages[0]?.type === "user")
           messages[0].files = Array.from({ length: 4 }, (_, index) => ({
             uri: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text y="8">${index}</text></svg>`)}`,
-            name: `source-${index + 1}.svg`,
+            name: index === 3 ? "C:\\Stodex\\Samples\\source-4.svg" : `source-${index + 1}.svg`,
             mime: "image/svg+xml",
           }))
         const reply = messages[1]
@@ -284,6 +296,18 @@ async function setup(
                 structured: { ...asyncTaskTool.state.structured, agentId: childA, taskID: `task_${childA}` },
               },
             },
+            ...(options.deliverable ? [
+              { id: "prt_delivered", type: "text" as const, text: "[Exam PDF](./exam.pdf)" },
+              { id: "prt_source", type: "tool" as const, name: "websearch", provider: { executed: false }, time: { created: 1, completed: 2 }, state: { status: "completed" as const, input: {}, outputPaths: [], structured: {}, content: [] } },
+              ...(options.noGit || options.changes ? [{ id: "prt_edit", type: "tool" as const, name: "apply_patch", provider: { executed: false }, time: { created: 1, completed: 2 }, state: { status: "completed" as const, input: {}, outputPaths: [], structured: nativePatch, content: [] } }] : []),
+            ] : []),
+            ...(options.nativeWrite ? [{
+              id: "prt_write_cpp", type: "tool" as const, name: "write", provider: { executed: false },
+              time: { created: 1, completed: 2 }, state: { status: "completed" as const, input: {}, outputPaths: [],
+                structured: { type: "create", operation: "write", resource: "p02-color-sweep/color_sweep.cpp",
+                  originalFile: null, structuredPatch: [], content: "// fixture\n".repeat(56) + "int main() { return 0; }\n" },
+                content: [] },
+            }] : []),
             ...(options.copy
               ? [
                   {
@@ -293,6 +317,12 @@ async function setup(
                   },
                 ]
               : []),
+            ...(options.collision ? [{ id: "prt_collision", type: "text" as const,
+              text: [
+                ...Array.from({ length: 24 }, (_, i) => "短句 " + i),
+                ...Array.from({ length: 18 }, (_, i) => options.collision === "short" ? "审核 " + i : "核对正文 " + i + "：" + "这行文字延伸到右侧空白位置。".repeat(15)),
+              ].join("\n\n"),
+            }] : []),
           ]
         return json({ data: messages.toReversed(), cursor: {} })
       }
@@ -433,13 +463,11 @@ async function setup(
 }
 
 async function selectPeerSession(page: Page) {
-  await page.locator(".web-brand").click()
-  await page
-    .getByRole("button")
-    .filter({ has: page.locator('[data-action="home-server-collapse"]') })
-    .filter({ hasText: new URL(secondServer).host })
-    .click()
-  await page.locator('[data-component="home-session-row"]').filter({ hasText: session().title }).click()
+  // Navigate within the same document so the delayed request is still in flight.
+  await page.evaluate((url) => {
+    window.history.pushState(null, "", url)
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  }, href(sessionID, secondServer))
   await expect(page).toHaveURL(href(sessionID, secondServer))
 }
 
@@ -482,8 +510,9 @@ for (const permission of ["granted", "denied"] as const) {
     await page.bringToFront()
     const parent = page.locator('[data-component="text-part"][data-timeline-part-id="prt_parent_copy"]')
     await expect(parent).toContainText("Parent result is distinct from the child reply.")
-    await parent.hover()
-    await parent.getByRole("button", { name: "Copy response", exact: true }).click()
+    const footer = page.locator(".web-response-footer").last()
+    await footer.hover()
+    await footer.getByRole("button", { name: "Copy response", exact: true }).click()
     await expect
       .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n")))
       .toBe(parentCopyText)
@@ -732,7 +761,12 @@ test("child read tools expand durable native output and preserve filenames and l
 }) => {
   await setup(page, { reads: true })
   for (const reload of [false, true]) {
-    if (reload) await page.reload()
+    if (reload) {
+      await page.reload()
+      // The persisted tab must load without toggling the details menu again.
+      await expect(page.locator(panelSelector)).toBeVisible()
+      await expect(page.locator('[data-component="session-panel-row"]')).toHaveAttribute("data-subagents-open", "true")
+    }
     const panel = await open(page)
     await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
     const detail = page.locator(detailSelector)
@@ -844,6 +878,31 @@ test("child result card opens only the selected file from a multi-file patch", a
   await changes.getByRole("button", { name: /RESULT.md/ }).click()
   await expect(diff.locator("[data-line]").filter({ hasText: "Native patch contract verified" })).toBeVisible()
   await expect(diff).not.toContainText("nativeAfter")
+})
+
+test("selected child history loads while its detail module is still downloading", async ({ page }) => {
+  await setup(page)
+  const release = Promise.withResolvers<void>()
+  let moduleRequested = false
+  let reads = 0
+  await page.route(/\/assets\/dialog-web-subagent-[^/]+\.js$/, async route => {
+    moduleRequested = true
+    await release.promise
+    return route.continue()
+  })
+  await page.route(url => url.pathname === `/api/session/${childA}/message`, route => {
+    reads++
+    return route.fallback()
+  })
+  const panel = await open(page)
+  try {
+    await panel.locator(`button[data-subagent-session-id="${childA}"]`).click()
+    await expect.poll(() => moduleRequested).toBe(true)
+    await expect.poll(() => reads, { timeout: 1500 }).toBe(1)
+    await expect(page.locator('[data-component="prompt-input"]')).toBeVisible()
+  } finally { release.resolve() }
+  await expect(page.locator(detailSelector)).toContainText(`Child prompt 0 for ${childA}`)
+  expect(reads).toBe(1)
 })
 
 test("child transcript opens and scrolls independently and returns without changing the host route or draft", async ({
@@ -1448,10 +1507,48 @@ for (const width of [390, 1280, 1920]) {
     await expect(toggle).toBeFocused()
     await toggle.click()
     await page.locator('[data-component="prompt-input"]').click()
+    await expect(card).toBeVisible()
+    await toggle.click()
     await expect(card).toHaveCount(0)
     expect(await timeline.boundingBox()).toEqual(before)
   })
 }
+
+test("details uses empty message space and yields to text on scroll or resize; manual opening can overlap", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await setup(page, { collision: "mixed", sources: true })
+  const transcript = page.locator('[data-component="session-timeline"]')
+  const toggle = page.locator('[data-action="subagents-menu"]')
+  const popup = page.locator(".web-session-card-popup")
+  const place = async (prefix: string) => {
+    const line = transcript.locator("p").filter({ hasText: new RegExp("^" + prefix) }).first()
+    const target = await line.evaluate(p => {
+      const pane = p.closest(".scroll-view__viewport")!.getBoundingClientRect()
+      return { x: pane.left + 25, y: pane.top + 80, delta: p.getBoundingClientRect().top - pane.top - 50 }
+    })
+    await page.mouse.move(target.x, target.y)
+    await page.mouse.wheel(0, target.delta)
+    await expect.poll(() => line.evaluate(p => Math.abs(p.getBoundingClientRect().top - p.closest(".scroll-view__viewport")!.getBoundingClientRect().top - 50))).toBeLessThan(3)
+  }
+  await place("短句 4$")
+  await toggle.click()
+  await expect(popup).toBeVisible()
+  await place("短句 6$")
+  await expect(popup).toBeVisible()
+  await place("核对正文 4：")
+  await expect(popup).toHaveCount(0)
+  await expect(toggle).toHaveAttribute("aria-expanded", "false")
+  await toggle.click()
+  await expect(popup.getByRole("button", { name: "source-1.svg", exact: true })).toBeVisible()
+  await page.locator('[data-component="prompt-input"]').click()
+  await expect(popup).toBeVisible()
+  await page.setViewportSize({ width: 2320, height: 900 })
+  await place("核对正文 4：")
+  await expect(popup).toBeVisible()
+  await page.screenshot({path: testInfo.outputPath("details-in-reading-margin.png")})
+  await page.setViewportSize({ width: 1160, height: 900 })
+  await expect(popup).toHaveCount(0)
+})
 
 test("compact session card hides empty sections and can still add a local preview", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1000 })
@@ -1462,7 +1559,9 @@ test("compact session card hides empty sections and can still add a local previe
   await expect(card).toBeVisible()
   await expect.poll(() => data.state.completedLists).toBeGreaterThan(0)
   await expect(card.locator("[data-card-section]")).toHaveCount(0)
-  await expect(card.locator('[data-action="session-card-review"]')).toHaveCount(0)
+  await expect(card.locator('[data-action="session-card-review"]')).toHaveText("Changes")
+  await card.locator(".web-session-card-project").click()
+  await expect(card.locator('[data-action="session-card-review"]')).toBeHidden()
   expect((await card.boundingBox())!.height).toBeLessThan(60)
   await card.getByRole("button", { name: "Working directory actions", exact: true }).click()
   await page.getByRole("menuitem", { name: "Add local preview", exact: true }).click()
@@ -1544,27 +1643,162 @@ test("session card archive sources omit order after the first page cursor", asyn
     await page.locator('[data-action="subagents-menu"]').click()
   const card = page.locator('[data-component="web-session-card"]')
   await card.locator('[data-action="session-card-sources"]').click()
-  await expect(card.getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
   await expect(card.getByRole("alert")).toHaveCount(0)
   expect(requests).toEqual([
     { cursor: null, order: "desc" },
     { cursor: "archive-next", order: null },
   ])
-  await card.getByRole("button", { name: "Sources", exact: true }).click()
-  await card.getByRole("button", { name: "Sources", exact: true }).click()
-  await expect(card.getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
+  // Explicitly open Changes, then switch between the two existing tabs.
+  // Reopen against the settled column: opening Sources can auto-close a card covering text.
+  const details = page.locator('[data-action="subagents-menu"]')
+  if (await details.getAttribute("aria-expanded") === "true") await details.click()
+  await details.click()
+  await card.locator('[data-action="session-card-review"]').click()
+  await expect(page.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
+  await page.getByRole("tab", { name: /Sources/ }).click()
+  await expect(page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "archived-source.txt", exact: true })).toBeVisible()
+  await page.getByRole("tab", { name: /Sources/ }).press("ArrowLeft")
+  await expect(page.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
+  await page.getByRole("tab", { name: /Changes/ }).press("ArrowRight")
+  await expect(page.getByRole("tab", { name: /Sources/ })).toHaveAttribute("aria-selected", "true")
   expect(requests).toHaveLength(2)
 })
 
-test("compact session card retains the Changes entry when the session has changed files", async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1000 })
-  await setup(page, { empty: true, changes: true })
-  if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
-    await page.locator('[data-action="subagents-menu"]').click()
-  const card = page.locator('[data-component="web-session-card"]')
-  await expect(card.locator('[data-action="session-card-review"]')).toBeVisible()
-  await card.locator('[data-action="session-card-review"]').click()
-  await expect(page.locator('.web-workbench-header [role="tab"][data-value="review"]')).toBeVisible()
+for (const noGit of [false, true]) {
+  test(`project card keeps changes anchored and restores open tabs (${noGit ? "folder" : "git"})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1560, height: 900 })
+    await setup(page, { sources: true, changes: !noGit, noGit, deliverable: true, collision: "short" })
+    const details = page.locator('[data-action="subagents-menu"]')
+    await details.click()
+    const popup = page.locator(".web-session-card-popup")
+    const project = popup.locator(".web-session-card-project")
+    const review = popup.locator('[data-action="session-card-review"]')
+    const output = popup.getByRole("button", { name: "Output", exact: true })
+    const pdf = popup.getByRole("button", { name: "exam.pdf", exact: true })
+    await expect(review).toContainText("+2-1")
+    await expect(pdf).toBeVisible()
+    await project.press("Enter")
+    await expect(review).toBeHidden()
+    await expect(pdf).toBeVisible()
+    await expect(page.locator(".web-workbench-header")).toHaveCount(0)
+    await output.click()
+    await expect(pdf).toBeHidden()
+    await project.press("Space")
+    await expect(review).toBeVisible()
+    await expect(pdf).toBeHidden()
+    await review.click()
+    const file = page.locator(".web-review-file").filter({ hasText: "RESULT.md" })
+    await expect(file).toBeVisible()
+    await file.click()
+    await expect(page.locator(".web-review-files")).toContainText("Native patch contract verified")
+    await expect(page.getByRole("button", { name: "Change scope", exact: true })).toHaveText(noGit ? "This session" : "Uncommitted")
+    const column = page.locator('[data-component="session-conversation"]')
+    // A right-aligned prompt occupies the same pixels as the popup when the pane first opens.
+    // Drag beside short assistant lines to check anchoring specifically in free space.
+    await column.getByText("短句 5", {exact: true}).hover()
+    await page.mouse.wheel(0, -80)
+    await column.getByText("短句 5", {exact: true}).evaluate(p => {
+      const pane = p.closest(".scroll-view__viewport")!
+      pane.scrollTop += p.getBoundingClientRect().top - pane.getBoundingClientRect().top - 48
+    })
+    if ((await details.getAttribute("aria-expanded")) !== "true") await details.click()
+    const gap = async () => {
+      const c = (await column.boundingBox())!, p = (await popup.boundingBox())!
+      return Math.round(c.x + c.width - p.x - p.width)
+    }
+    await expect.poll(gap).toBe(8)
+    const handle = page.getByRole("separator", { name: "Review and files", exact: true })
+    for (const delta of [80, -120]) {
+      const before = (await popup.boundingBox())!.x
+      await dragColumn(page, handle, delta)
+      await expect.poll(async () => Math.round((await popup.boundingBox())!.x - before)).toBe(delta)
+      await expect.poll(gap).toBe(8)
+    }
+    if ((await output.getAttribute("aria-expanded")) === "false") await output.click()
+    await page.screenshot({ path: testInfo.outputPath("session-details-and-changes.png") })
+    await page.locator('[data-component="prompt-input"]').click()
+    await expect(popup).toBeVisible()
+    await page.getByRole("button", { name: "Collapse workbench", exact: true }).click()
+    await expect(popup).toBeVisible()
+    await details.click()
+    const tabs = page.getByRole("button", { name: "Open tabs", exact: true })
+    await expect(tabs).toHaveText("1")
+    await tabs.hover()
+    await expect(page.getByRole("region", { name: "Open tabs", exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("open-tabs-menu.png") })
+    await page.getByRole("region", { name: "Open tabs", exact: true }).getByRole("button", { name: "Changes", exact: true }).click()
+    await expect(file).toBeVisible()
+    await details.click()
+    if (await output.getAttribute("aria-expanded") === "false") await output.click()
+    await pdf.click()
+    await expect(page.getByRole("tab", { name: /exam.pdf/ })).toBeVisible()
+    await expect(page.locator('[data-component="web-pdf-preview"]')).toContainText("1 / 2")
+  })
+}
+
+test("output-only card opens a PDF without an empty project section or motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await setup(page, { deliverable: true })
+  await page.locator('[data-action="subagents-menu"]').click()
+  const popup = page.locator(".web-session-card-popup")
+  await expect(popup.getByRole("button", { name: "exam.pdf", exact: true })).toBeVisible()
+  await expect(popup.locator(".web-session-card-project")).toHaveCount(0)
+  await expect(popup).toHaveCSS("animation-name", "none")
+  await popup.getByRole("button", { name: "exam.pdf", exact: true }).click()
+  await expect(page.locator('[data-component="web-pdf-preview"]')).toContainText("1 / 2")
+})
+
+test("non-Git review shows a native 57-line file creation for the last turn", async ({ page }, testInfo) => {
+  await setup(page, { noGit: true, empty: true, nativeWrite: true, unlistedFolder: true })
+  await page.locator('[data-action="subagents-menu"]').click()
+  await page.locator('[data-action="session-card-review"]').click()
+  const scope = page.getByRole("button", { name: "Change scope", exact: true })
+  await scope.click()
+  await expect(page.getByRole("menuitem", { name: "Uncommitted", exact: true })).toHaveCount(0)
+  await page.getByRole("menuitem", { name: "Last turn", exact: true }).click()
+  await expect(scope).toContainText("Last turn")
+  const file = page.locator(".web-review-file").filter({ hasText: "color_sweep.cpp" })
+  await expect(file).toContainText("+57")
+  await expect(file).toContainText("-0")
+  await page.locator('[data-action="subagents-menu"]').click()
+  await page.locator(".web-review-panel").screenshot({ path: testInfo.outputPath("ordinary-folder-last-turn.png") })
+  await file.click()
+  await expect(page.locator(".web-review-files")).toContainText("int main() { return 0; }")
+})
+
+test("non-Git review finds an edit older than the loaded conversation without replaying history into the chat", async ({ page }) => {
+  await setup(page, { noGit: true, empty: true })
+  const archiveRequests: string[] = []
+  const pageRequests: string[] = []
+  await page.route(url => url.pathname === `/api/session/${sessionID}/message`, async route => {
+    const url = new URL(route.request().url())
+    const cursor = url.searchParams.get("cursor")
+    const archive = url.searchParams.get("limit") === "100"
+    pageRequests.push(url.search)
+    if (archive) archiveRequests.push(cursor ?? "latest")
+    // The timeline can prefill another 200 messages; keep the edit beyond that page.
+    const items = history(sessionID, 230)
+    const first = items[1]
+    if (first?.type === "assistant") first.content = [{ type: "tool", id: "older-edit", name: "apply_patch", provider: { executed: false },
+      time: { created: 1, completed: 2 }, state: { status: "completed", input: {}, outputPaths: [], structured: nativePatch, content: [] } }]
+    const end = cursor ? Number(cursor) : items.length
+    const start = Math.max(end - Number(url.searchParams.get("limit") ?? "20"), 0)
+    await route.fulfill({ json: { data: items.slice(start, end).reverse(), cursor: start ? { next: String(start) } : {} } })
+  })
+  await page.reload()
+  await page.locator('[data-action="subagents-menu"]').click()
+  const chat = page.locator('[data-component="session-conversation"]')
+  const oldestPrompt = chat.getByText(`Child prompt 0 for ${sessionID}`, {exact: true})
+  await expect(oldestPrompt).toHaveCount(0)
+  expect(archiveRequests).toEqual([])
+  await page.locator('[data-action="session-card-review"]').click()
+  const edited = page.locator(".web-review-file").filter({ hasText: "RESULT.md" })
+  await expect(edited).toBeVisible()
+  await edited.click()
+  await expect(page.locator(".web-review-files")).toContainText("Native patch contract verified")
+  expect(archiveRequests, pageRequests.join("\n")).toEqual(["latest", "360", "260", "160", "60"])
+  await expect(oldestPrompt).toHaveCount(0)
 })
 
 test("compact session card reveals and removes process sections as their content changes", async ({ page }) => {
@@ -1595,9 +1829,9 @@ test("compact session card reveals and removes process sections as their content
   expect(writes(data.state.requests)).toEqual([])
 })
 
-test("session card sources expand, preview, attach and copy the actual directory", async ({ page, context }) => {
+test("session card sources open in a dedicated tab, preview, attach and copy the actual directory", async ({ page, context }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
-  await setup(page, { sources: true })
+  await setup(page, { sources: true, deliverable: true, changes: true })
   await page.locator('[data-action="subagents-menu"]').click()
   if ((await page.locator('[data-action="subagents-menu"]').getAttribute("aria-expanded")) !== "true")
     await page.locator('[data-action="subagents-menu"]').click()
@@ -1605,7 +1839,14 @@ test("session card sources expand, preview, attach and copy the actual directory
   await expect(card.getByRole("button", { name: "source-1.svg", exact: true })).toBeVisible()
   await expect(card.getByRole("button", { name: "source-4.svg", exact: true })).toHaveCount(0)
   await card.getByRole("button", { name: "View all", exact: true }).click()
-  await card.getByRole("button", { name: "source-4.svg", exact: true }).click()
+  const list = page.locator('[data-component="web-session-sources"]')
+  await expect(page.getByRole("tab", {name: /Sources/})).toHaveAttribute("aria-selected", "true")
+  await expect(list.getByText("Attached to conversation", {exact:true})).toHaveCount(4)
+  await expect(list.locator(".web-source-tool")).toContainText(/web search/i)
+  await expect(list.getByText("C:\\Stodex\\Samples\\source-4.svg", {exact: true})).toBeVisible()
+  await expect(list.locator(".web-source-path")).toHaveCount(1)
+  await list.screenshot({path:testInfo.outputPath("session-sources.png")})
+  await list.getByRole("button", { name: "source-4.svg", exact: true }).click()
   await expect(page.getByRole("dialog").getByRole("img", { name: "source-4.svg" })).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(page.getByRole("dialog").getByRole("img", { name: "source-4.svg", exact: true })).toHaveCount(0)
@@ -1625,6 +1866,446 @@ test("session card sources expand, preview, attach and copy the actual directory
   })
   await expect(page.getByText("acceptance-source.txt", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: /^Remove attachment:/ })).toBeVisible()
+})
+
+test("mobile View all opens the conversation sources inside the workbench", async ({ page }) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await setup(page, {sources: true})
+  await page.locator('[data-action="subagents-menu"]').click()
+  await page.locator('[data-action="session-card-sources"]').click()
+  const sources = page.locator('[data-component="web-session-sources"]')
+  await expect(page.locator(".web-session-card-popup")).toHaveCount(0)
+  await sources.getByRole("button", {name:"source-4.svg",exact:true}).click()
+  await expect(page.getByRole("dialog").getByRole("img", {name:"source-4.svg"})).toBeVisible()
+  expect(page.context().pages()).toHaveLength(1)
+})
+
+test("Chinese sources show local image thumbnails and preserve the original Windows paths", async ({ page }, testInfo) => {
+  await page.setViewportSize({width: 1710, height: 965})
+  await page.addInitScript(() => localStorage.setItem("stodex.global.dat:language", JSON.stringify({locale: "zh"})))
+  const fixtureState = await setup(page)
+  fixtureState.state.members = ["a", "b", "c", "d"].map(suffix => member("ses_source_" + suffix, {
+    state: "settled", outcome: {status:"completed", reason:"result", resultMessageID: "msg_result_" + suffix},
+  }))
+  const names = [
+    "codex-clipboard-ddaac4ad-ba7d-45a2-8105-5ff203d015ae.png",
+    "codex-clipboard-9e7bb4bc-b621-4165-816c-25c85e3c181d.png",
+    "codex-clipboard-0150d504-af12-41af-a5a8-8b8cbb6a3ceb.png",
+    "codex-clipboard-7916dbc0-c660-4f81-8f46-ad43f7d7a53c.png",
+    "codex-clipboard-ac8ed35d-9fd9-4fd3-b0f5-b9f4c67e3110.png",
+    "codex-clipboard-edeab8c9-61a1-4158-bec5-969df0b19dd5.png",
+    "codex-clipboard-acd7d22c-72f1-4387-b372-b6b32503320d.png",
+    "codex-clipboard-3fcdf64c-dd4d-436b-97f6-1f57875d44d1.png",
+    "codex-clipboard-9c524958-81c8-4ac2-8a55-62aff41c17e0.png",
+    "一级试卷批注.png",
+  ]
+  const paths = names.map((name, index) => (index < 9 ? "C:/Users/PC/AppData/Local/Temp/" : "D:/project/") + name)
+  const files = names.map((name, index) => ({ uri: "file:///" + encodeURI(paths[index]), name, mime: "image/png" }))
+  const rows = history(sessionID)
+  if (rows[0]?.type === "user") rows[0].files = files
+  await page.route(url => url.pathname === `/api/session/${sessionID}/message`, route => route.fulfill({ json: {data: [...rows].reverse(), cursor:{}} }))
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAIAAADajyQQAAAA1ElEQVR42u3awQnCMBSH8VZ6cQIdQTqBCJ4cRRyjJ8cQR/EkiBOII+gEHuNd8BLTGtLfu/US8vH4f30kqUMIVYk1qQotYMCA9VvNx/e2O2S1v+N+p2PAgOVYtZEKGDBgKSaP0/ma2xY366WO0T0w8ujNFuQhY8BMHil0Qh4ylmnGbo/X74u286mODdWxhPW8XwYAmC1WftDAgJUlj2+x1jFghmAdAwZsZEcDEWcErChjwMYtj+gLCvKQMWAmjyidkIeMAfOWylsq8gAGDBgwYMCA/afeJOA8+FovMJEAAAAASUVORK5CYII="
+  await page.route(url => url.pathname === "/file/content" && names.some(name => url.searchParams.get("path")?.endsWith(name)), route => route.fulfill({
+    json: { encoding: "base64", type:"binary", mimeType: "image/png", content: png },
+  }))
+  await page.reload()
+  await page.locator('[data-action="subagents-menu"]').click()
+  const card = page.locator(".web-session-card-popup")
+  await expect(card.locator(".web-subagents-avatar")).toHaveCount(4)
+  await expect(card.locator('[data-action="subagents-toggle"]')).toContainText("4 完成")
+  await card.locator(".web-session-card-project").click()
+  const section = card.locator('[data-card-section="sources"]')
+  await expect(section.locator(".web-source-preview-row")).toHaveCount(3)
+  await expect(section.locator(".web-local-thumbnail img")).toHaveCount(3)
+  const row = section.locator(".web-source-preview-row").first()
+  const icon = (await row.locator(".web-local-thumbnail").boundingBox())!
+  const label = (await row.locator(".web-source-name").boundingBox())!
+  expect(icon.width).toBe(18)
+  expect(label.x - icon.x - icon.width).toBe(7)
+  expect(await row.locator(".web-source-name").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+  await section.getByRole("button", {name:names[0],exact:true}).hover()
+  await card.screenshot({path:testInfo.outputPath("sources-card-zh.png")})
+  await section.getByRole("button", {name:"查看全部",exact:true}).click()
+  const panel = page.getByRole("tabpanel").filter({has:page.locator('[data-component="web-session-sources"]')})
+  await expect(panel.getByText("已附加到对话", {exact:true})).toHaveCount(names.length)
+  await expect(panel.locator(".web-source-path")).toHaveText(paths.map(path => path.replaceAll("/", "\\")))
+  const list = panel.locator(".web-source-list")
+  await expect(list).toHaveCSS("background-color", "rgb(255, 255, 255)")
+  const last = list.getByRole("button", {name:names.at(-1), exact:true})
+  await expect(list.locator(".web-source-list-row").first().locator("img")).toBeVisible()
+  const header = page.locator(".web-workbench-header")
+  await expect(header.getByRole("tab")).toHaveCount(1)
+  await expect(header.getByRole("tab", {name:"来源"})).toHaveAttribute("aria-selected", "true")
+  const handle = page.getByRole("separator", {name:"审查和文件",exact:true})
+  await dragColumn(page, handle, Math.round((await panel.boundingBox())!.width - 754))
+  const tab = (await header.locator('[data-slot="tabs-trigger-wrapper"][data-value="sources"]').boundingBox())!
+  const plus = (await header.locator('[data-action="workbench-add"]').boundingBox())!
+  expect(tab.width).toBe(238)
+  expect(plus.x - tab.x - tab.width).toBeGreaterThanOrEqual(0)
+  expect(plus.x - tab.x - tab.width).toBeLessThanOrEqual(12)
+  const area = (await panel.boundingBox())!
+  const top = (await header.boundingBox())!.y
+  await page.mouse.move(0, 0)
+  await page.screenshot({path:testInfo.outputPath("sources-workbench-zh.png"), clip:{x:area.x, y:top, width:area.width, height:area.height + area.y - top}})
+  await last.scrollIntoViewIfNeeded()
+  await expect.poll(() => last.locator("img").evaluateAll(images => images.some(img => img instanceof HTMLImageElement && img.naturalWidth > 0))).toBe(true)
+  await expect(header.getByRole("tab", {name:"来源"})).toBeInViewport()
+  await header.getByRole("button", {name:"收起工作台"}).click()
+  const openTabs = page.locator('[data-action="open-workbench-tabs"]')
+  await expect(openTabs).toHaveText("1")
+  await openTabs.click()
+  await expect(panel).toBeVisible()
+  await expect(header.getByRole("tab")).toHaveCount(1)
+})
+
+test("workbench count previews on hover, opens directly and never stacks header overlays", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await setup(page, { sources: true, changes: true })
+  const details = page.locator('[data-action="subagents-menu"]')
+  const card = page.locator(".web-session-card-popup")
+  const count = page.locator('[data-action="open-workbench-tabs"]')
+  const preview = page.getByRole("region", { name: "Open tabs", exact: true })
+  const workbench = page.locator(".web-workbench-header")
+  const collapse = page.getByRole("button", { name: "Collapse workbench", exact: true })
+  await details.click()
+  await card.locator('[data-action="session-card-review"]').click()
+  await expect(workbench).toBeVisible()
+  if (!(await card.isVisible())) await details.click()
+  await card.locator('[data-action="session-card-sources"]').click()
+  await expect(workbench.getByRole("tab", { name: /Sources/ })).toHaveAttribute("aria-selected", "true")
+  await collapse.click()
+  if (!(await card.isVisible())) await details.click()
+  await expect(card).toBeVisible()
+  await expect(count).toHaveText("2")
+  await count.hover()
+  await expect(preview).toBeVisible()
+  await expect(card).toBeHidden()
+  await expect(workbench).toBeHidden()
+  await expect(preview.getByRole("button")).toHaveText(["Changes", "Sources"])
+  await page.screenshot({ path: testInfo.outputPath("hover-tabs-preview.png") })
+  await count.click()
+  await expect(workbench.getByRole("tab", { name: /Sources/ })).toHaveAttribute("aria-selected", "true")
+  await expect(preview).toBeHidden()
+  await expect(card).toBeHidden()
+
+  await collapse.click()
+  await count.hover()
+  await expect(preview).toBeVisible()
+  await details.click()
+  await expect(card).toBeVisible()
+  await expect(preview).toBeHidden()
+  // A quick click must open the sidebar even before the hover delay has elapsed.
+  await count.click()
+  await expect(workbench).toBeVisible()
+  await expect(card).toBeHidden()
+  await collapse.click()
+  await count.hover()
+  await expect(preview).toBeVisible()
+  await preview.getByRole("button", { name: "Changes", exact: true }).click()
+  await expect(workbench.getByRole("tab", { name: /Changes/ })).toHaveAttribute("aria-selected", "true")
+
+  await collapse.click()
+  await count.hover()
+  await expect(preview).toBeVisible()
+  await page.mouse.move(600, 600)
+  await expect(preview).toBeHidden()
+  await count.focus()
+  await expect(preview).toBeVisible()
+  await count.press("Escape")
+  await expect(preview).toBeHidden()
+  await count.press("Enter")
+  await expect(workbench).toBeVisible()
+  await collapse.click()
+  await count.press("Space")
+  await expect(workbench).toBeVisible()
+  await collapse.click()
+  await details.click()
+  await page.locator(".web-session-header").getByRole("button", { name: "More options", exact: true }).click()
+  await expect(page.getByRole("menuitem", { name: /Rename/ })).toBeVisible()
+  await expect(card).toBeHidden()
+  await page.keyboard.press("Escape")
+  await count.hover()
+  await expect(preview).toBeVisible()
+  await page.setViewportSize({ width: 767, height: 960 })
+  await expect(preview).toBeHidden()
+  await page.mouse.move(400, 600)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await expect(count).toBeVisible()
+  await expect(preview).toBeHidden()
+})
+
+test("details menu is usable before shell discovery and only scans old attachments on demand", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 960 })
+  await setup(page)
+  const historyReads: string[] = []
+  const childLists: string[] = []
+  page.on("request", (request) => {
+    const url = new URL(request.url())
+    if (request.method() === "GET" && url.pathname === `/session/${sessionID}/children`) childLists.push(url.search)
+  })
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/message`,
+    (route) => {
+      const url = new URL(route.request().url())
+      if (route.request().method() !== "GET") return route.fallback()
+      if (url.searchParams.get("limit") === "100") historyReads.push(url.search)
+      const cursor = url.searchParams.get("cursor")
+      const items = history(sessionID, 198).toReversed()
+      const oldest = items.at(-1)
+      if (oldest?.type === "user")
+        oldest.files = [{ uri: "data:text/plain,older", mime: "text/plain", name: "older.txt" }]
+      const offset = Number(cursor ?? 0)
+      const end = offset + Number(url.searchParams.get("limit") ?? 2)
+      return route.fulfill({
+        json: { data: items.slice(offset, end), cursor: end < items.length ? { next: String(end) } : {} },
+      })
+    },
+  )
+  await page.route(
+    (url) => url.pathname === `/api/session/${sessionID}/shell`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      return route.fulfill({ json: { data: [] } })
+    },
+  )
+  await page.reload()
+  await expect(page.locator('[data-component="user-message"]').last()).toBeVisible()
+  const trigger = page.locator('[data-action="subagents-menu"]')
+  const read = async () => {
+    await trigger.evaluate((button) =>
+      button.addEventListener("click", () => performance.mark("details-click"), { once: true, capture: true }),
+    )
+    await trigger.click()
+    const child = page.locator('[data-action="subagents-toggle"]')
+    await child.waitFor({ state: "visible" })
+    const elapsed = await page.evaluate(() => performance.measure("details-ready", "details-click").duration)
+    await child.click()
+    await expect(page.locator(panelSelector)).toBeVisible()
+    // A narrower conversation may already have dismissed the card to protect the text.
+    await expect(async () => {
+      if ((await trigger.getAttribute("aria-expanded")) === "true") await trigger.click()
+      expect(await trigger.getAttribute("aria-expanded")).toBe("false")
+    }).toPass({ timeout: 3000 })
+    return Math.round(elapsed)
+  }
+  const cold = await read()
+  const warm = await read()
+  console.log("Session details click to usable (ms)", { cold, warm, archiveReads: historyReads.length })
+  expect(historyReads).toEqual([])
+  expect(childLists).toEqual([])
+  expect(cold).toBeLessThan(800)
+  expect(warm).toBeLessThan(800)
+  await trigger.click()
+  const card = page.locator('[data-component="web-session-card"]')
+  await card.locator('[data-action="session-card-sources"]').click()
+  await expect(page.locator('[data-component="web-session-sources"]').getByRole("link", { name: "older.txt", exact: true })).toBeVisible()
+})
+
+test("child transcript groups sent images and native image reads across provider messages", async ({ page }) => {
+  await setup(page)
+  const [user, reply] = history(childA)
+  if (user?.type !== "user" || reply?.type !== "assistant") throw new Error("Expected a child turn")
+  const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2hsAAAAASUVORK5CYII="
+  const mime = "image/png"
+  const files = ["first.png", "second.png"].map((name) => ({ name, mime, uri: `data:${mime};base64,${base64}` }))
+  const data: SessionMessage[] = [
+    { ...user, files },
+    ...files.map(
+      (file, index): SessionMessage => ({
+        ...reply,
+        id: `msg_read_${index}`,
+        time: { ...reply.time, created: reply.time.created + index },
+        content: [
+          {
+            id: "reused-call-id",
+            type: "tool",
+            name: "read",
+            provider: { executed: false },
+            time: reply.time,
+            state: {
+              status: "completed",
+              input: { path: file.name },
+              outputPaths: [],
+              structured: { encoding: "base64", mime, content: base64 },
+              content: [{ type: "file", ...file }],
+            },
+          },
+        ],
+      }),
+    ),
+    { ...reply, id: "msg_final", time: { ...reply.time, created: reply.time.created + files.length } },
+  ]
+  await page.route(
+    (url) => url.pathname === `/api/session/${childA}/message`,
+    (route) => route.fulfill({ json: { data: data.toReversed(), cursor: {} } }),
+  )
+  const panel = await open(page)
+  await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
+  const detail = page.locator(detailSelector)
+  const activities = detail.locator('[data-component="web-image-activity"]')
+  await expect(activities).toHaveCount(1)
+  await detail.locator(".web-subagent-work-toggle").click()
+  await expect(activities).toHaveCount(2)
+  for (const i of [0, 1]) {
+    await activities.nth(i).getByRole("button", { name: "Viewed 2 images" }).press("Enter")
+    await expect(activities.nth(i).getByRole("img")).toHaveCount(2)
+    await expect(activities.nth(i).getByRole("img").nth(1)).toHaveAttribute("alt", "second.png")
+  }
+})
+
+for (const width of [1600, 390]) {
+  test(`child transcript uses space only for visible work at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await setup(page)
+    const [prompt, reply] = history(childA)
+    if (!prompt || reply?.type !== "assistant") throw new Error("Expected one child turn")
+    const contents: (typeof reply.content)[] = [
+      [{ id: "empty-text", type: "text", text: "  " }],
+      ...["29", "33", "35"].flatMap((image): (typeof reply.content)[] => [
+        [
+          {
+            type: "tool",
+            id: `read-${image}`,
+            name: "read",
+            provider: { executed: false },
+            state: {
+              status: "completed",
+              input: { path: `images/image${image}.png` },
+              content: [],
+              outputPaths: [],
+              structured: {
+                type: "text-page",
+                content: `Read image ${image}`,
+                mime: "text/plain",
+                offset: 1,
+                truncated: false,
+              },
+            },
+            time: { created: reply.time.created, completed: reply.time.completed },
+          },
+        ],
+        [{ type: "text", id: `spacer-${image}`, text: "\n" }],
+      ]),
+      [
+        { type: "reasoning", id: "blank-thought", text: "  " },
+        { type: "reasoning", id: "real-thought", text: "Verify the map scale." },
+        { type: "text", id: "report", text: "The image matches the program." },
+      ],
+    ]
+    const data = [
+      prompt,
+      ...contents.map((content, index) => ({
+        ...reply,
+        id: `message-${index}`,
+        time: { ...reply.time, created: reply.time.created + index },
+        content,
+      })),
+    ].toReversed()
+    await page.route((url) => url.pathname === `/api/session/${childA}/message`, (route) =>
+      route.fulfill({ json: { data, cursor: {} } }),
+    )
+    const panel = await open(page)
+    await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
+    const detail = page.locator(detailSelector)
+    const work = detail.locator(".web-subagent-work-toggle")
+    const answer = detail.getByText("The image matches the program.", { exact: true })
+    const gap = async (above: typeof work, below: typeof work) => {
+      const top = (await above.boundingBox())!
+      return (await below.boundingBox())!.y - top.y - top.height
+    }
+    await expect(answer).toBeVisible()
+    await expect.poll(() => gap(work, answer)).toBeLessThanOrEqual(16)
+    await detail.screenshot({ path: `.tmp/reference-child-collapsed-${width}.png` })
+    await work.press("Enter")
+    const reads = detail.locator(".web-tool-row")
+    await expect(reads).toHaveCount(3)
+    for (let i = 1; i < 3; i++) {
+      await expect.poll(() => gap(reads.nth(i - 1), reads.nth(i))).toBeGreaterThanOrEqual(0)
+      await expect.poll(() => gap(reads.nth(i - 1), reads.nth(i))).toBeLessThanOrEqual(8)
+    }
+    const thought = detail.locator(".assistant-process-step-label")
+    await expect(thought).toHaveCount(1)
+    await detail.screenshot({ path: `.tmp/reference-child-expanded-${width}.png` })
+    await thought.press("Enter")
+    await expect(detail.locator('[data-component="reasoning-part"]')).toHaveText("Verify the map scale.")
+    await work.click()
+    await expect(reads).toHaveCount(0)
+    await expect.poll(() => gap(work, answer)).toBeLessThanOrEqual(16)
+    await expect(detail.getByText("The image matches the program.", { exact: true })).toBeVisible()
+  })
+}
+
+test("opening a completed multi-step child reads its actual turn in bounded requests and reuses recent history", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 })
+  await setup(page, { copy: true })
+  const prompt = history(childA)[0]!
+  const answer = history(childA)[1]!
+  const items = [
+    ...history(childA + "_older", 8),
+    prompt,
+    ...Array.from({ length: 11 }, (_, index) => ({
+      ...answer,
+      id: `msg_step_${index}`,
+      time: { created: answer.time.created + index },
+    })),
+  ].toReversed()
+  const pages: number[] = []
+  const refresh = Promise.withResolvers<void>()
+  await page.route(
+    (url) => url.pathname === `/api/session/${childA}/message`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      const query = new URL(route.request().url()).searchParams
+      const start = Number(query.get("cursor") ?? 0)
+      // The native endpoint returns this turn through its prompt, never the
+      // previous turn's attachments. The HTTP suite exercises its SQL and cursors.
+      const size = Number(query.get("promptLimit") ?? query.get("limit"))
+      const limit = query.has("promptLimit") && start === 0 ? Math.min(size, 12) : size
+      pages.push(limit)
+      if (pages.length > 1) await refresh.promise
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      return route.fulfill({
+        json: {
+          data: items.slice(start, start + limit),
+          cursor: start + limit < items.length ? { next: String(start + limit) } : {},
+        },
+      })
+    },
+  )
+  const panel = await open(page)
+  const row = panel.locator(`button[data-subagent-session-id="${childA}"]`)
+  const detail = page.locator(detailSelector)
+  const read = async () => {
+    await row.evaluate((button) =>
+      button.addEventListener("click", () => performance.mark("child-click"), { once: true, capture: true }),
+    )
+    await row.click()
+    await detail.getByText(`Child prompt 0 for ${childA}`, { exact: true }).first().waitFor({ state: "visible" })
+    await detail.locator(".web-subagent-prose").first().waitFor({ state: "visible" })
+    return Math.round(await page.evaluate(() => performance.measure("child-ready", "child-click").duration))
+  }
+  const cold = await read()
+  const coldPages = pages.length
+  await detail.locator('[data-action="subagent-back"]').click()
+  const warm = await read()
+  await expect(detail.getByRole("status")).toHaveCount(0)
+  console.log("Child click to readable turn (ms)", { cold, warm, coldPages, warmPages: pages.length - coldPages })
+  expect(coldPages).toBe(1)
+  expect(pages).toHaveLength(coldPages)
+  await detail.locator('[data-action="subagent-back"]').click()
+  await page.clock.setFixedTime(new Date(Date.now() + 16_000))
+  const revalidated = page.waitForResponse((res) => res.request().method() === "GET" && new URL(res.url()).pathname === `/api/session/${childA}/message`)
+  try {
+    await read()
+    await expect.poll(() => pages.length).toBe(2)
+    await expect(detail.getByRole("status")).toHaveCount(0)
+  } finally {
+    refresh.resolve()
+  }
+  await revalidated
 })
 
 test("slow details-card data never suspends the parent transcript or composer", async ({ page }) => {

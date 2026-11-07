@@ -264,6 +264,9 @@
   }
 
   /* Tables */
+  [data-markdown-table] {
+    display: contents;
+  }
   table {
     width: 100%;
     border-collapse: collapse;

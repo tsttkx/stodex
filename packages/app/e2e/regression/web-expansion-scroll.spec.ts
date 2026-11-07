@@ -7,14 +7,74 @@ import {
   assistantMessage,
   historyMessages,
   partDelta,
+  partUpdated,
   session,
   sessionID,
+  status,
   textPart,
   toolPart,
   userMessage,
   type TimelineEvent,
   type TimelineMessage,
 } from "../performance/timeline-stability/fixture"
+
+test("a running read hands off to thinking after the image arrives and clears on idle", async ({ page }) => {
+  const transport = await installSseTransport<TimelineEvent>(page, { server: fixture.serverKey })
+  const file = { filePath: "diagram.png" }
+  await openConversation(page, [
+    userMessage(),
+    assistantMessage([toolPart("prt_read", "read", "running", file)], { completed: false }),
+  ], true)
+  await transport.waitForConnection()
+  const reading = page.locator('.assistant-process[data-active="true"] [data-component="text-shimmer"]')
+  const thinking = page.locator('[data-slot="session-turn-thinking"]')
+  await expect(reading).toBeVisible()
+  await expect(thinking).toHaveCount(0)
+  await transport.send(partUpdated(toolPart("prt_read", "read", "completed", file, {
+    metadata: { type: "image", file: { type: "image/png", base64: "iVBORw0KGgo=" } },
+  })))
+  await expect(page.locator('[data-component="web-image-activity"]')).toBeVisible()
+  await expect(thinking).toBeVisible()
+  await transport.send(status("idle"))
+  await expect(thinking).toHaveCount(0)
+})
+
+test("streaming at the tail leaves a reader on the same historical line", async ({ page }) => {
+  const transport = await installSseTransport<TimelineEvent>(page, { server: fixture.serverKey })
+  await openConversation(page, [
+    ...historyMessages(48),
+    userMessage(),
+    assistantMessage([textPart("prt_stream", "Live reply")], { completed: false }),
+  ], true)
+  await transport.waitForConnection()
+  const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
+  await expect(viewport.locator('[data-timeline-part-id="prt_stream"]')).toBeInViewport()
+  await viewport.hover({ position: { x: 10, y: 160 } })
+  for (const delta of [-480, -480, -480, 260, 260, -480, -480, -480]) {
+    const before = await viewport.evaluate(el => el.scrollTop)
+    await Promise.all([page.mouse.wheel(0, delta), transport.send(partDelta("prt_stream", " More live text."))])
+    await expect
+      .poll(async () => Math.sign((await viewport.evaluate(el => el.scrollTop)) - before))
+      .toBe(Math.sign(delta))
+  }
+  const reading = () => viewport.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const row = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      ?.closest<HTMLElement>("[data-timeline-key]")
+    return row ? { key: row.dataset.timelineKey, y: Math.round(row.getBoundingClientRect().top) } : null
+  })
+  await expect(viewport.locator('[data-timeline-part-id="prt_stream"]')).not.toBeInViewport()
+  await viewport.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const line = await reading()
+  expect(line).not.toBeNull()
+  for (let i = 0; i < 4; i++) {
+    await transport.send(partDelta("prt_stream", "\n\nMore live text.".repeat(12)))
+    expect(await reading()).toEqual(line)
+  }
+  await page.mouse.wheel(0, 100000)
+  await expect(viewport.locator('[data-timeline-part-id="prt_stream"]')).toContainText("More live text.")
+  await expect(viewport.locator('[data-timeline-row="bottom-spacer"]')).toBeInViewport()
+})
 
 for (const settled of [false, true]) {
   test(`Web detail expansion preserves its trigger ${settled ? "after" : "during"} process animation`, async ({
@@ -133,7 +193,11 @@ test("Web keeps the inspected step while streaming and resumes following on retu
   )
   await transport.waitForConnection()
   const process = page.locator(".assistant-process")
-  await expect(process.locator(".assistant-process-header")).toHaveAttribute("aria-expanded", "true")
+  const header = process.locator(".assistant-process-header")
+  await expect(header).toHaveAttribute("aria-expanded", "false")
+  await header.click()
+  await finishAnimations(process)
+  await expect(header).toHaveAttribute("aria-expanded", "true")
   const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
   await viewport.hover()
   await page.mouse.wheel(0, -120)
@@ -152,7 +216,8 @@ test("Web keeps the inspected step while streaming and resumes following on retu
   await trigger.press("Enter")
   await expect(trigger).toHaveAttribute("aria-expanded", "false")
   await expectPosition(trigger, before)
-  await viewport.hover()
+  // Wheel the timeline gutter. The process list has its own contained scroll area.
+  await viewport.hover({ position: { x: 8, y: 120 } })
   await page.mouse.wheel(0, 10000)
   await expect
     .poll(() => viewport.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
@@ -217,7 +282,7 @@ async function openConversation(page: Page, messages: TimelineMessage[], working
     ),
   )
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
-  await expect(page.locator(".assistant-process-header")).toBeVisible()
+  await expect(page.locator('[data-component="session-timeline"]')).toBeVisible()
 }
 
 async function top(locator: Locator) {

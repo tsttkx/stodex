@@ -40,6 +40,7 @@ export type State = {
   command: Command[]
   reference: ReferenceInfo[]
   project: string
+  projectVcs?: "git" | null
   projectMeta: ProjectMeta | undefined
   icon: string | undefined
   provider_ready: boolean

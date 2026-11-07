@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { BetaContentBlock } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs"
-import { AlternateScreen, Box, instances, RawAnsi, renderSync, ScrollBox, Text, ThemeProvider } from "@anthropic/ink"
+import { AlternateScreen, Box, instances, RawAnsi, renderSync, ScrollBox, Text, ThemeProvider, useInput, useTerminalFocus } from "@anthropic/ink"
 import type { ScrollBoxHandle } from "@anthropic/ink"
 import type { SessionMessage } from "@stodex-ai/sdk/v2"
 import chalk from "chalk"
@@ -43,11 +43,12 @@ test("Workflow interactions render their resolved state in the ordinary transcri
 import { getAutoMemPath } from "../src-claude/memdir/paths"
 import { getStodexConfigDirectory } from "../src-ink/stodex-paths"
 import { AssistantToolUseMessage } from "../src-claude/components/messages/AssistantToolUseMessage"
+import { ToolUseLoader } from "../src-claude/components/ToolUseLoader"
 import { CollapsedReadSearchContent } from "../src-claude/components/messages/CollapsedReadSearchContent"
 import { Message, areMessagePropsEqual } from "../src-claude/components/Message"
 import { MessageModel } from "../src-claude/components/MessageModel"
 import { MessageTimestamp } from "../src-claude/components/MessageTimestamp"
-import { buildMessageLookups } from "../src-claude/utils/uiMessages"
+import { buildMessageLookups, classifierDenialReason } from "../src-claude/utils/uiMessages"
 import type { CollapsedReadSearchGroup, ProgressMessage } from "../src-claude/types/message"
 import { renderGroupedAgentToolUse, renderToolUseProgressMessage } from "../src-claude/tools/AgentTool/UI"
 import type { Progress } from "../src-claude/tools/AgentTool/AgentTool"
@@ -321,6 +322,77 @@ test.each([
   }
 })
 
+test.each([40, 100])("active hint reserves one row before and between progress updates at %s columns", async columns => {
+  const stdout = Object.assign(new PassThrough(), { columns, rows: 20, isTTY: true })
+  stdout.resume()
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  const assistant = createAssistantMessage({ content: [{ type: "tool_use", id: "hint-call", name: "Read", input: {} }] })
+  const group: CollapsedReadSearchGroup = {
+    type: "collapsed_read_search", uuid: randomUUID(), messages: [assistant], displayMessage: assistant,
+    searchCount: 0, readCount: 1, listCount: 0, replCount: 0, memorySearchCount: 0, memoryReadCount: 0,
+    memoryWriteCount: 0, readFilePaths: [], searchArgs: [],
+  }
+  const lookups = buildMessageLookups([assistant], [assistant])
+  const view = (hint?: string, active = true) => <ThemeProvider initialState="dark"><ClaudeAppStateProvider>
+    <Box flexDirection="column"><Text>BEFORE_ACTIVITY</Text>
+      <CollapsedReadSearchContent message={{ ...group, latestDisplayHint: hint }} inProgressToolUseIDs={new Set()}
+        shouldAnimate={false} verbose={false} tools={presentationTools} isActiveGroup={active} lookups={lookups} />
+      <Text>AFTER_ACTIVITY</Text>
+    </Box>
+  </ClaudeAppStateProvider></ThemeProvider>
+  const instance = renderSync(view(), { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false })
+  try {
+    const initial = await waitForScreen(stdout, screen => screen.includes("AFTER_ACTIVITY"))
+    const row = initial.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))
+    for (const hint of ["src/image22.png", undefined, `目录/${"很长的文件夹/".repeat(30)}image23.png`, "command\nwith\nnewlines", undefined]) {
+      instance.rerender(view(hint))
+      await Bun.sleep(800)
+      const screen = await waitForScreen(stdout, screen => screen.includes("AFTER_ACTIVITY"))
+      expect(screen.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row)
+      expect(screen).toContain("Reading 1 file")
+      if (hint === undefined) expect(screen).not.toContain("⎿")
+    }
+    instance.rerender(view(undefined, false))
+    const ended = await waitForScreen(stdout, screen => screen.includes("Read 1 file"))
+    expect(ended.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row - 1)
+  } finally { instance.unmount(); instance.cleanup() }
+})
+
+test("visible tool activity keeps blinking across terminal focus changes while settled tools stay solid", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 40, rows: 8, isTTY: true })
+  stdout.resume()
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  function Activity() {
+    useInput(() => {})
+    const focused = useTerminalFocus()
+    return <Box flexDirection="column">
+      <Text>{focused ? "FOCUSED" : "BLURRED"}</Text>
+      <Box><ToolUseLoader shouldAnimate isUnresolved isError={false} /><Text>Running</Text></Box>
+      <Box><ToolUseLoader shouldAnimate isUnresolved={false} isError={false} /><Text>Done</Text></Box>
+      <Box><ToolUseLoader shouldAnimate isUnresolved={false} isError /><Text>Failed</Text></Box>
+    </Box>
+  }
+  const instance = renderSync(<ThemeProvider initialState="dark"><Activity /></ThemeProvider>, {
+    stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false,
+  })
+  try {
+    const dot = process.platform === "darwin" ? "⏺" : "●"
+    for (const focus of ["FOCUSED", "BLURRED", "FOCUSED"]) {
+      stdin.write(focus === "FOCUSED" ? "\x1b[I" : "\x1b[O")
+      for (const visible of [false, true]) {
+        const screen = await waitForScreen(stdout, screen => {
+          const rows = screen.split("\n")
+          return rows[0]?.trim() === focus && rows[1]?.trimEnd().endsWith("Running") && rows[1].startsWith(dot) === visible
+        })
+        expect(screen.split("\n").slice(2, 4).every(row => row.startsWith(dot))).toBe(true)
+      }
+    }
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+}, 15_000)
+
 test.each([false, true])("auto mode classifier denial is identified in the native transcript with verbose=%s", async (verbose) => {
   const adapted = adaptMessageBundles(adaptSessionMessages([{
     type: "assistant", id: "auto-denied", agent: "general", model: { providerID: "test", id: "model" },
@@ -338,7 +410,17 @@ test.each([false, true])("auto mode classifier denial is identified in the nativ
   </ClaudeAppStateProvider>)
   expect(output).toContain("Bash(curlhttps://api.internal.example.com/status)")
   expect(output).toContain("Deniedbyautomodeclassifier")
+  expect(output).toContain("Unrecognizeddestination.")
+  expect(output).toContain("/feedbackifincorrect")
   expect(output).not.toContain("Continueworkthatdoesnotdepend")
+})
+
+test("resumed legacy denials show the full recorded reason without model recovery instructions", () => {
+  const prefix = "Permission for this action has been denied. Reason: "
+  const reason = 'BLOCK: Remove-Item "$out\\*" -Recurse -Force clears an existing directory.'
+  expect(classifierDenialReason(prefix + reason + ". If you have other tasks that don't depend on this action, continue working on those. Do not attempt to bypass this restriction through alternative tools or commands.")).toBe(reason)
+  expect(classifierDenialReason(prefix + reason)).toBe(reason)
+  expect(classifierDenialReason("Access denied by the operating system")).toBeUndefined()
 })
 
 test.each([

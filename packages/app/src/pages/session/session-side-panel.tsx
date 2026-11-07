@@ -52,6 +52,7 @@ function renderDiff(value: SnapshotFileDiff | VcsFileDiff): value is RenderDiff 
 }
 
 export function SessionSidePanel(props: {
+  sourcesPanel?: () => JSX.Element
   subagentsKind?: "subagents" | "workflows"
   subagentsMount?: (element: HTMLDivElement | undefined) => void
   workbenchTerminals?: boolean
@@ -236,7 +237,11 @@ export function SessionSidePanel(props: {
     previewTab(SESSION_OPEN_FILE_TAB)
     queueMicrotask(() => fileFilter?.focus())
   }
-  const activateTab = (value: string) => {
+  const activateTab = (value: string, fromTab = false) => {
+    // While Sources or Changes registers, the tab collection can report the old
+    // selection. The session owns programmatic changes, the tab strip owns user input.
+    if (tabs().all().includes("sources") && tabs().active() && !fromTab) return
+    if (value === tabs().active()) return
     const next = normalizeTab(value)
     if (next.startsWith("terminal:")) {
       terminal.open(next.slice("terminal:".length))
@@ -299,11 +304,25 @@ export function SessionSidePanel(props: {
     <div class="sticky top-0 shrink-0 flex">
       <Tabs.List
         ref={(el: HTMLDivElement) => {
+          const interaction = new AbortController()
+          const options = { capture: true, signal: interaction.signal }
+          const select = (target: EventTarget | null) => {
+            if (!tabs().all().includes("sources") || !(target instanceof Element)) return
+            const tab = target.closest<HTMLElement>('[role="tab"][data-value]')
+            if (tab?.dataset.value && el.contains(tab)) activateTab(tab.dataset.value, true)
+          }
+          el.addEventListener("click", (event) => select(event.target), options)
+          el.addEventListener("keydown", (event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter", " "].includes(event.key)) return
+            // Let the tab library move focus, including in RTL, before selecting the destination.
+            requestAnimationFrame(() => select(document.activeElement))
+          }, options)
+          onCleanup(() => interaction.abort())
           const stop = createFileTabListSync({ el, contextOpen })
           onCleanup(stop)
         }}
       >
-        <Show when={reviewTab() && props.canReview()}>
+        <Show when={reviewTab() && props.canReview() && (platform.platform !== "web" || tabs().showReviewTab())}>
           <Tabs.Trigger
             value="review"
             id={reviewTabID}
@@ -356,6 +375,7 @@ export function SessionSidePanel(props: {
                 fallback={
                   <Show
                     when={
+                      tab === "sources" ||
                       tab === "subagents" ||
                       tab === "workflows" ||
                       tab.startsWith("browser:") ||
@@ -376,21 +396,34 @@ export function SessionSidePanel(props: {
                       aria-controls={tab === "subagents" || tab === "workflows" ? `session-${tab}-tabpanel` : undefined}
                       onMiddleClick={() => closePanelTab(tab)}
                       closeButton={
-                        <IconButton
-                          icon="close-small"
-                          variant="ghost"
-                          class="h-5 w-5"
-                          data-action={tab === "subagents" ? "subagents-close" : "workbench-tab-close"}
-                          aria-label={language.t("common.closeTab")}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => closePanelTab(tab)}
-                        />
+                        <Show when={tab === "sources"} fallback={
+                          <IconButton
+                            icon="close-small"
+                            variant="ghost"
+                            class="h-5 w-5"
+                            data-action={tab === "subagents" ? "subagents-close" : "workbench-tab-close"}
+                            aria-label={language.t("common.closeTab")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => closePanelTab(tab)}
+                          />
+                        }>
+                          <button
+                            type="button"
+                            class="web-source-tab-close"
+                            data-action="workbench-tab-close"
+                            aria-label={language.t("common.closeTab")}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => closePanelTab(tab)}
+                          >
+                            <WebSessionCardIcon kind="tab-close" />
+                          </button>
+                        </Show>
                       }
                     >
                       <span class="flex items-center gap-1.5">
                         <WebSessionCardIcon
                           kind={
-                            tab === "workflows"
+                            tab === "sources" ? "sources" : tab === "workflows"
                               ? "workflow"
                               : tab === "subagents"
                                 ? "subagents"
@@ -404,7 +437,7 @@ export function SessionSidePanel(props: {
                         {tab.startsWith("terminal:")
                           ? terminalLabel(tab)
                           : language.t(
-                              tab === "workflows"
+                              tab === "sources" ? "web.sessionCard.sources" : tab === "workflows"
                                 ? "web.workflow.title"
                                 : tab === "subagents"
                                   ? "web.subagents.title"
@@ -523,6 +556,7 @@ export function SessionSidePanel(props: {
                         )}
                       </Show>
 
+                      <Show when={activeTab() === "sources"}><Tabs.Content value="sources" class="h-full min-h-0 overflow-hidden">{props.sourcesPanel?.()}</Tabs.Content></Show>
                       <Show when={reviewTab() && props.canReview() && activeTab() === "review"}>
                         <div
                           id={reviewTabPanelID}

@@ -31,11 +31,17 @@ export namespace TimelineRow {
   export class Process extends Data.TaggedClass("Process")<{
     userMessageID: string
     groups: PartGroup[]
+    images?: boolean
     previousAssistantPart: boolean
   }> {}
   export class DiffSummary extends Data.TaggedClass("DiffSummary")<{
     userMessageID: string
     diffs: SummaryDiff[]
+  }> {}
+  export class Footer extends Data.TaggedClass("Footer")<{
+    userMessageID: string
+    messageID: string
+    partID: string
   }> {}
   export class Error extends Data.TaggedClass("Error")<{
     userMessageID: string
@@ -54,6 +60,7 @@ export namespace TimelineRow {
     | Thinking
     | Process
     | DiffSummary
+    | Footer
     | Error
     | Retry
 
@@ -75,6 +82,8 @@ export namespace TimelineRow {
         return `process:${row.userMessageID}:${row.groups[0].key}`
       case "DiffSummary":
         return `diff-summary:${row.userMessageID}`
+      case "Footer":
+        return `footer:${row.userMessageID}`
       case "Error":
         return `error:${row.userMessageID}`
       case "Retry":

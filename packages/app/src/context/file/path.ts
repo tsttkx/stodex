@@ -114,10 +114,10 @@ export function createPathHelpers(scope: () => string) {
     if (fileURL && windows && /^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
     const canonRoot = windows ? root.replace(/\\/g, "/").toLowerCase() : root.replace(/\\/g, "/")
     const canonPath = windows ? path.replace(/\\/g, "/").toLowerCase() : path.replace(/\\/g, "/")
-    if (
+    const inside =
       canonPath.startsWith(canonRoot) &&
       (canonRoot.endsWith("/") || canonPath === canonRoot || canonPath[canonRoot.length] === "/")
-    ) {
+    if (inside) {
       // Slice from original path to preserve native separators
       path = path.slice(root.length)
     }
@@ -126,7 +126,7 @@ export function createPathHelpers(scope: () => string) {
       path = path.slice(2)
     }
 
-    if (path.startsWith("/") || path.startsWith("\\")) {
+    if (inside && (path.startsWith("/") || path.startsWith("\\"))) {
       path = path.slice(1)
     }
     return windows ? path.replace(/\\/g, "/") : path

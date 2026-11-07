@@ -1,5 +1,5 @@
 import { type SelectedLineRange } from "@pierre/diffs"
-import { Show, type Accessor, type JSX } from "solid-js"
+import { batch, Show, type Accessor, type JSX } from "solid-js"
 import {
   createLineCommentAnnotations,
   createLineCommentGutterRenderer,
@@ -95,6 +95,10 @@ function lineCommentDraftElementV2(view: Accessor<DraftProps>) {
 export function createLineCommentControllerV2<T extends LineCommentShape>(props: LineCommentControllerV2Props<T>) {
   const i18n = useI18n()
   const note = createLineCommentState<string>(props.state)
+  const cancelDraft = () => batch(() => {
+    note.select(null)
+    note.cancelDraft()
+  })
 
   const annotations = createLineCommentAnnotations({
     comments: props.comments,
@@ -131,7 +135,7 @@ export function createLineCommentControllerV2<T extends LineCommentShape>(props:
                 },
                 selection: formatSelectedLineLabel(comment.selection, i18n.t),
                 onInput: note.setDraft,
-                onCancel: note.cancelDraft,
+                onCancel: cancelDraft,
                 onSubmit: (value: string) => {
                   props.onUpdate?.({
                     id: comment.id,
@@ -158,7 +162,7 @@ export function createLineCommentControllerV2<T extends LineCommentShape>(props:
       },
       selection: formatSelectedLineLabel(range, i18n.t),
       onInput: note.setDraft,
-      onCancel: note.cancelDraft,
+      onCancel: cancelDraft,
       onSubmit: (comment) => {
         props.onSubmit({ comment, selection: cloneSelectedLineRange(range) })
         note.cancelDraft()

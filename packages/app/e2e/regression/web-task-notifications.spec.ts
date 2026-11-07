@@ -26,9 +26,10 @@ async function setup(page: Page) {
     pageMessages: () => ({ items: [] }),
     sessionStatus: { [sessionID]: { type: "idle" } },
   })
-  await page.addInitScript(() =>
-    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } })),
-  )
+  await page.addInitScript((server) => {
+    localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
+    localStorage.setItem("stodex.global.dat:server", JSON.stringify({ list: [server] }))
+  }, fixture.serverKey)
   return transport
 }
 const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
@@ -36,12 +37,26 @@ const href = `/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`
 async function publishWorkflow(page: Page) {
   // A launch tool/notification is not an authoritative run. The Workflow card
   // uses its execution API; fixture data must provide that separate boundary.
-  await page.route((url) => url.pathname.endsWith("/dynamic-workflow/state"), (route) =>
-    route.fulfill({ json: { runs: [{
-      runId: "notification-audit", hostSessionID: sessionID, workflowName: "notification-audit",
-      status: "running", agents: [], phases: [], agentCount: 0,
-      startedAt: 1700000000000, updatedAt: 1700000000000,
-    }] } }),
+  await page.route(
+    (url) => url.pathname.endsWith("/dynamic-workflow/state"),
+    (route) =>
+      route.fulfill({
+        json: {
+          runs: [
+            {
+              runId: "notification-audit",
+              hostSessionID: sessionID,
+              workflowName: "notification-audit",
+              status: "running",
+              agents: [],
+              phases: [],
+              agentCount: 0,
+              startedAt: 1700000000000,
+              updatedAt: 1700000000000,
+            },
+          ],
+        },
+      }),
   )
 }
 
@@ -49,16 +64,24 @@ for (const width of [390, 1280]) {
   test(`notification Markdown is lazy, readable and safe at ${width}px`, async ({ page }) => {
     await setup(page)
     await page.setViewportSize({ width, height: 900 })
-    const messages: SessionMessage[] = [user, {
-      type: "user", id: "msg_monitor_markdown", time: { created: 2 },
-      text: '<task-notification><task-id>checks</task-id><task-type>local_shell</task-type><status>failed</status><summary>Workflow 审查未通过</summary><result>' +
-        '## 审查结果\n\n| 检查项 | 结论 |\n| --- | --- |\n| 原创性核验 | **未通过** |\n| 工具回归 | 通过 |\n\n' +
-        '- 保留已提交的审查证据\n- 修复后再进入交付\n\n`C:\\reports\\result.md`\n\n' +
-        '<img src=x onerror="window.__notificationXss=true">\n<script>window.__notificationXss=true</script>' +
-        '</result></task-notification>',
-    }]
-    await page.route((url) => url.pathname === `/api/session/${sessionID}/message`,
-      (route) => route.fulfill({ json: { data: messages.toReversed(), cursor: {} } }))
+    const messages: SessionMessage[] = [
+      user,
+      {
+        type: "user",
+        id: "msg_monitor_markdown",
+        time: { created: 2 },
+        text:
+          "<task-notification><task-id>checks</task-id><task-type>local_shell</task-type><status>failed</status><summary>Workflow 审查未通过</summary><result>" +
+          "## 审查结果\n\n| 检查项 | 结论 |\n| --- | --- |\n| 原创性核验 | **未通过** |\n| 工具回归 | 通过 |\n\n" +
+          "- 保留已提交的审查证据\n- 修复后再进入交付\n\n`C:\\reports\\result.md`\n\n" +
+          '<img src=x onerror="window.__notificationXss=true">\n<script>window.__notificationXss=true</script>' +
+          "</result></task-notification>",
+      },
+    ]
+    await page.route(
+      (url) => url.pathname === `/api/session/${sessionID}/message`,
+      (route) => route.fulfill({ json: { data: messages.toReversed(), cursor: {} } }),
+    )
     await page.goto(href)
     const notice = page.locator('[data-component="web-task-notification"]')
     const toggle = notice.locator('[data-action="notification-toggle"]')
@@ -75,10 +98,16 @@ for (const width of [390, 1280]) {
     await expect(notice.locator("li")).toHaveCount(2)
     expect(await page.evaluate(() => Reflect.get(window, "__notificationXss"))).toBeUndefined()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
-    expect(await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color))
-      .not.toBe(await notice.evaluate((element) => getComputedStyle(element).color))
-    expect(await notice.locator('[data-slot="notification-status"] [data-component="icon"]').evaluate((element) => getComputedStyle(element).color))
-      .toBe(await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color))
+    expect(
+      await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color),
+    ).not.toBe(await notice.evaluate((element) => getComputedStyle(element).color))
+    expect(
+      await notice
+        .locator('[data-slot="notification-status"] [data-component="icon"]')
+        .evaluate((element) => getComputedStyle(element).color),
+    ).toBe(
+      await notice.locator('[data-slot="notification-state"]').evaluate((element) => getComputedStyle(element).color),
+    )
     await toggle.click()
     await expect(notice.locator('[data-component="markdown"]')).toHaveCount(0)
     await toggle.click()
@@ -89,7 +118,7 @@ for (const width of [390, 1280]) {
 }
 
 for (const kind of ["ordinary task completion", "Team message"] as const)
-  test(`${kind} moves to the session card and keeps only the final response footer`, async ({ page }) => {
+  test(`${kind} keeps the final response footer and the matching compact activity`, async ({ page }) => {
     await setup(page)
     const reply = (id: string, text: string, created: number): SessionMessage => ({
       type: "assistant",
@@ -151,7 +180,9 @@ for (const kind of ["ordinary task completion", "Team message"] as const)
     const check = async () => {
       await expect(page.getByText("Review started.", { exact: true })).toBeVisible()
       await expect(page.getByText("The agent was stopped; this is the final report.", { exact: true })).toBeVisible()
-      await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(0)
+      await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(
+        kind === "Team message" ? 0 : 1,
+      )
       await expect(page.locator('[data-component="user-message"]')).toHaveCount(1)
       await expect(page.locator('[data-slot="text-part-copy-wrapper"]')).toHaveCount(1)
       await page.locator('[data-action="subagents-menu"]').click()
@@ -166,7 +197,7 @@ for (const kind of ["ordinary task completion", "Team message"] as const)
     await check()
   })
 
-test("agent notifications stay out of the main timeline and removed activity UI without swallowing user XML", async ({
+test("agent notifications show compact status without exposing workflow transport or swallowing user XML", async ({
   page,
 }) => {
   await setup(page)
@@ -193,16 +224,16 @@ test("agent notifications stay out of the main timeline and removed activity UI 
   )
   await page.goto(href)
   const notices = page.locator('[data-component="web-task-notification"]')
-  await expect(notices).toHaveCount(0)
+  await expect(notices).toHaveCount(1)
   await page.locator('[data-action="subagents-menu"]').click()
   await expect(page.locator('[data-component="web-agent-activity"]')).toHaveCount(0)
   await expect(page.locator('[data-action="workflows-toggle"]')).toBeVisible()
-  await expect(notices).toHaveCount(0)
+  await expect(notices).toHaveCount(1)
   await page.locator('[data-action="subagents-menu"]').click()
   await expect(page.locator('[data-message-id="msg_2000_user_xml"] [data-slot="user-message-text"]')).toHaveText(killed)
   await expect(page.locator('[data-component="user-message"]')).toHaveCount(2)
   await page.reload()
-  await expect(notices).toHaveCount(0)
+  await expect(notices).toHaveCount(1)
   await expect(page.locator('[data-message-id="msg_2000_user_xml"] [data-slot="user-message-text"]')).toHaveText(killed)
 })
 
@@ -227,7 +258,7 @@ test("explicit origin is honored but an incomplete reserved envelope stays visib
     (route) => route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } }),
   )
   await page.goto(href)
-  await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(0)
+  await expect(page.locator('[data-component="web-task-notification"]')).toHaveCount(1)
   await expect(
     page.locator('[data-message-id="msg_task_notification_partial"] [data-slot="user-message-text"]'),
   ).toHaveText(broken)
@@ -377,9 +408,7 @@ test("long summary-only failures and Workflow advice retain full readable detail
     await expect(notice.locator('[data-slot="notification-state"]')).toHaveText(item.label)
     const toggle = notice.locator('[data-action="notification-toggle"]')
     await toggle.click()
-    await expect(notice.locator('[data-slot="notification-detail"]')).toHaveText(
-      item.result || item.summary,
-    )
+    await expect(notice.locator('[data-slot="notification-detail"]')).toHaveText(item.result || item.summary)
     expect(await notice.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     await toggle.click()
     await expect(toggle).toHaveAttribute("aria-expanded", "false")

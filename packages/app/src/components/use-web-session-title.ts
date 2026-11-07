@@ -33,7 +33,7 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     // promotion keeps the same user ID. Token/part deltas do not change this key.
     const message = firstUser()
     const value = session()
-    if (!message || !value || !title.isSuccess || title.data || title.isFetching) return
+    if (!message || !value || !title.isSuccess || (title.data && !isDefaultSessionTitle(title.data)) || title.isFetching) return
     const last = context()?.sync.session.data.message[value.id]?.at(-1)?.id ?? ""
     const revision = `${context()?.sdk.scope}:${value.id}:${message.id}:${last}:${value.time.updated}`
     if (refreshed === revision) return
@@ -44,14 +44,17 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     const value = session()
     if (!value) return
     if (!unnamed()) return value.title
-    if (title.data) return title.data
+    if (title.data && !isDefaultSessionTitle(title.data)) return title.data
     const sync = context()?.sync.session
     // Legacy-only sessions have no V2 projection. Use their loaded history only
     // when complete, so a recent page cannot be mistaken for the original task.
     if (title.isSuccess && sync && !sync.history.loading(value.id) && !sync.history.more(value.id)) {
-      const message = firstUser()
-      const text = message && sync.parts(message.id).find((part) => part.type === "text" && !part.synthetic)
-      if (text?.type === "text" && text.text.trim()) return taskTitle(text.text)
+      const title = sync.data.message[value.id]?.filter((message) => message.role === "user")
+        .flatMap((message) => sync.parts(message.id))
+        .filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
+        .map((part) => part.type === "text" ? taskTitle(part.text) : "")
+        .find(Boolean)
+      if (title) return title
     }
   })
   createEffect(() => {
@@ -66,7 +69,9 @@ export function useWebSessionTitle(session: Accessor<Session | undefined>, conte
     // This cache is scoped to the server and copied only by authenticated handoff.
     return (
       resolved() ??
-      context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id]) ??
+      (isDefaultSessionTitle(context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id]), value.metadata?.manualTitle)
+        ? undefined
+        : context()?.queryClient.getQueryData<string>(["web-session-display-title", value.id])) ??
       language.t("command.session.new")
     )
   })

@@ -2,6 +2,9 @@ import { createMemo, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQuery } from "@tanstack/solid-query"
 import { IconButton } from "@stodex-ai/ui/icon-button"
+import { FileIcon } from "@stodex-ai/ui/file-icon"
+import { useFile } from "@/context/file"
+import type { webSessionDeliverables } from "@/utils/web-session-deliverables"
 import type { BackgroundShell } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -26,9 +29,12 @@ export function WebSessionOutputs(props: {
   visible: boolean
   shells: BackgroundShell[]
   adding: boolean
+  files: ReturnType<typeof webSessionDeliverables>["files"]
+  onOpenFile: (path: string) => void
   onAddingChange: (value: boolean) => void
 }) {
   const language = useLanguage()
+  const file = useFile()
   const [state, setState] = createStore({ url: "", invalid: false })
   const [saved, setSaved] = persisted(
     Persist.serverSession(props.sdk.scope, props.sdk.directory, props.sessionID, "web-preview-urls"),
@@ -81,7 +87,7 @@ export function WebSessionOutputs(props: {
     <WebSessionCardSection
       name="outputs"
       title={language.t("web.sessionCard.outputs")}
-      when={urls().length > 0 || props.adding}
+      when={props.files.length > 0 || urls().length > 0 || props.adding}
       reveal={props.adding}
       actions={
         <IconButton
@@ -96,6 +102,32 @@ export function WebSessionOutputs(props: {
         />
       }
     >
+      <For each={props.files}>
+        {(item) => (
+          <button
+            class="web-session-card-row"
+            data-action="session-card-output-file"
+            title={item.path}
+            onClick={() => {
+              void file.preview(
+                item.path,
+                item.data
+                  ? {
+                      type: "binary",
+                      encoding: "base64",
+                      mimeType: item.mime,
+                      content: item.data.slice(item.data.indexOf(",") + 1),
+                    }
+                  : undefined,
+              )
+              props.onOpenFile(item.path)
+            }}
+          >
+            <FileIcon node={{ path: item.name, type: "file" }} />
+            <span>{item.name}</span>
+          </button>
+        )}
+      </For>
       <For each={urls()}>
         {(url) => (
           <a

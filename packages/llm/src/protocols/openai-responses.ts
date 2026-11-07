@@ -376,7 +376,8 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
     }
 
     if (message.role === "assistant") {
-      if (usesReasoningText(request.model)) {
+      const plainReasoning = usesReasoningText(request.model)
+      if (plainReasoning) {
         const reasoning = message.content.filter((part) => part.type === "reasoning")
         if (reasoning.length > 0)
           input.push({
@@ -386,13 +387,17 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
           })
       }
       const content: TextPart[] = []
+      const hasLocalCalls = message.content.some(part => part.type === "tool-call" && !part.providerExecuted)
+      const deferredCalls: OpenAIResponsesInputItem[] = []
       const reasoningItems = new Map<string, OpenAIResponsesReasoningReplay>()
       const reasoningReferences = new Set<string>()
       const hostedToolReferences = new Set<string>()
       const flushText = () => {
         if (content.length === 0) return
-        input.push({ role: "assistant", content: content.map((part) => ({ type: "output_text", text: part.text })) })
-        content.splice(0, content.length)
+        const parts = content.splice(0)
+        // Streamed newlines inside a tool turn must not become a separate assistant turn.
+        if (hasLocalCalls && !parts.some(part => /\S/.test(part.text))) return
+        input.push({ role: "assistant", content: parts.map((part) => ({ type: "output_text", text: part.text })) })
       }
       for (const part of message.content) {
         if (part.type === "text") {
@@ -400,7 +405,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
           continue
         }
         if (part.type === "reasoning") {
-          if (usesReasoningText(request.model)) continue
+          if (plainReasoning) continue
           flushText()
           const reasoning = lowerReasoning(part)
           if (!reasoning) continue
@@ -428,7 +433,9 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
         if (part.type === "tool-call") {
           flushText()
           if (part.providerExecuted === true) continue
-          input.push(lowerToolCall(part))
+          // DeepSeek expects all calls from one assistant turn together immediately before their outputs.
+          const calls = plainReasoning ? deferredCalls : input
+          calls.push(lowerToolCall(part))
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted === true) {
@@ -447,6 +454,7 @@ const lowerMessages = Effect.fn("OpenAIResponses.lowerMessages")(function* (requ
         ])
       }
       flushText()
+      input.push(...deferredCalls)
       continue
     }
 

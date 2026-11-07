@@ -61,7 +61,9 @@ test("Narrow message tables preserve all 24 rows and identifiers with contained 
         elements.map((row) => Array.from(row.querySelectorAll("td"), (cell) => cell.textContent)),
       ),
   ).toEqual(rows)
-  await expect.poll(() => table.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect
+    .poll(() => table.evaluate((element) => element.parentElement!.scrollWidth > element.parentElement!.clientWidth))
+    .toBe(true)
 
   const first = table.locator("tbody tr").first()
   for (const column of [0, 1, 2]) {
@@ -98,7 +100,7 @@ test("Narrow message tables preserve all 24 rows and identifiers with contained 
   const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport').first()
   const outer = await viewport.evaluate((element) => element.scrollTop)
   await page.mouse.wheel(280, 0)
-  await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+  await expect.poll(() => table.evaluate((element) => element.parentElement!.scrollLeft)).toBeGreaterThan(0)
   expect(await viewport.evaluate((element) => element.scrollTop)).toBe(outer)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await table.locator("tbody tr").last().scrollIntoViewIfNeeded()
@@ -106,7 +108,9 @@ test("Narrow message tables preserve all 24 rows and identifiers with contained 
 
   await page.reload()
   await expect(table.locator("tbody tr")).toHaveCount(24)
-  await expect.poll(() => table.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect
+    .poll(() => table.evaluate((element) => element.parentElement!.scrollWidth > element.parentElement!.clientWidth))
+    .toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
@@ -148,7 +152,9 @@ test("All-Chinese six-column acceptance tables preserve sixty readable rows with
         elements.map((row) => Array.from(row.querySelectorAll("td"), (cell) => cell.textContent)),
       ),
   ).toEqual(chineseRows)
-  await expect.poll(() => table.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect
+    .poll(() => table.evaluate((element) => element.parentElement!.scrollWidth > element.parentElement!.clientWidth))
+    .toBe(true)
 
   const columns = await table
     .locator("tbody tr")
@@ -178,10 +184,10 @@ test("All-Chinese six-column acceptance tables preserve sixty readable rows with
   const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport').first()
   const outer = await viewport.evaluate((element) => element.scrollTop)
   await page.mouse.wheel(280, 0)
-  await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
-  const horizontal = await table.evaluate((element) => element.scrollLeft)
+  await expect.poll(() => table.evaluate((element) => element.parentElement!.scrollLeft)).toBeGreaterThan(0)
+  const horizontal = await table.evaluate((element) => element.parentElement!.scrollLeft)
   await page.mouse.wheel(-280, 0)
-  await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeLessThan(horizontal)
+  await expect.poll(() => table.evaluate((element) => element.parentElement!.scrollLeft)).toBeLessThan(horizontal)
   expect(await viewport.evaluate((element) => element.scrollTop)).toBe(outer)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await table.locator("tbody tr").last().scrollIntoViewIfNeeded()
@@ -197,7 +203,9 @@ test("All-Chinese six-column acceptance tables preserve sixty readable rows with
         elements.map((row) => Array.from(row.querySelectorAll("td"), (cell) => cell.textContent)),
       ),
   ).toEqual(chineseRows)
-  await expect.poll(() => table.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect
+    .poll(() => table.evaluate((element) => element.parentElement!.scrollWidth > element.parentElement!.clientWidth))
+    .toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
@@ -218,10 +226,18 @@ test("Short two-column tables fit narrow messages while long URL and code tokens
   )
   const tables = page.locator('[data-component="markdown"] table')
   await expect(tables).toHaveCount(2)
-  expect(await tables.first().evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  expect(
+    await tables
+      .first()
+      .evaluate((element) => element.parentElement!.scrollWidth <= element.parentElement!.clientWidth),
+  ).toBe(true)
   await expect(tables.last().locator("td").first()).toHaveText(url)
   await expect(tables.last().locator("code")).toHaveText(token)
-  await expect.poll(() => tables.last().evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect
+    .poll(() =>
+      tables.last().evaluate((element) => element.parentElement!.scrollWidth > element.parentElement!.clientWidth),
+    )
+    .toBe(true)
   expect(
     await tables
       .last()
@@ -296,9 +312,16 @@ for (const width of [390, 1280]) {
       expect(geometry[3].widest, `${row[0]} operation text must have readable line width`).toBeGreaterThanOrEqual(
         geometry[3].font * 4,
       )
-      if (width === 390) expect(await table.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+      if (width === 390)
+        expect(
+          await table.evaluate((element) => element.parentElement!.scrollWidth > element.parentElement!.clientWidth),
+        ).toBe(true)
     }
-    expect(await tables.nth(2).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    expect(
+      await tables
+        .nth(2)
+        .evaluate((element) => element.parentElement!.scrollWidth <= element.parentElement!.clientWidth),
+    ).toBe(true)
     await expect(tables.last().locator("tbody td").first()).toHaveText(url)
     await expect(tables.last().locator("code")).toHaveText(token)
     expect(
@@ -315,11 +338,11 @@ for (const width of [390, 1280]) {
     const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport').first()
     const outer = await viewport.evaluate((element) => element.scrollTop)
     await page.mouse.wheel(280, 0)
-    await expect.poll(() => tables.last().evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+    await expect.poll(() => tables.last().evaluate((element) => element.parentElement!.scrollLeft)).toBeGreaterThan(0)
     expect(await viewport.evaluate((element) => element.scrollTop)).toBe(outer)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
-    const answer = page.locator('[data-component="text-part"][data-timeline-part-id="prt_table_answer"]')
+    const answer = page.locator(".web-response-footer")
     await answer.hover()
     await answer.getByRole("button", { name: "Copy response", exact: true }).click()
     await expect

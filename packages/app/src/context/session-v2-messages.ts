@@ -167,6 +167,18 @@ export function adaptSessionToolResult(
   }
 }
 
+export function isHiddenWorkflowInput(message: SessionMessage) {
+  return (
+    message.type === "user" &&
+    message.id.startsWith("msg_workflow_notification_") &&
+    message.metadata?.workflowNotification === true &&
+    message.metadata.taskNotification === true &&
+    message.metadata.workflowInteractionNotification === true &&
+    isRecord(message.metadata.origin) &&
+    message.metadata.origin.kind === "task-notification"
+  )
+}
+
 // Keep the CLI transcript semantics at the Web data boundary.
 export function adaptSessionMessages(messages: SessionMessage[], session: Session | undefined): MessageBundle[] {
   const fallbackModel = session?.model
@@ -182,16 +194,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
     if (message.type === "agent-switched" || message.type === "model-switched") return []
     // The interaction already has a durable visible record. Its queued model
     // input contains reporting instructions and must not become a second user bubble.
-    if (
-      message.type === "user" &&
-      message.id.startsWith("msg_workflow_notification_") &&
-      message.metadata?.workflowNotification === true &&
-      message.metadata.taskNotification === true &&
-      message.metadata.workflowInteractionNotification === true &&
-      isRecord(message.metadata.origin) &&
-      message.metadata.origin.kind === "task-notification"
-    )
-      return []
+    if (isHiddenWorkflowInput(message)) return []
     if (message.type === "user" || (message.type === "synthetic" && message.metadata?.displayRole === "user")) {
       const info: Message = {
         id: message.id,

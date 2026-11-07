@@ -1,5 +1,5 @@
 import type { Session, SessionMessage, StodexClient } from "@stodex-ai/sdk/v2/client"
-import { adaptSessionMessages } from "./session-v2-messages"
+import { adaptSessionMessages, isHiddenWorkflowInput } from "./session-v2-messages"
 
 export async function loadSessionV2Page(
   client: StodexClient,
@@ -24,6 +24,9 @@ export async function loadSessionV2Page(
           {
             sessionID: session.id,
             limit: Math.min(limit, 200),
+            // Fetch the latest turn through its prompt in one bounded page for
+            // root and child sessions. Older hosts still use the small limit.
+            ...(!before && limit <= 2 ? { promptLimit: 32 } : {}),
             ...(cursors.get("projected") ? { cursor: cursors.get("projected")! } : { order: "desc" as const }),
           },
           signal,
@@ -34,10 +37,7 @@ export async function loadSessionV2Page(
   const seen = new Set<string>(cursors.has("projected") ? [cursors.get("projected")!] : [])
   // A turn can span several provider messages. Include its preceding prompt so
   // the existing Web turn projection never invents a parent from another turn.
-  while (
-    next &&
-    (messages.length < limit || needsPromptParent(messages))
-  ) {
+  while (next && (messages.length < limit || needsPromptParent(messages))) {
     signal?.throwIfAborted()
     if (seen.has(next)) throw new Error("Session history cursor did not advance.")
     seen.add(next)
@@ -45,8 +45,9 @@ export async function loadSessionV2Page(
       client,
       {
         sessionID: session.id,
-        limit: messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
         cursor: next,
+        limit: messages.length < limit ? Math.min(limit - messages.length, 200) : 1,
+        ...(messages.length >= limit ? { promptLimit: 32 } : {}),
       },
       signal,
     )
@@ -78,8 +79,9 @@ export async function loadSessionV2Page(
 function needsPromptParent(messages: SessionMessage[]) {
   // Compaction and synthetic messages also project into assistant turns. A
   // partial refresh must load their preceding prompt before replacing parents.
-  const oldest = messages.findLast((item) =>
-    ["user", "assistant", "compaction", "synthetic", "shell"].includes(item.type),
+  const oldest = messages.findLast(
+    (item) =>
+      ["user", "assistant", "compaction", "synthetic", "shell"].includes(item.type) && !isHiddenWorkflowInput(item),
   )
   return (
     oldest?.type === "assistant" ||
@@ -95,6 +97,6 @@ async function projectedPage(
 ) {
   const result = await client.v2.session.messages(params, { throwOnError: false, signal })
   if (!result.error) return result
-  if (result.response.status === 404 && result.error._tag === "SessionNotFoundError") return
+  if (result.response?.status === 404 && result.error._tag === "SessionNotFoundError") return
   throw result.error
 }

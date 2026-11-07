@@ -225,7 +225,10 @@ export async function bootstrapDirectory(input: {
   const loading = input.store.status !== "complete"
   const seededProject = projectID(input.directory, input.global.project)
   const seededPath = input.global.path.directory === input.directory ? input.global.path : undefined
-  if (seededProject) input.setStore("project", seededProject)
+  if (seededProject) {
+    const project = input.global.project.find((item) => item.id === seededProject)
+    input.setStore({ project: seededProject, projectVcs: project?.vcs ?? null })
+  }
   if (seededPath) input.setStore("path", seededPath)
   if (Object.keys(input.store.config).length === 0 && Object.keys(input.global.config).length > 0) {
     input.setStore("config", reconcile(input.global.config, { merge: false }))
@@ -280,7 +283,11 @@ export async function bootstrapDirectory(input: {
         retry(() => input.sdk.config.get().then((x) => input.setStore("config", reconcile(x.data!, { merge: false })))),
       loadStatus,
       !seededProject &&
-        (() => retry(() => input.sdk.project.current()).then((x) => input.setStore("project", x.data!.id))),
+        (() => retry(() => input.sdk.project.current()).then(({ data }) => {
+          if (!data) return
+          // Ordinary folders share the global ID and need not appear in the project list.
+          input.setStore({ project: data.id, projectVcs: data.vcs ?? null })
+        })),
       !seededPath &&
         (() =>
           input.queryClient.ensureQueryData(loadPathQuery(input.scope, input.directory, input.sdk)).then((data) => {

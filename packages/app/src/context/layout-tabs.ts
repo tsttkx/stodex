@@ -3,6 +3,7 @@ export const SESSION_OPEN_FILE_TAB = "open-file"
 export type SessionTabs = {
   active?: string
   all: string[]
+  reviewOpened?: boolean
 }
 
 export type SessionTabState = {

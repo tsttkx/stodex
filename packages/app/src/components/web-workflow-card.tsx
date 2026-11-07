@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/solid-query"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
-import { sessionWorkflowRuns, workflowItems, workflowRuns } from "@/utils/web-workflow-data"
+import { loadWebWorkflowSnapshot, sessionWorkflowRuns, workflowItems, workflowRuns } from "@/utils/web-workflow-data"
 import { WebSessionCardSection } from "./web-session-card-section"
 import { WebSubagentIcon } from "./web-subagent-icon"
 
@@ -16,23 +16,13 @@ export function createWebWorkflowQuery(props: {
   const query = useQuery(() => ({
     queryKey: [props.sdk.scope, props.sdk.directory, "web-workflow-card", props.sessionID],
     enabled: props.enabled(),
-    queryFn: async ({ signal }) => {
-      const options = { signal, throwOnError: true as const }
-      const [coordinator, dynamic, children] = await Promise.all([
-        props.sdk.client.experimental.coordinator.state({ sessionID: props.sessionID, history: "include" }, options),
-        props.sdk.client.experimental.dynamicWorkflow.state({}, options),
-        props.sdk.client.session.children({ sessionID: props.sessionID }, options),
-      ])
-      if (!Array.isArray(dynamic.data.runs) || !Array.isArray(children.data))
-        throw new Error("Invalid Workflow response")
-      return { coordinator: coordinator.data, dynamic: dynamic.data.runs, children: children.data }
-    },
+    queryFn: ({ signal }) => loadWebWorkflowSnapshot(props.sdk.client, props.sessionID, signal),
     refetchInterval: 3000,
     retry: false,
   }))
   const runs = createMemo(() => {
     const data = query.isSuccess ? query.data : undefined
-    if (!data) return []
+    if (!data || (!data.coordinator?.execution && !data.coordinator?.executions?.length && !data.dynamic.length)) return []
     const messages = {
       [props.sessionID]: (props.sync.session.data.message[props.sessionID] ?? []).map((info) => ({
         info,

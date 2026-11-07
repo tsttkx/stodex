@@ -9,14 +9,14 @@ import { webCompaction, type WebCompactionProgress } from "@/utils/web-compactio
 import { WebSessionCardIcon } from "./web-session-card-icon"
 import "./web-compaction.css"
 
-export function WebCompactionNotice(props: { message: Message }) {
+export function WebCompactionNotice(props: { message: Message; auto?: boolean }) {
   const language = useLanguage()
   const dialog = useDialog()
   const summary = () => webCompaction(props.message)
   return (
     <div class="web-compaction-notice">
       <WebSessionCardIcon kind="context" />
-      <span>{language.t("ui.messagePart.compaction")}</span>
+      <span>{language.t(props.auto ? "web.activity.autoCompacted" : "ui.messagePart.compaction")}</span>
       <Show when={summary()}>
         {(value) => (
           <button

@@ -38,7 +38,6 @@ import { permissionModeSystemPrompt } from "@/utils/web-permission-prompts"
 import { webSubtaskPrompt } from "@/utils/web-subtask"
 import { useGlobal } from "@/context/global"
 import { useServerSDK } from "@/context/server-sdk"
-import { ServerConnection } from "@/context/server"
 
 type PendingPrompt = {
   abort: AbortController
@@ -938,16 +937,6 @@ export function createPromptSubmit(input: PromptSubmitInput) {
                     // Start the configured tool connections alongside runtime setup.
                     // The runner still awaits the authoritative catalog before execution.
                     void owner.sync.mcp.preload(sessionDirectory).catch(() => undefined)
-                    if (owner.sdk.scope !== currentSDK.scope) {
-                      submission.retarget(
-                        createTabPromptState(
-                          tabs,
-                          { type: "session", server: ServerConnection.key(owner.sdk.server), sessionId: session.id },
-                          owner.sdk.scope,
-                          { dir: base64Encode(sessionDirectory), id: session.id },
-                        ).capture(),
-                      )
-                    }
                     return {
                       client: owner.sdk.createClient({ directory: sessionDirectory, throwOnError: true }),
                       serverSync: owner.sync,

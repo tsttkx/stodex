@@ -87,7 +87,7 @@ test("completed history pagination leaves manual tool expansion and resize ancho
     await process.evaluate(async (element) => {
       await Promise.all(element.parentElement!.getAnimations({ subtree: true }).map((animation) => animation.finished))
     })
-    const selector = `[data-tool-part-id="${toolID}"] > .web-tool-row`
+    const selector = `[data-tool-part-id="${toolID}"] .web-tool-row`
     const button = page.locator(selector)
     await expect(button).toHaveAttribute("aria-expanded", "false")
     await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight - element.clientHeight - 60))

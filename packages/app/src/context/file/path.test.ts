@@ -2,6 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { createPathHelpers, stripQueryAndHash, unquoteGitPath, encodeFilePath } from "./path"
 
 describe("file path helpers", () => {
+  test("preserves external document identities across tab round trips", () => {
+    for (const [root, external] of [["D:/project", "C:/Users/PC/Downloads/notes.md"], ["/Users/ts/project", "/Users/ts/Downloads/notes.md"]]) {
+      const path = createPathHelpers(() => root!)
+      expect(path.normalize(external!)).toBe(external!)
+      expect(path.pathFromTab(path.tab(external!))).toBe(external!)
+    }
+  })
   test("normalizes file inputs against workspace root", () => {
     const path = createPathHelpers(() => "/repo")
     expect(path.normalize("file:///repo/src/app.ts?x=1#h")).toBe("src/app.ts")

@@ -183,20 +183,20 @@ function codeKind(language: string | undefined) {
 }
 
 function codeLanguage(block: HTMLPreElement) {
+  if (block.dataset.language) return block.dataset.language
   const code = block.querySelector("code")
   if (!(code instanceof HTMLElement)) return
   return code.className.match(/(?:^|\s)language-([^\s]+)/)?.[1]
 }
 
 function applyCodeMetadata(wrapper: HTMLElement, language: string | undefined) {
+  if (language) wrapper.dataset.language = language
+  else delete wrapper.dataset.language
+
   if (!document.body.hasAttribute("data-new-layout")) {
-    delete wrapper.dataset.language
     delete wrapper.dataset.codeKind
     return
   }
-
-  if (language) wrapper.dataset.language = language
-  else delete wrapper.dataset.language
 
   const kind = codeKind(language)
   if (kind) wrapper.dataset.codeKind = kind
@@ -242,6 +242,8 @@ function markCodeLinks(root: HTMLDivElement) {
       code.parentElement instanceof HTMLAnchorElement && code.parentElement.classList.contains("external-link")
         ? code.parentElement
         : null
+    // Explicit Markdown links own their target, even when the label is code.
+    if (parentLink && !parentLink.hasAttribute("data-code-autolink")) continue
 
     if (!href) {
       if (parentLink) parentLink.replaceWith(code)
@@ -254,6 +256,7 @@ function markCodeLinks(root: HTMLDivElement) {
     }
 
     const link = document.createElement("a")
+    link.dataset.codeAutolink = ""
     link.href = href
     link.className = "external-link"
     link.target = "_blank"
@@ -274,6 +277,13 @@ function markInlineCode(root: HTMLDivElement) {
 }
 
 function decorate(root: HTMLDivElement, labels: CopyLabels) {
+  root.querySelectorAll("table").forEach((table) => {
+    if (table.parentElement?.hasAttribute("data-markdown-table")) return
+    const viewport = document.createElement("div")
+    viewport.setAttribute("data-markdown-table", "")
+    table.replaceWith(viewport)
+    viewport.appendChild(table)
+  })
   const blocks = Array.from(root.querySelectorAll("pre"))
   for (const block of blocks) {
     ensureCodeWrapper(block, labels)
@@ -384,6 +394,7 @@ export function Markdown(
   const owner = createUniqueId()
   const activeCodeKeys = new Set<string>()
   const completedCode = new Map<string, Extract<RenderedBlock, { mode: "code" }>>()
+  const [pendingLayout, setPendingLayout] = createSignal<RenderResult>()
   const projection = createMemo((previous: Projection | undefined) =>
     project(previous, local.text, local.streaming ?? false),
   )
@@ -442,7 +453,16 @@ export function Markdown(
           }
 
           const hash = checksum(block.raw)
-          const safe = sanitizeMarkdown(await Promise.resolve(marked.parse(block.src)))
+          const mode = block.mode
+          const layout =
+            !local.streaming && !local.transformHtml && !local.deferRendering && src.projection.blocks.length === 1
+              ? (html: string) =>
+                  setPendingLayout({
+                    text: src.text,
+                    blocks: [{ key: blockKey, mode, raw: block.raw, hash: `layout:${hash}`, html: sanitizeMarkdown(html) }],
+                  })
+              : undefined
+          const safe = sanitizeMarkdown(await marked.parse(block.src, layout))
           if (key && hash) touchCachedMarkdown(key, { raw: block.raw, hash, html: safe })
           return { key: blockKey, mode: block.mode, raw: block.raw, hash: hash ?? "", html: safe }
         }),
@@ -490,8 +510,11 @@ export function Markdown(
 
   createEffect(() => {
     const container = root()
-    const result = html.latest ?? html()
     const projected = projection()
+    const pending = pendingLayout()
+    const loading = html.loading
+    const result = pending && pending.text === projected.text && loading ? pending : html.latest ?? html()
+    if (pending && !loading) setPendingLayout(undefined)
     const content =
       local.text && !(local.deferRendering && html.loading)
         ? pendingBlocks(result, projected, local.cacheKey, owner)
@@ -521,7 +544,7 @@ export function Markdown(
       disposeCopyButtons(child)
       child.remove()
     }
-    // Only explicit links are decorated. Code, plain paths and ordinary web links stay untouched.
+    // The Web provider verifies bare file references before making them links.
     if (fileLink) {
       fileCards.forEach((dispose, node) => {
         if (container.contains(node)) return
@@ -529,22 +552,48 @@ export function Markdown(
         fileCards.delete(node)
       })
       container.querySelectorAll<HTMLAnchorElement>("a[href], a[data-file-href]").forEach((link) => {
+        if (link.closest("[data-markdown-resource]") || link.querySelector("img")) return
         const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
         if (!fileLink.matches(href)) return
         const title = link.textContent ?? ""
+        const code = !!link.querySelector("code")
         // Full cards belong to standalone links. Keep prose, list descriptions and table cells inline.
         const block = link.closest("p, li, td, th, h1, h2, h3, h4, h5, h6")
         const inline =
+          /^https?:\/\//i.test(href) || code ||
           !!link.closest("td, th, h1, h2, h3, h4, h5, h6") ||
           !block ||
           block.textContent?.trim() !== title.trim() ||
           block.querySelectorAll("a").length > 1
         const host = document.createElement("span")
+        host.dataset.markdownResource = ""
         if (!inline) host.dataset.markdownFileCard = ""
         link.replaceWith(host)
         fileCards.set(
           host,
-          runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title, inline }), host))!,
+          runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title, inline, code }), host))!,
+        )
+      })
+      if (fileLink.renderCode) container.querySelectorAll<HTMLElement>(":not(pre) > code").forEach((code) => {
+        if (code.closest("a, [data-markdown-resource]")) return
+        const text = code.textContent ?? ""
+        if (!fileLink.matchesCode?.(text, inlineCodeKind(text))) return
+        const host = document.createElement("span")
+        host.dataset.markdownResource = ""
+        code.replaceWith(host)
+        fileCards.set(host, runWithOwner(solidOwner, () => render(() => fileLink.renderCode!(text), host))!)
+      })
+      // An unordered list made only of file cards is an attachment group. Keep
+      // ordinary lists, descriptions, nested content and numbered steps intact.
+      container.querySelectorAll("ul").forEach((list) => {
+        list.toggleAttribute(
+          "data-markdown-file-list",
+          list.children.length > 0 &&
+            Array.from(list.children).every((item) =>
+              item.matches(
+                "li:has(> [data-markdown-file-card]:only-child), li:has(> p:only-child > [data-markdown-file-card]:only-child)",
+              ),
+            ),
         )
       })
     }

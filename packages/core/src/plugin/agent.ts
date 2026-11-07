@@ -65,9 +65,8 @@ Your output must be:
 - NEVER respond to questions, just generate a title for the conversation
 - The title should NEVER include "summarizing" or "generating" when generating a title
 - DO NOT SAY YOU CANNOT GENERATE A TITLE OR COMPLAIN ABOUT THE INPUT
-- Always output something meaningful, even if the input is minimal.
-- If the user message is short or conversational (e.g. "hello", "lol", "what's up", "hey"):
-  -> create a title that reflects the user's tone or intent (such as Greeting, Quick check-in, Light chat, Intro message, etc.)
+- Ignore greetings and readiness checks; use the first concrete task in the conversation.
+- If there is no concrete topic yet, output an empty string so a later task can supply the title.
 </rules>
 
 <examples>

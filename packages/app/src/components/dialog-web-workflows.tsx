@@ -7,7 +7,7 @@ import { useDialogContext } from "@kobalte/core/dialog"
 import { DataProvider } from "@stodex-ai/session-ui/context"
 import { Part } from "@stodex-ai/session-ui/message-part"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
-import type { CoordinatorState, Message, Session, SessionUsageResponse } from "@stodex-ai/sdk/v2"
+import type { Message, Session, SessionUsageResponse } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
 import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
@@ -15,11 +15,13 @@ import { usePermission } from "@/context/permission"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { WebSubagentIcon } from "./web-subagent-icon"
 import { WebSubagentMessage } from "./web-subagent-message"
+import { childImageGroups } from "@/pages/session/timeline/web-tool-files"
 import { getRelativeTime } from "@/utils/time"
 import { formatContextTokens } from "@/utils/web-context-format"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import { revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import {
+  loadWebWorkflowSnapshot,
   sessionWorkflowRuns,
   workflowItems,
   workflowPhases,
@@ -202,23 +204,21 @@ export function DialogWebWorkflows(props: {
     }
     lifetime.reading = true
     await (async () => {
-      const [coordinator, dynamic, children, status, permissions] = await Promise.all([
-        sdk.client.experimental.coordinator.state({ sessionID, history: "include" }, options),
-        sdk.client.experimental.dynamicWorkflow.state({}, options),
-        sdk.client.session.children({ sessionID }, options),
+      const [snapshot, status, permissions] = await Promise.all([
+        loadWebWorkflowSnapshot(sdk.client, sessionID, abort.signal),
         sdk.client.session.status({}, options),
         sdk.client.permission.list({}, options),
       ])
       if (!current()) return
-      const sessions = new Map<string, Session>(children.data.map((item) => [item.id, item]))
+      const sessions = new Map<string, Session>(snapshot.children.map((item) => [item.id, item]))
       const messages = { [sessionID]: bundles(sessionID) }
       const dynamicRuns = sessionWorkflowRuns(
-        workflowRuns(dynamic.data.runs),
+        workflowRuns(snapshot.dynamic),
         sessionID,
         [...sessions.values()],
         messages,
       )
-      const snapshots: CoordinatorState = coordinator.data
+      const snapshots = snapshot.coordinator
       const ids = [
         ...new Set([
           ...(snapshots.executions?.length
@@ -984,10 +984,11 @@ export function DialogWebWorkflows(props: {
                             messages={transcript()}
                             renderMessage={
                               props.onClose
-                                ? (message) => {
+                                ? (message, imageGroups) => {
                                     const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
                                     return (
                                       <WebSubagentMessage
+                                        imageGroups={imageGroups()}
                                         message={message}
                                         messages={transcript()}
                                         sync={sync}
@@ -1110,9 +1111,21 @@ export function WorkflowTranscript(props: {
   messages: Message[]
   onLoad: () => void
   onError: (sessionID: string, error: unknown) => void
-  renderMessage?: (message: Message) => JSX.Element
+  renderMessage?: (message: Message, imageGroups: () => ReturnType<typeof childImageGroups>) => JSX.Element
 }) {
   const language = useLanguage()
+  const imageGroups = createMemo(() =>
+    childImageGroups(
+      props.renderMessage ? props.messages : [],
+      (message) =>
+        visibleRevertParts(
+          props.sync.session.parts(message.id),
+          message.id,
+          props.sync.session.data.info[props.sessionID]?.revert,
+        ),
+      props.sync.session.data.part_text_accum_delta,
+    ),
+  )
   const lifetime = { alive: true }
   onCleanup(() => {
     lifetime.alive = false
@@ -1242,7 +1255,7 @@ export function WorkflowTranscript(props: {
                         </>
                       }
                     >
-                      {(render) => render()(message())}
+                      {(render) => render()(message(), imageGroups)}
                     </Show>
                   </article>
                 )}

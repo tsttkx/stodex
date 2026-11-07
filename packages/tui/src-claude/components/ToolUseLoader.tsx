@@ -18,9 +18,9 @@ export function ToolUseLoader(t0: Props): React.ReactNode {
     isUnresolved,
     shouldAnimate
   } = t0;
-  const [ref, isBlinking] = useBlink(shouldAnimate);
+  const [ref, isBlinking] = useBlink(shouldAnimate && isUnresolved && !isError);
   const color = isUnresolved ? undefined : isError ? "error" : "success";
-  const t1 = !shouldAnimate || isBlinking || isError || !isUnresolved ? BLACK_CIRCLE : " ";
+  const t1 = isBlinking ? BLACK_CIRCLE : " ";
   let t2;
   if ($[0] !== color || $[1] !== isUnresolved || $[2] !== t1) {
     t2 = <Text color={color} dimColor={isUnresolved}>{t1}</Text>;

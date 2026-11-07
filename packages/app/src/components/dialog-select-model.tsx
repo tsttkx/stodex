@@ -6,6 +6,7 @@ import {
   createMemo,
   For,
   JSX,
+  on,
   onCleanup,
   Show,
   ValidComponent,
@@ -27,6 +28,7 @@ import { MenuV2 } from "@stodex-ai/ui/v2/menu-v2"
 import { TooltipV2 } from "@stodex-ai/ui/v2/tooltip-v2"
 import { ModelTooltip } from "./model-tooltip"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { decode64 } from "@/utils/base64"
 import { handleDocumentSearchKeydown } from "@/utils/search-keydown"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -235,6 +237,9 @@ export function ModelSelectorPopover(props: {
 }
 
 export function ModelSelectorPopoverV2(props: {
+  anchor?: () => HTMLElement | undefined
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   provider?: string
   model?: ModelState
   children?: JSX.Element
@@ -242,10 +247,11 @@ export function ModelSelectorPopoverV2(props: {
   triggerProps?: ModelSelectorTriggerProps
   onClose?: (isCurrent?: () => boolean) => void
 }) {
+  const platform = usePlatform()
   const model = props.model ?? useLocal().model
   const language = useLanguage()
   const dialog = useDialog()
-  const [store, setStore] = createStore({ open: false, search: "", active: "" })
+  const [store, setStore] = createStore({ open: false, search: "", active: "", keyboard: false })
   let searchRef: HTMLInputElement | undefined
   let contentRef: HTMLDivElement | undefined
   let restoreTrigger = true
@@ -313,7 +319,8 @@ export function ModelSelectorPopoverV2(props: {
     const epoch = ++lifetime.epoch
     if (open) {
       restoreTrigger = true
-      setStore({ open: true, active: initialActive() })
+      setStore({ open: true, active: initialActive(), keyboard: false })
+      props.onOpenChange?.(true)
       setTimeout(() =>
         requestAnimationFrame(() => {
           if (!lifetime.alive || epoch !== lifetime.epoch || !store.open) return
@@ -323,8 +330,12 @@ export function ModelSelectorPopoverV2(props: {
       )
       return
     }
-    setStore({ open: false, search: "", active: "" })
+    setStore({ open: false, search: "", active: "", keyboard: false })
+    props.onOpenChange?.(false)
   }
+  createEffect(on(() => props.open, (open) => {
+    if (open !== undefined) setOpen(open)
+  }))
   const selectModel = (item: ModelItem) => {
     // Commit the selection before closing. Hidden pages may suspend animation
     // frames indefinitely; only focus restoration may depend on that animation.
@@ -354,7 +365,7 @@ export function ModelSelectorPopoverV2(props: {
     if (options.length === 0) return
     const index = options.indexOf(store.active)
     const start = index === -1 ? 0 : index
-    setStore("active", options[(start + delta + options.length) % options.length])
+    setStore({ keyboard: true, active: options[(start + delta + options.length) % options.length] })
     queueMicrotask(() => activeItem()?.scrollIntoView({ block: "nearest" }))
   }
   const setSearch = (value: string) => {
@@ -376,18 +387,36 @@ export function ModelSelectorPopoverV2(props: {
   })
 
   return (
-    <MenuV2 open={store.open} modal={false} placement="top-start" gutter={6} onOpenChange={setOpen}>
-      <MenuV2.Trigger as={props.triggerAs ?? "div"} {...props.triggerProps}>
-        {props.children}
-      </MenuV2.Trigger>
+    <MenuV2
+      open={store.open}
+      modal={false}
+      placement={platform.platform === "web" ? "top-end" : "top-start"}
+      getAnchorRect={props.anchor ? () => props.anchor?.()?.getBoundingClientRect() : undefined}
+      gutter={6}
+      onOpenChange={setOpen}
+    >
+      <Show when={!props.anchor}>
+        <MenuV2.Trigger as={props.triggerAs ?? "div"} {...props.triggerProps}>
+          {props.children}
+        </MenuV2.Trigger>
+      </Show>
       <MenuV2.Portal>
         <MenuV2.Content
           ref={(el: HTMLDivElement) => (contentRef = el)}
           class="w-[284px] overflow-hidden rounded-md border-0 bg-v2-background-bg-layer-01 !p-0 shadow-[var(--v2-elevation-floating)] focus:outline-none"
+          classList={{ "web-composer-model-menu": platform.platform === "web" }}
+          onFocusIn={(event) => {
+            if (platform.platform !== "web" || event.target !== contentRef) return
+            // A retained menu can refocus its root after its opening frame.
+            queueMicrotask(() => {
+              if (store.open && document.activeElement === contentRef) searchRef?.focus({ preventScroll: true })
+            })
+          }}
           onPointerDownOutside={() => (restoreTrigger = false)}
           onFocusOutside={() => (restoreTrigger = false)}
           onCloseAutoFocus={(event) => {
-            if (!restoreTrigger) event.preventDefault()
+            if (!restoreTrigger || props.anchor) event.preventDefault()
+            if (restoreTrigger) props.anchor?.()?.focus({ preventScroll: true })
           }}
         >
           <div class="flex flex-col p-0.5">
@@ -396,7 +425,7 @@ export function ModelSelectorPopoverV2(props: {
               <input
                 ref={(el) => (searchRef = el)}
                 value={store.search}
-                placeholder={language.t("dialog.model.search.placeholder")}
+                placeholder={platform.platform === "web" ? language.t("dialog.model.select.title") : language.t("dialog.model.search.placeholder")}
                 class="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-base outline-none placeholder:text-v2-text-text-faint"
                 spellcheck={false}
                 autocorrect="off"
@@ -467,6 +496,7 @@ export function ModelSelectorPopoverV2(props: {
                         <For each={group.items}>
                           {(item) => (
                             <TooltipV2
+                              inactive={platform.platform === "web"}
                               class="w-full"
                               placement="right-start"
                               gutter={6}
@@ -483,12 +513,13 @@ export function ModelSelectorPopoverV2(props: {
                               <MenuV2.RadioItem
                                 value={modelKey(item)}
                                 data-option-key={modelKey(item)}
+                                data-keyboard-active={store.keyboard && store.active === modelKey(item) || undefined}
                                 data-selected-model={current() === modelKey(item) ? true : undefined}
                                 class="scroll-my-6 w-full"
-                                classList={{ "!bg-v2-overlay-simple-overlay-hover": store.active === modelKey(item) }}
+                                classList={{ "!bg-v2-overlay-simple-overlay-hover": store.active === modelKey(item) && (platform.platform !== "web" || store.keyboard) }}
                                 onMouseEnter={() => {
-                                  setStore("active", modelKey(item))
-                                  setTimeout(() => searchRef?.focus())
+                                  setStore({ keyboard: false, active: modelKey(item) })
+                                  if (platform.platform !== "web") setTimeout(() => searchRef?.focus())
                                 }}
                                 onSelect={() => selectModel(item)}
                               >

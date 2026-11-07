@@ -339,6 +339,7 @@ test("effort picker captured by one draft cannot edit another draft in the same 
     { first, second },
   )
   await expect(page).toHaveURL(new RegExp(`draftId=${drafts[0]}$`))
+  await expect(page.locator('[data-component="session-new-composer"]')).toBeVisible()
   await submit(page, "/effort")
   const picker = page.locator('[data-component="web-effort"]')
   await expect(picker.getByRole("button", { name: "high", exact: true })).toBeEnabled()

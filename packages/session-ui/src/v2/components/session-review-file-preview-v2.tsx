@@ -36,6 +36,8 @@ export type SessionReviewFilePreviewV2Props = {
   expandMode?: SessionReviewExpandMode
   readFile?: (path: string) => Promise<FileContent | undefined>
   onLineComment?: (comment: SessionReviewLineComment) => void
+  commentTrigger?: "selection" | "gutter"
+  overflow?: "wrap" | "scroll"
   onLineCommentUpdate?: (comment: SessionReviewCommentUpdate) => void
   onLineCommentDelete?: (comment: SessionReviewCommentDelete) => void
   lineCommentActions?: SessionReviewCommentActions
@@ -219,23 +221,24 @@ export function SessionReviewFilePreviewV2(props: SessionReviewFilePreviewV2Prop
       fileDiff={view().fileDiff}
       preloadedDiff={view().preloaded}
       diffStyle={props.diffStyle}
+      overflow={props.overflow ?? "wrap"}
       expandUnchanged={expandUnchanged()}
       virtualize={shouldVirtualizeReviewDiff({
         additionLines: view().fileDiff.additionLines.length,
         deletionLines: view().fileDiff.deletionLines.length,
       })}
       hunkSeparators={view().fileDiff.isPartial ? "simple" : "line-info-basic"}
-      enableLineSelection={lineCommentsEnabled()}
+      enableLineSelection={lineCommentsEnabled() && props.commentTrigger !== "gutter"}
       enableGutterUtility={lineCommentsEnabled()}
       onLineSelected={(range: SelectedLineRange | null) => {
-        if (!lineCommentsEnabled()) return
+        if (!lineCommentsEnabled() || props.commentTrigger === "gutter") return
         commentsUi.onLineSelected(range)
       }}
       onLineSelectionEnd={(range: SelectedLineRange | null) => {
-        if (!lineCommentsEnabled()) return
+        if (!lineCommentsEnabled() || props.commentTrigger === "gutter") return
         commentsUi.onLineSelectionEnd(range)
       }}
-      onLineNumberSelectionEnd={commentsUi.onLineNumberSelectionEnd}
+      onLineNumberSelectionEnd={props.commentTrigger === "gutter" ? undefined : commentsUi.onLineNumberSelectionEnd}
       annotations={commentsUi.annotations()}
       renderAnnotation={commentsUi.renderAnnotation}
       renderGutterUtility={lineCommentsEnabled() ? commentsUi.renderGutterUtility : undefined}

@@ -89,7 +89,7 @@ const FileTreeNodeV2 = (
         ...local.classList,
         [local.class ?? ""]: !!local.class,
       }}
-      style={`padding-left: ${rowPaddingLeft(local.level, local.node.type)}px`}
+      style={`padding-left: min(${rowPaddingLeft(local.level, local.node.type)}px, var(--file-tree-max-indent, 100%))`}
       draggable={local.draggable}
       onDragStart={(event: DragEvent) => {
         if (!local.draggable) return
@@ -122,7 +122,7 @@ function GuideLines(props: { level: number }) {
       {(_, index) => (
         <div
           class="absolute top-0 bottom-0 w-px pointer-events-none bg-border-weak-base opacity-0 group-hover/file-tree-v2:opacity-50"
-          style={`left: ${guideLineLeft(index())}px`}
+          style={`left: min(${guideLineLeft(index())}px, calc(var(--file-tree-max-indent, 100%) + 8px))`}
         />
       )}
     </For>
@@ -136,6 +136,7 @@ export default function FileTreeV2(props: {
   draggable?: boolean
   onFileClick?: (file: FileNode) => void
   metadata?: (path: string) => JSX.Element
+  icon?: (node: FileNode) => JSX.Element
 }) {
   const file = useFile()
   const draggable = () => props.draggable ?? true
@@ -241,10 +242,17 @@ export default function FileTreeV2(props: {
                       <Show when={row()!.level > 0}>
                         <div class="w-4 shrink-0" />
                       </Show>
-                      <span class="filetree-iconpair size-4">
-                        <FileIcon node={row()!.node} class="size-4 filetree-icon filetree-icon--color" />
-                        <FileIcon node={row()!.node} class="size-4 filetree-icon filetree-icon--mono" mono />
-                      </span>
+                      <Show
+                        when={props.icon}
+                        fallback={
+                          <span class="filetree-iconpair size-4">
+                            <FileIcon node={row()!.node} class="size-4 filetree-icon filetree-icon--color" />
+                            <FileIcon node={row()!.node} class="size-4 filetree-icon filetree-icon--mono" mono />
+                          </span>
+                        }
+                      >
+                        {(icon) => icon()(row()!.node)}
+                      </Show>
                     </FileTreeNodeV2>
                   }
                 >

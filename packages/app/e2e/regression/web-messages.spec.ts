@@ -73,8 +73,7 @@ test("Web process steps expose real reasoning, added files, edits and command ou
   await openConversation(page, messages)
   const process = page.locator(".assistant-process")
   const header = process.locator(".assistant-process-header")
-  await expect(header).toContainText("Thought")
-  await expect(header).toContainText("2 s")
+  await expect(header).toContainText("Ran")
   await expect(header).toHaveAttribute("aria-expanded", "false")
   await header.click()
   const thought = process.locator(".assistant-process-step-label")
@@ -86,7 +85,6 @@ test("Web process steps expose real reasoning, added files, edits and command ou
   )
   await thought.click()
   await expect(process.locator('[data-component="reasoning-part"]')).toHaveCount(0)
-  await process.locator(".web-context-group > button").click()
   const read = process.locator('[data-timeline-part-id="prt_read"]')
   await read.locator(".web-tool-row").click()
   await expect(read.locator("pre")).toContainText("export const value = 1")
@@ -101,21 +99,21 @@ test("Web process steps expose real reasoning, added files, edits and command ou
 
   const write = process.locator('[data-tool-part-id="prt_write"]')
   await write.locator(".web-tool-row").click()
-  await expect(write.locator('[data-component="write-content"]')).toBeVisible()
+  await expect(write.locator('[data-component="file"][data-mode="diff"]')).toBeVisible()
   const edit = process.locator('[data-tool-part-id="prt_edit"]')
   await edit.locator(".web-tool-row").click()
-  await expect(edit.locator('[data-component="edit-content"]')).toBeVisible()
+  await expect(edit.locator('[data-component="file"][data-mode="diff"]')).toBeVisible()
   await expect
-    .poll(async () => (await edit.locator('[data-component="edit-content"]').boundingBox())?.height ?? 0)
+    .poll(async () => (await edit.locator('[data-component="file"][data-mode="diff"]').boundingBox())?.height ?? 0)
     .toBeGreaterThan(30)
   const shell = process.locator('[data-tool-part-id="prt_bash"]')
   await shell.locator(".web-tool-row").click()
   await expect(shell.locator('[data-slot="bash-pre"]')).toContainText("2 pass")
-  await shell.getByRole("button", { name: "Copy result", exact: true }).click()
+  await shell.getByRole("button", { name: "Copy", exact: true }).click()
   await expect
     .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n")))
-    .toBe("2 pass\n0 fail")
-  const code = await write.locator('[data-component="write-content"]').elementHandle()
+    .toBe("$ bun test\n\n2 pass\n0 fail")
+  const code = await write.locator('[data-component="file"][data-mode="diff"]').elementHandle()
   await header.scrollIntoViewIfNeeded()
   await header.click()
   await expect(process.locator(".assistant-process-steps")).toHaveAttribute("aria-hidden", "true")
@@ -123,17 +121,19 @@ test("Web process steps expose real reasoning, added files, edits and command ou
   await expect(header).toBeFocused()
   await header.click()
   expect(
-    await write.locator('[data-component="write-content"]').evaluate((element, original) => element === original, code),
+    await write
+      .locator('[data-component="file"][data-mode="diff"]')
+      .evaluate((element, original) => element === original, code),
   ).toBe(true)
   await expect(process.locator(".assistant-process-steps")).not.toHaveAttribute("inert")
-  await expect(write.locator('[data-component="write-content"]')).toBeVisible()
-  await expect(edit.locator('[data-component="edit-content"]')).toBeVisible()
+  await expect(write.locator('[data-component="file"][data-mode="diff"]')).toBeVisible()
+  await expect(edit.locator('[data-component="file"][data-mode="diff"]')).toBeVisible()
   await expect(shell.locator('[data-slot="bash-pre"]')).toContainText("2 pass")
 
   const answer = page.locator('[data-timeline-part-id="prt_answer"] [data-component="markdown"]')
-  await expect(answer).toHaveCSS("font-size", "15px")
-  await expect(answer).toHaveCSS("line-height", "25.5px")
-  await expect(answer.locator("h1")).toHaveCSS("font-weight", "650")
+  await expect(answer).toHaveCSS("font-size", "14px")
+  await expect(answer).toHaveCSS("line-height", "23.1px")
+  await expect(answer.locator("h1")).toHaveCSS("font-weight", "600")
   await expect(answer.locator("table")).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
@@ -186,7 +186,6 @@ test("Web tool expansion preserves the visible row and nested output scrolling",
   await expect(trigger).toHaveAttribute("aria-expanded", "false")
   await expect.poll(async () => Math.abs((await trigger.boundingBox())!.y - before)).toBeLessThan(2)
 
-  await process.locator(".web-context-group > button").click()
   await process.locator('[data-timeline-part-id="prt_read"] .web-tool-row').click()
   const output = process.locator('[data-timeline-part-id="prt_read"] pre')
   await output.scrollIntoViewIfNeeded()
@@ -222,12 +221,13 @@ for (const failed of [false, true]) {
     await transport.waitForConnection()
     const process = page.locator(".assistant-process")
     const header = process.locator(".assistant-process-header")
-    await expect(header).toContainText("Thinking")
-    await expect(header).toHaveAttribute("aria-expanded", "true")
-    await expect.poll(async () => Number((await header.innerText()).match(/(\d+) s/)?.[1])).toBeGreaterThan(2)
+    await expect(header).toContainText("Running bun test")
+    await expect(header).toHaveAttribute("aria-expanded", "false")
     await header.click()
     await transport.send(partDelta("prt_answer", " while the command runs."))
     await expect(page.locator('[data-timeline-part-id="prt_answer"]')).toContainText("while the command runs")
+    await expect(header).toHaveAttribute("aria-expanded", "true")
+    await header.press("Enter")
     await expect(header).toHaveAttribute("aria-expanded", "false")
     await header.press("Enter")
     await expect(header).toHaveAttribute("aria-expanded", "true")
@@ -255,19 +255,17 @@ for (const failed of [false, true]) {
     expect(persisted[1]?.parts.find((part) => part.id === "prt_running")).toMatchObject({
       state: { status: failed ? "error" : "completed" },
     })
-    await expect(header).toContainText("Thought")
+    await expect(header).toContainText("Ran")
     await expect(header).not.toContainText("Failed")
-    await expect(header).toContainText("2 s")
-    await expect(header).toHaveAttribute("aria-expanded", "false")
-    await expect(header).toBeFocused()
-    await expect(process.locator(".assistant-process-steps")).toHaveAttribute("inert", "")
+    await expect(header).toHaveAttribute("aria-expanded", "true")
+    await expect(process.locator(".assistant-process-step-label")).toBeFocused()
+    await expect(process.locator(".assistant-process-steps")).not.toHaveAttribute("inert")
     if (failed) {
-      await header.click()
       await process.locator('[data-tool-part-id="prt_running"] .web-tool-row').click()
       await expect(process).toContainText("A test failed")
     }
     await page.reload()
-    await expect(header).toContainText("Thought")
+    await expect(header).toContainText("Ran")
     await expect(header).not.toContainText("Failed")
   })
 }
@@ -291,11 +289,10 @@ test("recovered tool errors stay inspectable without marking the completed proce
   ])
   const process = page.locator(".assistant-process")
   const header = process.locator(".assistant-process-header")
-  await expect(header).toContainText("Thought")
+  await expect(header).toContainText("Ran")
   await expect(header).not.toContainText("Failed")
   await expect(header).toHaveAttribute("aria-expanded", "false")
   await header.click()
-  await process.locator(".web-context-group > button").click()
   await process.locator('[data-timeline-part-id="prt_missing"] .web-tool-row').click()
   await expect(process.locator('[data-timeline-part-id="prt_missing"] pre')).toContainText("File not found")
   await process.locator('[data-tool-part-id="prt_test"] .web-tool-row').click()
@@ -450,47 +447,39 @@ for (const source of ["snapshot", "live"] as const) {
           },
         })
         await refreshed
-        await expect(page.getByText(notice.text, { exact: true })).toBeVisible()
+        await expect(page.locator(".web-memory-notice > summary")).toHaveText("Memory updated")
         await expect(answer).toBeVisible()
       }
     }
     const inspect = async () => {
-      const header = page.locator(".assistant-process-header")
-      await expect(header).toHaveAttribute("aria-expanded", "false")
       await expect(answer).toContainText(answerText)
       await expect(answer).toBeVisible()
+      await expect(page.locator('[data-message-id="msg_1002_review_user"] .web-turn-timing')).toHaveText("Worked for 1 sec")
       expect(await answer.evaluate((element) => element.closest(".assistant-process") === null)).toBe(true)
-      for (const notice of notices) {
-        const row = page.locator(`[data-component="text-part"][data-timeline-part-id="${notice.id}:text"]`)
-        await expect(row).toContainText(notice.text)
-        await expect(row).toBeVisible()
-        expect(await row.evaluate((element) => element.closest(".assistant-process") === null)).toBe(true)
-        await expect(row.locator('[data-slot="text-part-copy-wrapper"]')).toHaveCount(0)
-      }
+      const memory = page.locator(".web-memory-notice")
+      await expect(memory).toHaveCount(1)
+      await expect(memory.locator("summary")).toHaveText("Memory updated")
+      for (const notice of notices) await expect(page.getByText(notice.text, { exact: true })).toHaveCount(0)
+      await memory.locator("summary").click()
+      await expect(memory.locator("li")).toHaveCount(2)
+      await memory.locator("summary").click()
       await expect(page.getByText("Memory command output remains visible", { exact: true })).toBeVisible()
-      await answer.hover()
-      await expect(answer.locator('[data-slot="text-part-copy-wrapper"]')).toHaveCSS("pointer-events", "auto")
-      await answer.getByRole("button", { name: "Copy response", exact: true }).click()
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(answerText)
-      await header.click()
-      const note = page.locator(".assistant-process-step-label")
-      await expect(note).toContainText("Inspecting the ledger contract")
-      await expect(note).toHaveAttribute("aria-expanded", "false")
-      await note.click()
-      await expect(
-        page.locator('.assistant-process [data-timeline-part-id="prt_2000_memory_narration"]'),
-      ).toContainText("Inspecting the ledger contract")
-      await note.click()
-      await expect(note).toHaveAttribute("aria-expanded", "false")
-      await expect(page.locator('.assistant-process [data-timeline-part-id="prt_2000_memory_narration"]')).toHaveCount(
-        0,
+      const footer = page.locator(
+        '[data-timeline-row="Footer"][data-message-id="msg_1002_review_user"] .web-response-footer',
       )
-      await header.click()
-      await expect(answer).toBeVisible()
+      await footer.hover()
+      await expect(footer.locator('[data-slot="text-part-copy-wrapper"]')).toHaveCSS("opacity", "1")
+      await footer.getByRole("button", { name: "Copy response", exact: true }).click()
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(answerText)
+      const narration = page.locator('[data-timeline-part-id="prt_2000_memory_narration"]')
+      await expect(narration).toContainText("Inspecting the ledger contract")
+      await expect(narration).toBeVisible()
+      await expect(page.locator(".assistant-process")).toHaveCount(0)
     }
     await inspect()
     await page.reload()
     await inspect()
+    await page.screenshot({ path: `.tmp/reference-memory-${source}.png` })
   })
 }
 
@@ -504,21 +493,9 @@ test("legacy assistant text resembling a memory notice remains ordinary narratio
   ])
   const inspect = async () => {
     await expect(page.locator('[data-timeline-part-id="prt_3001_legacy_final"]')).toBeVisible()
-    await expect(page.locator(".assistant-process-header")).toHaveAttribute("aria-expanded", "false")
-    await page.locator(".assistant-process-header").click()
-    const note = page.locator(".assistant-process-step-label")
-    await expect(note).toContainText("Saved 2 memories")
-    await expect(note).toHaveAttribute("aria-expanded", "false")
-    await note.click()
-    await expect(
-      page.locator('.assistant-process [data-timeline-part-id="prt_3000_legacy_memory_words"]'),
-    ).toContainText("Saved 2 memories")
-    await note.click()
-    await expect(note).toHaveAttribute("aria-expanded", "false")
-    await expect(page.locator('.assistant-process [data-timeline-part-id="prt_3000_legacy_memory_words"]')).toHaveCount(
-      0,
-    )
-    await page.locator(".assistant-process-header").click()
+    await expect(page.locator('[data-timeline-part-id="prt_3000_legacy_memory_words"]')).toHaveText("Saved 2 memories")
+    await expect(page.locator(".web-memory-notice")).toHaveCount(0)
+    await expect(page.locator(".assistant-process")).toHaveCount(0)
   }
   await inspect()
   await page.reload()

@@ -13,6 +13,11 @@ export const SessionMessagesQuery = Schema.Struct({
   order: Schema.optional(Schema.Union([Schema.Literal("asc"), Schema.Literal("desc")])).annotate({
     description: "Message order for the first page. Use desc for newest first or asc for oldest first.",
   }),
+  promptLimit: Schema.optional(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
+  ).annotate({
+    description: "Request a prompt-bounded page instead of a fixed-size page. Return at most this many messages, stopping at the first prompt inclusively in the direction of travel.",
+  }),
   cursor: Schema.optional(
     Schema.String.annotate({
       description:

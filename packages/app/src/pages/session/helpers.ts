@@ -63,6 +63,7 @@ export const createSessionTabs = (input: TabsInput) => {
     const active = input.tabs().active()
     if (
       active === "context" ||
+      active === "sources" ||
       active === "subagents" ||
       active === "workflows" ||
       active?.startsWith("browser:") ||
@@ -82,6 +83,7 @@ export const createSessionTabs = (input: TabsInput) => {
   const activeFileTab = createMemo(() => {
     const active = activeTab()
     if (
+      active === "sources" ||
       active === "subagents" ||
       active === "workflows" ||
       active.startsWith("browser:") ||
@@ -95,6 +97,7 @@ export const createSessionTabs = (input: TabsInput) => {
     const active = activeTab()
     if (
       active === "context" ||
+      active === "sources" ||
       active === "subagents" ||
       active === "workflows" ||
       active?.startsWith("browser:") ||

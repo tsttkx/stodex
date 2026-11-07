@@ -18,7 +18,7 @@ export const PromptImageAttachments: Component<PromptImageAttachmentsProps> = (p
         <For each={props.attachments}>
           {(attachment) => (
             <Tooltip value={attachment.filename} placement="top" contentClass="break-all">
-              <div class="prompt-attachment" data-component="prompt-attachment">
+              <div class="prompt-attachment" data-component="prompt-attachment" data-image={attachment.mime.startsWith("image/")}>
                 <Show
                   when={attachment.mime.startsWith("image/")}
                   fallback={

@@ -688,7 +688,7 @@ export function sameGroups(a: readonly PartGroup[] | undefined, b: readonly Part
   return a.every((item, i) => sameGroup(item, b[i]!))
 }
 
-export function groupParts(parts: { messageID: string; part: PartType }[]) {
+export function groupParts(parts: { messageID: string; part: PartType }[], standalone?: (part: PartType) => boolean) {
   const result: PartGroup[] = []
   let start = -1
 
@@ -712,7 +712,7 @@ export function groupParts(parts: { messageID: string; part: PartType }[]) {
   }
 
   parts.forEach((item, index) => {
-    if (isContextGroupTool(item.part)) {
+    if (isContextGroupTool(item.part) && !standalone?.(item.part)) {
       if (start < 0) start = index
       return
     }
@@ -1282,7 +1282,8 @@ export function UserMessageDisplay(props: {
             {(file) => {
               const type = kind(file)
               const name = file.filename ?? i18n.t("ui.message.attachment.alt")
-              if (fileLink?.matches(file.url)) return fileLink.render({ href: file.url, title: name, id: file.id, mime: file.mime })
+              if (fileLink?.matches(file.url))
+                return fileLink.render({ href: file.url, title: name, id: file.id, mime: file.mime })
 
               return (
                 <div
@@ -1620,7 +1621,9 @@ PART_MAPPING["compaction"] = function CompactionPartDisplay() {
   return <MessageDivider label={i18n.t("ui.messagePart.compaction")} />
 }
 
-PART_MAPPING["text"] = function TextPartDisplay(props) {
+export function TextPartActions(
+  props: Pick<MessagePartProps, "message" | "turnDurationMs" | "useV2Actions"> & { part: TextPart },
+) {
   const data = useData()
   const i18n = useI18n()
   const numfmt = createMemo(() => new Intl.NumberFormat(i18n.locale()))
@@ -1670,6 +1673,40 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
     return items.filter((x) => !!x).join(" \u00B7 ")
   })
 
+  const text = () => readPartText(data.store.part_text_accum_delta, part())
+  const [copied, setCopied] = createSignal(false)
+
+  const handleCopy = async (target: HTMLElement) => {
+    const content = text()
+    if (!content) return
+    if (await writeClipboard(content, target)) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
+  }
+
+  return (
+    <div data-slot="text-part-copy-wrapper" data-interrupted={interrupted() ? "" : undefined}>
+      <MessageActionButton
+        icon={copied() ? "check" : "copy"}
+        label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
+        useV2={props.useV2Actions}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => void handleCopy(event.currentTarget)}
+        aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
+      />
+      <Show when={meta()}>
+        <span data-slot="text-part-meta" class="text-12-regular text-text-weak cursor-default">
+          {meta()}
+        </span>
+      </Show>
+    </div>
+  )
+}
+
+PART_MAPPING["text"] = function TextPartDisplay(props) {
+  const data = useData()
+  const part = () => props.part as TextPart
   const streaming = createMemo(
     () => props.message.role === "assistant" && typeof (props.message as AssistantMessage).time.completed !== "number",
   )
@@ -1686,17 +1723,6 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
     if (typeof props.showAssistantCopyPartID === "string") return props.showAssistantCopyPartID === part().id
     return isLastTextPart()
   })
-  const [copied, setCopied] = createSignal(false)
-
-  const handleCopy = async (target: HTMLElement) => {
-    const content = text()
-    if (!content) return
-    if (await writeClipboard(content, target)) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
-  }
-
   return (
     <Show when={text()}>
       <div data-component="text-part" data-timeline-part-id={part().id}>
@@ -1712,21 +1738,12 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
           </Show>
         </div>
         <Show when={showCopy()}>
-          <div data-slot="text-part-copy-wrapper" data-interrupted={interrupted() ? "" : undefined}>
-            <MessageActionButton
-              icon={copied() ? "check" : "copy"}
-              label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
-              useV2={props.useV2Actions}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => void handleCopy(event.currentTarget)}
-              aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
-            />
-            <Show when={meta()}>
-              <span data-slot="text-part-meta" class="text-12-regular text-text-weak cursor-default">
-                {meta()}
-              </span>
-            </Show>
-          </div>
+          <TextPartActions
+            part={part()}
+            message={props.message}
+            turnDurationMs={props.turnDurationMs}
+            useV2Actions={props.useV2Actions}
+          />
         </Show>
       </div>
     </Show>

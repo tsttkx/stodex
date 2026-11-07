@@ -13,6 +13,7 @@ import type { ServerScope } from "@/utils/server-scope"
 import { createWebSessionConnections } from "@/utils/web-session-connections"
 import { authFromToken } from "@/utils/server"
 import { ScopedKey } from "@/utils/server-scope"
+import { connectWebSession } from "@/utils/web-session-connect"
 
 export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext({
   name: "Global",
@@ -84,11 +85,8 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
           const key = ScopedKey.from(source.scope, id)
           const pending = connections.get(key)
           if (pending) return pending
-          const request = source.client.webConnection
-            .connect({ sessionID: id }, { signal: AbortSignal.timeout(70_000), throwOnError: false })
+          const request = connectWebSession(source.client, id)
             .then((result) => {
-              if (result.response.status !== 404 && result.error)
-                throw new Error("Could not connect to this session. Retry the connection.")
               const target = result.response.status === 404 ? undefined : result.data?.connection
               if (!target || target.url === source.url) {
                 webSessions.remember(source, source, id)

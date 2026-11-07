@@ -204,18 +204,28 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
           // The legacy content endpoint returns empty text for a missing file. Preview must distinguish that from an empty document.
           if (store.file[file]?.preview || view().preview(file)) {
             const parent = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "."
-            const result = await client.file.list({ path: parent })
+            // A session can reference a document outside its working directory.
+            // Read it through that document's directory scope, retaining the
+            // filesystem API's containment and real-path checks.
+            const external = /^(?:[a-z]:\/|\/)/i.test(file)
+            const target = external ? file.slice(file.lastIndexOf("/") + 1) : file
+            const location = external ? { directory: parent || "/" } : {}
+            const [result, content] = await Promise.all([
+              client.file.list({ ...location, path: external ? "." : parent }),
+              client.file.read({ ...location, path: target }),
+            ])
             const windows = /^[a-z]:/i.test(directory)
             if (
               !result.data?.some(
                 (node) =>
                   node.type === "file" &&
                   (windows
-                    ? path.normalize(node.path).toLowerCase() === file.toLowerCase()
-                    : path.normalize(node.path) === file),
+                    ? path.normalize(external ? node.absolute : node.path).toLowerCase() === file.toLowerCase()
+                    : path.normalize(external ? node.absolute : node.path) === file),
               )
             )
               throw new Error(language.t("web.fileCard.unavailable"))
+            return content
           }
           return client.file.read({ path: file })
         })

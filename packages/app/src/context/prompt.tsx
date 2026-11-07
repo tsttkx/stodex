@@ -9,7 +9,7 @@ import { useServerSDK } from "./server-sdk"
 import type { ServerScope } from "@/utils/server-scope"
 import { useSDK } from "./sdk"
 import { useTabs, type Tab } from "./tabs"
-import { ServerConnection } from "./server"
+import { ServerConnection, useServer } from "./server"
 import { requireServerKey } from "@/utils/session-route"
 import { useSettings } from "./settings"
 import type { FilePartSource } from "@stodex-ai/sdk/v2/client"
@@ -298,6 +298,7 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
     const sdk = useSDK()
     const [search] = useSearchParams<{ draftId?: string }>()
     const serverSDK = useServerSDK()
+    const server = useServer()
     const tabs = useTabs()
     const settings = useSettings()
     const cache = new Map<string, PromptCacheEntry>()
@@ -329,7 +330,7 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
     const load = (scope: Scope) => {
       const current = settings.general.newLayoutDesigns() ? selectPromptTab(tabs.store, scope, serverKey()) : undefined
       if (current) {
-        return createTabPromptState(tabs, current, serverSDK().scope, scope)
+        return createTabPromptState(tabs, current, server.scope(serverKey()), scope)
       }
 
       const key = scopeKey(scope)

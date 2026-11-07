@@ -9,13 +9,16 @@ import { extractTag } from "@stodex-ai/schema/task-notification-display"
 import { useLanguage } from "@/context/language"
 import { Markdown } from "@stodex-ai/session-ui/markdown"
 import { formatWorkflowNotification } from "@stodex-ai/schema/workflow-notification-format"
+import { webAgentNotice } from "@/utils/web-activity"
+import { WebSubagentIcon } from "./web-subagent-icon"
 
 export function WebTaskNotification(props: { notification: NonNullable<ReturnType<typeof webTaskNotification>> }) {
   const i18n = useI18n()
   const language = useLanguage()
   const [state, setState] = createStore({ copied: false, expanded: false })
   const detailID = createUniqueId()
-  const summary = () => props.notification.summary.split("\n")[0]
+  const agent = () => webAgentNotice(props.notification)
+  const summary = () => (agent() ? `${agent()!.name} ${status().text}` : props.notification.summary.split("\n")[0])
   const detail = createMemo(() => {
     const result =
       extractTag(props.notification.text, "result") ?? extractTag(props.notification.text, "teammate-message")
@@ -31,8 +34,11 @@ export function WebTaskNotification(props: { notification: NonNullable<ReturnTyp
       : result
     return content || props.notification.summary
   })
-  const formatted = createMemo(() => extractTag(props.notification.text, "task-type") === "local_workflow"
-    ? formatWorkflowNotification(detail()) : detail())
+  const formatted = createMemo(() =>
+    extractTag(props.notification.text, "task-type") === "local_workflow"
+      ? formatWorkflowNotification(detail())
+      : detail(),
+  )
   // Plain logs/XML remain literal. Structured reports use the shared sanitized
   // Markdown renderer, mounted only while their disclosure is open.
   const markdown = () => /(^|\n)(?:#{1,6}\s|```|~~~|\s*\|.*\||[-*]\s|\d+\.\s)|\*\*[^*\n]+\*\*/.test(formatted())
@@ -66,11 +72,14 @@ export function WebTaskNotification(props: { notification: NonNullable<ReturnTyp
     <div
       data-component="web-task-notification"
       data-status={props.notification.status}
+      data-agent={!!agent()}
       data-timeline-part-id={props.notification.partID}
     >
       <div data-slot="notification-heading">
         <span data-slot="notification-status" aria-hidden="true">
-          <Icon name={status().icon} size="small" />
+          <Show when={agent()} fallback={<Icon name={status().icon} size="small" />}>
+            {(agent) => <WebSubagentIcon seed={agent().id} />}
+          </Show>
         </span>
         <button
           type="button"
@@ -84,7 +93,9 @@ export function WebTaskNotification(props: { notification: NonNullable<ReturnTyp
           </span>
           <Icon name={state.expanded ? "chevron-down" : "chevron-right"} size="small" aria-hidden="true" />
         </button>
-        <span data-slot="notification-state">{status().text}</span>
+        <Show when={!agent()}>
+          <span data-slot="notification-state">{status().text}</span>
+        </Show>
         <IconButtonV2
           variant="ghost-muted"
           icon={<Icon name={state.copied ? "check" : "copy"} size="small" />}

@@ -10,7 +10,16 @@ test.beforeEach(async ({ page }) => {
     sessions: [current],
     directory: current.directory,
     project: fixture.project,
-    provider: fixture.provider,
+    provider: {
+      ...fixture.provider,
+      all: fixture.provider.all.map((provider) => ({
+        ...provider,
+        models: Object.fromEntries(Object.entries(provider.models).map(([id, model]) => [id, {
+          ...model,
+          cost: { input: 1, output: 1 },
+        }])),
+      })),
+    },
     pageMessages: () => ({ items: [] }),
     sessionStatus: { [sessionID]: { type: "idle" } },
   })
