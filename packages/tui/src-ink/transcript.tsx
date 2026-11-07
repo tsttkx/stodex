@@ -1,4 +1,4 @@
-import { Box, hasCursorUpViewportYankBug, Text } from '@anthropic/ink'
+import { Box, Text } from '@anthropic/ink'
 import type { ScrollBoxHandle } from '@anthropic/ink'
 import React, { type RefObject } from 'react'
 import type { JumpHandle } from '../src-claude/components/VirtualMessageList.js'
@@ -153,10 +153,8 @@ export const Transcript = React.memo(function Transcript({
       Boolean(target && state.liveActivity?.[target]) ||
       Boolean(target && state.pendingInputs[target]?.length)
   })
-  const streamingText = useAppState(state => target ? state.liveActivity?.[target]?.streamingText : null)
-  const visibleStreamingText = streamingText && !hasCursorUpViewportYankBug()
-    ? streamingText.substring(0, streamingText.lastIndexOf('\n') + 1) || null
-    : null
+  const streamingParts = useAppState(state => target ? state.liveActivity?.[target]?.streamingParts : undefined)
+  const streamingText = React.useMemo(() => streamingParts ? [...streamingParts.values()].join('\n\n') : null, [streamingParts])
   const claudeAppState = React.useMemo(
     () => ({
       isBriefOnly: false,
@@ -353,7 +351,7 @@ export const Transcript = React.memo(function Transcript({
           // Its next message may not be projected yet; settling the group here
           // removes the hint row and moves the transcript on every tool turn.
           isLoading={loading}
-          streamingText={currentScreen === 'prompt' && loading ? visibleStreamingText : null}
+          streamingText={currentScreen === 'prompt' && loading ? streamingText : null}
           hidePastThinking={hidePastReasoning}
           showAllInTranscript={showAllInTranscript}
           unseenDivider={unseenDivider}

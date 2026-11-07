@@ -6488,7 +6488,7 @@ test("trusted Agent progress appears after Prompted while the parent is still th
   }
 }, 15_000)
 
-test("V2 text deltas stay in Claude live activity without reloading history", async () => {
+test("V2 text deltas paint an unfinished line before completion without reloading history", async () => {
   const current = session("v2-text", "V2 text")
   const fallback = agentsFetch()
   let subscribed = false
@@ -6523,7 +6523,7 @@ test("V2 text deltas stay in Claude live activity without reloading history", as
                     type: "assistant",
                     agent: "general",
                     model: { providerID: "test", id: "model" },
-                    content: [{ type: "text", id: "text-v2", text: "V2 assistant response" }],
+                    content: [{ type: "text", id: "text-v2", text: "V2 assistant response，继续完成" }],
                     time: { created: Date.now(), completed: Date.now() },
                   },
                 ],
@@ -6535,6 +6535,19 @@ test("V2 text deltas stay in Claude live activity without reloading history", as
   })
   try {
     await waitFor(() => subscribed && messageLoads === 1)
+    emit({ payload: {
+      id: "stream-prompt", type: "session.next.prompted",
+      properties: { timestamp: Date.now(), sessionID: current.id, messageID: "stream-user", text: "开始" },
+    } })
+    const part = { sessionID: current.id, assistantMessageID: "message-v2-text", textID: "text-v2" }
+    emit({ payload: {
+      id: "stream-step", type: "session.next.step.started",
+      properties: { ...part, timestamp: Date.now(), agent: "general", model: { providerID: "test", id: "model" } },
+    } })
+    emit({ payload: {
+      id: "stream-start", type: "session.next.text.started",
+      properties: { ...part, timestamp: Date.now() },
+    } })
     emit({
       payload: {
         id: "event-v2-text",
@@ -6549,11 +6562,29 @@ test("V2 text deltas stay in Claude live activity without reloading history", as
       },
     })
     await waitFor(() => harness.appState()?.liveActivity[current.id]?.fragmentLengths.get("text:text-v2") === 21)
-    expect(harness.appState()?.messages[current.id]?.some((message) => message.info.id === "message-v2-text")).toBe(
-      false,
-    )
+    await waitForFrame(harness, frame => frame.includes("V2assistantresponse"))
+    emit({ payload: {
+      id: "stream-more", type: "session.next.text.delta",
+      properties: { ...part, timestamp: Date.now(), delta: "，继续" },
+    } })
+    await waitForFrame(harness, frame => frame.includes("V2assistantresponse，继续"))
+    expect(harness.appState()?.messages[current.id]?.find(message => message.info.id === part.assistantMessageID)?.parts).toEqual([])
     await Bun.sleep(200)
     expect(messageLoads).toBe(1)
+    emit({ payload: {
+      id: "stream-end", type: "session.next.text.ended",
+      properties: { ...part, timestamp: Date.now(), text: "V2 assistant response，继续完成" },
+    } })
+    const frame = await waitForFrame(harness, text => text.includes("V2assistantresponse，继续完成"))
+    expect(frame.split("V2assistantresponse")).toHaveLength(2)
+    emit({ payload: {
+      id: "stream-step-end", type: "session.next.step.ended",
+      properties: { ...part, timestamp: Date.now(), finish: "stop", cost: 0,
+        tokens: { input: 1, output: 6, reasoning: 0, cache: { read: 0, write: 0 } } },
+    } })
+    await waitFor(() => !harness.appState()?.liveActivity[current.id]?.streamingParts)
+    const settled = await waitForFrame(harness, text => text.includes("V2assistantresponse，继续完成"))
+    expect(settled.split("V2assistantresponse")).toHaveLength(2)
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()

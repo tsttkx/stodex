@@ -74,7 +74,6 @@ import type { DoctorDiagnostic, DoctorPermissionSource } from "./claude-doctor"
 import { ideMcpConfig } from "./claude-ide"
 import type { DetectedIDEInfo } from "./claude-ide"
 import type { Notification } from "./notifications"
-import { hasCursorUpViewportYankBug } from "../src-claude/ink/terminal"
 import { claudeFirstPromptTitle, resumePromptText, loadResumeSessions, loadResumeSessionTitle } from "./claude-resume"
 import type { ResumeSessionMetadata, ResumeSessionPage, ResumeSessionQuery } from "./claude-resume"
 import type { LocalShellTask, ShellOutput } from "./tasks/types"
@@ -115,7 +114,7 @@ export type SessionLiveActivity = {
   fragmentLengths: Map<string, number>
   activeTools: Map<string, string>
   latestTool?: string
-  streamingText?: string | null
+  streamingParts?: ReadonlyMap<string, string>
   retry?: {
     attempt: number
     maxRetries: number
@@ -2575,6 +2574,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         if (compact) compact.superseded = true
         setCompactionProgress(store, event.properties.sessionID)
         const activity = ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
+        if (activity.assistantMessageID !== event.properties.assistantMessageID) activity.streamingParts = undefined
         activity.assistantMessageID = event.properties.assistantMessageID
         setLiveActivityMode(store, event.properties.sessionID, "requesting", event.properties.timestamp)
         store.setState((current) => ({
@@ -2603,7 +2603,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
                 ...current.liveActivity,
                 [event.properties.sessionID]: {
                   ...current.liveActivity[event.properties.sessionID],
-                  streamingText: null,
+                  streamingParts: undefined,
                 },
               }
             : current.liveActivity,
@@ -2679,7 +2679,6 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.reasoning.started") {
-        ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp).streamingText = null
         const activity = setLiveActivityMode(store, event.properties.sessionID, "thinking", event.properties.timestamp)
         activity.fragmentLengths.set(`reasoning:${event.properties.reasoningID}`, 0)
         return
@@ -2725,7 +2724,6 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.text.started") {
-        ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp).streamingText = null
         const activity = setLiveActivityMode(
           store,
           event.properties.sessionID,
@@ -2743,22 +2741,23 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           event.properties.delta,
           event.properties.timestamp,
         )
-        if (!hasCursorUpViewportYankBug()) {
-          store.setState((current) => ({
-            ...current,
-            liveActivity: {
-              ...(current.liveActivity ?? {}),
-              [event.properties.sessionID]: {
-                ...activity,
-                streamingText: (activity.streamingText ?? "") + event.properties.delta,
-              },
+        store.setState((current) => ({
+          ...current,
+          liveActivity: {
+            ...current.liveActivity,
+            [event.properties.sessionID]: {
+              ...activity,
+              streamingParts: new Map(activity.streamingParts).set(
+                event.properties.textID,
+                (activity.streamingParts?.get(event.properties.textID) ?? "") + event.properties.delta,
+              ),
             },
-          }))
-        }
+          },
+        }))
         return
       }
       if (event.type === "session.next.text.ended") {
-        settleLiveActivityFragment(
+        const activity = settleLiveActivityFragment(
           store,
           event.properties.sessionID,
           `text:${event.properties.textID}`,
@@ -2767,6 +2766,14 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         )
         store.setState((current) => ({
           ...current,
+          liveActivity: {
+            ...current.liveActivity,
+            // The transcript adopts the durable assistant row at step.ended.
+            [event.properties.sessionID]: {
+              ...activity,
+              streamingParts: new Map(activity.streamingParts).set(event.properties.textID, event.properties.text),
+            },
+          },
           messages: setProjectedAssistantPartText(
             ensureProjectedAssistantPart(
               current.messages,
