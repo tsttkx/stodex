@@ -1,7 +1,7 @@
 import type { ThinkingBlock, ThinkingBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import React from 'react'
 import { Box, Text } from '../../ink.js'
-import { Markdown } from '../Markdown.js'
+import { Markdown, StreamingMarkdown } from '../Markdown.js'
 
 type ThinkingParam = ThinkingBlock | ThinkingBlockParam | {
   type: 'thinking'
@@ -14,6 +14,7 @@ type Props = {
   addMargin: boolean
   isTranscriptMode: boolean
   verbose: boolean
+  streaming?: boolean
   /** When true, hide this thinking block entirely (used for past thinking in transcript mode) */
   hideInTranscript?: boolean
 }
@@ -35,8 +36,10 @@ export function AssistantThinkingMessage({
   addMargin = false,
   isTranscriptMode,
   verbose,
+  streaming = false,
   hideInTranscript = false,
 }: Props): React.ReactNode {
+  const Renderer = streaming ? StreamingMarkdown : Markdown
   const { thinking } = param
   if (!thinking) {
     return null
@@ -63,7 +66,7 @@ export function AssistantThinkingMessage({
         {'∴'} Thinking…
       </Text>
       <Box paddingLeft={2}>
-        <Markdown dimColor>{thinking}</Markdown>
+        <Renderer dimColor>{thinking}</Renderer>
       </Box>
     </Box>
   )

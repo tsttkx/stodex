@@ -59,6 +59,31 @@ try {
     })
     assert(rows().every(row => !row.text.includes("```")))
   }
+  if (!native) {
+    const { AssistantThinkingMessage } = await import("../../src-claude/components/messages/AssistantThinkingMessage")
+    const { marked } = await import("marked")
+    const original = marked.lexer
+    const lengths: number[] = []
+    marked.lexer = (...args) => {
+      lengths.push(args[0].length)
+      return original(...args)
+    }
+    try {
+      const prefix = "# Reasoning audit\r\n\r\n" + "A **settled** paragraph.\r\n\r\n".repeat(80)
+      for (let i = 0; i < 12; i++) {
+        const marker = `tail-${"x".repeat(i + 1)}.`
+        instance.rerender(<ThemeProvider initialState="dark">
+          <AssistantThinkingMessage streaming param={{ type: "thinking", thinking: prefix + marker }}
+            addMargin={false} isTranscriptMode verbose />
+        </ThemeProvider>)
+        await waitFor(() => rows().some(row => row.text.includes(marker)))
+      }
+      assert.equal(lengths.filter(length => length >= prefix.replaceAll("\r", "").length).length, 1, "settled thinking was re-lexed")
+      assert(lengths.slice(1).every(length => length < 64), "updates should parse only the tail")
+    } finally {
+      marked.lexer = original
+    }
+  }
 } finally {
   instance.unmount()
   instance.cleanup()

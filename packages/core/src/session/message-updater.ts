@@ -394,7 +394,14 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           if (match) {
             match.text = event.data.text
             match.time = { created: match.time?.created ?? event.data.timestamp, completed: event.data.timestamp }
-            if (event.data.providerMetadata !== undefined) match.providerMetadata = event.data.providerMetadata
+            if (event.data.providerMetadata !== undefined) {
+              const metadata = { ...event.data.providerMetadata }
+              // An end event may supply a signature without repeating the start event's visibility flag.
+              for (const [provider, initial] of Object.entries(match.providerMetadata ?? {})) {
+                if (initial.redacted === true) metadata[provider] = { ...metadata[provider], redacted: true }
+              }
+              match.providerMetadata = metadata
+            }
           }
         })
       },

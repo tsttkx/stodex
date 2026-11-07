@@ -277,3 +277,35 @@ test("compaction events reduce to compaction message only when completed", () =>
     time: { created: DateTime.makeUnsafe(4) },
   })
 })
+
+test("reasoning end metadata preserves the start event's redaction flag in history", () => {
+  const sessionID = SessionID.make("session")
+  const assistantMessageID = SessionMessage.ID.create()
+  const timestamp = DateTime.makeUnsafe(1)
+  const state: SessionMessageUpdater.MemoryState = { messages: [] }
+  const adapter = SessionMessageUpdater.memory(state)
+  const step = { sessionID, assistantMessageID, timestamp }
+  Effect.runSync(SessionMessageUpdater.update(adapter, {
+    id: EventV2.ID.create(),
+    type: "session.next.step.started",
+    data: {
+      ...step,
+      agent: "general",
+      model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test") },
+    },
+  }))
+  const data = { ...step, reasoningID: "r" }
+  Effect.runSync(SessionMessageUpdater.update(adapter, {
+    id: EventV2.ID.create(),
+    type: "session.next.reasoning.started",
+    data: { ...data, providerMetadata: { anthropic: { redacted: true } } },
+  }))
+  Effect.runSync(SessionMessageUpdater.update(adapter, {
+    id: EventV2.ID.create(),
+    type: "session.next.reasoning.ended",
+    data: { ...data, text: "private-marker", providerMetadata: { anthropic: { signature: "test" } } },
+  }))
+  expect(state.messages[0]).toMatchObject({
+    content: [{ type: "reasoning", providerMetadata: { anthropic: { signature: "test", redacted: true } } }],
+  })
+})

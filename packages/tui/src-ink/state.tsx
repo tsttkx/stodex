@@ -70,6 +70,7 @@ import type { ContextData } from "./context/types"
 import { deriveBranchTitle } from "./claude-branch"
 import { claudeAddDirectoryPattern, claudeRememberDirectoryPatch } from "./claude-add-dir"
 import { isInterruptedMessage } from "./messages/InterruptedByUser"
+import { redactedReasoning, redactedReasoningPart } from "./messages/reasoning-visibility"
 import type { DoctorDiagnostic, DoctorPermissionSource } from "./claude-doctor"
 import { ideMcpConfig } from "./claude-ide"
 import type { DetectedIDEInfo } from "./claude-ide"
@@ -901,12 +902,17 @@ export function AppStateProvider({ input, children, prepared, startup }: {
                   : Object.fromEntries(
                       Object.entries(current.pendingInputs).filter(([sessionID]) => sessionID !== target),
                     )
+            const messages = mergeSessionMessages(remote, current.messages[target] ?? [], items.projected.length > 0, before)
+            const activity = current.liveActivity[target]
+            const owner = activity?.assistantMessageID
+            const message = owner ? messages.find(item => item.info.id === owner) : undefined
+            const parts = restoredStreamParts(activity?.streamingParts, message)
             return {
               ...current,
-              messages: {
-                ...current.messages,
-                [target]: mergeSessionMessages(remote, current.messages[target] ?? [], items.projected.length > 0, before),
-              },
+              messages: { ...current.messages, [target]: messages },
+              liveActivity: activity && parts !== activity.streamingParts
+                ? { ...current.liveActivity, [target]: { ...activity, streamingParts: parts } }
+                : current.liveActivity,
               pendingInputs,
               hookActivities: {
                 ...current.hookActivities,
@@ -2681,9 +2687,12 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       if (event.type === "session.next.reasoning.started" || event.type === "session.next.text.started") {
         if (!canStreamText(store.getState(), event.properties)) return
         const key = "reasoningID" in event.properties ? `reasoning:${event.properties.reasoningID}` : `text:${event.properties.textID}`
-        const { sessionID, timestamp } = event.properties
+        const { sessionID, assistantMessageID, timestamp } = event.properties
         const activity = ensureLiveActivity(store, sessionID, timestamp)
-        const previous = activity.streamingParts?.get(key)
+        const parts = activity.streamingParts ?? restoredStreamParts(
+          undefined, store.getState().messages[sessionID]?.find(message => message.info.id === assistantMessageID),
+        )
+        const previous = parts?.get(key)
         if (!previous) activity.fragmentLengths.set(key, 0)
         const hidden = event.type === "session.next.reasoning.started" && redactedReasoning(event.properties.providerMetadata)
         store.setState(current => ({
@@ -2692,9 +2701,10 @@ export function AppStateProvider({ input, children, prepared, startup }: {
             ...current.liveActivity,
             [sessionID]: {
               ...activity,
+              assistantMessageID,
               mode: event.type === "session.next.reasoning.started" ? "thinking" : "responding",
               retry: undefined,
-              streamingParts: new Map(activity.streamingParts).set(key,
+              streamingParts: new Map(parts).set(key,
                 hidden ? { text: "", ended: true, redacted: true } : previous ?? { text: "" }),
             },
           },
@@ -2702,23 +2712,37 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.reasoning.delta" || event.type === "session.next.text.delta") {
-        const { sessionID, offset, delta, timestamp } = event.properties
+        const { sessionID, assistantMessageID, offset, delta, timestamp } = event.properties
         const key = "reasoningID" in event.properties ? `reasoning:${event.properties.reasoningID}` : `text:${event.properties.textID}`
         const current = store.getState()
         if (!canStreamText(current, event.properties)) return
         const activity = current.liveActivity[sessionID] ?? ensureLiveActivity(store, sessionID, timestamp)
-        const previous = activity.streamingParts?.get(key)
+        const parts = activity.streamingParts ?? restoredStreamParts(
+          undefined, current.messages[sessionID]?.find(message => message.info.id === assistantMessageID),
+        )
+        const previous = parts?.get(key)
         const part = appendLiveText(previous, delta, offset)
-        if (previous === part) return
+        if (previous === part && parts === activity.streamingParts) return
         activity.responseLengthRef.current += part.text.length - (previous?.text.length ?? 0)
         activity.fragmentLengths.set(key, part.text.length)
         store.setState((current) => ({
           ...current,
           liveActivity: {
             ...current.liveActivity,
-            [sessionID]: { ...activity, streamingParts: new Map(activity.streamingParts).set(key, part) },
+            [sessionID]: { ...activity, assistantMessageID, streamingParts: new Map(parts).set(key, part) },
           },
         }))
+        if (part.pending?.size && !previous?.pending?.size) {
+          queueMicrotask(async () => {
+            // A read started before the gap may have captured an older snapshot.
+            await sessionMessageLoads.current.get(sessionID)?.catch(() => undefined)
+            if (controller.signal.aborted) return
+            const live = store.getState().liveActivity[sessionID]
+            if (live?.assistantMessageID === assistantMessageID && live.streamingParts?.get(key)?.pending?.size) {
+              void loadSession(sessionID, true).catch(() => undefined)
+            }
+          })
+        }
         return
       }
       if (event.type === "session.next.reasoning.ended" || event.type === "session.next.text.ended") {
@@ -2728,9 +2752,16 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         const kind = reasoning ? "reasoning" : "text"
         const key = `${kind}:${id}`
         const metadata = reasoning ? event.properties.providerMetadata : undefined
-        const hidden = reasoning && (redactedReasoning(metadata) || store.getState().liveActivity[sessionID]?.streamingParts?.get(key)?.redacted)
+        const snapshot = store.getState()
+        const saved = reasoning
+          ? snapshot.messages[sessionID]?.find(message => message.info.id === assistantMessageID)?.parts.find(part => part.id === id && part.type === "reasoning")
+          : undefined
+        const hidden = reasoning && (
+          redactedReasoning(metadata) || snapshot.liveActivity[sessionID]?.streamingParts?.get(key)?.redacted === true ||
+          (saved?.type === "reasoning" && redactedReasoningPart(saved.metadata))
+        )
         const text = hidden ? "" : event.properties.text
-        const activity = canStreamText(store.getState(), event.properties)
+        const activity = canStreamText(snapshot, event.properties)
           ? settleLiveActivityFragment(store, sessionID, key, text, timestamp)
           : undefined
         store.setState((current) => ({
@@ -2742,7 +2773,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           } : current.liveActivity,
           messages: setProjectedAssistantPartText(
             ensureProjectedAssistantPart(current.messages, current.sessions, sessionID, assistantMessageID, id, kind, timestamp),
-            sessionID, assistantMessageID, id, text, reasoning ? timestamp : undefined, metadata,
+            sessionID, assistantMessageID, id, text, reasoning ? timestamp : undefined, metadata, hidden,
           ),
         }))
         return
@@ -4404,6 +4435,8 @@ export function mergeSessionMessages(remote: MessageBundle[], live: MessageBundl
           parts: [
             ...message.parts.map((part) => {
               const local = liveParts.get(part.id)
+              if (part.type === "reasoning" && redactedReasoningPart(part.metadata)) return part
+              if (local?.type === "reasoning" && redactedReasoningPart(local.metadata)) return local
               if (preserveCompleted && local) return local
               // Events delivered during the read are newer than its snapshot,
               // including tool state transitions before the assistant completes.
@@ -4415,7 +4448,8 @@ export function mergeSessionMessages(remote: MessageBundle[], live: MessageBundl
             ...current.parts.filter(
               (part) =>
                 !remotePartIDs.has(part.id) &&
-                (preserveCompleted || (before && part !== previousParts.get(part.id)) ||
+                (preserveCompleted || (part.type === "reasoning" && redactedReasoningPart(part.metadata)) ||
+                  (before && part !== previousParts.get(part.id)) ||
                   ((part.type === "text" || part.type === "reasoning") && Boolean(part.text))),
             ),
           ],
@@ -4739,15 +4773,16 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Pick<S
       if (part.type === "text" || part.type === "reasoning") {
         if (part.type === "text")
           return [{ id: part.id, sessionID: info.sessionID, messageID: info.id, type: "text", text: part.text }]
+        const hidden = redactedReasoning(part.providerMetadata)
         return [
           {
             id: part.id,
             sessionID: info.sessionID,
             messageID: info.id,
             type: "reasoning",
-            text: part.text,
+            text: hidden ? "" : part.text,
             time: { start: message.time.created, ...(message.time.completed ? { end: message.time.completed } : {}) },
-            ...(part.providerMetadata ? { metadata: { providerMetadata: part.providerMetadata } } : {}),
+            ...(hidden ? { metadata: { redacted: true } } : part.providerMetadata ? { metadata: { providerMetadata: part.providerMetadata } } : {}),
           },
         ]
       }
@@ -4981,10 +5016,22 @@ function setLiveActivityMode(store: AppStateStore, sessionID: string, mode: Spin
 
 type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean; redacted?: boolean }
 
-function redactedReasoning(metadata?: Record<string, unknown>) {
-  return metadata?.redacted === true || Object.values(metadata ?? {}).some(
-    value => typeof value === "object" && value !== null && "redacted" in value && value.redacted === true,
-  )
+// Reconcile durable UTF-16 prefixes with deltas that arrived before the history read.
+function restoredStreamParts(parts: SessionLiveActivity["streamingParts"], message?: MessageBundle) {
+  if (!message || message.info.role !== "assistant") return parts
+  if (message.info.time.completed !== undefined) return undefined
+  const merged = new Map<string, LiveTextPart>()
+  for (const part of message.parts) {
+    if (part.type !== "text" && part.type !== "reasoning") continue
+    const key = `${part.type}:${part.id}`
+    const previous = parts?.get(key)
+    merged.set(key, part.type === "reasoning" && redactedReasoningPart(part.metadata)
+      ? { text: "", redacted: true, ended: true }
+      : appendLiveText(previous, part.text, 0))
+  }
+  if (!merged.size) return parts
+  for (const [key, part] of parts ?? []) if (!merged.has(key)) merged.set(key, part)
+  return merged
 }
 
 function canStreamText(state: AppState, part: { sessionID: string; assistantMessageID: string }) {
@@ -5184,6 +5231,7 @@ function setProjectedAssistantPartText(
   text: string,
   completedAt?: number,
   providerMetadata?: unknown,
+  redacted = false,
 ) {
   return {
     ...messages,
@@ -5198,7 +5246,7 @@ function setProjectedAssistantPartText(
             ...part,
             text,
             ...(completedAt === undefined ? {} : { time: { ...part.time, end: completedAt } }),
-            ...(providerMetadata === undefined ? {} : { metadata: { providerMetadata } }),
+            ...(redacted ? { metadata: { redacted: true } } : providerMetadata === undefined ? {} : { metadata: { providerMetadata } }),
           }
         }),
       }

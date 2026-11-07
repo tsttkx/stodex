@@ -10,6 +10,7 @@ import type {
 } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { Part } from '@stodex-ai/sdk/v2'
 import { parsePatch } from 'diff'
+import { redactedReasoningPart } from '../../src-ink/messages/reasoning-visibility.js'
 import type { MessageBundle, SessionHookActivity } from '../../src-ink/state.js'
 import type {
   AssistantMessage,
@@ -457,7 +458,7 @@ function adaptAssistantBundle(
       continue
     }
     if (part.type === 'reasoning') {
-      if (part.metadata?.redacted === true) {
+      if (redactedReasoningPart(part.metadata)) {
         content.push({ type: 'redacted_thinking', data: '' } as RedactedThinkingBlockParam)
       } else if (part.text) {
         const durationMs = part.time?.end !== undefined

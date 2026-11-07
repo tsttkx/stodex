@@ -6488,6 +6488,86 @@ test("trusted Agent progress appears after Prompted while the parent is still th
   }
 }, 15_000)
 
+for (const arrival of ["history first", "delta first", "during a stale read"]) {
+  test(`Ctrl+O joins a reasoning prefix from history (${arrival})`, async () => {
+    const current = session("resume-reasoning", "Resume reasoning")
+    const fallback = agentsFetch()
+    const gate = Promise.withResolvers<void>()
+    let reads = 0
+    let hidden = false
+    let completed = false
+    let emit: (event: GlobalEvent) => void = () => {}
+    const harness = renderTestApp({
+      args: { sessionID: current.id },
+      trackState: true,
+      trackActions: true,
+      events: { subscribe: async handler => { emit = handler; return () => {} } },
+      fetch: async (request, init) => {
+        const value = request instanceof Request ? request : new Request(request, init)
+        const pathname = new URL(value.url).pathname
+        if (pathname === "/session") return Response.json([current])
+        if (pathname === `/session/${current.id}`) return Response.json(current)
+        if (pathname === `/api/session/${current.id}/message`) {
+          const read = ++reads
+          const hasPrefix = arrival === "history first" || read >= (arrival === "delta first" ? 2 : 3)
+          if (read === 2 && arrival !== "history first") await gate.promise
+          return Response.json({ data: [{
+            id: "assistant",
+            type: "assistant",
+            agent: "general",
+            model: { providerID: "test", id: "model" },
+            time: { created: 1, ...(completed ? { completed: 3 } : {}) },
+            content: [{
+              id: "r",
+              type: "reasoning",
+              text: hidden ? "HIDDEN_HISTORY_MARKER" : hasPrefix ? "先核对" : "",
+              time: { created: 1 },
+              ...(hidden ? { providerMetadata: { anthropic: { redacted: true } } } : {}),
+            }],
+          }], cursor: {} })
+        }
+        return fallback(value)
+      },
+    })
+    try {
+      await waitFor(() => !!harness.appState()?.messages[current.id]?.length)
+      harness.stdin.write("\u000f")
+      await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript"))
+      if (arrival === "during a stale read") {
+        void harness.appActions()!.loadSession(current.id, true)
+        await waitFor(() => reads === 2)
+      }
+      emit({ payload: {
+        id: "restored-delta",
+        type: "session.next.reasoning.delta",
+        properties: { sessionID: current.id, assistantMessageID: "assistant", reasoningID: "r", timestamp: Date.now(), offset: 3, delta: "边界" },
+      } })
+      if (arrival !== "history first") {
+        await waitFor(() => reads === 2)
+        expect(await currentFrame(harness)).not.toContain("边界")
+        gate.resolve()
+      }
+      await waitForFrame(harness, frame => frame.includes("先核对边界"))
+      await harness.appActions()!.loadSession(current.id, true)
+      expect(await currentFrame(harness)).toContain("先核对边界")
+      hidden = true
+      await harness.appActions()!.loadSession(current.id, true)
+      const text = await currentFrame(harness)
+      expect(text).not.toContain("先核对")
+      expect(text).not.toContain("HIDDEN_HISTORY_MARKER")
+      completed = true
+      await harness.appActions()!.loadSession(current.id, true)
+      const saved = harness.appState()?.messages[current.id]?.[0]?.parts[0]
+      expect(saved).toMatchObject({ type: "reasoning", text: "", metadata: { redacted: true } })
+      expect(await currentFrame(harness)).not.toContain("HIDDEN_HISTORY_MARKER")
+    } finally {
+      gate.resolve()
+      harness.instance.unmount()
+      harness.instance.cleanup()
+    }
+  })
+}
+
 test("V2 text deltas paint an unfinished line before completion without reloading history", async () => {
   const current = session("v2-text", "V2 text")
   const fallback = agentsFetch()

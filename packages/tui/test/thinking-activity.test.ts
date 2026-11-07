@@ -38,6 +38,32 @@ test("transcript grouping retains the original thinking messages and order", () 
   expect(collapseReadSearchGroups(messages, presentationTools, false)).toEqual(messages)
 })
 
+test("restored transcripts suppress both legacy and provider redaction markers", () => {
+  const adapted = adaptMessageBundles([{
+    info: { id: "redactions", role: "assistant", time: { created: 1, completed: 2 }, finish: "stop" } as never,
+    parts: [
+      { redacted: true },
+      { providerMetadata: { anthropic: { redacted: true } } },
+      { providerMetadata: { anthropic: { redacted: false } } },
+    ].map((metadata, i) => ({
+      type: "reasoning" as const,
+      sessionID: "test",
+      messageID: "redactions",
+      id: `reasoning-${i}`,
+      text: i === 2 ? "VISIBLE" : "REDACTED_MARKER",
+      time: { start: 1, end: 2 },
+      metadata,
+    })),
+  }])
+  const blocks = adapted.messages.flatMap(message => message.type === "assistant" ? message.message.content : [])
+  expect(blocks).toMatchObject([
+    { type: "redacted_thinking", data: "" },
+    { type: "redacted_thinking", data: "" },
+    { type: "thinking", thinking: "VISIBLE" },
+  ])
+  expect(JSON.stringify(blocks)).not.toContain("REDACTED_MARKER")
+})
+
 test("thinking activity preserves tool counts and original transcript data", () => {
   const tool = createAssistantMessage({ content: [{ type: "tool_use", id: "read-1", name: "Read", input: { file_path: "src/demo.ts" } }] })
   const result = createUserMessage({ content: [{ type: "tool_result", tool_use_id: "read-1", content: "read output" }] })

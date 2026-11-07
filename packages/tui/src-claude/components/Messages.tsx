@@ -654,7 +654,7 @@ const MessagesImpl = ({
           <AssistantThinkingMessage param={{
         type: 'thinking',
         thinking: streamingThinking.thinking
-      }} addMargin={false} isTranscriptMode={true} verbose={verbose} hideInTranscript={false} />
+      }} streaming addMargin={false} isTranscriptMode={true} verbose={verbose} hideInTranscript={false} />
         </Box>}
       {streamingThinking?.followingText && !isBriefOnly && <StreamingReply text={streamingThinking.followingText} />}
     </>;
