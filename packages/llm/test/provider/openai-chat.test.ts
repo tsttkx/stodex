@@ -30,6 +30,24 @@ const request = LLM.request({
 })
 
 describe("OpenAI Chat route", () => {
+  it.effect("keeps interleaved reasoning and visible text in arrival order", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        { choices: [{ delta: { reasoning_content: "first thought" } }] },
+        { choices: [{ delta: { content: "interlude" } }] },
+        { choices: [{ delta: { reasoning_content: "second thought" } }] },
+        { choices: [{ delta: { content: "answer" }, finish_reason: "stop" }] },
+      )
+      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      expect(response.message.content).toMatchObject([
+        { type: "reasoning", text: "first thought" },
+        { type: "text", text: "interlude" },
+        { type: "reasoning", text: "second thought" },
+        { type: "text", text: "answer" },
+      ])
+    }),
+  )
+
   it.effect("prepares OpenAI Chat payload", () =>
     Effect.gen(function* () {
       // Pass the OpenAIChat payload type so `prepared.body` is statically

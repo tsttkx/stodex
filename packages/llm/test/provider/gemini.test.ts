@@ -24,6 +24,25 @@ const request = LLM.request({
 })
 
 describe("Gemini route", () => {
+  it.effect("keeps interleaved reasoning and visible text in arrival order", () =>
+    Effect.gen(function* () {
+      const body = sseEvents({ candidates: [{
+        content: { role: "model", parts: [
+          { text: "first thought", thought: true }, { text: "interlude" },
+          { text: "second thought", thought: true }, { text: "answer" },
+        ] },
+        finishReason: "STOP",
+      }] })
+      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      expect(response.message.content).toMatchObject([
+        { type: "reasoning", text: "first thought" },
+        { type: "text", text: "interlude" },
+        { type: "reasoning", text: "second thought" },
+        { type: "text", text: "answer" },
+      ])
+    }),
+  )
+
   it.effect("prepares Gemini target", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare(request)

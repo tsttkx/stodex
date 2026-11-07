@@ -418,6 +418,7 @@ const step = (state: ParserState, event: GeminiEvent) => {
       reasoningSignature = part.thoughtSignature
     if ("text" in part && part.text.length > 0) {
       if (part.thought) {
+        lifecycle = Lifecycle.textEnd(lifecycle, events, "text-0")
         lifecycle = Lifecycle.reasoningDelta(
           lifecycle,
           events,
@@ -434,6 +435,7 @@ const step = (state: ParserState, event: GeminiEvent) => {
         reasoningSignature ? googleMetadata({ thoughtSignature: reasoningSignature }) : undefined,
       )
       lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", part.text)
+      reasoningSignature = undefined
       continue
     }
 
@@ -447,6 +449,7 @@ const step = (state: ParserState, event: GeminiEvent) => {
         reasoningSignature ? googleMetadata({ thoughtSignature: reasoningSignature }) : undefined,
       )
       lifecycle = Lifecycle.stepStart(lifecycle, events)
+      reasoningSignature = undefined
       events.push(
         LLMEvent.toolCall({
           id,

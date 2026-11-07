@@ -435,9 +435,11 @@ const reduceTextEnd = (state: ResponseState, event: TextEnd): ResponseState => {
   const current = Object.hasOwn(state.textParts, event.id) ? state.textParts[event.id] : undefined
   if (!current) return state
   const providerMetadata = event.providerMetadata ?? current.providerMetadata
+  const textParts = { ...state.textParts }
+  delete textParts[event.id]
   return {
     ...replaceContent(state, current.contentIndex, textContent(current.text, providerMetadata)),
-    textParts: { ...state.textParts, [event.id]: { ...current, providerMetadata } },
+    textParts,
   }
 }
 
@@ -468,9 +470,11 @@ const reduceReasoningEnd = (state: ResponseState, event: ReasoningEnd): Response
   const current = Object.hasOwn(state.reasoningParts, event.id) ? state.reasoningParts[event.id] : undefined
   if (!current) return state
   const providerMetadata = event.providerMetadata ?? current.providerMetadata
+  const reasoningParts = { ...state.reasoningParts }
+  delete reasoningParts[event.id]
   return {
     ...replaceContent(state, current.contentIndex, reasoningContent(current.text, providerMetadata)),
-    reasoningParts: { ...state.reasoningParts, [event.id]: { ...current, providerMetadata } },
+    reasoningParts,
   }
 }
 
