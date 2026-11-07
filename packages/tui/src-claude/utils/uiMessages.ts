@@ -655,6 +655,7 @@ export type StreamingToolUse = {
 }
 
 export type StreamingThinking = {
+  followingText?: string
   thinking: string
   isStreaming: boolean
   streamingEndedAt?: number

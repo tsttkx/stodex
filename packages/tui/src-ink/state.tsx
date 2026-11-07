@@ -2678,117 +2678,71 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         }))
         return
       }
-      if (event.type === "session.next.reasoning.started") {
-        const activity = setLiveActivityMode(store, event.properties.sessionID, "thinking", event.properties.timestamp)
-        activity.fragmentLengths.set(`reasoning:${event.properties.reasoningID}`, 0)
-        return
-      }
-      if (event.type === "session.next.reasoning.delta") {
-        appendLiveActivityDelta(
-          store,
-          event.properties.sessionID,
-          `reasoning:${event.properties.reasoningID}`,
-          event.properties.delta,
-          event.properties.timestamp,
-        )
-        return
-      }
-      if (event.type === "session.next.reasoning.ended") {
-        settleLiveActivityFragment(
-          store,
-          event.properties.sessionID,
-          `reasoning:${event.properties.reasoningID}`,
-          event.properties.text,
-          event.properties.timestamp,
-        )
-        store.setState((current) => ({
-          ...current,
-          messages: setProjectedAssistantPartText(
-            ensureProjectedAssistantPart(
-              current.messages,
-              current.sessions,
-              event.properties.sessionID,
-              event.properties.assistantMessageID,
-              event.properties.reasoningID,
-              "reasoning",
-              event.properties.timestamp,
-            ),
-            event.properties.sessionID,
-            event.properties.assistantMessageID,
-            event.properties.reasoningID,
-            event.properties.text,
-            event.properties.timestamp,
-            event.properties.providerMetadata,
-          ),
-        }))
-        return
-      }
-      if (event.type === "session.next.text.started") {
+      if (event.type === "session.next.reasoning.started" || event.type === "session.next.text.started") {
         if (!canStreamText(store.getState(), event.properties)) return
-        const activity = setLiveActivityMode(
-          store,
-          event.properties.sessionID,
-          "responding",
-          event.properties.timestamp,
-        )
-        activity.fragmentLengths.set(`text:${event.properties.textID}`, 0)
-        return
-      }
-      if (event.type === "session.next.text.delta") {
-        const { sessionID, textID, offset, delta, timestamp } = event.properties
-        const current = store.getState()
-        const live = current.liveActivity[sessionID]
-        if (!canStreamText(current, event.properties)) return
-        const activity = live ?? ensureLiveActivity(store, sessionID, timestamp)
-        const previous = activity.streamingParts?.get(textID)
-        const part = appendLiveText(previous, delta, offset)
-        if (previous === part) return
-        activity.responseLengthRef.current += part.text.length - (previous?.text.length ?? 0)
-        activity.fragmentLengths.set(`text:${textID}`, part.text.length)
-        store.setState((current) => ({
+        const key = "reasoningID" in event.properties ? `reasoning:${event.properties.reasoningID}` : `text:${event.properties.textID}`
+        const { sessionID, timestamp } = event.properties
+        const activity = ensureLiveActivity(store, sessionID, timestamp)
+        const previous = activity.streamingParts?.get(key)
+        if (!previous) activity.fragmentLengths.set(key, 0)
+        const hidden = event.type === "session.next.reasoning.started" && redactedReasoning(event.properties.providerMetadata)
+        store.setState(current => ({
           ...current,
           liveActivity: {
             ...current.liveActivity,
-            [event.properties.sessionID]: {
+            [sessionID]: {
               ...activity,
-              streamingParts: new Map(activity.streamingParts).set(textID, part),
+              mode: event.type === "session.next.reasoning.started" ? "thinking" : "responding",
+              retry: undefined,
+              streamingParts: new Map(activity.streamingParts).set(key,
+                hidden ? { text: "", ended: true, redacted: true } : previous ?? { text: "" }),
             },
           },
         }))
         return
       }
-      if (event.type === "session.next.text.ended") {
-        const activity = canStreamText(store.getState(), event.properties) ? settleLiveActivityFragment(
-          store,
-          event.properties.sessionID,
-          `text:${event.properties.textID}`,
-          event.properties.text,
-          event.properties.timestamp,
-        ) : undefined
+      if (event.type === "session.next.reasoning.delta" || event.type === "session.next.text.delta") {
+        const { sessionID, offset, delta, timestamp } = event.properties
+        const key = "reasoningID" in event.properties ? `reasoning:${event.properties.reasoningID}` : `text:${event.properties.textID}`
+        const current = store.getState()
+        if (!canStreamText(current, event.properties)) return
+        const activity = current.liveActivity[sessionID] ?? ensureLiveActivity(store, sessionID, timestamp)
+        const previous = activity.streamingParts?.get(key)
+        const part = appendLiveText(previous, delta, offset)
+        if (previous === part) return
+        activity.responseLengthRef.current += part.text.length - (previous?.text.length ?? 0)
+        activity.fragmentLengths.set(key, part.text.length)
         store.setState((current) => ({
           ...current,
+          liveActivity: {
+            ...current.liveActivity,
+            [sessionID]: { ...activity, streamingParts: new Map(activity.streamingParts).set(key, part) },
+          },
+        }))
+        return
+      }
+      if (event.type === "session.next.reasoning.ended" || event.type === "session.next.text.ended") {
+        const { sessionID, assistantMessageID, timestamp } = event.properties
+        const reasoning = event.type === "session.next.reasoning.ended"
+        const id = "reasoningID" in event.properties ? event.properties.reasoningID : event.properties.textID
+        const kind = reasoning ? "reasoning" : "text"
+        const key = `${kind}:${id}`
+        const metadata = reasoning ? event.properties.providerMetadata : undefined
+        const hidden = reasoning && (redactedReasoning(metadata) || store.getState().liveActivity[sessionID]?.streamingParts?.get(key)?.redacted)
+        const text = hidden ? "" : event.properties.text
+        const activity = canStreamText(store.getState(), event.properties)
+          ? settleLiveActivityFragment(store, sessionID, key, text, timestamp)
+          : undefined
+        store.setState((current) => ({
+          ...current,
+          // Hold the final fragments until the transcript adopts the durable row at step.ended.
           liveActivity: activity ? {
             ...current.liveActivity,
-            // The transcript adopts the durable assistant row at step.ended.
-            [event.properties.sessionID]: {
-              ...activity,
-              streamingParts: new Map(activity.streamingParts).set(event.properties.textID, { text: event.properties.text, ended: true }),
-            },
+            [sessionID]: { ...activity, streamingParts: new Map(activity.streamingParts).set(key, { text, ended: true, redacted: hidden }) },
           } : current.liveActivity,
           messages: setProjectedAssistantPartText(
-            ensureProjectedAssistantPart(
-              current.messages,
-              current.sessions,
-              event.properties.sessionID,
-              event.properties.assistantMessageID,
-              event.properties.textID,
-              "text",
-              event.properties.timestamp,
-            ),
-            event.properties.sessionID,
-            event.properties.assistantMessageID,
-            event.properties.textID,
-            event.properties.text,
+            ensureProjectedAssistantPart(current.messages, current.sessions, sessionID, assistantMessageID, id, kind, timestamp),
+            sessionID, assistantMessageID, id, text, reasoning ? timestamp : undefined, metadata,
           ),
         }))
         return
@@ -5025,7 +4979,13 @@ function setLiveActivityMode(store: AppStateStore, sessionID: string, mode: Spin
   return next
 }
 
-type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean }
+type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean; redacted?: boolean }
+
+function redactedReasoning(metadata?: Record<string, unknown>) {
+  return metadata?.redacted === true || Object.values(metadata ?? {}).some(
+    value => typeof value === "object" && value !== null && "redacted" in value && value.redacted === true,
+  )
+}
 
 function canStreamText(state: AppState, part: { sessionID: string; assistantMessageID: string }) {
   const live = state.liveActivity[part.sessionID]

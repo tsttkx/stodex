@@ -648,16 +648,7 @@ const MessagesImpl = ({
           <VirtualMessageList messages={renderableMessages} scrollRef={scrollRef} columns={columns} itemKey={messageKey} renderItem={renderMessageRow} onItemClick={onItemClick} isItemClickable={isItemClickable} isItemExpanded={isItemExpanded} trackStickyPrompt={trackStickyPrompt} selectedIndex={selectedIdx >= 0 ? selectedIdx : undefined} cursorNavRef={cursorNavRef} setCursor={setCursor} jumpRef={jumpRef} onSearchMatchesChange={onSearchMatchesChange} scanElement={scanElement} setPositions={setPositions} extractSearchText={extractSearchText} />
         </InVirtualListContext.Provider> : renderableMessages.flatMap(renderMessageRow)}
 
-      {streamingText && !isBriefOnly && <Box alignItems="flex-start" flexDirection="row" marginTop={1} width="100%">
-          <Box flexDirection="row">
-            <Box minWidth={2}>
-              <Text color="text">{BLACK_CIRCLE}</Text>
-            </Box>
-            <Box flexDirection="column">
-              <StreamingMarkdown>{streamingText}</StreamingMarkdown>
-            </Box>
-          </Box>
-        </Box>}
+      {streamingText && !isBriefOnly && <StreamingReply text={streamingText} />}
 
       {isStreamingThinkingVisible && streamingThinking && !isBriefOnly && <Box marginTop={1}>
           <AssistantThinkingMessage param={{
@@ -665,8 +656,18 @@ const MessagesImpl = ({
         thinking: streamingThinking.thinking
       }} addMargin={false} isTranscriptMode={true} verbose={verbose} hideInTranscript={false} />
         </Box>}
+      {streamingThinking?.followingText && !isBriefOnly && <StreamingReply text={streamingThinking.followingText} />}
     </>;
 };
+
+function StreamingReply({ text }: { text: string }) {
+  return <Box alignItems="flex-start" flexDirection="row" marginTop={1} width="100%">
+    <Box flexDirection="row">
+      <Box minWidth={2}><Text color="text">{BLACK_CIRCLE}</Text></Box>
+      <Box flexDirection="column"><StreamingMarkdown>{text}</StreamingMarkdown></Box>
+    </Box>
+  </Box>
+}
 
 /** Key for click-to-expand: tool_use_id where available (so tool_use + its
  *  tool_result expand together), else uuid for groups/thinking. */

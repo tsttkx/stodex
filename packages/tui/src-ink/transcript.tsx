@@ -149,7 +149,18 @@ export const Transcript = React.memo(function Transcript({
       Boolean(target && state.pendingInputs[target]?.length)
   })
   const streamingParts = useAppState(state => target ? state.liveActivity?.[target]?.streamingParts : undefined)
-  const streamingText = React.useMemo(() => streamingParts ? [...streamingParts.values()].map(part => part.text).join('\n\n') : null, [streamingParts])
+  const preview = React.useMemo(() => {
+    const parts = [...(streamingParts ?? [])]
+    const latest = currentScreen === 'transcript'
+      ? parts.findLastIndex(([key, part]) => key.startsWith('reasoning:') && !part.redacted && part.text.length > 0)
+      : -1
+    const text = (items: typeof parts) => items.filter(([key]) => key.startsWith('text:')).map(([, part]) => part.text).join('\n\n')
+    if (latest < 0) return { text: text(parts), thinking: null }
+    return {
+      text: text(parts.slice(0, latest)),
+      thinking: { thinking: parts[latest]![1].text, isStreaming: true, followingText: text(parts.slice(latest + 1)) },
+    }
+  }, [currentScreen, streamingParts])
   const claudeAppState = React.useMemo(
     () => ({
       isBriefOnly: false,
@@ -346,7 +357,8 @@ export const Transcript = React.memo(function Transcript({
           // Its next message may not be projected yet; settling the group here
           // removes the hint row and moves the transcript on every tool turn.
           isLoading={loading}
-          streamingText={loading ? streamingText : null}
+          streamingText={loading ? preview.text : null}
+          streamingThinking={loading ? preview.thinking : null}
           hidePastThinking={hidePastReasoning}
           showAllInTranscript={showAllInTranscript}
           unseenDivider={unseenDivider}

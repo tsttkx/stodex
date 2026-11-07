@@ -6523,7 +6523,10 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
                     type: "assistant",
                     agent: "general",
                     model: { providerID: "test", id: "model" },
-                    content: [{ type: "text", id: "text-v2", text: "V2 assistant response，继续完成" }],
+                    content: [
+                      { type: "reasoning", id: "reason-v2", text: "先核对边界", time: { created: 1, completed: 2 } },
+                      { type: "text", id: "text-v2", text: "V2 assistant response，继续完成" },
+                    ],
                     time: { created: Date.now(), completed: Date.now() },
                   },
                 ],
@@ -6546,6 +6549,22 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
       id: "stream-step", type: "session.next.step.started",
       properties: { ...part, timestamp: Date.now(), agent: "general", model: { providerID: "test", id: "model" } },
     } })
+    const reasoning = { sessionID: current.id, assistantMessageID: part.assistantMessageID, reasoningID: "reason-v2" }
+    const hidden = { ...reasoning, reasoningID: "redacted-0" }
+    emit({ payload: { id: "hidden-start", type: "session.next.reasoning.started", properties: { ...hidden, timestamp: Date.now(), providerMetadata: { anthropic: { redacted: true } } } } })
+    emit({ payload: { id: "hidden-delta", type: "session.next.reasoning.delta", properties: { ...hidden, timestamp: Date.now(), delta: "HIDDEN_MARKER" } } })
+    expect(await currentFrame(harness)).not.toContain("HIDDEN_MARKER")
+    emit({ payload: { id: "hidden-end", type: "session.next.reasoning.ended", properties: { ...hidden, timestamp: Date.now(), text: "HIDDEN_MARKER" } } })
+    emit({ payload: { id: "thinking-start", type: "session.next.reasoning.started", properties: { ...reasoning, timestamp: Date.now() } } })
+    for (const [offset, delta] of [[0, "先核对"], [0, "先核对"], [3, "边界"]] as const) {
+      emit({ payload: { id: `thinking-${offset}`, type: "session.next.reasoning.delta", properties: { ...reasoning, timestamp: Date.now(), offset, delta } } })
+      await waitForFrame(harness, frame => frame.includes(offset ? "先核对边界" : "先核对"))
+    }
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("MessageStodex") && !frame.includes("先核对"))
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript") && frame.includes("先核对边界"))
+    emit({ payload: { id: "thinking-end", type: "session.next.reasoning.ended", properties: { ...reasoning, timestamp: Date.now(), text: "先核对边界" } } })
     emit({ payload: {
       id: "stream-start", type: "session.next.text.started",
       properties: { ...part, timestamp: Date.now() },
@@ -6564,7 +6583,10 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
       },
     })
     await waitFor(() => harness.appState()?.liveActivity[current.id]?.fragmentLengths.get("text:text-v2") === 21)
-    await waitForFrame(harness, frame => frame.includes("V2assistantresponse"))
+    const answering = await waitForFrame(harness, frame => frame.includes("V2assistantresponse"))
+    expect(answering.split("先核对")).toHaveLength(2)
+    expect(answering).not.toContain("HIDDEN_MARKER")
+    expect(answering.indexOf("先核对边界")).toBeLessThan(answering.indexOf("V2assistantresponse"))
     for (const [id, offset, delta] of [
       ["stream-replay", 0, "V2 assistant response"],
       ["stream-gap", 23, "续"],
@@ -6583,7 +6605,7 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
       properties: { ...part, timestamp: Date.now(), offset: 21, delta: "，继续" },
     } })
     await waitForFrame(harness, frame => frame.includes("V2assistantresponse，继续"))
-    expect(harness.appState()?.messages[current.id]?.find(message => message.info.id === part.assistantMessageID)?.parts).toEqual([])
+    expect(harness.appState()?.messages[current.id]?.find(message => message.info.id === part.assistantMessageID)?.parts.some(item => item.type === "text")).toBe(false)
     await Bun.sleep(200)
     expect(messageLoads).toBe(1)
     emit({ payload: {
@@ -6600,6 +6622,7 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
     await waitFor(() => !harness.appState()?.liveActivity[current.id]?.streamingParts)
     const settled = await waitForFrame(harness, text => text.includes("V2assistantresponse，继续完成"))
     expect(settled.split("V2assistantresponse")).toHaveLength(2)
+    expect(settled.split("先核对边界")).toHaveLength(2)
     emit({ payload: {
       id: "replay-after-step", type: "session.next.text.delta",
       properties: { ...part, timestamp: Date.now(), delta: "V2 assistant response", offset: 0 },
