@@ -541,7 +541,6 @@ function TuiAppView({
   const virtualScrollActive = isFullscreenEnvEnabled() && !disableVirtualScroll
   const [showAllInTranscript, setShowAllInTranscript] = useState(false)
   const [dumpMode, setDumpMode] = useState(false)
-  const [frozenTranscriptState, setFrozenTranscriptState] = useState<{ sessionID: string; messagesLength: number } | null>(null)
   const [cursor, setCursor] = useState<MessageActionsState | null>(null)
   const cursorNavRef = useRef<MessageActionsNav | null>(null)
   const transcriptJumpRef = useRef<JumpHandle>(null)
@@ -570,23 +569,6 @@ function TuiAppView({
   activeTranscriptRef.current = transcriptRef
   const transcriptTargetID = viewingAgentID ?? sessionID
   const expanded = screen === "transcript"
-  const handleEnterTranscript = useCallback(() => {
-    const messages = transcriptTargetID ? store.getState().messages[transcriptTargetID] : undefined
-    setFrozenTranscriptState(transcriptTargetID && messages?.length
-      ? { sessionID: transcriptTargetID, messagesLength: messages.length }
-      : null)
-  }, [store, transcriptTargetID])
-  // Stodex loads resumed history asynchronously. Entering Ctrl+O before it
-  // arrives must not freeze an empty slice for the lifetime of the view.
-  useLayoutEffect(() => {
-    if (!expanded || !transcriptTargetID || frozenTranscriptState?.sessionID === transcriptTargetID) return
-    const messages = taskMessages[transcriptTargetID]
-    if (!messages?.length) return
-    setFrozenTranscriptState({ sessionID: transcriptTargetID, messagesLength: messages.length })
-  }, [expanded, frozenTranscriptState, taskMessages, transcriptTargetID])
-  const handleExitTranscript = useCallback(() => {
-    setFrozenTranscriptState(null)
-  }, [])
   const [newMessageCount, setNewMessageCount] = useState(0)
   const { dividerIndex, dividerYRef, onScrollAway, onRepin, jumpToNew } = useUnseenDivider(
     transcriptTargetID ? (taskMessages[transcriptTargetID]?.length ?? 0) : 0,
@@ -1977,7 +1959,7 @@ function TuiAppView({
     (character, key, event) => {
       if (key.ctrl || key.meta) return
       if (character === "q") {
-        handleExitTranscript()
+        setScreen("prompt")
         event.stopImmediatePropagation()
         return
       }
@@ -1995,10 +1977,7 @@ function TuiAppView({
           if (transcriptEditorTimer.current) clearTimeout(transcriptEditorTimer.current)
           setTranscriptEditorStatus(status)
         }
-        const allMessages = currentSessionMessages()
-        const messages = frozenTranscriptState && frozenTranscriptState.sessionID === transcriptTargetID
-          ? allMessages.slice(0, frozenTranscriptState.messagesLength)
-          : allMessages
+        const messages = currentSessionMessages()
         setStatus(`rendering ${messages.length} messages…`)
         void (async () => {
           try {
@@ -2171,8 +2150,6 @@ function TuiAppView({
     showAllInTranscript,
     setShowAllInTranscript,
     messageCount: transcriptTargetID ? (taskMessages[transcriptTargetID]?.length ?? 0) : 0,
-    onEnterTranscript: handleEnterTranscript,
-    onExitTranscript: handleExitTranscript,
     virtualScrollActive,
     searchBarOpen: transcriptSearchOpen,
   }
@@ -2217,7 +2194,6 @@ function TuiAppView({
           cursor={cursor}
           setCursor={setCursor}
           cursorNavRef={cursorNavRef}
-          frozenMessagesLength={frozenTranscriptState && frozenTranscriptState.sessionID === transcriptTargetID ? frozenTranscriptState.messagesLength : undefined}
           onSearchMatchesChange={(current, count) => {
             setTranscriptSearchCurrent(current)
             setTranscriptSearchCount(count)

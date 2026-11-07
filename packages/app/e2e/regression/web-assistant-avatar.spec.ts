@@ -95,7 +95,7 @@ for (const width of [1280, 390]) {
       const timeline = page.locator('[data-component="session-timeline"]')
       const avatars = timeline.locator('[data-component="assistant-avatar"]')
       await expect(timeline).toContainText("Reviewing the completed phase.")
-      await expect(timeline.locator('[data-component="web-task-notification"]')).toHaveCount(1)
+      await expect(timeline.locator('[data-timeline-row="UserMessage"]')).toHaveCount(1)
       await expect(avatars).toHaveCount(0)
 
       const notification: SessionMessage = {
@@ -115,7 +115,7 @@ for (const width of [1280, 390]) {
         delivery: "steer",
         metadata: notification.metadata,
       })
-      await expect(timeline.locator('[data-component="web-task-notification"]')).toHaveCount(2)
+      await expect(timeline.locator('[data-timeline-row="UserMessage"]')).toHaveCount(1)
       const replyID = "msg_1003_avatar_stream"
       await send("session.next.step.started", {
         sessionID,
@@ -139,10 +139,18 @@ for (const width of [1280, 390]) {
         assistantMessageID: replyID,
         textID: "txt-0",
         timestamp: 10,
-        delta: "Final audit evidence.",
+        delta: "Final audit ",
         offset: 0,
       })
+      await expect(timeline).toContainText("Final audit")
+      await expect(timeline).not.toContainText("Final audit evidence.")
+      for (const [offset, delta] of [[0, "Final audit "], [12, "evidence."]] as const) {
+        await send("session.next.text.delta", {
+          sessionID, assistantMessageID: replyID, textID: "txt-0", timestamp: 10, offset, delta,
+        })
+      }
       await expect(timeline).toContainText("Final audit evidence.")
+      await expect(timeline).not.toContainText("Final audit Final audit")
       await expect(avatars).toHaveCount(0)
       await send("session.next.reasoning.ended", {
         sessionID,
@@ -190,7 +198,7 @@ for (const width of [1280, 390]) {
       await page.reload()
       await expect(timeline).toContainText("Final audit evidence.")
       await expect(avatars).toHaveCount(0)
-      await expect(timeline.locator('[data-component="web-task-notification"]')).toHaveCount(2)
+      await expect(timeline.locator('[data-timeline-row="UserMessage"]')).toHaveCount(1)
 
       messages.push(
         { id: "msg_2000_avatar_next_request", type: "user", text: "Start a separate review", time: { created: 14 } },

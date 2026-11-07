@@ -114,7 +114,7 @@ export type SessionLiveActivity = {
   fragmentLengths: Map<string, number>
   activeTools: Map<string, string>
   latestTool?: string
-  streamingParts?: ReadonlyMap<string, string>
+  streamingParts?: ReadonlyMap<string, LiveTextPart>
   retry?: {
     attempt: number
     maxRetries: number
@@ -2724,6 +2724,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.text.started") {
+        if (!canStreamText(store.getState(), event.properties)) return
         const activity = setLiveActivityMode(
           store,
           event.properties.sessionID,
@@ -2734,46 +2735,46 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.text.delta") {
-        const activity = appendLiveActivityDelta(
-          store,
-          event.properties.sessionID,
-          `text:${event.properties.textID}`,
-          event.properties.delta,
-          event.properties.timestamp,
-        )
+        const { sessionID, textID, offset, delta, timestamp } = event.properties
+        const current = store.getState()
+        const live = current.liveActivity[sessionID]
+        if (!canStreamText(current, event.properties)) return
+        const activity = live ?? ensureLiveActivity(store, sessionID, timestamp)
+        const previous = activity.streamingParts?.get(textID)
+        const part = appendLiveText(previous, delta, offset)
+        if (previous === part) return
+        activity.responseLengthRef.current += part.text.length - (previous?.text.length ?? 0)
+        activity.fragmentLengths.set(`text:${textID}`, part.text.length)
         store.setState((current) => ({
           ...current,
           liveActivity: {
             ...current.liveActivity,
             [event.properties.sessionID]: {
               ...activity,
-              streamingParts: new Map(activity.streamingParts).set(
-                event.properties.textID,
-                (activity.streamingParts?.get(event.properties.textID) ?? "") + event.properties.delta,
-              ),
+              streamingParts: new Map(activity.streamingParts).set(textID, part),
             },
           },
         }))
         return
       }
       if (event.type === "session.next.text.ended") {
-        const activity = settleLiveActivityFragment(
+        const activity = canStreamText(store.getState(), event.properties) ? settleLiveActivityFragment(
           store,
           event.properties.sessionID,
           `text:${event.properties.textID}`,
           event.properties.text,
           event.properties.timestamp,
-        )
+        ) : undefined
         store.setState((current) => ({
           ...current,
-          liveActivity: {
+          liveActivity: activity ? {
             ...current.liveActivity,
             // The transcript adopts the durable assistant row at step.ended.
             [event.properties.sessionID]: {
               ...activity,
-              streamingParts: new Map(activity.streamingParts).set(event.properties.textID, event.properties.text),
+              streamingParts: new Map(activity.streamingParts).set(event.properties.textID, { text: event.properties.text, ended: true }),
             },
-          },
+          } : current.liveActivity,
           messages: setProjectedAssistantPartText(
             ensureProjectedAssistantPart(
               current.messages,
@@ -5022,6 +5023,36 @@ function setLiveActivityMode(store: AppStateStore, sessionID: string, mode: Spin
     liveActivity: { ...(current.liveActivity ?? {}), [sessionID]: next },
   }))
   return next
+}
+
+type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean }
+
+function canStreamText(state: AppState, part: { sessionID: string; assistantMessageID: string }) {
+  const live = state.liveActivity[part.sessionID]
+  if (live?.assistantMessageID && live.assistantMessageID !== part.assistantMessageID) return false
+  return !!live?.streamingParts || !state.messages[part.sessionID]?.some(({ info }) =>
+    info.id === part.assistantMessageID && info.role === "assistant" && info.time.completed !== undefined
+  )
+}
+
+function appendLiveText(previous: LiveTextPart | undefined, delta: string, offset?: number): LiveTextPart {
+  const part = previous ?? { text: "" }
+  if (part.ended || !delta) return part
+  const start = offset ?? part.text.length
+  if (!Number.isSafeInteger(start) || start < 0 || start + delta.length <= part.text.length) return part
+  if (start > part.text.length) {
+    if ((part.pending?.get(start)?.length ?? 0) >= delta.length) return part
+    return { text: part.text, pending: new Map(part.pending).set(start, delta) }
+  }
+  let text = part.text + delta.slice(part.text.length - start)
+  if (!part.pending) return { text }
+  const pending = new Map(part.pending)
+  for (const [index, chunk] of [...pending].sort((a, b) => a[0] - b[0])) {
+    if (index > text.length) break
+    text += chunk.slice(text.length - index)
+    pending.delete(index)
+  }
+  return { text, pending: pending.size ? pending : undefined }
 }
 
 function appendLiveActivityDelta(

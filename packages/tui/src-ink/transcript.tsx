@@ -90,7 +90,6 @@ export const Transcript = React.memo(function Transcript({
   scanElement,
   setPositions,
   disableRenderCap = false,
-  frozenMessagesLength,
   cursor,
   setCursor,
   cursorNavRef,
@@ -120,7 +119,6 @@ export const Transcript = React.memo(function Transcript({
   scanElement?: React.ComponentProps<typeof ClaudeMessages>["scanElement"]
   setPositions?: React.ComponentProps<typeof ClaudeMessages>["setPositions"]
   disableRenderCap?: boolean
-  frozenMessagesLength?: number
   cursor?: MessageActionsState | null
   setCursor?: React.Dispatch<React.SetStateAction<MessageActionsState | null>>
   cursorNavRef?: React.Ref<MessageActionsNav>
@@ -134,12 +132,9 @@ export const Transcript = React.memo(function Transcript({
   })
   const revert = useAppState(state => state.sessions.find(session => session.id === (sessionID ?? state.sessionID))?.revert)
   const sessionMessages = React.useMemo(() => visibleSessionMessages(rawSessionMessages, revert), [rawSessionMessages, revert])
-  const transcriptMessages = frozenMessagesLength === undefined
-    ? sessionMessages
-    : sessionMessages.slice(0, frozenMessagesLength)
   const messages = React.useMemo(
-    () => messagesForAgentTranscript(transcriptMessages, agentPrompt),
-    [agentPrompt, transcriptMessages],
+    () => messagesForAgentTranscript(sessionMessages, agentPrompt),
+    [agentPrompt, sessionMessages],
   )
   const currentSessionID = useAppState(state => state.sessionID)
   const target = sessionID ?? currentSessionID
@@ -154,7 +149,7 @@ export const Transcript = React.memo(function Transcript({
       Boolean(target && state.pendingInputs[target]?.length)
   })
   const streamingParts = useAppState(state => target ? state.liveActivity?.[target]?.streamingParts : undefined)
-  const streamingText = React.useMemo(() => streamingParts ? [...streamingParts.values()].join('\n\n') : null, [streamingParts])
+  const streamingText = React.useMemo(() => streamingParts ? [...streamingParts.values()].map(part => part.text).join('\n\n') : null, [streamingParts])
   const claudeAppState = React.useMemo(
     () => ({
       isBriefOnly: false,
@@ -351,7 +346,7 @@ export const Transcript = React.memo(function Transcript({
           // Its next message may not be projected yet; settling the group here
           // removes the hint row and moves the transcript on every tool turn.
           isLoading={loading}
-          streamingText={currentScreen === 'prompt' && loading ? streamingText : null}
+          streamingText={loading ? streamingText : null}
           hidePastThinking={hidePastReasoning}
           showAllInTranscript={showAllInTranscript}
           unseenDivider={unseenDivider}

@@ -6540,6 +6540,8 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
       properties: { timestamp: Date.now(), sessionID: current.id, messageID: "stream-user", text: "开始" },
     } })
     const part = { sessionID: current.id, assistantMessageID: "message-v2-text", textID: "text-v2" }
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript"))
     emit({ payload: {
       id: "stream-step", type: "session.next.step.started",
       properties: { ...part, timestamp: Date.now(), agent: "general", model: { providerID: "test", id: "model" } },
@@ -6563,9 +6565,22 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
     })
     await waitFor(() => harness.appState()?.liveActivity[current.id]?.fragmentLengths.get("text:text-v2") === 21)
     await waitForFrame(harness, frame => frame.includes("V2assistantresponse"))
+    for (const [id, offset, delta] of [
+      ["stream-replay", 0, "V2 assistant response"],
+      ["stream-gap", 23, "续"],
+      ["stream-overlap", 20, "e，继"],
+    ] as const) {
+      emit({ payload: { id, type: "session.next.text.delta", properties: { ...part, timestamp: Date.now(), offset, delta } } })
+    }
+    const replayed = await waitForFrame(harness, frame => frame.includes("V2assistantresponse，继续"))
+    expect(replayed.split("V2assistantresponse")).toHaveLength(2)
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => !frame.includes("Showingdetailedtranscript") && frame.includes("V2assistantresponse，继续"))
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript") && frame.includes("V2assistantresponse，继续"))
     emit({ payload: {
       id: "stream-more", type: "session.next.text.delta",
-      properties: { ...part, timestamp: Date.now(), delta: "，继续" },
+      properties: { ...part, timestamp: Date.now(), offset: 21, delta: "，继续" },
     } })
     await waitForFrame(harness, frame => frame.includes("V2assistantresponse，继续"))
     expect(harness.appState()?.messages[current.id]?.find(message => message.info.id === part.assistantMessageID)?.parts).toEqual([])
@@ -6585,6 +6600,15 @@ test("V2 text deltas paint an unfinished line before completion without reloadin
     await waitFor(() => !harness.appState()?.liveActivity[current.id]?.streamingParts)
     const settled = await waitForFrame(harness, text => text.includes("V2assistantresponse，继续完成"))
     expect(settled.split("V2assistantresponse")).toHaveLength(2)
+    emit({ payload: {
+      id: "replay-after-step", type: "session.next.text.delta",
+      properties: { ...part, timestamp: Date.now(), delta: "V2 assistant response", offset: 0 },
+    } })
+    emit({ payload: {
+      id: "replayed-end", type: "session.next.text.ended",
+      properties: { ...part, timestamp: Date.now(), text: "V2 assistant response，继续完成" },
+    } })
+    expect(harness.appState()?.liveActivity[current.id]?.streamingParts).toBeUndefined()
   } finally {
     harness.instance.unmount()
     harness.instance.cleanup()
@@ -24753,7 +24777,7 @@ test.each([true, false])("recap limits output to 400 Unicode characters, manual=
 
 for (const fullscreen of ["0", "1"]) {
   for (const pending of ["bootstrap", "history"] as const) {
-    test(`ctrl+o waits for ${pending} before freezing the transcript (fullscreen=${fullscreen})`, async () => {
+    test(`ctrl+o keeps restored history and later turns visible after ${pending} (fullscreen=${fullscreen})`, async () => {
       const previous = process.env.CLAUDE_CODE_NO_FLICKER
       process.env.CLAUDE_CODE_NO_FLICKER = fullscreen
       const current = session("transcript-late-history", "Late transcript history")
@@ -24805,9 +24829,8 @@ for (const fullscreen of ["0", "1"]) {
         await waitFor(
           () => harness.appState()?.messages[current.id]?.some((item) => item.info.id === later.info.id) === true,
         )
-        await Bun.sleep(50)
+        await waitFor(() => frontScreen(harness).includes("NEXT_TRANSCRIPT_TURN"))
         expect(frontScreen(harness)).toContain("RESTORED_TRANSCRIPT_HISTORY")
-        expect(frontScreen(harness)).not.toContain("NEXT_TRANSCRIPT_TURN")
         for (let index = 0; index < 3; index++) {
           harness.stdin.write("\u000f")
           await waitFor(
