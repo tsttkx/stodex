@@ -152,7 +152,7 @@ export const Transcript = React.memo(function Transcript({
   const preview = React.useMemo(() => {
     const parts = [...(streamingParts ?? [])]
     const latest = currentScreen === 'transcript'
-      ? parts.findLastIndex(([key, part]) => key.startsWith('reasoning:') && !part.redacted && part.text.length > 0)
+      ? parts.findLastIndex(([key, part]) => key.startsWith('reasoning:') && !part.redacted && !part.unverified && part.text.length > 0)
       : -1
     const text = (items: typeof parts) => items.filter(([key]) => key.startsWith('text:')).map(([, part]) => part.text).join('\n\n')
     if (latest < 0) return { text: text(parts), thinking: null }

@@ -45,6 +45,7 @@ test("restored transcripts suppress both legacy and provider redaction markers",
       { redacted: true },
       { providerMetadata: { anthropic: { redacted: true } } },
       { providerMetadata: { anthropic: { redacted: false } } },
+      { providerMetadata: { anthropic: { redactedData: "opaque" } } },
     ].map((metadata, i) => ({
       type: "reasoning" as const,
       sessionID: "test",
@@ -60,6 +61,7 @@ test("restored transcripts suppress both legacy and provider redaction markers",
     { type: "redacted_thinking", data: "" },
     { type: "redacted_thinking", data: "" },
     { type: "thinking", thinking: "VISIBLE" },
+    { type: "redacted_thinking", data: "" },
   ])
   expect(JSON.stringify(blocks)).not.toContain("REDACTED_MARKER")
 })

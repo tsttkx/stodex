@@ -470,6 +470,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         queue: [],
       },
     }
+    if (prepared) initial.liveActivity = restoreSessionActivity(initial, prepared.sessionID, initial.messages[prepared.sessionID] ?? [])
     return createStore<AppState>({ ...initial, variant: prepared ? sessionVariant(initial, prepared.sessionID) : undefined })
   })
   const client = useMemo(
@@ -903,16 +904,10 @@ export function AppStateProvider({ input, children, prepared, startup }: {
                       Object.entries(current.pendingInputs).filter(([sessionID]) => sessionID !== target),
                     )
             const messages = mergeSessionMessages(remote, current.messages[target] ?? [], items.projected.length > 0, before)
-            const activity = current.liveActivity[target]
-            const owner = activity?.assistantMessageID
-            const message = owner ? messages.find(item => item.info.id === owner) : undefined
-            const parts = restoredStreamParts(activity?.streamingParts, message)
             return {
               ...current,
               messages: { ...current.messages, [target]: messages },
-              liveActivity: activity && parts !== activity.streamingParts
-                ? { ...current.liveActivity, [target]: { ...activity, streamingParts: parts } }
-                : current.liveActivity,
+              liveActivity: restoreSessionActivity(current, target, messages),
               pendingInputs,
               hookActivities: {
                 ...current.hookActivities,
@@ -1797,27 +1792,34 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           statusBootstrapEvents.current.set(sessionID, status),
         )
       }
-      store.setState((state) => ({
-        ...state,
-        status: { ...state.status, ...reconciled },
-        inactiveSessions: {
-          ...state.inactiveSessions,
-          ...Object.fromEntries(Object.entries(reconciled)
-            .filter(([sessionID, status]) => children.has(sessionID) && (checkInactiveTasks || status.type !== "idle"))
-            .map(([sessionID, status]) => [sessionID, status.type === "idle"])),
-        },
-        liveActivity: Object.fromEntries(
+      store.setState((state) => {
+        const status = { ...state.status, ...reconciled }
+        let liveActivity = Object.fromEntries(
           Object.entries(state.liveActivity).filter(
             ([sessionID]) =>
               reconciled[sessionID]?.type !== "idle" || ((!checkInactiveTasks || !children.has(sessionID)) && (state.pendingInputs[sessionID]?.length ?? 0) > 0),
           ),
-        ),
-        compactionProgress: Object.fromEntries(
-          Object.entries(state.compactionProgress ?? {}).filter(
-            ([sessionID]) => reconciled[sessionID]?.type !== "idle" || isPendingCompaction(compactRequests.current.get(sessionID)),
+        )
+        for (const [id, confirmed] of Object.entries(reconciled)) {
+          if (!liveActivity[id] && confirmed.type !== "idle" && state.messages[id]) {
+            liveActivity = restoreSessionActivity({ liveActivity, status }, id, state.messages[id])
+          }
+        }
+        return {
+          ...state, status, liveActivity,
+          inactiveSessions: {
+            ...state.inactiveSessions,
+            ...Object.fromEntries(Object.entries(reconciled)
+              .filter(([sessionID, status]) => children.has(sessionID) && (checkInactiveTasks || status.type !== "idle"))
+              .map(([sessionID, status]) => [sessionID, status.type === "idle"])),
+          },
+          compactionProgress: Object.fromEntries(
+            Object.entries(state.compactionProgress ?? {}).filter(
+              ([sessionID]) => reconciled[sessionID]?.type !== "idle" || isPendingCompaction(compactRequests.current.get(sessionID)),
+            ),
           ),
-        ),
-      }))
+        }
+      })
       return targetSessionID ? reconciled[targetSessionID] : undefined
     },
     [client, store],
@@ -2450,10 +2452,14 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         }
         if (!coreHydrated.current)
           statusBootstrapEvents.current.set(event.properties.sessionID, event.properties.status)
-        store.setState((current) => ({
-          ...current,
-          status: { ...current.status, [event.properties.sessionID]: event.properties.status },
-        }))
+        store.setState((current) => {
+          const id = event.properties.sessionID
+          const status = { ...current.status, [id]: event.properties.status }
+          const liveActivity = !current.liveActivity[id] && event.properties.status.type !== "idle" && current.messages[id]
+            ? restoreSessionActivity({ liveActivity: current.liveActivity, status }, id, current.messages[id])
+            : current.liveActivity
+          return { ...current, status, liveActivity }
+        })
         return
       }
       if (event.type === "session.error" && event.properties.sessionID) {
@@ -2574,6 +2580,9 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.step.started") {
+        if (store.getState().messages[event.properties.sessionID]?.some(({ info }) =>
+          info.id === event.properties.assistantMessageID && info.role === "assistant" && info.time.completed !== undefined,
+        )) return
         // Automatic compaction can continue before its completion is painted.
         // Let the UI finish that tail while the next provider turn runs.
         const compact = compactionErrors.current.get(event.properties.sessionID)
@@ -2604,7 +2613,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         })
         store.setState((current) => ({
           ...current,
-          liveActivity: current.liveActivity[event.properties.sessionID]
+          liveActivity: current.liveActivity[event.properties.sessionID]?.assistantMessageID === event.properties.assistantMessageID
             ? {
                 ...current.liveActivity,
                 [event.properties.sessionID]: {
@@ -2705,7 +2714,8 @@ export function AppStateProvider({ input, children, prepared, startup }: {
               mode: event.type === "session.next.reasoning.started" ? "thinking" : "responding",
               retry: undefined,
               streamingParts: new Map(parts).set(key,
-                hidden ? { text: "", ended: true, redacted: true } : previous ?? { text: "" }),
+                hidden ? { text: "", ended: true, redacted: true } :
+                  previous?.unverified ? { ...previous, unverified: false } : previous ?? { text: "" }),
             },
           },
         }))
@@ -2715,13 +2725,24 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         const { sessionID, assistantMessageID, offset, delta, timestamp } = event.properties
         const key = "reasoningID" in event.properties ? `reasoning:${event.properties.reasoningID}` : `text:${event.properties.textID}`
         const current = store.getState()
-        if (!canStreamText(current, event.properties)) return
+        if (!canStreamText(current, event.properties)) {
+          // The connection may have missed the transition to a new turn. A
+          // refresh started before this delta can also lack its latest prefix.
+          if (!current.messages[sessionID]?.some(message => message.info.id === assistantMessageID)) {
+            void loadSession(sessionID, true).catch(() => undefined)
+          }
+          return
+        }
         const activity = current.liveActivity[sessionID] ?? ensureLiveActivity(store, sessionID, timestamp)
         const parts = activity.streamingParts ?? restoredStreamParts(
           undefined, current.messages[sessionID]?.find(message => message.info.id === assistantMessageID),
         )
         const previous = parts?.get(key)
-        const part = appendLiveText(previous, delta, offset)
+        // A delta has no visibility metadata. On reconnect its start may have
+        // been missed, even when offset is zero. Only a start or snapshot can
+        // authorize painting this reasoning block.
+        const unverified = !previous && event.type === "session.next.reasoning.delta"
+        const part = appendLiveText(unverified ? { text: "", unverified: true } : previous, delta, offset)
         if (previous === part && parts === activity.streamingParts) return
         activity.responseLengthRef.current += part.text.length - (previous?.text.length ?? 0)
         activity.fragmentLengths.set(key, part.text.length)
@@ -2732,13 +2753,14 @@ export function AppStateProvider({ input, children, prepared, startup }: {
             [sessionID]: { ...activity, assistantMessageID, streamingParts: new Map(parts).set(key, part) },
           },
         }))
-        if (part.pending?.size && !previous?.pending?.size) {
+        if (unverified || (part.pending?.size && !previous?.pending?.size)) {
           queueMicrotask(async () => {
             // A read started before the gap may have captured an older snapshot.
             await sessionMessageLoads.current.get(sessionID)?.catch(() => undefined)
             if (controller.signal.aborted) return
             const live = store.getState().liveActivity[sessionID]
-            if (live?.assistantMessageID === assistantMessageID && live.streamingParts?.get(key)?.pending?.size) {
+            const block = live?.streamingParts?.get(key)
+            if (live?.assistantMessageID === assistantMessageID && (block?.unverified || block?.pending?.size)) {
               void loadSession(sessionID, true).catch(() => undefined)
             }
           })
@@ -2756,10 +2778,18 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         const saved = reasoning
           ? snapshot.messages[sessionID]?.find(message => message.info.id === assistantMessageID)?.parts.find(part => part.id === id && part.type === "reasoning")
           : undefined
+        const live = snapshot.liveActivity[sessionID]
+        const previous = live?.assistantMessageID === assistantMessageID ? live.streamingParts?.get(key) : undefined
         const hidden = reasoning && (
-          redactedReasoning(metadata) || snapshot.liveActivity[sessionID]?.streamingParts?.get(key)?.redacted === true ||
+          redactedReasoning(metadata) || previous?.redacted === true ||
           (saved?.type === "reasoning" && redactedReasoningPart(saved.metadata))
         )
+        if (reasoning && !hidden && !saved && (!previous || previous.unverified)) {
+          // An end can carry a signature without repeating a hidden start.
+          // Let the authoritative part supply both the text and the visibility.
+          void loadSession(sessionID, true).catch(() => undefined)
+          return
+        }
         const text = hidden ? "" : event.properties.text
         const activity = canStreamText(snapshot, event.properties)
           ? settleLiveActivityFragment(store, sessionID, key, text, timestamp)
@@ -2769,7 +2799,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           // Hold the final fragments until the transcript adopts the durable row at step.ended.
           liveActivity: activity ? {
             ...current.liveActivity,
-            [sessionID]: { ...activity, streamingParts: new Map(activity.streamingParts).set(key, { text, ended: true, redacted: hidden }) },
+            [sessionID]: { ...activity, assistantMessageID, streamingParts: new Map(activity.streamingParts).set(key, { text, ended: true, redacted: hidden }) },
           } : current.liveActivity,
           messages: setProjectedAssistantPartText(
             ensureProjectedAssistantPart(current.messages, current.sessions, sessionID, assistantMessageID, id, kind, timestamp),
@@ -2779,6 +2809,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.tool.input.started") {
+        if (!canStreamText(store.getState(), event.properties)) return
         const activity = ensureLiveActivity(store, event.properties.sessionID, event.properties.timestamp)
         activity.fragmentLengths.set(`tool:${event.properties.callID}`, 0)
         activity.assistantMessageID = event.properties.assistantMessageID
@@ -4978,17 +5009,21 @@ function setCompactionProgress(
   }))
 }
 
-function ensureLiveActivity(store: AppStateStore, sessionID: string, timestamp = Date.now()) {
-  clearInactiveSession(store, sessionID)
-  const existing = store.getState().liveActivity?.[sessionID]
-  if (existing) return existing
-  const activity: SessionLiveActivity = {
+function newLiveActivity(timestamp: number): SessionLiveActivity {
+  return {
     mode: "requesting",
     startedAt: timestamp,
     responseLengthRef: { current: 0 },
     fragmentLengths: new Map(),
     activeTools: new Map(),
   }
+}
+
+function ensureLiveActivity(store: AppStateStore, sessionID: string, timestamp = Date.now()) {
+  clearInactiveSession(store, sessionID)
+  const existing = store.getState().liveActivity?.[sessionID]
+  if (existing) return existing
+  const activity = newLiveActivity(timestamp)
   store.setState((current) => ({
     ...current,
     liveActivity: { ...(current.liveActivity ?? {}), [sessionID]: activity },
@@ -5014,7 +5049,37 @@ function setLiveActivityMode(store: AppStateStore, sessionID: string, mode: Spin
   return next
 }
 
-type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean; redacted?: boolean }
+type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean; redacted?: boolean; unverified?: boolean }
+
+function restoreSessionActivity(
+  state: Pick<AppState, "liveActivity" | "status">,
+  sessionID: string,
+  messages: MessageBundle[],
+) {
+  const activity = state.liveActivity[sessionID]
+  const status = state.status[sessionID]?.type
+  if (!activity && status !== "busy" && status !== "retry") return state.liveActivity
+  const latest = messages.findLast(message => message.info.role === "assistant")
+  if (!latest || latest.info.role !== "assistant") return state.liveActivity
+  const owner = activity?.assistantMessageID
+  // A just-started local turn may not have reached the snapshot yet.
+  if (owner && owner !== latest.info.id && !messages.some(message => message.info.id === owner)) return state.liveActivity
+  if (latest.info.time.completed !== undefined || latest.info.error) {
+    if (!activity?.streamingParts) return state.liveActivity
+    return { ...state.liveActivity, [sessionID]: { ...activity, streamingParts: undefined } }
+  }
+  const previous = owner === latest.info.id ? activity?.streamingParts : undefined
+  const parts = restoredStreamParts(previous, latest)
+  if (activity && owner === latest.info.id && parts === previous) return state.liveActivity
+  return {
+    ...state.liveActivity,
+    [sessionID]: {
+      ...(activity ?? newLiveActivity(latest.info.time.created)),
+      assistantMessageID: latest.info.id,
+      streamingParts: parts,
+    },
+  }
+}
 
 // Reconcile durable UTF-16 prefixes with deltas that arrived before the history read.
 function restoredStreamParts(parts: SessionLiveActivity["streamingParts"], message?: MessageBundle) {
@@ -5025,9 +5090,12 @@ function restoredStreamParts(parts: SessionLiveActivity["streamingParts"], messa
     if (part.type !== "text" && part.type !== "reasoning") continue
     const key = `${part.type}:${part.id}`
     const previous = parts?.get(key)
-    merged.set(key, part.type === "reasoning" && redactedReasoningPart(part.metadata)
-      ? { text: "", redacted: true, ended: true }
-      : appendLiveText(previous, part.text, 0))
+    if (part.type === "reasoning" && redactedReasoningPart(part.metadata)) {
+      merged.set(key, previous?.redacted ? previous : { text: "", redacted: true, ended: true })
+      continue
+    }
+    const visible = previous?.unverified ? { ...previous, unverified: false } : previous
+    merged.set(key, appendLiveText(visible, part.text, 0))
   }
   if (!merged.size) return parts
   for (const [key, part] of parts ?? []) if (!merged.has(key)) merged.set(key, part)
@@ -5049,17 +5117,17 @@ function appendLiveText(previous: LiveTextPart | undefined, delta: string, offse
   if (!Number.isSafeInteger(start) || start < 0 || start + delta.length <= part.text.length) return part
   if (start > part.text.length) {
     if ((part.pending?.get(start)?.length ?? 0) >= delta.length) return part
-    return { text: part.text, pending: new Map(part.pending).set(start, delta) }
+    return { ...part, pending: new Map(part.pending).set(start, delta) }
   }
   let text = part.text + delta.slice(part.text.length - start)
-  if (!part.pending) return { text }
+  if (!part.pending) return { ...part, text }
   const pending = new Map(part.pending)
   for (const [index, chunk] of [...pending].sort((a, b) => a[0] - b[0])) {
     if (index > text.length) break
     text += chunk.slice(text.length - index)
     pending.delete(index)
   }
-  return { text, pending: pending.size ? pending : undefined }
+  return { ...part, text, pending: pending.size ? pending : undefined }
 }
 
 function appendLiveActivityDelta(

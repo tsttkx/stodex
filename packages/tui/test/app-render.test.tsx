@@ -6568,6 +6568,107 @@ for (const arrival of ["history first", "delta first", "during a stale read"]) {
   })
 }
 
+test.each([true, false])("Ctrl+O waits for missing reasoning visibility before painting (hidden=%s)", async hidden => {
+  const current = session("visibility", "Visibility on reconnect")
+  const fallback = agentsFetch()
+  const gate = Promise.withResolvers<void>()
+  let reads = 0
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async handler => { emit = handler; return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === `/api/session/${current.id}/message`) {
+        if (++reads === 1) return Response.json({ data: [], cursor: {} })
+        await gate.promise
+        return Response.json({ data: [{
+          id: "owner", type: "assistant", agent: "general", model: { providerID: "test", id: "model" },
+          time: { created: 1 }, content: [{ id: "r", type: "reasoning", text: "VISIBILITY_MARKER",
+            ...(hidden ? { providerMetadata: { anthropic: { redacted: true } } } : {}) }],
+        }], cursor: {} })
+      }
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !!harness.appState()?.messages[current.id])
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("Showingdetailedtranscript"))
+    const part = { sessionID: current.id, assistantMessageID: "owner", reasoningID: "r", timestamp: Date.now() }
+    emit({ payload: { id: "orphan", type: "session.next.reasoning.delta", properties: { ...part, offset: 0, delta: "VISIBILITY_MARKER" } } })
+    await waitFor(() => reads === 2)
+    expect(await currentFrame(harness)).not.toContain("VISIBILITY_MARKER")
+    emit({ payload: { id: "end", type: "session.next.reasoning.ended", properties: { ...part, text: "VISIBILITY_MARKER" } } })
+    expect(await currentFrame(harness)).not.toContain("VISIBILITY_MARKER")
+    gate.resolve()
+    await waitFor(() => !!harness.appState()?.messages[current.id]?.[0]?.parts.length)
+    if (hidden) {
+      expect(harness.appState()?.messages[current.id]?.[0]?.parts[0]).toMatchObject({ text: "", metadata: { redacted: true } })
+      expect(await currentFrame(harness)).not.toContain("VISIBILITY_MARKER")
+    } else await waitForFrame(harness, frame => frame.includes("VISIBILITY_MARKER"))
+  } finally {
+    gate.resolve()
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
+test("Ctrl+O adopts the current turn from a busy snapshot and ignores late events for the previous turn", async () => {
+  const current = session("owner-recovery", "Resume during generation")
+  const fallback = agentsFetch()
+  const assistant = (id: string, text: string, created: number, completed?: number) => ({
+    id, type: "assistant", agent: "general", model: { providerID: "test", id: "model" },
+    time: { created, completed }, content: [{ type: "reasoning", id: "r", text }],
+  })
+  let history = [assistant("a", "FIRST_PREFIX", 1)]
+  let reconnect = () => {}
+  let emit: (event: GlobalEvent) => void = () => {}
+  const harness = renderTestApp({
+    args: { sessionID: current.id }, trackState: true,
+    events: { subscribe: async (handler, recover) => { emit = handler; reconnect = () => recover?.(); return () => {} } },
+    fetch: async (request, init) => {
+      const value = request instanceof Request ? request : new Request(request, init)
+      const pathname = new URL(value.url).pathname
+      if (pathname === "/session") return Response.json([current])
+      if (pathname === `/session/${current.id}`) return Response.json(current)
+      if (pathname === "/session/status") return Response.json({ [current.id]: { type: "busy" } })
+      if (pathname === `/api/session/${current.id}/message`) return Response.json({ data: history, cursor: {} })
+      return fallback(value)
+    },
+  })
+  try {
+    await waitFor(() => !!harness.appState()?.messages[current.id]?.length)
+    harness.stdin.write("\u000f")
+    await waitForFrame(harness, frame => frame.includes("FIRST_PREFIX"))
+    history = [assistant("a", "FIRST_PREFIX", 1, 2), assistant("b", "NEXT_PREFIX", 3)]
+    reconnect()
+    await waitForFrame(harness, frame => frame.includes("NEXT_PREFIX"))
+    const props = { sessionID: current.id, assistantMessageID: "a", timestamp: Date.now() }
+    emit({ payload: { id: "old-start", type: "session.next.step.started", properties: {
+      ...props, agent: "general", model: { providerID: "test", id: "model" },
+    } } })
+    emit({ payload: { id: "old-delta", type: "session.next.reasoning.delta", properties: {
+      ...props, reasoningID: "r", offset: 12, delta: "STALE",
+    } } })
+    emit({ payload: { id: "old-end", type: "session.next.step.ended", properties: {
+      ...props, finish: "stop", cost: 0, tokens: { input: 1, output: 1, reasoning: 1, cache: { read: 0, write: 0 } },
+    } } })
+    emit({ payload: { id: "new-delta", type: "session.next.reasoning.delta", properties: {
+      ...props, assistantMessageID: "b", reasoningID: "r", offset: 11, delta: "_LIVE",
+    } } })
+    const frame = await waitForFrame(harness, view => view.includes("NEXT_PREFIX_LIVE"))
+    expect(frame).not.toContain("STALE")
+    expect(harness.appState()?.liveActivity[current.id]?.assistantMessageID).toBe("b")
+  } finally {
+    harness.instance.unmount()
+    harness.instance.cleanup()
+  }
+})
+
 test("V2 text deltas paint an unfinished line before completion without reloading history", async () => {
   const current = session("v2-text", "V2 text")
   const fallback = agentsFetch()

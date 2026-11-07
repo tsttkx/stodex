@@ -399,6 +399,9 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
               // An end event may supply a signature without repeating the start event's visibility flag.
               for (const [provider, initial] of Object.entries(match.providerMetadata ?? {})) {
                 if (initial.redacted === true) metadata[provider] = { ...metadata[provider], redacted: true }
+                if (typeof initial.redactedData === "string" && typeof metadata[provider]?.redactedData !== "string") {
+                  metadata[provider] = { ...metadata[provider], redactedData: initial.redactedData }
+                }
               }
               match.providerMetadata = metadata
             }

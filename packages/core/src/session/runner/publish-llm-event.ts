@@ -108,16 +108,26 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
       ? Effect.die("Tool event before assistant step start")
       : Effect.succeed(assistantMessageID)
 
+  const messagePartIDs = new Set<string>()
   const fragments = (
     name: string,
+    usedIDs: Set<string> | undefined,
     ended: (id: string, value: string, providerMetadata?: ProviderMetadata) => Effect.Effect<void>,
   ) => {
-    const chunks = new Map<string, { values: string[]; length: number }>()
+    const chunks = new Map<string, { id: string; values: string[]; length: number }>()
+    const byPart = new Map<string, string[]>()
     const start = (id: string) =>
       Effect.suspend(() => {
         if (chunks.has(id)) return Effect.die(`Duplicate ${name} start: ${id}`)
-        chunks.set(id, { values: [], length: 0 })
-        return Effect.void
+        // A provider may reopen an ID. Each occurrence needs its own
+        // projected part, including when the history is read mid-stream.
+        let partID = id
+        for (let n = 2; usedIDs?.has(partID); n++) partID = `${id}:${n}`
+        usedIDs?.add(partID)
+        const values: string[] = []
+        chunks.set(id, { id: partID, values, length: 0 })
+        byPart.set(partID, values)
+        return Effect.succeed(partID)
       })
     const append = (id: string, value: string) =>
       Effect.suspend(() => {
@@ -126,21 +136,22 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
         const offset = current.length
         current.values.push(value)
         current.length += value.length
-        return Effect.succeed(offset)
+        return Effect.succeed({ id: current.id, offset })
       })
     const end = Effect.fnUntraced(function* (id: string, providerMetadata?: ProviderMetadata) {
       const current = chunks.get(id)
       if (!current) return yield* Effect.die(`${name} end before start: ${id}`)
-      yield* ended(id, current.values.join(""), providerMetadata)
+      yield* ended(current.id, current.values.join(""), providerMetadata)
+      byPart.delete(current.id)
       chunks.delete(id)
     })
     const flush = Effect.fnUntraced(function* () {
       for (const id of chunks.keys()) yield* end(id)
     })
-    return { start, append, end, flush, current: (id: string) => chunks.get(id)?.values.join("") }
+    return { start, append, end, flush, current: (id: string) => byPart.get(id)?.join("") }
   }
 
-  const text = fragments("text", (textID, value) =>
+  const text = fragments("text", messagePartIDs, (textID, value) =>
     Effect.gen(function* () {
       yield* events.publish(SessionEvent.Text.Ended, {
         sessionID: input.sessionID,
@@ -151,7 +162,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
       })
     }),
   )
-  const reasoning = fragments("reasoning", (reasoningID, value, providerMetadata) =>
+  const reasoning = fragments("reasoning", messagePartIDs, (reasoningID, value, providerMetadata) =>
     Effect.gen(function* () {
       yield* events.publish(SessionEvent.Reasoning.Ended, {
         sessionID: input.sessionID,
@@ -163,7 +174,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
       })
     }),
   )
-  const toolInput = fragments("tool input", (callID, value) =>
+  const toolInput = fragments("tool input", undefined, (callID, value) =>
     Effect.gen(function* () {
       const tool = tools.get(callID)
       if (!tool) return yield* Effect.die(`Tool input end before start: ${callID}`)
@@ -265,49 +276,51 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
     switch (event.type) {
       case "step-start":
         return
-      case "text-start":
-        yield* text.start(event.id)
+      case "text-start": {
+        const textID = yield* text.start(event.id)
         yield* events.publish(SessionEvent.Text.Started, {
           sessionID: input.sessionID,
           assistantMessageID: yield* startAssistant(),
           timestamp: yield* timestamp,
-          textID: event.id,
+          textID,
         })
         return
+      }
       case "text-delta": {
-        const offset = yield* text.append(event.id, event.text)
+        const part = yield* text.append(event.id, event.text)
         yield* events.publish(SessionEvent.Text.Delta, {
           sessionID: input.sessionID,
           assistantMessageID: yield* currentAssistantMessageID(),
           timestamp: yield* timestamp,
-          textID: event.id,
+          textID: part.id,
           delta: event.text,
-          offset,
+          offset: part.offset,
         })
         return
       }
       case "text-end":
         yield* text.end(event.id)
         return
-      case "reasoning-start":
-        yield* reasoning.start(event.id)
+      case "reasoning-start": {
+        const reasoningID = yield* reasoning.start(event.id)
         yield* events.publish(SessionEvent.Reasoning.Started, {
           sessionID: input.sessionID,
           assistantMessageID: yield* startAssistant(),
           timestamp: yield* timestamp,
-          reasoningID: event.id,
+          reasoningID,
           providerMetadata: event.providerMetadata,
         })
         return
+      }
       case "reasoning-delta": {
-        const offset = yield* reasoning.append(event.id, event.text)
+        const part = yield* reasoning.append(event.id, event.text)
         yield* events.publish(SessionEvent.Reasoning.Delta, {
           sessionID: input.sessionID,
           assistantMessageID: yield* currentAssistantMessageID(),
           timestamp: yield* timestamp,
-          reasoningID: event.id,
+          reasoningID: part.id,
           delta: event.text,
-          offset,
+          offset: part.offset,
         })
         return
       }

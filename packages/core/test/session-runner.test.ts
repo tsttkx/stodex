@@ -1146,6 +1146,41 @@ const verifyPartialFlushOnInterruption = (kind: FragmentKind) =>
   })
 
 describe("SessionRunnerLLM", () => {
+  it.effect("reopened reasoning blocks have independent live offsets, snapshots and durable parts", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const publisher = createLLMEventPublisher(events, {
+        sessionID, agent: "build", model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("provider") },
+      })
+      const deltas: unknown[] = []
+      const unsubscribe = yield* events.listen(event => Effect.sync(() => {
+        if (event.type === "session.next.reasoning.delta") deltas.push(event.data)
+      }))
+      yield* Effect.addFinalizer(() => unsubscribe)
+      yield* publisher.publish(LLMEvent.reasoningStart({ id: "r", providerMetadata: { anthropic: { redactedData: "opaque" } } }))
+      yield* publisher.publish(LLMEvent.reasoningDelta({ id: "r", text: "first" }))
+      yield* publisher.publish(LLMEvent.reasoningEnd({ id: "r", providerMetadata: { anthropic: { signature: "signed" } } }))
+      yield* publisher.publish(LLMEvent.textStart({ id: "r:2" }))
+      yield* publisher.publish(LLMEvent.textDelta({ id: "r:2", text: "interlude" }))
+      yield* publisher.publish(LLMEvent.reasoningStart({ id: "r" }))
+      yield* publisher.publish(LLMEvent.reasoningDelta({ id: "r", text: "中😀" }))
+      yield* publisher.publish(LLMEvent.reasoningDelta({ id: "r", text: "tail" }))
+      const durable = (yield* session.context(sessionID)).findLast(message => message.type === "assistant")!
+      const content = [
+        { id: "r", type: "reasoning", text: "first", providerMetadata: { anthropic: { redactedData: "opaque", signature: "signed" } } },
+        { id: "r:2", type: "text", text: "interlude" },
+        { id: "r:3", type: "reasoning", text: "中😀tail" },
+      ]
+      expect(publisher.snapshot(durable).content).toMatchObject(content)
+      expect(deltas).toMatchObject([
+        { reasoningID: "r", offset: 0 }, { reasoningID: "r:3", offset: 0 }, { reasoningID: "r:3", offset: 3 },
+      ])
+      yield* publisher.flush()
+      expect((yield* session.context(sessionID)).at(-1)).toMatchObject({ content })
+    }),
+  )
   it.effect("message page rechecks its unfinished durable row when the live owner ends during the read", () =>
     Effect.gen(function* () {
       yield* setup

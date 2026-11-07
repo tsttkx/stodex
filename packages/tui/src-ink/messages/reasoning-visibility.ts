@@ -2,7 +2,10 @@
 export function redactedReasoning(metadata: unknown): boolean {
   if (!metadata || typeof metadata !== "object") return false
   return ("redacted" in metadata && metadata.redacted === true) || Object.values(metadata).some(
-    (value: unknown) => value !== null && typeof value === "object" && "redacted" in value && value.redacted === true,
+    (value: unknown) => value !== null && typeof value === "object" && (
+      ("redacted" in value && value.redacted === true) ||
+      ("redactedData" in value && typeof value.redactedData === "string")
+    ),
   )
 }
 
