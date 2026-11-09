@@ -92,7 +92,7 @@ export type MessageBundle = {
   contextSummary?: string
   contextTranscriptPath?: string
   contextRecent?: string
-  contextTokenEstimate?: { before: number; after: number }
+  contextTokenEstimate?: import("@stodex-ai/schema/session-message").Compaction["tokenEstimate"]
 }
 
 export type SpinnerMode = "tool-input" | "tool-use" | "responding" | "thinking" | "requesting"

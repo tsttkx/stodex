@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { CompactionDecision } from "./session-message"
 
 export type ContextColor =
   | "promptBorder"
@@ -81,6 +82,8 @@ export type ContextData = {
     skillFrontmatter: Array<{ name: string; source: string; tokens: number }>
   }
   readonly autoCompactThreshold?: number
+  readonly lastCompaction?: CompactionDecision
+  readonly previousUsageModel?: string
   readonly isAutoCompactEnabled: boolean
   readonly messageBreakdown?: ContextMessageBreakdown
   readonly apiUsage: {
@@ -176,6 +179,8 @@ export const ContextReport = Schema.Struct({
     }),
   ),
   autoCompactThreshold: Schema.optional(Schema.Finite),
+  lastCompaction: Schema.optional(CompactionDecision),
+  previousUsageModel: Schema.optional(Schema.String),
   isAutoCompactEnabled: Schema.Boolean,
   messageBreakdown: Schema.optional(Breakdown),
   apiUsage: Schema.NullOr(

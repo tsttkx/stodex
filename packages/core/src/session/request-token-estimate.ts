@@ -6,11 +6,15 @@ import { Token } from "../util/token"
 // Encoded byte length is unrelated to visual tokens and must not be tokenized.
 export const IMAGE_TOKEN_ALLOWANCE = 4096
 
-export function estimateRequestTokens(request: Pick<LLMRequest, "system" | "messages" | "tools">) {
+export function estimateRequestTokens(request: Pick<LLMRequest, "system" | "messages" | "tools" | "responseFormat">) {
   let media = 0
   const messages = request.messages.map((message) => ({
-    ...message,
+    id: message.id,
+    role: message.role,
     content: message.content.map((part) => {
+      // Providers tokenize the reasoning, not its transport encoding. The
+      // original part (including its signature) must still be sent intact.
+      if (part.type === "reasoning") return { type: part.type, text: part.text }
       if (part.type === "media" && part.mediaType.startsWith("image/")) {
         media += IMAGE_TOKEN_ALLOWANCE
         return { ...part, data: "[image]" }
@@ -20,8 +24,9 @@ export function estimateRequestTokens(request: Pick<LLMRequest, "system" | "mess
       media += result.images * IMAGE_TOKEN_ALLOWANCE
       return { ...part, result: result.value }
     }),
+    native: message.native,
   }))
-  return Token.estimate(JSON.stringify({ system: request.system, messages, tools: request.tools })) + media
+  return Token.estimate(JSON.stringify({ system: request.system, messages, tools: request.tools, responseFormat: request.responseFormat })) + media
 }
 
 export function estimateToolResultTokens(result: ToolResultValue) {

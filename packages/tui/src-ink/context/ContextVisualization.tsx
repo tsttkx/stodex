@@ -8,6 +8,13 @@ import type { ContextData } from "./types"
 const RESERVED_CATEGORY_NAME = "Autocompact buffer"
 const SOURCE_DISPLAY_ORDER = ["Project", "User", "Managed", "Plugin", "Custom", "Built-in"]
 
+function formatLastCompaction(decision: NonNullable<ContextData["lastCompaction"]>) {
+  const reason = decision.trigger === "overflow" ? "provider reported context overflow" : "input crossed the threshold"
+  const count = decision.source === "provider-count" ? "provider count" : "estimate"
+  const previous = decision.previousInput === undefined ? "" : `\nPrevious input: ${decision.previousInput.toLocaleString("en-US")} · change ${(decision.projectedInput - decision.previousInput).toLocaleString("en-US", { signDisplay: "always" })}`
+  return `Last auto-compact: ${reason}\nNext input ${count}: ${decision.projectedInput.toLocaleString("en-US")} · threshold ${decision.threshold.toLocaleString("en-US")}${previous}`
+}
+
 function groupBySource<T extends { source: string; tokens: number }>(items: T[]) {
   const groups = new Map<string, T[]>()
   items.forEach((item) => groups.set(item.source, [...(groups.get(item.source) ?? []), item]))
@@ -89,8 +96,9 @@ export function ContextVisualization({
           <Text dimColor>{data.model}</Text>
           {data.modelID ? <Text dimColor>{data.modelID}</Text> : null}
           <Text dimColor>
-            {formatTokens(data.totalTokens)}/{formatTokens(data.rawMaxTokens)} tokens ({data.percentage}%)
+            {data.rawMaxTokens > 0 ? `${!data.apiUsage || data.previousUsageModel ? "~" : ""}${formatTokens(data.totalTokens)}/${formatTokens(data.rawMaxTokens)} tokens (${data.percentage}%)` : "Context window: unknown"}
           </Text>
+          {data.previousUsageModel ? <Text dimColor>Last input measured on {data.previousUsageModel}</Text> : null}
           {data.contextInfo?.source === "fallback" ? (
             <>
               <Text dimColor>Local budget</Text>
@@ -139,6 +147,11 @@ export function ContextVisualization({
           ) : null}
         </Box>
       </Box>
+
+      {data.autoCompactThreshold !== undefined ? (
+        <Text dimColor>Auto-compact threshold: {data.autoCompactThreshold.toLocaleString("en-US")} tokens</Text>
+      ) : null}
+      {data.lastCompaction ? <Text dimColor>{formatLastCompaction(data.lastCompaction)}</Text> : null}
 
       <Box flexDirection="column" marginLeft={-1}>
         {data.mcpTools.length > 0 ? (

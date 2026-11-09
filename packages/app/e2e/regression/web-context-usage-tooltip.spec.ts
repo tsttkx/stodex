@@ -51,7 +51,7 @@ for (const scenario of ["known", "missing model", "unknown usage"] as const) {
     page.on("request", (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) return
       const pathname = new URL(request.url()).pathname
-      if (pathname === `/api/session/${sessionID}/runtime/open`) return
+      if (pathname === `/api/session/${sessionID}/runtime/open` || pathname === `/web/session/${sessionID}/connect`) return
       mutations.push(`${request.method()} ${pathname}`)
     })
     await page.addInitScript(() =>
@@ -68,21 +68,13 @@ for (const scenario of ["known", "missing model", "unknown usage"] as const) {
           "Context accounting response complete.",
         )
       }
-      await page.getByRole("button", { name: "View context usage", exact: true }).hover()
-      const tooltip = page.locator('[data-component="tooltip-v2"]').filter({ hasText: "Total Tokens" })
+      const indicator = page.getByRole("button", { name: "View context usage", exact: true })
+      await expect(indicator).toBeVisible()
+      await indicator.hover()
+      const tooltip = page.locator(".web-composer-context-tooltip")
       await expect(tooltip).toBeVisible()
-      await expect(tooltip.getByText("Total Cost", { exact: true }).locator("..")).toHaveText("Total Cost$1.25")
-      await expect(tooltip.getByText("Total Tokens", { exact: true }).locator("..")).toHaveText("Total Tokens447.7k")
-      await expect(tooltip.getByText("Usage", { exact: true }).locator("..")).toHaveText(
-        scenario === "known" ? "Usage13%" : "Usage—",
-      )
-      await expect(tooltip.getByText("Context", { exact: true }).locator("..")).toHaveText(
-        scenario === "known"
-          ? "Context36.3k / 272k"
-          : scenario === "missing model"
-            ? "Context36.3k / —"
-            : "Context— / —",
-      )
+      await expect(tooltip).toContainText(scenario === "known" ? "12% used" : "— used")
+      await expect(tooltip).toContainText(`Used ${scenario === "unknown usage" ? "—" : "33.3k"} tokens, of ${scenario === "known" ? "272k" : "—"}`)
       await expect(tooltip).not.toContainText("165%")
       if (!reload)
         await testInfo.attach(`context-tooltip-${scenario}`, {
@@ -90,6 +82,11 @@ for (const scenario of ["known", "missing model", "unknown usage"] as const) {
           contentType: "image/png",
         })
       await page.mouse.move(0, 0)
+      await indicator.click()
+      const panel = page.getByRole("tabpanel").filter({ hasText: "Total Tokens" })
+      await expect(panel.getByText("Total Cost", { exact: true }).locator("..")).toHaveText("Total Cost$1.25")
+      await expect(panel.getByText("Total Tokens", { exact: true }).locator("..")).toHaveText("Total Tokens447.7k")
+      await indicator.click()
     }
     expect(mutations).toEqual([])
   })

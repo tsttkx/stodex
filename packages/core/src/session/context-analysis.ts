@@ -5,6 +5,7 @@ import { contextBudget } from "@stodex-ai/schema/context-budget"
 import type { Schema } from "effect"
 import type { SessionV1 } from "@stodex-ai/schema/v1/session"
 import type { SessionContext } from "@stodex-ai/schema/session-context"
+import type { Compaction } from "@stodex-ai/schema/session-message"
 import type { ConfigV1 } from "../v1/config/config"
 import type { MemoryFileInfo } from "../memory/panel-types"
 import type {
@@ -19,13 +20,13 @@ import type {
 type MessageBundle = Schema.Codec.Encoded<typeof SessionV1.WithParts> & {
   contextSummary?: string
   contextRecent?: string
-  contextTokenEstimate?: { before: number; after: number }
+  contextTokenEstimate?: Compaction["tokenEstimate"]
 }
 type SessionContextRequest = SessionContext.Request
 type Config = ConfigV1.Info
 type Path = { home: string; config: string; worktree: string; directory: string }
 type Agent = { name: string; description?: string; native?: boolean; hidden?: boolean; mode: string }
-type Model = { id: string; limit: { context: number; input?: number; output?: number }; autoCompactTokens?: number }
+type Model = { id: string; providerID?: string; limit: { context: number; input?: number; output?: number }; autoCompactTokens?: number }
 type ToolListItem = { id: string; description: string; parameters: unknown; server?: string }
 
 const AUTOCOMPACT_BUFFER_NAME = "Autocompact buffer"
@@ -173,8 +174,9 @@ export async function analyzeContext(input: {
     rawMemoryFiles.reduce((sum, file) => sum + file.tokens, 0) +
     rawMcpTools.filter((tool) => tool.isLoaded).reduce((sum, tool) => sum + tool.tokens, 0) +
     rawSkills.reduce((sum, skill) => sum + skill.tokens, 0)
-  const totalTokens = apiUsage ? apiTotal : estimatedTotal
-  const scale = apiUsage && estimatedTotal > apiTotal ? apiTotal / estimatedTotal : 1
+  const retained = input.messages[boundary]?.contextTokenEstimate
+  const totalTokens = apiUsage ? apiTotal : retained?.after ?? estimatedTotal
+  const scale = estimatedTotal > totalTokens ? totalTokens / estimatedTotal : 1
   const initialBreakdown = scaleBreakdown(rawBreakdown, scale)
   const initialSystemPromptTokens = Math.floor(rawSystemPromptTokens * scale)
   const initialSystemToolsTokens = Math.floor(rawSystemToolsTokens * scale)
@@ -386,6 +388,10 @@ export async function analyzeContext(input: {
           }
         : undefined,
     autoCompactThreshold,
+    lastCompaction: retained?.decision,
+    previousUsageModel: lastUsage?.info.role === "assistant" && input.model &&
+      (lastUsage.info.modelID !== input.model.id || (input.model.providerID && input.model.providerID !== lastUsage.info.providerID))
+      ? `${lastUsage.info.providerID}/${lastUsage.info.modelID}` : undefined,
     isAutoCompactEnabled: autoCompactEnabled,
     messageBreakdown,
     apiUsage,

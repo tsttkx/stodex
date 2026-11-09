@@ -8,7 +8,7 @@ import { SessionV1 } from "@stodex-ai/core/v1/session"
 export type DisplayMessage = SessionV1.WithParts & {
   contextSummary?: string
   contextRecent?: string
-  contextTokenEstimate?: { before: number; after: number }
+  contextTokenEstimate?: SessionMessage.Compaction["tokenEstimate"]
 }
 
 /** Wire compatibility for terminal commands that still return a V1 message envelope. */

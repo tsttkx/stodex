@@ -14,6 +14,23 @@ import type { MessageBundle } from "../src-ink/state"
 import { MessageResponse } from "../src-ink/message-response"
 import { adaptSessionMessages } from "../src-ink/state"
 
+test("the rendered context report distinguishes measured usage, retained input and a provider overflow", async () => {
+  const boundary = adaptSessionMessages([{
+    type: "compaction", id: "compact", reason: "auto", summary: "Preserve the task", recent: "",
+    time: { created: 1 }, tokenEstimate: { before: 175900, after: 21000, decision: {
+      trigger: "overflow", source: "usage-delta", threshold: 231200, previousInput: 175785, projectedInput: 175900,
+    } },
+  }], undefined)
+  const data = await analyzeContext({
+    messages: boundary, model: model(272000), modelName: "Current", agents: [], memoryFiles: [], skills: [], tools: [],
+  })
+  const text = render(<ContextVisualization data={data} />, 145).replace(/\s/g, "")
+  expect(text).toContain("~21k/272ktokens(8%)")
+  expect(text).toContain("Lastauto-compact:providerreportedcontextoverflow")
+  expect(text).toContain("Nextinputestimate:175,900·threshold231,200")
+  expect(text).toContain("Previousinput:175,785·change+115")
+})
+
 test("context UI keeps the current model budget while using the request snapshot for usage", async () => {
   const input = {
     messages: [assistantMessage("session", 50_000, 0)],
@@ -237,7 +254,7 @@ test("context analysis keeps the CCB narrow grid dimensions and handles a missin
   expect(missing.gridRows.flat()).toHaveLength(25)
   const missingOutput = render(<ContextVisualization data={missing} />, 40)
   expect(missingOutput.replace(/\s/g, "")).toContain("Nomodel")
-  expect(missingOutput.replace(/\s/g, "")).toContain("0/0tokens(0%)")
+  expect(missingOutput.replace(/\s/g, "")).toContain("Contextwindow:unknown")
   expectGridRowsContiguous(missingOutput, missing.gridRows.length)
 })
 

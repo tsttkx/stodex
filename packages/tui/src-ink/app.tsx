@@ -3007,7 +3007,9 @@ function StatusLineInner({
   })
   const used = estimated ? (contextMessage?.contextTokenEstimate?.after ?? contextEstimate)
     : contextMessage?.info.role === "assistant"
-      ? contextMessage.info.tokens.input + contextMessage.info.tokens.cache.read + contextMessage.info.tokens.cache.write : 0
+      ? contextMessage.info.tokens.input + contextMessage.info.tokens.cache.read + contextMessage.info.tokens.cache.write : undefined
+  const previousModel = contextMessage?.info.role === "assistant" && model &&
+    (contextMessage.info.modelID !== model.modelID || contextMessage.info.providerID !== model.providerID)
   const busy = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     const status = target ? state.status?.[target] : undefined
@@ -3096,7 +3098,7 @@ function StatusLineInner({
         ) : null}
         {parts.length > 0 ? <Text wrap="truncate"><Byline>{parts}</Byline></Text> : <Text> </Text>}
       </Box>
-      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated} localBudget={model?.model.contextInfo?.source === "fallback"} />}
+      {!child && <ContextProgress used={used} limit={model?.model.limit.context ?? 0} estimated={estimated || Boolean(previousModel)} localBudget={model?.model.contextInfo?.source === "fallback"} />}
     </Box>
   )
 }

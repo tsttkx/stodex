@@ -60,7 +60,8 @@ describe("getSessionContext", () => {
     const ctx = getSessionContext(messages, providers)
 
     expect(ctx?.message.id).toBe("a2")
-    expect(ctx?.usage).toBe(50)
+    expect(ctx?.usage).toBe(35)
+    expect(ctx?.total).toBe(350)
     expect(ctx?.providerLabel).toBe("OpenAI")
     expect(ctx?.modelLabel).toBe("GPT-4.1")
   })
@@ -114,13 +115,20 @@ describe("getSessionContext", () => {
       { id: "p-1", models: { [modelID]: { name: "Custom model", limit: { context: 100 } } } },
     ])
     expect(declared?.modelLabel).toBe("Custom model")
-    expect(declared?.usage).toBe(50)
+    expect(declared?.usage).toBe(40)
   })
 
   test("returns undefined when inputs are undefined", () => {
     const ctx = getSessionContext(undefined, undefined)
 
     expect(ctx).toBeUndefined()
+  })
+
+  test("a selected model uses its own window and labels the previous model's input as estimated", () => {
+    const previous = assistant("last", { input: 297, output: 90, reasoning: 25, read: 175488, write: 0 }, 1)
+    const providers = [{ id: "openai", models: { "gpt-4.1": { limit: { context: 272000 } }, other: { limit: { context: 1000000 } } } }]
+    expect(getSessionContext([previous], providers)).toMatchObject({ total: 175785, usage: 65, estimated: false })
+    expect(getSessionContext([previous], providers, { providerID: "openai", id: "other" })).toMatchObject({ total: 175785, usage: 18, estimated: true })
   })
 
   test("computes stored session token totals", () => {

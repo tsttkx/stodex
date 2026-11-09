@@ -109,6 +109,8 @@ import { tmpdir } from "./fixture/tmpdir"
 import { settleTool } from "./lib/tool"
 
 const requests: LLMRequest[] = []
+const countedRequests: LLMRequest[] = []
+let nativeInputCount: number | undefined
 type LLMStreamOptions = Parameters<LLMClientShape["stream"]>[1]
 let response: LLMEvent[] = []
 let responses: LLMEvent[][] | undefined
@@ -145,6 +147,10 @@ const client = Layer.succeed(
   LLMClient.Service,
   LLMClient.Service.of({
     prepare: () => Effect.die("unused"),
+    countInputTokens: request => Effect.sync(() => {
+      countedRequests.push(request)
+      return nativeInputCount
+    }),
     stream: ((request: LLMRequest, options?: LLMStreamOptions) => {
       const compile = compileRequests
       if (!compile) requests.push(request)
@@ -798,6 +804,8 @@ const setup = Effect.gen(function* () {
   response = []
   snapshotCapture = Effect.succeed(undefined)
   requests.length = 0
+  countedRequests.length = 0
+  nativeInputCount = undefined
   systemBaseline = "Initial context"
   systemRemoved = false
   systemUnavailable = false
@@ -6565,12 +6573,8 @@ describe("SessionRunnerLLM", () => {
       expect(boundary.summary).toContain("Current implementation state is preserved from Session Memory.")
       expect(boundary.recent).toContain('"type":"session-memory-recent-v1"')
       expect(boundary.tokenEstimate).toEqual({
-        before: Token.estimate(
-          JSON.stringify({ system: original.system, messages: toLLMMessages(before, model), tools: original.tools }),
-        ),
-        after: Token.estimate(
-          JSON.stringify({ system: original.system, messages: toLLMMessages(compacted, model), tools: original.tools }),
-        ),
+        before: estimateRequestTokens({ ...original, messages: toLLMMessages(before, model) }),
+        after: estimateRequestTokens({ ...original, messages: toLLMMessages(compacted, model) }),
       })
       expect(boundary.tokenEstimate!.after).toBeLessThan(boundary.tokenEstimate!.before)
 
@@ -8787,6 +8791,78 @@ describe("SessionRunnerLLM", () => {
         expect(requests.at(-1)?.system.filter((part) => part.text === "Initial context")).toHaveLength(1)
       }), 30_000)
 
+  it.effect("a 65% measured input and a small tool result continue without compacting encrypted history", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      currentModel = Model.make({
+        provider: "fake", id: "astra",
+        route: OpenAIChat.route.with({ limits: { context: 272_000, autoCompactTokens: 231_200 } }),
+      })
+      responses = [
+        [
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.reasoningStart({ id: "reasoning" }),
+          LLMEvent.reasoningEnd({ id: "reasoning", providerMetadata: { openai: { reasoningEncryptedContent: "A".repeat(303_308) } } }),
+          LLMEvent.toolCall({ id: "small-call", name: "echo", input: { text: "done" } }),
+          LLMEvent.stepFinish({ index: 0, reason: "tool-calls", usage: {
+            inputTokens: 175_785, nonCachedInputTokens: 297, cacheReadInputTokens: 175_488,
+            outputTokens: 115, reasoningTokens: 25,
+          } }),
+          LLMEvent.finish({ reason: "tool-calls" }),
+        ],
+        fragmentFixture("text", "follow-up", ["Continue verified work"]).completeEvents,
+        fragmentFixture("text", "unexpected-extra-turn", ["Done"]).completeEvents,
+      ]
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "prior history ".repeat(46_000) }), resume: false })
+      yield* session.resume(sessionID)
+      expect(requests.map(request => request.querySource)).toEqual(["repl_main_thread", "repl_main_thread"])
+      expect(countedRequests).toHaveLength(0)
+      expect(JSON.stringify(requests[1]!.messages)).toContain("A".repeat(303_308))
+      const latest = (yield* session.context(sessionID)).find(message => message.type === "assistant")
+      expect(latest).toMatchObject({ inputBasis: { prefixLength: expect.any(Number), prefixHash: expect.stringMatching(/^[a-f0-9]{64}$/) } })
+    }), 30_000)
+
+  for (const [previousInput, counted, shouldCompact] of [
+    [160_100, 159_999, false], [160_100, 160_000, false], [159_900, 160_001, true], [160_100, undefined, true],
+  ] as const) {
+    it.effect(`near the threshold, native count ${counted} with previous input ${previousInput} yields compact=${shouldCompact}`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* SessionV2.Service
+        currentModel = Model.make({
+          provider: "fake", id: "calibrated",
+          route: OpenAIChat.route.with({ limits: { context: 200_000, autoCompactTokens: 160_000 } }),
+        })
+        response = [
+          LLMEvent.stepStart({ index: 0 }), LLMEvent.textStart({ id: "first" }), LLMEvent.textDelta({ id: "first", text: "First reply" }),
+          LLMEvent.textEnd({ id: "first" }),
+          LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: previousInput, nonCachedInputTokens: previousInput, outputTokens: 3 } }),
+          LLMEvent.finish({ reason: "stop" }),
+        ]
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Original task" }), resume: false })
+        yield* session.resume(sessionID)
+        expect(countedRequests).toHaveLength(0)
+        yield* replaySessionProjection(sessionID)
+        requests.length = 0
+        nativeInputCount = counted
+        const answer = fragmentFixture("text", "answer", ["Done"]).completeEvents
+        responses = shouldCompact ? [fragmentFixture("text", "summary", ["## Goal\n- Preserve original task"]).completeEvents, answer] : [answer]
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue" }), resume: false })
+        yield* session.resume(sessionID)
+        expect(countedRequests).toHaveLength(1)
+        expect(requests.map(request => request.querySource)).toEqual(shouldCompact ? ["compact", "repl_main_thread"] : ["repl_main_thread"])
+        if (!shouldCompact) return
+        yield* replaySessionProjection(sessionID)
+        expect((yield* session.context(sessionID))[0]).toMatchObject({
+          type: "compaction", tokenEstimate: { decision: {
+            trigger: "threshold", threshold: 160_000, previousInput,
+            projectedInput: counted ?? expect.any(Number), source: counted === undefined ? "usage-delta" : "provider-count",
+          } },
+        })
+      }), 30_000)
+  }
+
   it.effect("uses provider usage as the OMP compaction floor and resets it at the summary boundary", () =>
     Effect.gen(function* () {
       yield* setup
@@ -8994,7 +9070,7 @@ describe("SessionRunnerLLM", () => {
       expect(userTexts(requests[1]).at(-1)).toContain("## Goal")
       expect(userTexts(requests[2])[0]).toContain("## Objective\n- Recover overflow")
       expect(yield* session.context(sessionID)).toMatchObject([
-        { type: "compaction", summary: "## Objective\n- Recover overflow" },
+        { type: "compaction", summary: "## Objective\n- Recover overflow", tokenEstimate: { decision: { trigger: "overflow" } } },
         { type: "assistant", finish: "stop" },
       ])
       yield* replaySessionProjection(sessionID)

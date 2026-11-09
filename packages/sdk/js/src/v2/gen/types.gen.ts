@@ -1283,6 +1283,11 @@ export type GlobalEvent = {
           finish: string
           cost: number
           usageKnown?: boolean
+          inputBasis?: {
+            prefixLength: number
+            prefixHash: string
+            variableTokens: number
+          }
           costKnown?: boolean
           tokens: {
             input: number
@@ -1524,6 +1529,13 @@ export type GlobalEvent = {
           tokenEstimate?: {
             before: number
             after: number
+            decision?: {
+              trigger: "threshold" | "overflow"
+              source: "estimated" | "usage-delta" | "provider-count"
+              threshold: number
+              projectedInput: number
+              previousInput?: number
+            }
           }
           transcriptPath?: string
           discoveredTools?: Array<string>
@@ -3657,6 +3669,14 @@ export type ContextReport = {
     }>
   }
   autoCompactThreshold?: number
+  lastCompaction?: {
+    trigger: "threshold" | "overflow"
+    source: "estimated" | "usage-delta" | "provider-count"
+    threshold: number
+    projectedInput: number
+    previousInput?: number
+  }
+  previousUsageModel?: string
   isAutoCompactEnabled: boolean
   messageBreakdown?: {
     toolCallTokens: number
@@ -4430,6 +4450,11 @@ export type SessionMessageAssistant = {
   finish?: string
   cost?: number
   usageKnown?: boolean
+  inputBasis?: {
+    prefixLength: number
+    prefixHash: string
+    variableTokens: number
+  }
   costKnown?: boolean
   tokens?: {
     input: number
@@ -4452,6 +4477,13 @@ export type SessionMessageCompaction = {
   tokenEstimate?: {
     before: number
     after: number
+    decision?: {
+      trigger: "threshold" | "overflow"
+      source: "estimated" | "usage-delta" | "provider-count"
+      threshold: number
+      projectedInput: number
+      previousInput?: number
+    }
   }
   id: string
   metadata?: {
@@ -5201,6 +5233,11 @@ export type SyncEventSessionNextStepEnded = {
       finish: string
       cost: number
       usageKnown?: boolean
+      inputBasis?: {
+        prefixLength: number
+        prefixHash: string
+        variableTokens: number
+      }
       costKnown?: boolean
       tokens: {
         input: number
@@ -5495,6 +5532,13 @@ export type SyncEventSessionNextCompactionEnded = {
       tokenEstimate?: {
         before: number
         after: number
+        decision?: {
+          trigger: "threshold" | "overflow"
+          source: "estimated" | "usage-delta" | "provider-count"
+          threshold: number
+          projectedInput: number
+          previousInput?: number
+        }
       }
       transcriptPath?: string
       discoveredTools?: Array<string>
@@ -6795,6 +6839,11 @@ export type SessionNextStepEnded = {
     finish: string
     cost: number
     usageKnown?: boolean
+    inputBasis?: {
+      prefixLength: number
+      prefixHash: string
+      variableTokens: number
+    }
     costKnown?: boolean
     tokens: {
       input: number
@@ -7131,6 +7180,13 @@ export type SessionNextCompactionEnded = {
     tokenEstimate?: {
       before: number
       after: number
+      decision?: {
+        trigger: "threshold" | "overflow"
+        source: "estimated" | "usage-delta" | "provider-count"
+        threshold: number
+        projectedInput: number
+        previousInput?: number
+      }
     }
     transcriptPath?: string
     discoveredTools?: Array<string>
@@ -9348,6 +9404,11 @@ export type EventSessionNextStepEnded = {
     finish: string
     cost: number
     usageKnown?: boolean
+    inputBasis?: {
+      prefixLength: number
+      prefixHash: string
+      variableTokens: number
+    }
     costKnown?: boolean
     tokens: {
       input: number
@@ -9607,6 +9668,13 @@ export type EventSessionNextCompactionEnded = {
     tokenEstimate?: {
       before: number
       after: number
+      decision?: {
+        trigger: "threshold" | "overflow"
+        source: "estimated" | "usage-delta" | "provider-count"
+        threshold: number
+        projectedInput: number
+        previousInput?: number
+      }
     }
     transcriptPath?: string
     discoveredTools?: Array<string>

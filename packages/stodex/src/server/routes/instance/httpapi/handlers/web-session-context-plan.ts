@@ -115,9 +115,9 @@ export const webSessionContextPlanHandlers = HttpApiBuilder.group(InstanceHttpAp
             display: true,
           })
         : []
-      const effective = request
-        ? (all[ProviderV2.ID.make(request.model.providerID)]?.models[ModelV2.ID.make(request.model.modelID)] ?? model)
-        : model
+      const effective = model ?? (request
+        ? all[ProviderV2.ID.make(request.model.providerID)]?.models[ModelV2.ID.make(request.model.modelID)]
+        : undefined)
       const tools =
         model && selected
           ? yield* Effect.gen(function* () {
@@ -160,7 +160,7 @@ export const webSessionContextPlanHandlers = HttpApiBuilder.group(InstanceHttpAp
             request,
             model: effective,
             modelName: effective?.name ?? request?.model.modelID ?? "No model",
-            modelID: request?.model.modelID ?? effective?.id,
+            modelID: effective?.id ?? request?.model.modelID,
             agents: agentList,
             memoryFiles: memory.files,
             skills,

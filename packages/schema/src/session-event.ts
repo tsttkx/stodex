@@ -333,6 +333,7 @@ export namespace Step {
       cost: Schema.Finite,
       // Older events and providers without usage cannot distinguish missing values from zero.
       usageKnown: Schema.Boolean.pipe(optional),
+      inputBasis: SessionMessage.Assistant.fields.inputBasis,
       costKnown: Schema.Boolean.pipe(optional),
       tokens: Schema.Struct({
         input: Schema.Finite,

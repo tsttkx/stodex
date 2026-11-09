@@ -69,6 +69,7 @@ test("a selected model supplies context limits while the previous request remain
   expect(current.messageBreakdown).toEqual(historical.messageBreakdown)
   expect(current.totalTokens).toBe(historical.totalTokens)
   expect(current.apiUsage).toEqual(historical.apiUsage)
+  expect(current.previousUsageModel).toBe("deepseek/deepseek-flash")
   expect(fixture.request).toEqual(previous)
 })
 
@@ -128,4 +129,22 @@ test("post-compaction metadata-only analysis also uses current model limits", as
   expect(data.rawMaxTokens).toBe(1_048_576)
   expect(data.autoCompactThreshold).toBe(891_290)
   expect(data.messageBreakdown?.userMessageTokens).toBe(0)
+})
+
+test("the latest durable compaction explains the trigger and reports estimated retained input until the next measured response", async () => {
+  const fixture = input()
+  const decision = { trigger: "threshold", source: "provider-count", previousInput: 175785, projectedInput: 232000, threshold: 231200 } as const
+  const boundary = {
+    ...fixture.messages[0]!, contextSummary: "Verified summary",
+    contextTokenEstimate: { before: 232000, after: 21000, decision },
+  }
+  const compacted = await analyzeContext({ ...fixture, messages: [...fixture.messages, boundary] })
+  expect(compacted.lastCompaction).toEqual(decision)
+  expect(compacted.totalTokens).toBe(21000)
+  expect(compacted.apiUsage).toBeNull()
+  const continued = await analyzeContext({ ...fixture, messages: [boundary, ...fixture.messages] })
+  expect(continued.totalTokens).toBe(14797)
+  expect(continued.lastCompaction).toEqual(decision)
+  const historical = await analyzeContext({ ...fixture, messages: [boundary, { ...boundary, contextTokenEstimate: undefined }] })
+  expect(historical.lastCompaction).toBeUndefined()
 })

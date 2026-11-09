@@ -150,11 +150,17 @@ for (const action of ["Enter", "Send"] as const) {
     const requests: string[] = []
     await page.route(/\/web\/session\/context(?:\?.*)?$/, (route) => {
       requests.push(route.request().url())
-      return route.fulfill({ json: report })
+      return route.fulfill({ json: {
+        ...report, autoCompactThreshold: 850,
+        lastCompaction: { trigger: action === "Enter" ? "threshold" : "overflow", source: "provider-count", threshold: 850, projectedInput: 875, previousInput: 650 },
+      } })
     })
     await submit(page, "/context all", action)
     const output = page.locator('[data-component="web-context-report"]')
     await expect(output).toContainText("Context fixture")
+    await expect(output).toContainText(action === "Enter" ? "input crossed the threshold" : "provider reported context overflow")
+    await expect(output).toContainText("Next input provider count: 875")
+    await expect(output).toContainText("Previous input: 650 · change +225")
     await expect(output).toContainText("actual-project-skill")
     await expect(output).toContainText("STODEX.md")
     expect(new URL(requests[0]!).searchParams.get("sessionID")).toBe(sessionID)

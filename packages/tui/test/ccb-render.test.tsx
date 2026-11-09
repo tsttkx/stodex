@@ -130,6 +130,9 @@ test("context progress keeps dotted partial cells and the current grayscale pale
 })
 
 test("context progress identifies a fallback window as a local budget", () => {
+  const unknown = stripAnsi(renderRaw(<ContextProgress limit={100_000} />))
+  expect(unknown).toContain("—")
+  expect(unknown).not.toContain("0%")
   const output = stripAnsi(renderRaw(<ContextProgress used={32_768} limit={65_536} localBudget />))
   expect(output.replace(/\s/g, "")).toContain("50%localbudget")
   expect(stripAnsi(renderRaw(<ContextProgress used={32_768} limit={65_536} />)).replace(/\s/g, "")).not.toContain("localbudget")

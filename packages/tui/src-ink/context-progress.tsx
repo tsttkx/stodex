@@ -20,18 +20,19 @@ export function ContextProgress({
   estimated = false,
   localBudget = false,
 }: {
-  used: number
+  used?: number
   limit: number
   estimated?: boolean
   localBudget?: boolean
 }) {
   const [themeName] = useTheme()
   const theme = getTheme(themeName)
-  const percentage = limit > 0 ? Math.min(100, Math.max(0, Math.round((used / limit) * 100))) : 0
+  const known = used !== undefined && limit > 0
+  const percentage = known ? Math.min(100, Math.max(0, Math.round((used / limit) * 100))) : 0
   const lines = Math.round(percentage / 2)
   const filled = Math.floor(lines / 5)
   const partial = lines % 5
-  const ratio = limit > 0 ? used / limit : 0
+  const ratio = known ? used / limit : 0
   const fill = grayscaleLevel(ratio >= 0.9 ? theme.error : ratio >= 0.7 ? theme.warning : theme.suggestion, 188)
   const empty = grayscaleLevel(theme.rate_limit_empty, 84)
   const partialFill = Math.round(empty + (fill - empty) * partial / 5)
@@ -44,8 +45,7 @@ export function ContextProgress({
         <Text color={`rgb(${empty},${empty},${empty})`}>{"░".repeat(10 - filled - Number(partial > 0))}</Text>
         <Text>
           {" "}
-          {estimated ? "~" : ""}
-          {percentage}%
+          {known ? `${estimated ? "~" : ""}${percentage}%` : "—"}
           {localBudget ? " local budget" : ""}
         </Text>
       </Text>

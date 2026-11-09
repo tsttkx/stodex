@@ -236,6 +236,7 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
           draft.finish = event.data.finish
           draft.cost = event.data.cost
           draft.usageKnown = event.data.usageKnown
+            draft.inputBasis = event.data.inputBasis
           draft.costKnown = event.data.costKnown
           draft.tokens = event.data.tokens
           draft.structured = event.data.structured

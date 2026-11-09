@@ -2691,6 +2691,11 @@ export type SessionsContextOutput = {
         readonly finish?: string
         readonly cost?: number
         readonly usageKnown?: boolean
+        readonly inputBasis?: {
+          readonly prefixLength: number
+          readonly prefixHash: string
+          readonly variableTokens: number
+        }
         readonly costKnown?: boolean
         readonly tokens?: {
           readonly input: number
@@ -2708,7 +2713,17 @@ export type SessionsContextOutput = {
         readonly reason: "auto" | "manual"
         readonly summary: string
         readonly recent: string
-        readonly tokenEstimate?: { readonly before: number; readonly after: number }
+        readonly tokenEstimate?: {
+          readonly before: number
+          readonly after: number
+          readonly decision?: {
+            readonly trigger: "threshold" | "overflow"
+            readonly source: "estimated" | "usage-delta" | "provider-count"
+            readonly threshold: number
+            readonly projectedInput: number
+            readonly previousInput?: number
+          }
+        }
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
@@ -3112,6 +3127,11 @@ export type SessionsHistoryOutput = {
                 readonly finish?: string
                 readonly cost?: number
                 readonly usageKnown?: boolean
+                readonly inputBasis?: {
+                  readonly prefixLength: number
+                  readonly prefixHash: string
+                  readonly variableTokens: number
+                }
                 readonly costKnown?: boolean
                 readonly tokens?: {
                   readonly input: number
@@ -3129,7 +3149,17 @@ export type SessionsHistoryOutput = {
                 readonly reason: "auto" | "manual"
                 readonly summary: string
                 readonly recent: string
-                readonly tokenEstimate?: { readonly before: number; readonly after: number }
+                readonly tokenEstimate?: {
+                  readonly before: number
+                  readonly after: number
+                  readonly decision?: {
+                    readonly trigger: "threshold" | "overflow"
+                    readonly source: "estimated" | "usage-delta" | "provider-count"
+                    readonly threshold: number
+                    readonly projectedInput: number
+                    readonly previousInput?: number
+                  }
+                }
                 readonly id: string
                 readonly metadata?: { readonly [x: string]: JsonValue }
                 readonly time: { readonly created: number }
@@ -3766,6 +3796,11 @@ export type SessionsHistoryOutput = {
           readonly finish: string
           readonly cost: number
           readonly usageKnown?: boolean
+          readonly inputBasis?: {
+            readonly prefixLength: number
+            readonly prefixHash: string
+            readonly variableTokens: number
+          }
           readonly costKnown?: boolean
           readonly tokens: {
             readonly input: number
@@ -4009,7 +4044,17 @@ export type SessionsHistoryOutput = {
           readonly reason: "auto" | "manual"
           readonly text: string
           readonly recent: string
-          readonly tokenEstimate?: { readonly before: number; readonly after: number }
+          readonly tokenEstimate?: {
+            readonly before: number
+            readonly after: number
+            readonly decision?: {
+              readonly trigger: "threshold" | "overflow"
+              readonly source: "estimated" | "usage-delta" | "provider-count"
+              readonly threshold: number
+              readonly projectedInput: number
+              readonly previousInput?: number
+            }
+          }
           readonly transcriptPath?: string | null
           readonly discoveredTools?: ReadonlyArray<string> | null
           readonly revertContext?: { readonly sessionID: string; readonly scope: string } | null
@@ -4348,6 +4393,11 @@ export type SessionsEventsOutput =
               readonly finish?: string
               readonly cost?: number
               readonly usageKnown?: boolean
+              readonly inputBasis?: {
+                readonly prefixLength: number
+                readonly prefixHash: string
+                readonly variableTokens: number
+              }
               readonly costKnown?: boolean
               readonly tokens?: {
                 readonly input: number
@@ -4365,7 +4415,17 @@ export type SessionsEventsOutput =
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
-              readonly tokenEstimate?: { readonly before: number; readonly after: number }
+              readonly tokenEstimate?: {
+                readonly before: number
+                readonly after: number
+                readonly decision?: {
+                  readonly trigger: "threshold" | "overflow"
+                  readonly source: "estimated" | "usage-delta" | "provider-count"
+                  readonly threshold: number
+                  readonly projectedInput: number
+                  readonly previousInput?: number
+                }
+              }
               readonly id: string
               readonly metadata?: { readonly [x: string]: unknown }
               readonly time: { readonly created: number }
@@ -4998,6 +5058,11 @@ export type SessionsEventsOutput =
         readonly finish: string
         readonly cost: number
         readonly usageKnown?: boolean
+        readonly inputBasis?: {
+          readonly prefixLength: number
+          readonly prefixHash: string
+          readonly variableTokens: number
+        }
         readonly costKnown?: boolean
         readonly tokens: {
           readonly input: number
@@ -5241,7 +5306,17 @@ export type SessionsEventsOutput =
         readonly reason: "auto" | "manual"
         readonly text: string
         readonly recent: string
-        readonly tokenEstimate?: { readonly before: number; readonly after: number }
+        readonly tokenEstimate?: {
+          readonly before: number
+          readonly after: number
+          readonly decision?: {
+            readonly trigger: "threshold" | "overflow"
+            readonly source: "estimated" | "usage-delta" | "provider-count"
+            readonly threshold: number
+            readonly projectedInput: number
+            readonly previousInput?: number
+          }
+        }
         readonly transcriptPath?: string | undefined
         readonly discoveredTools?: ReadonlyArray<string> | undefined
         readonly revertContext?: { readonly sessionID: string; readonly scope: string } | undefined
@@ -5502,6 +5577,11 @@ export type SessionsMessageOutput = {
         readonly finish?: string
         readonly cost?: number
         readonly usageKnown?: boolean
+        readonly inputBasis?: {
+          readonly prefixLength: number
+          readonly prefixHash: string
+          readonly variableTokens: number
+        }
         readonly costKnown?: boolean
         readonly tokens?: {
           readonly input: number
@@ -5519,7 +5599,17 @@ export type SessionsMessageOutput = {
         readonly reason: "auto" | "manual"
         readonly summary: string
         readonly recent: string
-        readonly tokenEstimate?: { readonly before: number; readonly after: number }
+        readonly tokenEstimate?: {
+          readonly before: number
+          readonly after: number
+          readonly decision?: {
+            readonly trigger: "threshold" | "overflow"
+            readonly source: "estimated" | "usage-delta" | "provider-count"
+            readonly threshold: number
+            readonly projectedInput: number
+            readonly previousInput?: number
+          }
+        }
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
@@ -5734,6 +5824,11 @@ export type MessagesListOutput = {
         readonly finish?: string
         readonly cost?: number
         readonly usageKnown?: boolean
+        readonly inputBasis?: {
+          readonly prefixLength: number
+          readonly prefixHash: string
+          readonly variableTokens: number
+        }
         readonly costKnown?: boolean
         readonly tokens?: {
           readonly input: number
@@ -5751,7 +5846,17 @@ export type MessagesListOutput = {
         readonly reason: "auto" | "manual"
         readonly summary: string
         readonly recent: string
-        readonly tokenEstimate?: { readonly before: number; readonly after: number }
+        readonly tokenEstimate?: {
+          readonly before: number
+          readonly after: number
+          readonly decision?: {
+            readonly trigger: "threshold" | "overflow"
+            readonly source: "estimated" | "usage-delta" | "provider-count"
+            readonly threshold: number
+            readonly projectedInput: number
+            readonly previousInput?: number
+          }
+        }
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }

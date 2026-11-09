@@ -1,4 +1,5 @@
 import { Cause, Context, Effect, Layer, Schema, Stream } from "effect"
+import type { HttpClientRequest } from "effect/unstable/http"
 import * as Option from "effect/Option"
 import { Auth, type Auth as AuthDef } from "./auth"
 import { Endpoint, type EndpointPatch } from "./endpoint"
@@ -49,6 +50,7 @@ export interface Route<Body, Prepared = unknown> {
   readonly with: (patch: RoutePatch<Body, Prepared>) => Route<Body, Prepared>
   readonly model: (input: RouteMappedModelInput) => Model
   readonly prepareTransport: (body: Body, request: LLMRequest) => Effect.Effect<Prepared, LLMError>
+  readonly prepareInputCount?: (request: LLMRequest) => Effect.Effect<HttpClientRequest.HttpClientRequest | undefined, LLMError>
   readonly streamPrepared: (
     prepared: Prepared,
     request: LLMRequest,
@@ -143,6 +145,8 @@ export const httpOptions = (input: HttpOptionsInput | undefined) => {
 }
 
 export interface Interface {
+  /** Optional preflight on the model's own endpoint. Never generates a response. */
+  readonly countInputTokens?: (request: LLMRequest) => Effect.Effect<number | undefined>
   /**
    * Compile a request through protocol body construction, validation, and HTTP
    * preparation without sending it. Returns the prepared request including the
@@ -250,6 +254,11 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
   }
 
   const build = (routeInput: BuiltRouteInput): Route<Body, Prepared> => {
+    const path = routeInput.endpoint.path
+    const countPath = routeInput.transport.id !== "http-json" || typeof path !== "string" ? undefined
+      : protocol.id === "anthropic-messages" && path.endsWith("/messages") ? path + "/count_tokens"
+      : protocol.id === "openai-responses" && path.endsWith("/responses") ? path + "/input_tokens"
+      : undefined
     const route: Route<Body, Prepared> = {
       id: routeInput.id,
       provider: routeInput.provider === undefined ? undefined : ProviderID.make(routeInput.provider),
@@ -259,6 +268,22 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
       transport: routeInput.transport,
       defaults: routeInput.defaults ?? {},
       body: protocol.body,
+      prepareInputCount: countPath === undefined ? undefined : Effect.fnUntraced(function* (request: LLMRequest) {
+        // Custom body overlays can change the input in provider-specific ways.
+        if (request.http?.body && Object.keys(request.http.body).length) return
+        const body = yield* protocol.body.from(request)
+        if (!ProviderShared.isRecord(body)) return
+        const keys = protocol.id === "anthropic-messages"
+          ? ["model", "system", "messages", "tools", "tool_choice", "thinking", "output_config", "context_management", "mcp_servers"]
+          : ["model", "instructions", "input", "tools", "tool_choice", "text", "reasoning", "truncation", "previous_response_id", "conversation", "parallel_tool_calls"]
+        const countBody = Object.fromEntries(keys.filter(key => body[key] !== undefined).map(key => [key, body[key]]))
+        const parts = yield* HttpTransport.jsonRequestParts({
+          request, body: countBody, encodeBody: ProviderShared.encodeJson,
+          endpoint: { ...routeInput.endpoint, path: countPath },
+          auth: routeInput.auth ?? Auth.none, headers: routeInput.headers,
+        })
+        return ProviderShared.jsonPost({ url: parts.url, body: parts.bodyText, headers: parts.headers })
+      }),
       with: (patch: RoutePatch<Body, Prepared>) => {
         const { id, provider, auth, transport, endpoint, ...defaults } = patch
         return build({
@@ -454,12 +479,30 @@ export const streamRequest = (request: LLMRequest, options?: { readonly onRetry?
 export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const http = yield* RequestExecutor.Service
     const stream = streamRequestWith({
-      http: yield* RequestExecutor.Service,
+      http,
       webSocket: Option.getOrUndefined(yield* Effect.serviceOption(WebSocketExecutor.Service)),
       admission: Option.getOrUndefined(yield* Effect.serviceOption(RequestAdmission.Service)),
     })
-    return Service.of({ prepare: prepareWith as Interface["prepare"], stream, generate: generateWith(stream) })
+    const unsupported = new Set<string>()
+    const countInputTokens = (request: LLMRequest) => Effect.gen(function* () {
+      const route = request.model.route
+      const key = JSON.stringify([route.endpoint.baseURL, route.endpoint.path, route.protocol, request.model.id])
+      if (!route.prepareInputCount || unsupported.has(key)) return
+      const prepared = yield* route.prepareInputCount(applyCachePolicy(resolveRequestOptions(request)))
+      if (!prepared) return
+      const response = yield* http.execute(prepared, { singleAttempt: true, timeoutMs: 2_000 }).pipe(
+        Effect.tapError(error => Effect.sync(() => {
+          const status = "http" in error.reason ? error.reason.http?.response?.status : undefined
+          if (status === 404 || status === 405 || status === 501) unsupported.add(key)
+        })),
+      )
+      const value = yield* response.json
+      if (ProviderShared.isRecord(value) && typeof value.input_tokens === "number" &&
+        Number.isSafeInteger(value.input_tokens) && value.input_tokens >= 0) return value.input_tokens
+    }).pipe(Effect.catch(() => Effect.succeed(undefined)), Effect.timeoutOption(2_000), Effect.map(Option.getOrUndefined))
+    return Service.of({ prepare: prepareWith as Interface["prepare"], stream, generate: generateWith(stream), countInputTokens })
   }),
 )
 

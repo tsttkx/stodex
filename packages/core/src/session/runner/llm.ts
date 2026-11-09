@@ -72,6 +72,7 @@ import { SessionMessage } from "../message"
 import { Prompt } from "../prompt"
 import { SessionGoal } from "../goal"
 import { SessionTodo } from "../todo"
+import { measureCompactionInput } from "../compaction-usage"
 import { AutoMode } from "../../permission/auto-mode"
 import { PlanModePrompt } from "../plan-mode-prompt"
 import { SessionPlan } from "../plan"
@@ -2193,7 +2194,9 @@ const layer = Layer.effect(
           inputIDs: promotedInputs.map((input) => input.id),
         }
       }
+      const measurement = measureCompactionInput(request, entries)
       const proactivelyCompacted = yield* compaction.compactIfNeeded({
+        measurement,
         sessionID: session.id,
         entries,
         prefix: prepared.inheritedMessages,
@@ -2279,7 +2282,7 @@ const layer = Layer.effect(
               { outcome: completion.execution.outcome, systemMessage: true, async: true },
             )
         })
-      if (compaction.isAtBlockingLimit({ model, request })) {
+      if (compaction.isAtBlockingLimit({ model, request, projectedInput: measurement.estimate.projectedInput })) {
         yield* publish(LLMEvent.providerError({ message: SessionCompaction.PROMPT_TOO_LONG_ERROR_MESSAGE }))
         return {
           needsContinuation: false,
@@ -2674,6 +2677,7 @@ const layer = Layer.effect(
             isContextOverflowFailure(overflowFailure ?? failure) &&
             (yield* restore(
               recoverOverflow({
+                measurement,
                 sessionID: session.id,
                 entries,
                 prefix: prepared.inheritedMessages,
@@ -2802,6 +2806,7 @@ const layer = Layer.effect(
                 finish: stepSettlement.finish,
                 cost: cost ?? 0,
                 usageKnown: stepSettlement.usageKnown,
+                ...(stepSettlement.usageKnown && !interrupted && measurement.basis.prefixLength > 0 ? { inputBasis: measurement.basis } : {}),
                 costKnown: stepSettlement.usageKnown && cost !== undefined && Number.isFinite(cost) && cost >= 0,
                 tokens: stepSettlement.tokens,
                 structured: structuredState.provided ? structuredState.output : undefined,

@@ -182,6 +182,23 @@ export const AssistantContent = Schema.Union([AssistantText, AssistantReasoning,
 )
 export type AssistantContent = AssistantText | AssistantReasoning | AssistantTool
 
+/** Identifies the retained input prefix covered by this turn's provider usage. */
+export const InputBasis = Schema.Struct({
+  prefixLength: NonNegativeInt,
+  prefixHash: Schema.String,
+  variableTokens: NonNegativeInt,
+})
+export type InputBasis = typeof InputBasis.Type
+
+export const CompactionDecision = Schema.Struct({
+  trigger: Schema.Literals(["threshold", "overflow"]),
+  source: Schema.Literals(["estimated", "usage-delta", "provider-count"]),
+  threshold: NonNegativeInt,
+  projectedInput: NonNegativeInt,
+  previousInput: NonNegativeInt.pipe(optional),
+})
+export type CompactionDecision = typeof CompactionDecision.Type
+
 export interface Assistant extends Schema.Schema.Type<typeof Assistant> {}
 export const Assistant = Schema.Struct({
   ...Base,
@@ -197,6 +214,7 @@ export const Assistant = Schema.Struct({
   finish: Schema.String.pipe(optional),
   cost: Schema.Finite.pipe(optional),
   usageKnown: Schema.Boolean.pipe(optional),
+  inputBasis: InputBasis.pipe(optional),
   costKnown: Schema.Boolean.pipe(optional),
   tokens: Schema.Struct({
     input: Schema.Finite,
@@ -218,7 +236,7 @@ export const Compaction = Schema.Struct({
   reason: Schema.Literals(["auto", "manual"]),
   summary: Schema.String,
   recent: Schema.String,
-  tokenEstimate: Schema.Struct({ before: NonNegativeInt, after: NonNegativeInt }).pipe(optional),
+  tokenEstimate: Schema.Struct({ before: NonNegativeInt, after: NonNegativeInt, decision: CompactionDecision.pipe(optional) }).pipe(optional),
   ...Base,
 }).annotate({ identifier: "Session.Message.Compaction" })
 
