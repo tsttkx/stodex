@@ -203,10 +203,10 @@ export function TuiRoot({
         }
         const client = createStodexClient({ baseUrl: next.url, directory, headers: next.headers, fetch: next.fetch })
         const openedRuntime: { pending?: Promise<void> } = {}
-        // Only local root navigation can adopt the durable V2 transcript before
-        // the legacy instance is ready. Isolated and child views keep their
-        // existing placement and bootstrap ordering.
-        if (source.host && !fromAgentView && sessionHint && !sessionHint.parentID &&
+        // A new prompt can be handed off as soon as its runtime is ready.
+        // For /resume, keep the picker mounted until the prepared destination
+        // has its history, model and permissions for the very first frame.
+        if ((prompt !== undefined || handoff) && source.host && !fromAgentView && sessionHint && !sessionHint.parentID &&
           sessionHint.metadata?.sessionWorktree === undefined && sessionHint.metadata?.taskIsolation === undefined &&
           sessionHint.metadata?.staticWorkflow === undefined && sessionHint.metadata?.dynamicWorkflow === undefined) {
           const metadata = await client.v2.session.get({ sessionID }, { throwOnError: true, signal })

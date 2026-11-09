@@ -10767,9 +10767,13 @@ test.each([
           )
         }
         if (pathname === "/config/providers") {
-          providerReads++
-          providerDirectories.push(new URL(request.url).searchParams.get("directory"))
-          if (scenario.startsWith("worktree")) {
+          // Count navigation reads separately from the catalog reconciliation
+          // triggered when the destination event stream connects.
+          if (!connected) {
+            providerReads++
+            providerDirectories.push(new URL(request.url).searchParams.get("directory"))
+          }
+          if (!connected && scenario.startsWith("worktree")) {
             expect(sessionReads).toBe(2)
             expect(new URL(request.url).searchParams.get("directory")).toBe("D:/restored-worktree")
           }
@@ -10782,7 +10786,7 @@ test.each([
             await releaseGate.promise
           }
           if (scenario.startsWith("stale-")) {
-            if (new URL(request.url).searchParams.get("directory") === "D:/restored-worktree")
+            if (!connected && new URL(request.url).searchParams.get("directory") === "D:/restored-worktree")
               expect(sessionReads).toBe(scenario === "stale-worktree" ? 2 : 1)
             const response = await fallback(request)
             return new Response(
@@ -10812,6 +10816,11 @@ test.each([
           }
           runtimeCompleted = true
           return Response.json({ data: true })
+        }
+        // Real local hosts return V2 metadata here. An empty mock response
+        // silently exercises the prepared fallback instead of the local path.
+        if ((scenario === "bootstrap" || scenario === "history") && pathname === `/api/session/${selected.id}`) {
+          return Response.json({ data: { ...selected, location: { directory: selected.directory } } })
         }
         if ((pathname === "/session" || pathname === "/experimental/session")) {
           listReads++
@@ -10852,6 +10861,10 @@ test.each([
         }
         if (pathname === `/api/session/${selected.id}/message`) {
           if (new URL(request.url).searchParams.get("limit") !== "1") projectedReads++
+          if (scenario === "bootstrap") return Response.json({
+            data: [{ id: "projected-target", type: "user", text: "NATIVE_HISTORY_READY", time: { created: 2 } }],
+            cursor: {},
+          })
           if (scenario === "prefetched-tall-content")
             return Response.json({
               data: [
@@ -11013,6 +11026,15 @@ test.each([
       const start = harness.chunks.length
       navigating = true
       harness.stdin.write("\r")
+      if (scenario === "bootstrap" || scenario === "history") {
+        await waitFor(() => runtimeCompleted && projectedReads > 0 && providerReads > 0)
+        // Hold the config or legacy-history response past the next redraw.
+        await Bun.sleep(100)
+        expect(frontScreen(harness)).toContain("Resuming conversation")
+        expect(frontScreen(harness)).toContain("ORIGINAL_HISTORY_VISIBLE")
+        expect(released).not.toContain(previous.id)
+        expect(frames.some(frame => frame.includes("Loading conversation...") || frame.includes("No model"))).toBe(false)
+      }
       if (scenario === "parallel-initial" || scenario === "worktree-pending-runtime") {
         await waitFor(() => runtimeOpens === 1 && sessionReads === 1)
         await waitForFrame(harness, (frame) => frame.includes("Resumingconversation"))
@@ -11301,6 +11323,7 @@ test.each([
       expect(frontScreen(harness)).not.toContain("Resume session")
       if (scenario === "prefetched-fork")
         expect(frontScreen(harness).match(/INHERITED_PREFETCHED_READY/g)).toHaveLength(1)
+      if (scenario === "bootstrap") expect(frontScreen(harness)).toContain("NATIVE_HISTORY_READY")
       if (scenario === "prefetched-scroll" || scenario === "prefetched-tall-content") {
         harness.stdin.write("\u001b[1;5H")
         await waitForFrame(harness, (frame) =>
