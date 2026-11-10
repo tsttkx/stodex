@@ -39,6 +39,8 @@ import type {
   SessionsGetOutput,
   SessionsAgentTasksInput,
   SessionsAgentTasksOutput,
+  SessionsCompactionStatusInput,
+  SessionsCompactionStatusOutput,
   SessionsSwitchAgentInput,
   SessionsSwitchAgentOutput,
   SessionsSwitchModelInput,
@@ -592,6 +594,17 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
+      compactionStatus: (input: SessionsCompactionStatusInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionsCompactionStatusOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/compaction-status`,
+            successStatus: 200,
+            declaredStatuses: [404, 400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
       switchAgent: (input: SessionsSwitchAgentInput, requestOptions?: RequestOptions) =>
         request<SessionsSwitchAgentOutput>(
           {
@@ -702,7 +715,7 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/runtime/close`,
-            query: { force: input["force"] },
+            query: { force: input["force"], ifIdle: input["ifIdle"] },
             successStatus: 200,
             declaredStatuses: [404, 503, 400, 401],
             empty: false,

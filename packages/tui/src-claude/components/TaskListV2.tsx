@@ -187,7 +187,7 @@ export function TaskListV2({
       {maxDisplay > 0 && hiddenSummary && <Text dimColor>{hiddenSummary}</Text>}
     </>;
   if (isStandalone) {
-    return <Box flexDirection="column" marginTop={1} marginLeft={2}>
+    return <Box flexDirection="column" flexShrink={0} marginTop={1} marginLeft={2}>
         <Box>
           <Text dimColor>
             <Text bold>{tasks.length}</Text>

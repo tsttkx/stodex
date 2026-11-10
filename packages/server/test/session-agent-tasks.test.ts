@@ -235,6 +235,9 @@ test("ordinary Task members HTTP preserves recursive ledger outcomes, excludes u
     expect(denied.status).toBe(401)
     const inspect = await inspection.promise
     const before = await inspect()
+    const status = new Request(`http://localhost/api/session/${root}/compaction-status`, { headers })
+    expect(await (await web.handler(status)).json()).toEqual({ data: null })
+    expect((await web.handler(new Request(status.url))).status).toBe(401)
     const response = await get(root)
     expect(response.status).toBe(200)
     const body = (await response.json()) as { data: SessionAgentTask.Member[] }
@@ -253,6 +256,7 @@ test("ordinary Task members HTTP preserves recursive ledger outcomes, excludes u
     expect(Schema.decodeUnknownSync(Schema.Array(SessionAgentTask.Member))(body.data)).toEqual(body.data)
     expect(body.data.find((entry) => entry.childID === child)).toMatchObject({
       state: "running",
+      active: false,
       parentID: root,
       background: true,
       contextMode: "fresh",
@@ -280,6 +284,7 @@ test("ordinary Task members HTTP preserves recursive ledger outcomes, excludes u
     for (const entry of body.data) {
       expect(Object.keys(entry).sort()).toEqual(
         [
+          "active",
           "agent",
           ...(entry.background === undefined ? [] : ["background"]),
           "childID",

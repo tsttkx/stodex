@@ -40,6 +40,7 @@ import type {
   SnapshotFileDiff,
   ConfigOutputStyleInfo,
   SessionContextRequest,
+  SessionAgentTaskMember,
 } from "@stodex-ai/sdk/v2"
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { bootstrap } from "./bootstrap"
@@ -58,7 +59,7 @@ import {
 import type { PermissionMode } from "./permission-mode"
 import { permissionModeSystemPrompt } from "./permission-mode-prompts"
 import { createStore } from "./store"
-import { captureTransientError, clearTransientError, isTransientErrorSession, setTransientErrorView } from "./transient-error"
+import { captureTransientError, clearTransientError, clearTransientProviderError, isTransientErrorSession, setTransientErrorView } from "./transient-error"
 import type { Store } from "./store"
 import type { PromptSubmission, TuiInput } from "./types"
 export type { PendingPrompt, PromptHandoff, PromptSubmission } from "./types"
@@ -252,6 +253,8 @@ export type AppState = {
   inactiveSessions?: Record<string, boolean>
   liveActivity: Record<string, SessionLiveActivity>
   compactionProgress?: Record<string, CompactionProgress>
+  unconfirmedCompaction?: Record<string, MessageBundle | undefined>
+  agentMembers?: Record<string, SessionAgentTaskMember[]>
   compactionCompletion?: Record<string, CompactionCompletion>
   hookActivities: Record<string, SessionHookActivity[]>
   pendingInputs: Record<string, SessionPendingInput[]>
@@ -558,6 +561,67 @@ export function AppStateProvider({ input, children, prepared, startup }: {
   }>())
   const compactionRequestsByID = useRef(new Map<string, CompactionRequest>())
   const relatedSessionIDs = useRef(new Set<string>())
+  const memberReads = useRef(new Map<string, object>())
+  const compactReads = useRef(new Map<string, Map<string, number>>())
+  const loadAgentMembers = useCallback(async (target: string) => {
+    const read = {}
+    memberReads.current.set(target, read)
+    const result = await client.v2.session.agentTasks({ sessionID: target }).catch(() => undefined)
+    if (memberReads.current.get(target) !== read) return
+    memberReads.current.delete(target)
+    if (!Array.isArray(result?.data?.data)) return
+    const members = result.data.data
+    store.setState(current => isDeepStrictEqual(current.agentMembers?.[target], members) ? current : {
+      ...current, agentMembers: { ...current.agentMembers, [target]: members },
+    })
+  }, [client, store])
+  const restoreCompact = useCallback(async (target: string) => {
+    // SSE can deliver a newer count while the snapshot is in flight.
+    const read = new Map<string, number>()
+    compactReads.current.set(target, read)
+    const result = await client.v2.session.compactionStatus({ sessionID: target }).catch(() => undefined)
+    if (compactReads.current.get(target) !== read) return
+    compactReads.current.delete(target)
+    if (!result?.data || !("data" in result.data)) return
+    const snapshot = result.data.data
+    if (snapshot?.state === "running") {
+      const observed = compactionErrors.current.get(target)
+      if (observed?.previous.has(snapshot.messageID) || (observed?.messageID === snapshot.messageID && observed.ended)) return
+      if (observed?.messageID !== snapshot.messageID) {
+        compactionErrors.current.set(target, {
+          messageID: snapshot.messageID,
+          previous: new Set([...(observed?.previous ?? []), ...(observed ? [observed.messageID] : [])]),
+          superseded: false, failure: captureTransientError(store),
+        })
+      }
+      const previous = store.getState().compactionProgress?.[target]
+      if (previous?.messageID !== snapshot.messageID) setCompactionProgress(store, target, "compact", snapshot.startedAt, snapshot.messageID)
+      const progress = store.getState().compactionProgress?.[target]
+      if (progress?.messageID === snapshot.messageID) {
+        progress.responseLengthRef.current = Math.max(
+          progress.responseLengthRef.current, snapshot.responseLength,
+          read.get(snapshot.messageID) ?? 0,
+        )
+        if (progress.responseLengthRef.current > 0 && !progress.responding) store.setState(current => ({
+          ...current, compactionProgress: { ...current.compactionProgress, [target]: { ...progress, responding: true } },
+        }))
+      }
+    } else {
+      const progress = store.getState().compactionProgress?.[target]
+      if (progress?.phase === "compact" && progress.messageID && !store.getState().compactionCompletion?.[target] &&
+        !isPendingCompaction(compactRequests.current.get(target))) setCompactionProgress(store, target)
+    }
+    const missing = snapshot?.state === "unconfirmed" ? snapshot : undefined
+    store.setState(current => {
+      const id = missing && `${missing.messageID}_unconfirmed`
+      if (current.unconfirmedCompaction?.[target]?.info.id === id) return current
+      const notice = missing && id ? adaptSessionMessages([{
+        type: "synthetic", sessionID: target, id, text: "Previous compaction has no saved summary. Original conversation history is available.",
+        metadata: { displayRole: "assistant", modelVisible: false }, time: { created: missing.startedAt },
+      }], current.sessions.find(item => item.id === target))[0] : undefined
+      return { ...current, unconfirmedCompaction: { ...current.unconfirmedCompaction, [target]: notice } }
+    })
+  }, [client, store])
   const relatedRootSessionID = useRef<string | undefined>(undefined)
   const modelUpdates = useRef(new Map<string, Promise<void>>())
 
@@ -975,6 +1039,13 @@ export function AppStateProvider({ input, children, prepared, startup }: {
 
   const loadTodos = useCallback(
     async (target: string, startup?: StartupRead) => {
+      const readRuntime = () => {
+        if (startup?.signal.aborted || (store.getState().sessionID && store.getState().sessionID !== target)) return
+        void loadAgentMembers(target)
+        void restoreCompact(target)
+      }
+      if (startup) void startup.ready.then(readRuntime).catch(() => undefined)
+      else readRuntime()
       const [result] = await Promise.all([
         client.session.todo({ sessionID: target }, { throwOnError: true, signal: startup?.signal }),
         // Opening runtime can bind a new Task list. Keep that lookup at the
@@ -987,7 +1058,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         todos: { ...current.todos, [target]: result.data ?? [] },
       }))
     },
-    [client, loadTaskList, store],
+    [client, loadTaskList, loadAgentMembers, restoreCompact, store],
   )
 
   const refreshSessions = useCallback(async (signal?: AbortSignal) => {
@@ -2344,6 +2415,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           candidateID !== undefined &&
           (candidateID === activeSessionID ||
             relatedSessionIDs.current.has(candidateID) ||
+            (activeSessionID !== undefined && state.agentMembers?.[activeSessionID]?.some(member => member.childID === candidateID)) ||
             (activeSessionID !== undefined && isSessionRelated(candidateID, activeSessionID, sessions)) ||
             (candidateParentID !== undefined &&
               activeSessionID !== undefined &&
@@ -2353,6 +2425,28 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         if (candidateID !== undefined) relatedSessionIDs.current.add(candidateID)
       }
       if (event.type === "sync") return
+      if (event.type === "session.next.agent-task.reserved" || event.type === "session.next.agent-task.claimed" ||
+          event.type === "session.next.agent-task.settled") {
+        const active = store.getState().sessionID
+        const members = active ? store.getState().agentMembers?.[active] : undefined
+        const owner = event.type === "session.next.agent-task.reserved" ? event.properties.task.source.parentSessionID : event.properties.sessionID
+        if (active && (owner === active || members?.some(member => member.childID === owner || member.taskID ===
+          (event.type === "session.next.agent-task.reserved" ? event.properties.task.taskID : event.properties.taskID)))) {
+          void loadAgentMembers(active)
+        }
+      }
+      if (event.type === "session.next.compaction.started" || event.type === "session.next.compaction.ended" ||
+          event.type === "session.next.compaction.failed") {
+        const target = event.properties.sessionID
+        const notice = store.getState().unconfirmedCompaction?.[target]
+        if (compactionErrors.current.get(target)?.previous.has(event.properties.messageID)) return
+        if (notice && (event.properties.timestamp < notice.info.time.created ||
+            (event.type === "session.next.compaction.started" && notice.info.id === `${event.properties.messageID}_unconfirmed`))) return
+        compactReads.current.delete(target)
+        if (notice) store.setState(current => ({
+          ...current, unconfirmedCompaction: { ...current.unconfirmedCompaction, [target]: undefined },
+        }))
+      }
       const properties = "properties" in event ? event.properties : undefined
       const eventSessionID =
         typeof properties === "object" && properties !== null && "sessionID" in properties
@@ -2566,7 +2660,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
               messages: { ...current.messages, [id]: [
                 ...visibleSessionMessages(current.messages[id] ?? [], previous).filter(message => message.info.id !== event.properties.messageID),
                 ...(current.messages[id] ?? []).filter(message => message.info.id === event.properties.messageID),
-              ].toSorted((left, right) => left.info.time.created - right.info.time.created) },
+              ] },
             } : {}),
           }
         })
@@ -2583,6 +2677,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         if (store.getState().messages[event.properties.sessionID]?.some(({ info }) =>
           info.id === event.properties.assistantMessageID && info.role === "assistant" && info.time.completed !== undefined,
         )) return
+        clearTransientProviderError(store, event.properties.sessionID)
         // Automatic compaction can continue before its completion is painted.
         // Let the UI finish that tail while the next provider turn runs.
         const compact = compactionErrors.current.get(event.properties.sessionID)
@@ -2695,7 +2790,9 @@ export function AppStateProvider({ input, children, prepared, startup }: {
       }
       if (event.type === "session.next.reasoning.started" || event.type === "session.next.text.started") {
         if (!canStreamText(store.getState(), event.properties)) return
-        const key = "reasoningID" in event.properties ? `reasoning:${event.properties.reasoningID}` : `text:${event.properties.textID}`
+        const kind = event.type === "session.next.reasoning.started" ? "reasoning" : "text"
+        const id = "reasoningID" in event.properties ? event.properties.reasoningID : event.properties.textID
+        const key = `${kind}:${id}`
         const { sessionID, assistantMessageID, timestamp } = event.properties
         const activity = ensureLiveActivity(store, sessionID, timestamp)
         const parts = activity.streamingParts ?? restoredStreamParts(
@@ -2715,7 +2812,8 @@ export function AppStateProvider({ input, children, prepared, startup }: {
               retry: undefined,
               streamingParts: new Map(parts).set(key,
                 hidden ? { text: "", ended: true, redacted: true } :
-                  previous?.unverified ? { ...previous, unverified: false } : previous ?? { text: "" }),
+                  { ...previous, text: previous?.text ?? "", unverified: false,
+                    ...(kind === "reasoning" && { startedAt: previous?.startedAt ?? timestamp }) }),
             },
           },
         }))
@@ -2802,7 +2900,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
             [sessionID]: { ...activity, assistantMessageID, streamingParts: new Map(activity.streamingParts).set(key, { text, ended: true, redacted: hidden }) },
           } : current.liveActivity,
           messages: setProjectedAssistantPartText(
-            ensureProjectedAssistantPart(current.messages, current.sessions, sessionID, assistantMessageID, id, kind, timestamp),
+            ensureProjectedAssistantPart(current.messages, current.sessions, sessionID, assistantMessageID, id, kind, previous?.startedAt ?? timestamp),
             sessionID, assistantMessageID, id, text, reasoning ? timestamp : undefined, metadata, hidden,
           ),
         }))
@@ -2907,6 +3005,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.synthetic") {
+        if (!event.properties.text && event.properties.metadata?.checklistPlacement !== undefined) return
         const hook = hookActivityFromMetadata(event.properties.metadata)
         if (hook) {
           store.setState((current) => ({
@@ -2950,6 +3049,11 @@ export function AppStateProvider({ input, children, prepared, startup }: {
         return
       }
       if (event.type === "session.next.compaction.delta") {
+        const read = compactReads.current.get(event.properties.sessionID)
+        if (read && event.properties.responseLength !== undefined) {
+          const id = event.properties.messageID
+          read.set(id, Math.max(read.get(id) ?? 0, event.properties.responseLength))
+        }
         const progress = store.getState().compactionProgress?.[event.properties.sessionID]
         if (progress && progress.messageID === event.properties.messageID && event.properties.text.length > 0) {
           const attempt = compactionErrors.current.get(event.properties.sessionID)
@@ -2958,7 +3062,9 @@ export function AppStateProvider({ input, children, prepared, startup }: {
             attempt.request?.interruptionFailure?.clear()
           }
           // Only the first chunk changes the phase. Animation reads later counts without rerendering the transcript.
-          progress.responseLengthRef.current += event.properties.text.length
+          progress.responseLengthRef.current = event.properties.responseLength === undefined
+            ? progress.responseLengthRef.current + event.properties.text.length
+            : Math.max(progress.responseLengthRef.current, event.properties.responseLength)
           if (!progress.responding || progress.retry) {
             store.setState((current) => ({
               ...current,
@@ -3003,6 +3109,8 @@ export function AppStateProvider({ input, children, prepared, startup }: {
             info: { ...bundle.info, sessionID: event.properties.sessionID },
             parts: bundle.parts.map((part) => ({ ...part, sessionID: event.properties.sessionID })),
           }))
+          const messages = current.messages[event.properties.sessionID] ?? []
+          const index = messages.findIndex(message => message.info.id === event.properties.messageID)
           return {
             ...current,
             compactionProgress: progress?.messageID === event.properties.messageID && progress.retry ? {
@@ -3020,9 +3128,8 @@ export function AppStateProvider({ input, children, prepared, startup }: {
             } : current.compactionCompletion,
             messages: {
               ...current.messages,
-              [event.properties.sessionID]: mergeSessionMessages(
-                compacted, current.messages[event.properties.sessionID] ?? [], true,
-              ).toSorted((a, b) => a.info.time.created - b.info.time.created),
+              [event.properties.sessionID]: index < 0 ? mergeLocalMessageOrder(messages, compacted)
+                : messages.with(index, mergeSessionMessages(compacted, [messages[index]!], true)[0]!),
             },
           }
         })
@@ -3059,7 +3166,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
           request.failureReported = true
           if (request.settled) compactionRequestsByID.current.delete(request.requestID)
         }
-        if (isTransientErrorSession(store, event.properties.sessionID)) {
+        if (!event.properties.interrupted && isTransientErrorSession(store, event.properties.sessionID)) {
           failure.set(event.properties.error, event.properties.committed
             ? "Conversation compacted; cleanup failed: "
             : "Compaction failed: ")
@@ -3266,6 +3373,7 @@ export function AppStateProvider({ input, children, prepared, startup }: {
     loadSession,
     loadTodos,
     loadTaskList,
+    loadAgentMembers,
     openSession,
     reconcileSessionStatus,
     refreshCoordinator,
@@ -4330,8 +4438,10 @@ export function mergeSessionHistory(
   const projected = adaptSessionMessages(history.projected, session)
   if (!history.legacy?.length) return projected
   const ids = new Set(history.projected.map((message) => message.id))
-  return [...history.legacy.filter((message) => !ids.has(message.info.id)), ...projected]
-    .sort((a, b) => a.info.time.created - b.info.time.created)
+  // Projection order is the durable event order. Restoration files and queued
+  // prompts can carry a creation time earlier than the summary they follow.
+  return mergeLocalMessageOrder(projected, history.legacy.filter(message => !ids.has(message.info.id)),
+    (left, right) => left.info.time.created - right.info.time.created)
 }
 
 function isMessageBundle(value: unknown): value is MessageBundle {
@@ -4376,6 +4486,16 @@ export function useAppActions() {
   const actions = useContext(AppActionsContext)
   if (!actions) throw new ReferenceError("useAppActions cannot be called outside of an <AppStateProvider />")
   return actions
+}
+
+// The store retains this attempt for late restoration hooks. Once its summary
+// animation is dismissed, the footer belongs to the normal session activity.
+export function selectVisibleCompaction(state: AppState, sessionID?: string) {
+  if (!sessionID) return
+  const progress = state.compactionProgress?.[sessionID]
+  const completion = state.compactionCompletion?.[sessionID]
+  if (completion?.dismissed && progress?.phase === "compact" && completion.messageID === progress.messageID) return
+  return progress
 }
 
 export function selectSession(state: AppState) {
@@ -4442,9 +4562,9 @@ function isDreamSession(session: Session) {
 }
 
 export function mergeSessionMessages(remote: MessageBundle[], live: MessageBundle[], projected: boolean, before?: MessageBundle[]) {
-  const remoteIDs = new Set(remote.map((message) => message.info.id))
-  const ordered = mergeLocalMessageOrder(remote, live.filter(message => !remoteIDs.has(message.info.id)))
+  if (!remote.length) return live
   const liveByID = new Map(live.map(message => [message.info.id, message]))
+  const ordered = reconcileMessageOrder(remote, live, liveByID)
   const previousByID = new Map(before?.map(message => [message.info.id, message]))
   if (projected) {
     // EventV2 completion can reach the TUI before the durable projector catches up.
@@ -4468,6 +4588,8 @@ export function mergeSessionMessages(remote: MessageBundle[], live: MessageBundl
               const local = liveParts.get(part.id)
               if (part.type === "reasoning" && redactedReasoningPart(part.metadata)) return part
               if (local?.type === "reasoning" && redactedReasoningPart(local.metadata)) return local
+              if (local?.type === "reasoning" && part.type === "reasoning" &&
+                  local.time.end !== undefined && part.time.end === undefined) return local
               if (preserveCompleted && local) return local
               // Events delivered during the read are newer than its snapshot,
               // including tool state transitions before the assistant completes.
@@ -4519,22 +4641,42 @@ export function mergeSessionMessages(remote: MessageBundle[], live: MessageBundl
   return merged.length === live.length && merged.every((message, index) => message === live[index]) ? live : merged
 }
 
-function mergeLocalMessageOrder(remote: MessageBundle[], local: MessageBundle[]) {
+function reconcileMessageOrder(remote: MessageBundle[], live: MessageBundle[], liveByID: ReadonlyMap<string, MessageBundle>) {
+  const remoteIDs = new Set(remote.map(message => message.info.id))
+  const retained = live.filter(message => !remoteIDs.has(message.info.id))
+  if (!retained.length) return remote
+  // Shared messages anchor both sequences. Creation time only places a row
+  // between messages whose relative order has never been observed together.
+  const ordered: MessageBundle[] = []
+  let i = 0
+  for (const message of remote) {
+    const shared = liveByID.has(message.info.id)
+    while (i < live.length && !remoteIDs.has(live[i]!.info.id) && (shared || compareMessageCreation(live[i]!, message) < 0)) {
+      ordered.push(live[i++]!)
+    }
+    if (shared) {
+      if (live[i]?.info.id !== message.info.id) return mergeLocalMessageOrder(remote, retained)
+      i++
+    }
+    ordered.push(message)
+  }
+  return ordered.concat(live.slice(i))
+}
+
+function compareMessageCreation(left: MessageBundle, right: MessageBundle) {
+  return left.info.time.created - right.info.time.created || left.info.id.localeCompare(right.info.id)
+}
+
+function mergeLocalMessageOrder(remote: MessageBundle[], local: MessageBundle[], compare = compareMessageCreation) {
   if (!local.length) return remote
-  const pending = local.toSorted((left, right) =>
-    left.info.time.created - right.info.time.created || left.info.id.localeCompare(right.info.id),
-  )
+  const pending = local.toSorted(compare)
   const result: MessageBundle[] = []
   let index = 0
   // A cancelled optimistic prompt may never enter durable history. Keep it
   // (and any interruption anchored to it) in time order across completion
   // refreshes, without changing the server's ordering of its own messages.
   for (const message of remote) {
-    while (index < pending.length && (
-      pending[index]!.info.time.created < message.info.time.created ||
-      (pending[index]!.info.time.created === message.info.time.created &&
-        pending[index]!.info.id.localeCompare(message.info.id) < 0)
-    )) result.push(pending[index++]!)
+    while (index < pending.length && compare(pending[index]!, message) <= 0) result.push(pending[index++]!)
     result.push(message)
   }
   return [...result, ...pending.slice(index)]
@@ -4663,6 +4805,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Pick<S
       return [{ info, parts }]
     }
     if (message.type === "synthetic") {
+      if (!message.text && message.metadata?.checklistPlacement !== undefined) return []
       const text = message.text
       const info: Message = {
         id: message.id,
@@ -4805,6 +4948,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Pick<S
         if (part.type === "text")
           return [{ id: part.id, sessionID: info.sessionID, messageID: info.id, type: "text", text: part.text }]
         const hidden = redactedReasoning(part.providerMetadata)
+        const time = part.time ?? message.time
         return [
           {
             id: part.id,
@@ -4812,7 +4956,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Pick<S
             messageID: info.id,
             type: "reasoning",
             text: hidden ? "" : part.text,
-            time: { start: message.time.created, ...(message.time.completed ? { end: message.time.completed } : {}) },
+            time: { start: time.created, end: time.completed },
             ...(hidden ? { metadata: { redacted: true } } : part.providerMetadata ? { metadata: { providerMetadata: part.providerMetadata } } : {}),
           },
         ]
@@ -5000,7 +5144,7 @@ function setCompactionProgress(
           [sessionID]: {
             phase,
             messageID: messageID ?? previous?.messageID,
-            startedAt: previous?.startedAt ?? timestamp,
+            startedAt: resetResponse && previous?.messageID ? timestamp : previous?.startedAt ?? timestamp,
             responseLengthRef: resetResponse ? { current: 0 } : (previous?.responseLengthRef ?? { current: 0 }),
             responding: !resetResponse && previous?.responding === true,
           },
@@ -5049,7 +5193,7 @@ function setLiveActivityMode(store: AppStateStore, sessionID: string, mode: Spin
   return next
 }
 
-type LiveTextPart = { text: string; pending?: Map<number, string>; ended?: boolean; redacted?: boolean; unverified?: boolean }
+type LiveTextPart = { text: string; startedAt?: number; pending?: Map<number, string>; ended?: boolean; redacted?: boolean; unverified?: boolean }
 
 function restoreSessionActivity(
   state: Pick<AppState, "liveActivity" | "status">,
@@ -5059,12 +5203,18 @@ function restoreSessionActivity(
   const activity = state.liveActivity[sessionID]
   const status = state.status[sessionID]?.type
   if (!activity && status !== "busy" && status !== "retry") return state.liveActivity
-  const latest = messages.findLast(message => message.info.role === "assistant")
+  // Context restoration rows are projected as assistant bundles, but they
+  // never own a provider stream. A compact boundary still ends the old one.
+  const latest = messages.findLast(message => message.info.role === "assistant" && (
+    message.info.summary || !message.parts.length ||
+    message.parts.some(part => part.type !== "text" || (!part.synthetic && !part.ignored))
+  ))
   if (!latest || latest.info.role !== "assistant") return state.liveActivity
   const owner = activity?.assistantMessageID
   // A just-started local turn may not have reached the snapshot yet.
   if (owner && owner !== latest.info.id && !messages.some(message => message.info.id === owner)) return state.liveActivity
-  if (latest.info.time.completed !== undefined || latest.info.error) {
+  if (latest.info.time.completed !== undefined || latest.info.error || latest.info.summary ||
+    latest.parts.some(part => part.type === "compaction")) {
     if (!activity?.streamingParts) return state.liveActivity
     return { ...state.liveActivity, [sessionID]: { ...activity, streamingParts: undefined } }
   }
@@ -5084,10 +5234,11 @@ function restoreSessionActivity(
 // Reconcile durable UTF-16 prefixes with deltas that arrived before the history read.
 function restoredStreamParts(parts: SessionLiveActivity["streamingParts"], message?: MessageBundle) {
   if (!message || message.info.role !== "assistant") return parts
-  if (message.info.time.completed !== undefined) return undefined
+  if (message.info.time.completed !== undefined || message.info.summary || message.contextSummary !== undefined) return undefined
   const merged = new Map<string, LiveTextPart>()
   for (const part of message.parts) {
     if (part.type !== "text" && part.type !== "reasoning") continue
+    if (part.type === "text" && (part.synthetic || part.ignored)) continue
     const key = `${part.type}:${part.id}`
     const previous = parts?.get(key)
     if (part.type === "reasoning" && redactedReasoningPart(part.metadata)) {
@@ -5158,15 +5309,11 @@ function settleLiveActivityFragment(
 
 function updateMessage(messages: AppState["messages"], info: Message) {
   const list = messages[info.sessionID] ?? []
-  const existing = list.find((item) => item.info.id === info.id)
-  const next = existing
-    ? list.map((item) => (item.info.id === info.id ? { ...item, info } : item))
-    : [...list, { info, parts: [] }]
+  const index = list.findIndex(item => item.info.id === info.id)
   return {
     ...messages,
-    [info.sessionID]: next.toSorted(
-      (left, right) => left.info.time.created - right.info.time.created || left.info.id.localeCompare(right.info.id),
-    ),
+    [info.sessionID]: index < 0 ? mergeLocalMessageOrder(list, [{ info, parts: [] }])
+      : list.with(index, { ...list[index]!, info }),
   }
 }
 
@@ -5252,7 +5399,9 @@ function ensureProjectedAssistantPart(
     type === "text"
       ? { id: partID, sessionID, messageID, type, text: "" }
       : { id: partID, sessionID, messageID, type, text: "", time: { start: timestamp } }
-  return updatePart(next, part)
+  // V2 provider IDs identify blocks but do not sort chronologically (e.g. rs_ then msg_).
+  return { ...next, [sessionID]: next[sessionID]!.map(item =>
+    item === message ? { ...item, parts: [...item.parts, part] } : item) }
 }
 
 export function settleProjectedAssistantMessage(

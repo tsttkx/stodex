@@ -82,6 +82,7 @@ export type BackgroundTask = LocalAgentTask | LocalWorkflowTask | LocalDreamTask
 
 export type TaskViewModel = {
   agents: LocalAgentTask[]
+  agentHistory: LocalAgentTask[]
   workflows: LocalWorkflowTask[]
   workflowHistory: LocalWorkflowTask[]
   dreams: LocalDreamTask[]

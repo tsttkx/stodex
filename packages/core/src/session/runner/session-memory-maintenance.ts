@@ -158,6 +158,7 @@ export function make(input: {
                 configDirectory: input.global.config,
               }),
             )
+            if (generation !== state.generation) return
             let invalid = false
             const result = yield* SessionFork.run(
               {
@@ -186,9 +187,8 @@ export function make(input: {
                         (part) => part.type === "tool" && (part.name !== "edit" || part.state.status !== "completed"),
                       )
                   }),
-                // A failed edit invalidates the entire draft. Finish the current
-                // tool batch, then stop before paying for another provider turn.
-                shouldStop: () => invalid,
+                // Let the current tool batch settle, even if its draft was superseded.
+                shouldStop: () => invalid || generation !== state.generation,
                 prepareChild: ({ session, agent }) =>
                   input.fs.stat(path).pipe(
                     Effect.orDie,
@@ -213,6 +213,7 @@ export function make(input: {
               Effect.provideService(Location.Service, input.location),
               Effect.provideService(SessionStore.Service, input.store),
             )
+            if (generation !== state.generation) return
             const assistants = result.messages.filter((message) => message.type === "assistant")
             const edits = assistants.flatMap((message) => message.content.filter((part) => part.type === "tool"))
             const failure = assistants.find((message) => message.error)?.error
@@ -284,6 +285,7 @@ export function make(input: {
       const state = get(current.parent.id)
       const generation = state.generation
       return Effect.gen(function* () {
+        if (generation !== state.generation) return
         const pending = state.pending
         yield* state.extraction.withPermit(
           Effect.gen(function* () {
@@ -292,7 +294,7 @@ export function make(input: {
             )
             // Only a completed forced update supersedes earlier pending work.
             // Cancellation while waiting for the permit must leave it runnable.
-            if (state.pending === pending) state.pending = undefined
+            if (generation === state.generation && state.pending === pending) state.pending = undefined
           }),
         )
       })

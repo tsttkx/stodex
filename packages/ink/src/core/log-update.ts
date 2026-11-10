@@ -252,11 +252,10 @@ export class LogUpdate {
     // Treat empty screen as height 1 to avoid spurious adjustments on first render
     const heightDelta =
       Math.max(next.screen.height, 1) - Math.max(prev.screen.height, 1)
-    const shrinking = heightDelta < 0
     const growing = heightDelta > 0
 
     // Handle shrinking: clear lines from the bottom
-    if (shrinking) {
+    if (isShrinking) {
       const linesToClear = prev.screen.height - next.screen.height
 
       // eraseLines only works within the viewport - it can't clear scrollback.
@@ -270,15 +269,12 @@ export class LogUpdate {
         )
       }
 
-      // clear(N) moves cursor UP by N-1 lines and to column 0
-      // This puts us at line prev.screen.height - N = next.screen.height
-      // But we want to be at next.screen.height - 1 (bottom of new screen)
+      // The normal cursor rests one line below the content; the alternate
+      // screen can start at the top. Anchor the erase to actual content.
+      moveCursorTo(screen, 0, prev.screen.height - 1)
       screen.txn(prev => [
-        [
-          { type: 'clear', count: linesToClear },
-          { type: 'cursorMove', x: 0, y: -1 },
-        ],
-        { dx: -prev.x, dy: -linesToClear },
+        [{ type: 'clear', count: linesToClear }],
+        { dx: -prev.x, dy: 1 - linesToClear },
       ])
     }
 
@@ -306,8 +302,9 @@ export class LogUpdate {
     let needsFullReset = false
     let resetTriggerY = -1
     diffEach(prev.screen, next.screen, (x, y, removed, added) => {
-      // Skip new rows - we'll render them directly after
-      if (growing && y >= prev.screen.height) {
+      // Removed rows were erased as whole lines. Writing spaces over their
+      // former wide characters can leave half-glyphs behind in ConPTY.
+      if (y >= next.screen.height || (growing && y >= prev.screen.height)) {
         return
       }
 

@@ -6,7 +6,7 @@ import { computeUnseenDivider } from '../src-claude/components/FullscreenLayout.
 import type { MessageActionsNav as ClaudeMessageActionsNav, MessageActionsState as ClaudeMessageActionsState } from '../src-claude/components/messageActions.js'
 import type { Message } from '../src-claude/types/message.js'
 import { Messages as ClaudeMessages } from '../src-claude/stodex/runtime.js'
-import { adaptMessageBundles, stablePrefix, stableUUID } from '../src-claude/stodex/message-adapter.js'
+import { adaptMessageBundles, liveTranscriptPrefixEnd, stablePrefix, stableUUID } from '../src-claude/stodex/message-adapter.js'
 import { presentationToolsFor } from '../src-claude/stodex/presentation-tools.js'
 import {
   isNavigableMessage,
@@ -76,7 +76,6 @@ export const Transcript = React.memo(function Transcript({
   sessionID,
   agentPrompt,
   scrollRef,
-  hidePastReasoning = false,
   hideLogo = true,
   version,
   directory,
@@ -105,7 +104,6 @@ export const Transcript = React.memo(function Transcript({
   sessionID?: string
   agentPrompt?: string
   scrollRef?: RefObject<ScrollBoxHandle | null>
-  hidePastReasoning?: boolean
   hideLogo?: boolean
   version?: string
   directory?: string
@@ -131,7 +129,13 @@ export const Transcript = React.memo(function Transcript({
     return target ? (state.messages[target] ?? emptyMessages) : emptyMessages
   })
   const revert = useAppState(state => state.sessions.find(session => session.id === (sessionID ?? state.sessionID))?.revert)
-  const sessionMessages = React.useMemo(() => visibleSessionMessages(rawSessionMessages, revert), [rawSessionMessages, revert])
+  const missingSummary = useAppState(state => state.unconfirmedCompaction?.[sessionID ?? state.sessionID ?? ''])
+  const sessionMessages = React.useMemo(() => {
+    const visible = visibleSessionMessages(rawSessionMessages, revert)
+    if (!missingSummary || revert) return visible
+    const i = visible.findIndex(message => message.info.time.created > missingSummary.info.time.created)
+    return i < 0 ? [...visible, missingSummary] : [...visible.slice(0, i), missingSummary, ...visible.slice(i)]
+  }, [rawSessionMessages, revert, missingSummary])
   const messages = React.useMemo(
     () => messagesForAgentTranscript(sessionMessages, agentPrompt),
     [agentPrompt, sessionMessages],
@@ -149,8 +153,29 @@ export const Transcript = React.memo(function Transcript({
       Boolean(target && state.pendingInputs[target]?.length)
   })
   const streamingParts = useAppState(state => target ? state.liveActivity?.[target]?.streamingParts : undefined)
+  const liveMessageID = useAppState(state => target ? state.liveActivity?.[target]?.assistantMessageID : undefined)
+  const liveBundle = React.useMemo(() => liveMessageID ? messages.findLast(m => m.info.id === liveMessageID) : undefined, [messages, liveMessageID])
+  const prefix = React.useMemo(() => liveBundle?.parts.slice(0, liveTranscriptPrefixEnd(liveBundle) + 1)
+    .filter(part => part.type === 'text' || part.type === 'reasoning') ?? [], [liveBundle])
+  const prefixKeys = React.useMemo(() => new Set(prefix.map(part => `${part.type}:${part.id}`)), [prefix])
+  const transcriptMessages = React.useMemo(() => {
+    if (!liveBundle || !streamingParts || !prefix.length) return messages
+    // A history fetch can lag an interleaved text delta. Keep the longer
+    // verified prefix in its original position before the streamed tool.
+    const updates = new Map(prefix.flatMap(part => {
+      const live = streamingParts.get(`${part.type}:${part.id}`)
+      if (part.type === 'reasoning' && part.text && (live?.redacted || live?.unverified)) return [[part.id, ''] as const]
+      return live && !live.redacted && !live.unverified && live.text.length > part.text.length && live.text.startsWith(part.text)
+        ? [[part.id, live.text] as const] : []
+    }))
+    if (updates.size === 0) return messages
+    return messages.map(m => m !== liveBundle ? m : { ...m, parts: m.parts.map(part => {
+      const text = updates.get(part.id)
+      return text !== undefined && (part.type === 'text' || part.type === 'reasoning') ? { ...part, text } : part
+    }) })
+  }, [messages, liveBundle, streamingParts, prefix])
   const preview = React.useMemo(() => {
-    const parts = [...(streamingParts ?? [])]
+    const parts = [...(streamingParts ?? [])].filter(([key]) => !prefixKeys.has(key))
     const latest = currentScreen === 'transcript'
       ? parts.findLastIndex(([key, part]) => key.startsWith('reasoning:') && !part.redacted && !part.unverified && part.text.length > 0)
       : -1
@@ -160,7 +185,7 @@ export const Transcript = React.memo(function Transcript({
       text: text(parts.slice(0, latest)),
       thinking: { thinking: parts[latest]![1].text, isStreaming: true, followingText: text(parts.slice(latest + 1)) },
     }
-  }, [currentScreen, streamingParts])
+  }, [currentScreen, streamingParts, prefixKeys])
   const claudeAppState = React.useMemo(
     () => ({
       isBriefOnly: false,
@@ -177,8 +202,8 @@ export const Transcript = React.memo(function Transcript({
     [permissionMode],
   )
   const adapted = React.useMemo(
-    () => adaptMessageBundles(messages, hookActivities),
-    [hookActivities, messages],
+    () => adaptMessageBundles(transcriptMessages, hookActivities, 'live'),
+    [hookActivities, transcriptMessages],
   )
   const anchored = React.useMemo(() => {
     const rows = new Map<string | null | undefined, Message[]>()
@@ -359,7 +384,6 @@ export const Transcript = React.memo(function Transcript({
           isLoading={loading}
           streamingText={loading ? preview.text : null}
           streamingThinking={loading ? preview.thinking : null}
-          hidePastThinking={hidePastReasoning}
           showAllInTranscript={showAllInTranscript}
           unseenDivider={unseenDivider}
           scrollRef={scrollRef}

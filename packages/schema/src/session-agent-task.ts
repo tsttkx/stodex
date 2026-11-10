@@ -94,6 +94,8 @@ export const Member = Schema.Struct({
   description: Task.fields.description,
   agent: Task.fields.agent,
   state: Task.fields.state,
+  /** Observed execution in the responding host; older hosts omit this field. */
+  active: Schema.Boolean.pipe(optional),
   background: Task.fields.query.fields.background,
   contextMode: Task.fields.query.fields.contextMode,
   timeCreated: Task.fields.timeCreated,

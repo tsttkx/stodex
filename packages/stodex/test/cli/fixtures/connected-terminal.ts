@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { readdir } from "node:fs/promises"
 import path from "node:path"
+import { testProviderConfig } from "../../lib/test-provider"
+import { reply } from "../../lib/llm-server"
 
 const audit = path.join(process.cwd(), "terminal-health.jsonl")
 Bun.plugin({ name: "observe-real-terminal-health", setup(build) {
@@ -15,6 +17,29 @@ Bun.plugin({ name: "observe-real-terminal-health", setup(build) {
 } })
 const { TuiSessionHost } = await import("../../../src/cli/tui/session-host")
 const directory = process.cwd()
+const started = Promise.withResolvers<void>()
+const finish = Promise.withResolvers<void>()
+let calls = 0
+using provider = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(request) {
+    const body = await request.json() as { tools?: unknown[] }
+    const main = Boolean(body.tools?.length)
+    if (main) {
+      calls++
+      started.resolve()
+      await finish.promise
+    }
+    const item = reply().text(main ? "DETACHED_REPLY" : "Test session").stop().item()
+    assert.equal(item.type, "sse")
+    const data = [...item.head, ...item.tail].map(line => "data: " + JSON.stringify(line) + "\n\n").join("")
+    return new Response(data + "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } })
+  },
+})
+process.env.STODEX_CONFIG_CONTENT = JSON.stringify({
+  ...testProviderConfig(provider.url + "v1"), model: "test/test-model", autoMemoryEnabled: false, autoDreamEnabled: false,
+})
 const fresh = await TuiSessionHost.prepare({ directory })
 try {
   assert.equal(fresh.createdHost, true)
@@ -53,7 +78,36 @@ try {
     }
     await fresh.stop()
     assert.equal((await readdir(clients)).length, 1)
+    const api = resumed.url + "/api/session/" + resumed.sessionID
+    const admitted = await fetch(api + "/prompt", {
+      method: "POST", headers: { ...resumed.headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: { text: "Verify the disconnect boundary" } }),
+    })
+    assert.equal(admitted.status, 200)
+    await started.promise
+    await resumed.stop()
+    const rejoined = await TuiSessionHost.prepare({ directory, sessionID: resumed.sessionID })
+    try {
+      assert.equal(rejoined.createdHost, false)
+      assert.equal(rejoined.url, resumed.url)
+      finish.resolve()
+      const deadline = AbortSignal.timeout(15_000)
+      for (;;) {
+        const status = await fetch(rejoined.url + "/api/session/active", { headers: rejoined.headers, signal: deadline })
+        assert.equal(status.status, 200)
+        if (!(resumed.sessionID in (await status.json()).data)) break
+        await Bun.sleep(25)
+      }
+      const history = await fetch(api + "/message", { headers: rejoined.headers })
+      assert.equal(history.status, 200)
+      assert.match(await history.text(), /DETACHED_REPLY/)
+      assert.equal(calls, 1)
+    } finally {
+      finish.resolve()
+      await rejoined.stop()
+    }
   } finally {
+    finish.resolve()
     await resumed.stop()
   }
   assert.equal(await Bun.file(path.join(process.env.STODEX_AGENT_HOST_STATE!, "agent-hosts", fresh.sessionID + ".json")).exists(), false)

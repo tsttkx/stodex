@@ -10,6 +10,7 @@ export const Registration = Schema.Struct({
   directory: Schema.String,
   version: Schema.String,
   background: Schema.Boolean,
+  idleClose: Schema.optional(Schema.Boolean),
   closing: Schema.optional(Schema.Boolean),
   runtimeSettledAt: Schema.optional(Schema.Number),
   shared: Schema.optional(Schema.Boolean),

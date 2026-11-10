@@ -158,6 +158,8 @@ export function useVirtualScroll(
    * heights DOWN, keeping offsets roughly aligned with post-resize Yoga.
    */
   columns: number,
+  // History can fill in an existing row without replacing its key.
+  rows: readonly unknown[] = itemKeys,
 ): VirtualScrollResult {
   const heightCache = useRef(new Map<string, number>())
   // Bump whenever heightCache mutates so offsets rebuild on next read. Ref
@@ -172,12 +174,14 @@ export function useVirtualScroll(
   })
   const itemRefs = useRef(new Map<string, DOMElement>())
   const refCache = useRef(new Map<string, (el: DOMElement | null) => void>())
-  const resizeAnchorRef = useRef<{
+  const readingAnchorRef = useRef<{
     key: string
     offset: number
     settled?: { start: number; end: number; spacer: number; version: number }
   } | null>(null)
-  const restoringResizeRef = useRef(false)
+  const restoringAnchorRef = useRef(false)
+  const previousKeys = useRef(itemKeys)
+  const previousRows = useRef(rows)
   // Inline ref-compare: must run before offsets is computed below. The
   // skip-flag guards useLayoutEffect from re-populating heightCache with
   // PRE-resize Yoga heights (useLayoutEffect reads Yoga from the frame
@@ -195,20 +199,30 @@ export function useVirtualScroll(
   // into heightCache. Render #3 has accurate heights → normal recompute.
   const prevRangeRef = useRef<readonly [number, number] | null>(null)
   const freezeRendersRef = useRef(0)
-  if (prevColumns.current !== columns) {
+  const orderChanged = previousKeys.current !== itemKeys
+  const rowsChanged = previousRows.current !== rows
+  previousRows.current = rows
+  if (orderChanged) {
+    // A history refresh can reorder or prepend keys without changing their count.
+    previousKeys.current = itemKeys
+    offsetVersionRef.current++
+  }
+  if (prevColumns.current !== columns || orderChanged || rowsChanged) {
     const scroll = scrollRef.current
-    if (scroll && !scroll.isSticky() && scroll.getPendingDelta() === 0) {
+    if (!readingAnchorRef.current && scroll && !scroll.isSticky() && scroll.getPendingDelta() === 0) {
       const top = scroll.getScrollTop()
       for (const [key, el] of itemRefs.current) {
         const yoga = el.yogaNode
         if (!yoga || yoga.getComputedWidth() === 0) continue
         const y = yoga.getComputedTop()
         if (y <= top && y + yoga.getComputedHeight() > top) {
-          resizeAnchorRef.current = { key, offset: top - y }
+          if (!orderChanged || itemKeys.includes(key)) readingAnchorRef.current = { key, offset: top - y }
           break
         }
       }
     }
+  }
+  if (prevColumns.current !== columns) {
     const ratio = prevColumns.current / columns
     prevColumns.current = columns
     for (const [k, h] of heightCache.current) {
@@ -247,7 +261,7 @@ export function useVirtualScroll(
     (listener: () => void) =>
       scrollRef.current?.subscribe(() => {
         // Explicit navigation wins over an unfinished resize correction.
-        if (!restoringResizeRef.current) resizeAnchorRef.current = null
+        if (!restoringAnchorRef.current) readingAnchorRef.current = null
         listener()
       }) ?? NOOP_UNSUB,
     [scrollRef],
@@ -266,7 +280,7 @@ export function useVirtualScroll(
   })
   // Read the REAL committed scrollTop (not quantized) for range math —
   // quantization is only the re-render gate, not the position.
-  const scrollTop = scrollRef.current?.getScrollTop() ?? -1
+  const committedTop = scrollRef.current?.getScrollTop() ?? -1
   // Range must span BOTH committed scrollTop (where Ink is rendering NOW)
   // and target (where pending will drain to). During drain, intermediate
   // frames render at scrollTops between the two — if we only mount for
@@ -332,6 +346,14 @@ export function useVirtualScroll(
   }
   const offsets = offsetsRef.current.arr
   const totalHeight = offsets[n]!
+  const anchor = readingAnchorRef.current
+  const anchorIndex = anchor ? itemKeys.indexOf(anchor.key) : -1
+  // Keep the same message mounted even if the newly loaded prefix spans
+  // more than a viewport. Ink resolves the exact row against fresh Yoga below.
+  const anchorHeight = anchorIndex >= 0 ? offsets[anchorIndex + 1]! - offsets[anchorIndex]! : 0
+  const scrollTop = anchor && anchorIndex >= 0
+    ? offsets[anchorIndex]! + listOriginRef.current + Math.min(anchor.offset, Math.max(0, anchorHeight - 1))
+    : committedTop
 
   let start: number
   let end: number
@@ -487,7 +509,7 @@ export function useVirtualScroll(
     const prev = prevRangeRef.current
     const scrollVelocity =
       Math.abs(scrollTop - lastScrollTopRef.current) + Math.abs(pendingDelta)
-    if (prev && scrollVelocity > viewportH * 2) {
+    if (prev && !anchor && scrollVelocity > viewportH * 2) {
       const [pS, pE] = prev
       if (start < pS - SLIDE_STEP) start = pS - SLIDE_STEP
       if (end > pE + SLIDE_STEP) end = pE + SLIDE_STEP
@@ -534,7 +556,7 @@ export function useVirtualScroll(
   // maxScroll stays at the old content height, and "jump to bottom" stops
   // short. Sticky snap is a single frame, not continuous scroll — the
   // time-slicing benefit doesn't apply.
-  if (effStart >= effEnd || isSticky) {
+  if (effStart >= effEnd || isSticky || anchor) {
     effStart = start
     effEnd = end
   }
@@ -613,8 +635,11 @@ export function useVirtualScroll(
   // viewport's bounds during mutation so it never paints the new children
   // through the previous range's clamp.
   useInsertionEffect(() => {
-    if (isSticky || resizeAnchorRef.current) {
+    if (isSticky || readingAnchorRef.current) {
       scrollRef.current?.setClampBounds(undefined, undefined)
+      const reading = readingAnchorRef.current
+      const el = reading && itemRefs.current.get(reading.key)
+      if (reading && el) scrollRef.current?.preserveScrollAnchor(el, reading.offset)
     } else {
       scrollRef.current?.setClampBounds(clampMin, clampMax)
     }
@@ -645,19 +670,19 @@ export function useVirtualScroll(
     if (spacerYoga && spacerYoga.getComputedWidth() > 0) {
       listOriginRef.current = spacerYoga.getComputedTop()
     }
-    const anchor = resizeAnchorRef.current
+    const anchor = readingAnchorRef.current
     const el = anchor && itemRefs.current.get(anchor.key)
     if (anchor && el) {
       // Resolve the element's top in Ink's next layout, including the prefix
       // and virtual spacer. Reapply while measurements replace width estimates.
-      restoringResizeRef.current = true
+      restoringAnchorRef.current = true
       scrollRef.current?.scrollToElement(
         el,
         Math.min(anchor.offset, Math.max(0, (el.yogaNode?.getComputedHeight() ?? 1) - 1)),
       )
-      restoringResizeRef.current = false
+      restoringAnchorRef.current = false
     }
-    if (anchor && !el) resizeAnchorRef.current = null
+    if (anchor && !el) readingAnchorRef.current = null
     if (skipMeasurementRef.current) {
       skipMeasurementRef.current = false
       return
@@ -693,7 +718,7 @@ export function useVirtualScroll(
         anchor.settled.end === effEnd &&
         anchor.settled.spacer === effTopSpacer
       ) {
-        resizeAnchorRef.current = null
+        readingAnchorRef.current = null
       }
       anchor.settled = { start: effStart, end: effEnd, spacer: effTopSpacer, version: offsetVersionRef.current }
     }

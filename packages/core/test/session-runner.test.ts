@@ -20,6 +20,8 @@ import {
 import * as OpenAIChat from "@stodex-ai/llm/protocols/openai-chat"
 import * as AnthropicMessages from "@stodex-ai/llm/protocols/anthropic-messages"
 import { SessionStatusEvent } from "@stodex-ai/schema/session-status-event"
+import { permissionModeSystemPrompt } from "@stodex-ai/schema/permission-mode-prompt"
+import { protocol } from "@stodex-ai/llm/protocols/openai-responses"
 import { Database } from "@stodex-ai/core/database/database"
 import { makeLocationNode } from "@stodex-ai/core/effect/app-node"
 import { AppNodeBuilder } from "@stodex-ai/core/effect/app-node-builder"
@@ -88,6 +90,7 @@ import { SessionLiveMessage } from "@stodex-ai/core/session/live-message"
 import { createLLMEventPublisher } from "@stodex-ai/core/session/runner/publish-llm-event"
 import { SessionGoal } from "@stodex-ai/core/session/goal"
 import { SessionTodo } from "@stodex-ai/core/session/todo"
+import { TaskStore } from "@stodex-ai/core/task-store"
 import { SessionTranscript } from "@stodex-ai/core/session/transcript"
 import { SystemContext } from "@stodex-ai/core/system-context"
 import { SystemContextBuiltIns } from "@stodex-ai/core/system-context/builtins"
@@ -532,6 +535,8 @@ let snapshotCapture: Effect.Effect<Snapshot.ID | undefined> = Effect.succeed(und
 const snapshots = Layer.effect(Snapshot.Service, Snapshot.Service.pipe(
   Effect.map(service => ({ ...service, capture: () => snapshotCapture })),
 )).pipe(Layer.provide(Snapshot.noopLayer))
+// Match the session's platform-absolute placement, including the drive on Windows.
+const runnerDirectory = AbsolutePath.make(path.resolve("/project"))
 const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, SessionTodo.node, GoalTool.node]), [
   [Watcher.node, watcher],
   [Snapshot.node, snapshots],
@@ -539,7 +544,7 @@ const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node,
   [LayerNodePlatform.llmClient, client],
   [SessionRunnerModel.node, models],
   [SystemContextRegistry.node, systemContext],
-  [Location.node, Location.boundNode({ directory: AbsolutePath.make("/project") })],
+  [Location.node, Location.boundNode({ directory: runnerDirectory })],
   [SkillV2.node, skills],
   [SkillGuidance.node, skillGuidance],
   [ReferenceGuidance.node, referenceGuidance],
@@ -556,7 +561,7 @@ const taskRunnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.n
   [LayerNodePlatform.llmClient, client],
   [SessionRunnerModel.node, models],
   [SystemContextRegistry.node, systemContext],
-  [Location.node, Location.boundNode({ directory: AbsolutePath.make("/project") })],
+  [Location.node, Location.boundNode({ directory: runnerDirectory })],
   [SkillV2.node, skills],
   [SkillGuidance.node, skillGuidance],
   [ReferenceGuidance.node, referenceGuidance],
@@ -631,7 +636,7 @@ const it = testEffect(
       [SessionRunnerModel.node, models],
       [SystemContextRegistry.node, systemContext],
       [SystemContextBuiltIns.node, Layer.empty],
-      [Location.node, Location.boundNode({ directory: AbsolutePath.make("/project") })],
+      [Location.node, Location.boundNode({ directory: runnerDirectory })],
       [SkillV2.node, skills],
       [SkillGuidance.node, skillGuidance],
       [ReferenceGuidance.node, referenceGuidance],
@@ -688,7 +693,7 @@ const taskIt = testEffect(
       [SessionRunnerModel.node, models],
       [SystemContextRegistry.node, systemContext],
       [SystemContextBuiltIns.node, Layer.empty],
-      [Location.node, Location.boundNode({ directory: AbsolutePath.make("/project") })],
+      [Location.node, Location.boundNode({ directory: runnerDirectory })],
       [SkillV2.node, skills],
       [SkillGuidance.node, skillGuidance],
       [ReferenceGuidance.node, referenceGuidance],
@@ -704,7 +709,7 @@ const taskIt = testEffect(
   ),
 )
 const taskAcceptanceIt = testEffect(AppNodeBuilder.build(LayerNode.group([
-  Database.node, FSUtil.node, Global.node, BackgroundJob.node, EventV2.node,
+  Database.node, FSUtil.node, Global.node, BackgroundJob.node, EventV2.node, TaskStore.node,
   SessionProjector.node, SessionStore.node, SessionGoal.node, SessionV2.node,
   SessionExecutionLocal.node, LocationServiceMap.node,
 ]), [
@@ -766,7 +771,7 @@ const insertSession = (id: SessionV2.ID) =>
         id,
         project_id: Project.ID.global,
         slug: id,
-        directory: "/project",
+        directory: runnerDirectory,
         title: "test",
         version: "test",
       })
@@ -895,7 +900,7 @@ const setup = Effect.gen(function* () {
   resumeInterruptedTurn = false
   yield* db
     .insert(ProjectTable)
-    .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+    .values({ id: Project.ID.global, worktree: runnerDirectory, sandboxes: [] })
     .onConflictDoNothing()
     .run()
     .pipe(Effect.orDie)
@@ -2631,6 +2636,55 @@ describe("SessionRunnerLLM", () => {
         .toContainEqual(expect.objectContaining({ type: "tool", id: "human-verify", state: expect.objectContaining({ status: "completed" }) }))
     }))
   }
+
+  it.effect("main permission instructions keep the same request prefix across agent and background notifications", () => Effect.gen(function* () {
+    yield* setup
+    const session = yield* SessionV2.Service
+    const database = yield* Database.Service
+    const events = yield* EventV2.Service
+    const automatic = permissionModeSystemPrompt("auto")!
+    const planning = permissionModeSystemPrompt("plan")!
+    yield* session.prompt({ sessionID, prompt: Prompt.make({
+      text: "Review both files", system: automatic, execution: { interactive: true },
+    }), resume: false })
+    yield* database.db.update(SessionTable).set({ metadata: { interactive: true, permissionMode: "auto" } })
+      .where(eq(SessionTable.id, sessionID)).pipe(Effect.orDie)
+    response = fragmentFixture("text", "ack", ["Received"]).completeEvents
+    yield* session.resume(sessionID)
+    const first = requests[0]!
+    expect(first.system.map(part => part.text)).toContain(automatic)
+
+    for (const [index, notification] of [
+      { id: "msg_agent_progress_cache", text: "First file reviewed", provenance: {
+        ordinaryTaskProgress: true, origin: { kind: "agent-message" },
+      } },
+      // Older task receipts do not always have projected sender metadata.
+      { id: "msg_task_notification_job_cache", text: "Background command completed", provenance: undefined },
+    ].entries()) {
+      yield* SessionInput.admit(database.db, events, {
+        id: SessionMessage.ID.make(notification.id), sessionID, delivery: "steer",
+        prompt: Prompt.make({ text: notification.text }), provenance: notification.provenance,
+      })
+      yield* session.resume(sessionID)
+      expect(requests).toHaveLength(index + 2)
+      const next = requests.at(-1)!
+      expect(next.system).toEqual(first.system)
+      expect(next.tools.map(tool => tool.name)).toEqual(first.tools.map(tool => tool.name))
+      expect(next.messages.slice(0, first.messages.length)).toEqual([...first.messages])
+    }
+    yield* database.db.update(SessionTable).set({ metadata: { interactive: true, permissionMode: "plan" } })
+      .where(eq(SessionTable.id, sessionID)).pipe(Effect.orDie)
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue planning", execution: { interactive: true } }), resume: false })
+    yield* session.resume(sessionID)
+    expect(requests.at(-1)!.system.map(part => part.text)).toContain(planning)
+    expect(requests.at(-1)!.system.map(part => part.text)).not.toContain(automatic)
+    yield* session.prompt({ sessionID, prompt: Prompt.make({
+      text: "Use my instructions", system: "Custom turn policy", execution: { interactive: true },
+    }), resume: false })
+    yield* session.resume(sessionID)
+    expect(requests.at(-1)!.system.map(part => part.text)).toContain("Custom turn policy")
+    expect(requests.at(-1)!.system.map(part => part.text)).not.toContain(planning)
+  }))
 
   it.effect("workflow notification text and ID without trusted provenance do not restrict human tools", () => Effect.gen(function* () {
     yield* setup
@@ -6818,6 +6872,50 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  for (const compact of ["committed", "failed"] as const) {
+    it.effect(`memory fork at the tool boundary after a ${compact} compact`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* SessionV2.Service
+        response = fragmentFixture("text", "prior-result", ["Verified scope"]).completeEvents
+        yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Remember the scope" }), resume: false })
+        yield* session.resume(sessionID)
+        const runner = yield* sessionMemoryFixture("Notes from before compact")
+        const fs = yield* FSUtil.Service
+        streamGate = yield* Deferred.make<void>()
+        streamStarted = yield* Deferred.make<void>()
+        streamGateQuerySource = "session_memory"
+        const old = yield* runner.summarize(sessionID).pipe(Effect.forkChild)
+        yield* Deferred.await(streamStarted)
+        const first = requests.find((request) => request.querySource === "session_memory")!
+        const draft = /Use the Edit tool with path: (.+)/.exec(userTexts(first).at(-1) ?? "")![1]!.trim()
+        const destination = path.join(path.dirname(draft), "summary.md")
+        const previous = yield* fs.readFileStringSafe(destination)
+        response = compact === "committed"
+          ? fragmentFixture("text", "replacement-summary", ["Keep the verified scope."]).completeEvents
+          : [LLMEvent.textDelta({ id: "partial-summary", text: "Partial" })]
+        const result = yield* runner.compact({ sessionID, reason: "auto", customInstructions: "Preserve verified scope." }).pipe(Effect.exit)
+        expect(Exit.isSuccess(result)).toBe(compact === "committed")
+        yield* Deferred.succeed(streamGate, undefined)
+        yield* Fiber.join(old)
+        expect(yield* fs.exists(draft)).toBe(false)
+        if (compact === "failed") {
+          expect(requests.filter((request) => request.querySource === "session_memory")).toHaveLength(2)
+          expect(yield* fs.readFileString(destination)).toContain("Notes from before compact")
+          return
+        }
+        expect(requests.filter((request) => request.querySource === "session_memory")).toHaveLength(1)
+        expect(yield* fs.readFileStringSafe(destination)).toEqual(previous)
+
+        yield* sessionMemoryFixture("Verified notes after compact")
+        yield* runner.summarize(sessionID)
+        expect(requests.filter((request) => request.querySource === "session_memory")).toHaveLength(3)
+        const published = yield* fs.readFileString(destination)
+        expect(published).toContain("Verified notes after compact")
+        expect(published).not.toContain("Notes from before compact")
+      }), 30_000)
+  }
+
   it.effect("waits for an active Claude Session Memory extraction before compacting", () =>
     Effect.gen(function* () {
       yield* setup
@@ -7078,6 +7176,84 @@ describe("SessionRunnerLLM", () => {
   // These contracts use the production Local coordinator, Location map, permissions and tools.
   // The provider boundary remains controlled; the older taskIt fixture is unchanged.
   const taskAcceptance = taskAcceptanceIt.effect
+  taskAcceptance("keeps the complete Responses input prefix across tool turns and resume with an unchanged checklist", () => Effect.gen(function* () {
+    yield* setupTaskNotification
+    const session = yield* SessionV2.Service
+    const tasks = yield* TaskStore.Service
+    const scope = yield* tasks.forSession(sessionID)
+    yield* Effect.addFinalizer(() => tasks.removeList(scope.listID).pipe(Effect.asVoid))
+    const task = yield* tasks.create({ listID: scope.listID, subject: "Verify the remaining cases", description: "Check output",
+      status: "in_progress", blocks: [], blockedBy: [] })
+    responses = [
+      ...["one", "two"].map(id => [LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id, name: "TaskList", input: {} }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" })]),
+      fragmentFixture("text", "final", ["Checked"]).completeEvents,
+    ]
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Check the cases" }), resume: false })
+    yield* session.resume(sessionID)
+    responses = undefined
+    response = fragmentFixture("text", "again", ["Continuing"]).completeEvents
+    yield* replaySessionProjection(sessionID)
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Continue" }), resume: false })
+    yield* session.resume(sessionID)
+    const turns = requests.filter(request => request.querySource === "repl_main_thread")
+    expect(turns).toHaveLength(4)
+    const bodies = yield* Effect.forEach(turns, request => protocol.body.from(request))
+    for (const [index, body] of bodies.entries()) {
+      expect(body.prompt_cache_key).toBe(sessionID)
+      expect(JSON.stringify(body.input).split("Saved in-progress tasks")).toHaveLength(2)
+      if (!index) continue
+      const previous = bodies[index - 1]!
+      expect(body.tools).toEqual(previous.tools)
+      expect(JSON.stringify(body.input.slice(0, previous.input.length))).toBe(JSON.stringify(previous.input))
+    }
+    yield* tasks.update({ listID: scope.listID, taskID: task.id, updates: { status: "completed" } })
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Recheck the list" }), resume: false })
+    yield* session.resume(sessionID)
+    expect(userTexts(requests.at(-1)!).join("\n")).not.toContain("Verify the remaining cases")
+    expect(JSON.stringify(yield* session.context(sessionID))).not.toContain("Saved in-progress tasks")
+  }), 30_000)
+  taskAcceptance("refreshes native in-progress tasks after a verified item is marked complete", () => Effect.gen(function* () {
+    yield* setupTaskNotification
+    const session = yield* SessionV2.Service
+    const tasks = yield* TaskStore.Service
+    const scope = yield* tasks.forSession(sessionID)
+    const listID = scope.listID
+    yield* Effect.addFinalizer(() => tasks.removeList(listID).pipe(Effect.asVoid))
+    const definition = { listID, description: "Regression checks pass", status: "in_progress" as const, blocks: [], blockedBy: [] }
+    const verified = yield* tasks.create({ ...definition, subject: "Verified implementation" })
+    const remaining = yield* tasks.create({ ...definition, subject: "Unfinished report" })
+    yield* tasks.create({ ...definition, subject: "Internal marker", metadata: { _internal: true } })
+    runPermissionRequestHook = () => Effect.succeed({ executions: [], decision: { behavior: "allow" as const } })
+    responses = [
+      [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "mark-verified", name: "TaskUpdate", input: { taskId: verified.id, status: "completed" } }),
+        LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }),
+        LLMEvent.finish({ reason: "tool-calls" }),
+      ],
+      fragmentFixture("text", "progress", ["Implementation verified"]).completeEvents,
+    ]
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Report progress" }), resume: false })
+    yield* session.resume(sessionID)
+    const reminders = requests.filter(request => request.querySource === "repl_main_thread")
+      .map(request => userTexts(request).find(text => text.includes("Saved in-progress tasks")))
+    expect(reminders).toHaveLength(2)
+    expect(reminders[0]).toContain("Verified implementation")
+    expect(reminders[0]).not.toContain("Internal marker")
+    expect(reminders[1]).toContain("Unfinished report")
+    expect(reminders[1]).not.toContain("Verified implementation")
+    expect((yield* tasks.get({ listID, taskID: verified.id }))?.status).toBe("completed")
+    expect((yield* tasks.get({ listID, taskID: remaining.id }))?.status).toBe("in_progress")
+    expect(JSON.stringify(yield* session.context(sessionID))).not.toContain("Saved in-progress tasks")
+
+    responses = undefined
+    response = fragmentFixture("text", "no-tracking", ["Acknowledged"]).completeEvents
+    yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Read only", tools: { TaskUpdate: false } }), resume: false })
+    yield* session.resume(sessionID)
+    expect(userTexts(requests.at(-1)!).join("\n")).not.toContain("Saved in-progress tasks")
+  }), 30_000)
   for (const selection of ["explicit", "default"] as const) {
   taskAcceptance(`ordinary fork retains the ${selection} catalog alias when its API ID names another model`, () => Effect.gen(function* () {
     const previous = Object.fromEntries(["STODEX_FORK_SUBAGENT", "STODEX_DISABLE_BACKGROUND_TASKS"].map(key => [key, process.env[key]]))

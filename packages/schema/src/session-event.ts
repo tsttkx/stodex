@@ -572,6 +572,13 @@ export const Retried = Event.define({
 export type Retried = typeof Retried.Type
 
 export namespace Compaction {
+  export const Status = Schema.Struct({
+    state: Schema.Literals(["running", "unconfirmed"]),
+    messageID: SessionMessage.ID,
+    startedAt: NonNegativeInt,
+    responseLength: NonNegativeInt,
+  }).annotate({ identifier: "Session.Compaction.Status" })
+  export type Status = typeof Status.Type
   export const Started = Event.define({
     type: "session.next.compaction.started",
     ...options,
@@ -590,6 +597,7 @@ export namespace Compaction {
       ...Base,
       messageID: SessionMessage.ID,
       text: Schema.String,
+      responseLength: NonNegativeInt.pipe(optional),
     },
   })
   export type Delta = typeof Delta.Type
@@ -623,6 +631,7 @@ export namespace Compaction {
       error: Schema.String,
       // A committed summary stays active when only subsequent cleanup fails.
       committed: Schema.Boolean.pipe(optional),
+      interrupted: Schema.Boolean.pipe(optional),
     },
   })
   export type Failed = typeof Failed.Type

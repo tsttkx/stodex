@@ -1514,6 +1514,7 @@ export type GlobalEvent = {
           sessionID: string
           messageID: string
           text: string
+          responseLength?: number
         }
       }
     | {
@@ -1556,6 +1557,7 @@ export type GlobalEvent = {
           reason: "auto" | "manual"
           error: string
           committed?: boolean
+          interrupted?: boolean
         }
       }
     | {
@@ -5566,6 +5568,7 @@ export type SyncEventSessionNextCompactionFailed = {
       reason: "auto" | "manual"
       error: string
       committed?: boolean
+      interrupted?: boolean
     }
   }
 }
@@ -6149,6 +6152,7 @@ export type SessionAgentTaskMember = {
   description: string
   agent: string
   state: "preparing" | "running" | "closing" | "settled"
+  active?: boolean
   background?: boolean
   contextMode?: "fresh" | "fork"
   timeCreated: number
@@ -6160,6 +6164,13 @@ export type SessionAgentTaskMember = {
     cancellationSource?: "agent" | "user"
     durationMs?: number
   }
+}
+
+export type SessionCompactionStatus = {
+  state: "running" | "unconfirmed"
+  messageID: string
+  startedAt: number
+  responseLength: number
 }
 
 export type TaskListStatus = "pending" | "in_progress" | "completed"
@@ -7217,6 +7228,7 @@ export type SessionNextCompactionFailed = {
     reason: "auto" | "manual"
     error: string
     committed?: boolean
+    interrupted?: boolean
   }
 }
 
@@ -7947,6 +7959,7 @@ export type SessionNextCompactionDelta = {
     sessionID: string
     messageID: string
     text: string
+    responseLength?: number
   }
 }
 
@@ -9652,6 +9665,7 @@ export type EventSessionNextCompactionDelta = {
     sessionID: string
     messageID: string
     text: string
+    responseLength?: number
   }
 }
 
@@ -9696,6 +9710,7 @@ export type EventSessionNextCompactionFailed = {
     reason: "auto" | "manual"
     error: string
     committed?: boolean
+    interrupted?: boolean
   }
 }
 
@@ -16925,6 +16940,44 @@ export type V2SessionAgentTasksResponses = {
 
 export type V2SessionAgentTasksResponse = V2SessionAgentTasksResponses[keyof V2SessionAgentTasksResponses]
 
+export type V2SessionCompactionStatusData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: never
+  url: "/api/session/{sessionID}/compaction-status"
+}
+
+export type V2SessionCompactionStatusErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * SessionNotFoundError
+   */
+  404: SessionNotFoundError
+}
+
+export type V2SessionCompactionStatusError = V2SessionCompactionStatusErrors[keyof V2SessionCompactionStatusErrors]
+
+export type V2SessionCompactionStatusResponses = {
+  /**
+   * Success
+   */
+  200: {
+    data: SessionCompactionStatus | null
+  }
+}
+
+export type V2SessionCompactionStatusResponse =
+  V2SessionCompactionStatusResponses[keyof V2SessionCompactionStatusResponses]
+
 export type V2SessionSwitchAgentData = {
   body: {
     agent: string
@@ -17307,6 +17360,7 @@ export type V2SessionCloseRuntimeData = {
   }
   query?: {
     force?: "true"
+    ifIdle?: "true"
   }
   url: "/api/session/{sessionID}/runtime/close"
 }

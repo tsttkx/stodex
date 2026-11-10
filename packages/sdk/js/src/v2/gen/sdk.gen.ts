@@ -451,6 +451,8 @@ import type {
   V2SessionCloseRuntimeErrors,
   V2SessionCloseRuntimeResponses,
   V2SessionCompactErrors,
+  V2SessionCompactionStatusErrors,
+  V2SessionCompactionStatusResponses,
   V2SessionCompactResponses,
   V2SessionContextErrors,
   V2SessionContextRequestErrors,
@@ -7816,6 +7818,27 @@ export class Session4 extends HeyApiClient {
   }
 
   /**
+   * Read the current or unconfirmed compaction attempt
+   */
+  public compactionStatus<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "path", key: "sessionID" }] }])
+    return (options?.client ?? this.client).get<
+      V2SessionCompactionStatusResponses,
+      V2SessionCompactionStatusErrors,
+      ThrowOnError
+    >({
+      url: "/api/session/{sessionID}/compaction-status",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Switch session agent
    *
    * Switch the agent used by subsequent provider turns.
@@ -8127,6 +8150,7 @@ export class Session4 extends HeyApiClient {
     parameters: {
       sessionID: string
       force?: "true"
+      ifIdle?: "true"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -8137,6 +8161,7 @@ export class Session4 extends HeyApiClient {
           args: [
             { in: "path", key: "sessionID" },
             { in: "query", key: "force" },
+            { in: "query", key: "ifIdle" },
           ],
         },
       ],

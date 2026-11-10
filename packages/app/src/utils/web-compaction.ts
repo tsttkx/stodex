@@ -9,7 +9,7 @@ export type WebCompactionProgress = {
   messageID: string
   requestID?: string
   reason: "auto" | "manual"
-  status: "running" | "completed" | "failed"
+  status: "running" | "completed" | "failed" | "interrupted"
   started: number
   chars: number
   error?: string
@@ -46,8 +46,13 @@ export function updateWebCompaction(
           chars: 0,
         }
   if (event.type === "session.next.compaction.started") return base
-  if (event.type === "session.next.compaction.delta")
-    return base.status === "running" ? { ...base, chars: base.chars + event.properties.text.length } : base
+  if (event.type === "session.next.compaction.delta") {
+    if (base.status !== "running") return base
+    const chars = event.properties.responseLength === undefined
+      ? base.chars + event.properties.text.length
+      : Math.max(base.chars, event.properties.responseLength)
+    return { ...base, chars }
+  }
   if (event.type === "session.next.compaction.ended")
     return {
       ...base,
@@ -56,5 +61,7 @@ export function updateWebCompaction(
       chars: event.properties.text.length,
       error: undefined,
     }
+  if (event.properties.interrupted && !event.properties.committed)
+    return base.status === "completed" ? base : { ...base, status: "interrupted", error: undefined }
   return { ...base, status: event.properties.committed ? "completed" : "failed", error: event.properties.error }
 }

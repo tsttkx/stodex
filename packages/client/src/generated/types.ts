@@ -2094,6 +2094,7 @@ export type SessionsAgentTasksOutput = {
     readonly description: string
     readonly agent: string
     readonly state: "preparing" | "running" | "closing" | "settled"
+    readonly active?: boolean
     readonly background?: boolean
     readonly contextMode?: "fresh" | "fork"
     readonly timeCreated: number
@@ -2106,6 +2107,17 @@ export type SessionsAgentTasksOutput = {
       readonly durationMs?: number
     }
   }>
+}["data"]
+
+export type SessionsCompactionStatusInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionsCompactionStatusOutput = {
+  readonly data: {
+    readonly state: "running" | "unconfirmed"
+    readonly messageID: string
+    readonly startedAt: number
+    readonly responseLength: number
+  } | null
 }["data"]
 
 export type SessionsSwitchAgentInput = {
@@ -2442,7 +2454,8 @@ export type SessionsOpenRuntimeOutput = { readonly data: boolean }["data"]
 
 export type SessionsCloseRuntimeInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
-  readonly force?: { readonly force?: "true" | undefined }["force"]
+  readonly force?: { readonly force?: "true" | undefined; readonly ifIdle?: "true" | undefined }["force"]
+  readonly ifIdle?: { readonly force?: "true" | undefined; readonly ifIdle?: "true" | undefined }["ifIdle"]
 }
 
 export type SessionsCloseRuntimeOutput = { readonly data: boolean }["data"]
@@ -4074,6 +4087,7 @@ export type SessionsHistoryOutput = {
           readonly reason: "auto" | "manual"
           readonly error: string
           readonly committed?: boolean
+          readonly interrupted?: boolean
         }
       }
     | {
@@ -5336,6 +5350,7 @@ export type SessionsEventsOutput =
         readonly reason: "auto" | "manual"
         readonly error: string
         readonly committed?: boolean
+        readonly interrupted?: boolean
       }
     }
   | {

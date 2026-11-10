@@ -61,7 +61,7 @@ async function start(directory: string) {
     url: ready,
     directory,
     version: "test",
-    background: false,
+    background: false, idleClose: true,
     startedAt: Date.now(),
   }
   await mkdir(path.dirname(registration))
@@ -185,13 +185,19 @@ test.skipIf(process.platform !== "win32")("a busy real owner remains protected w
   expect(await Bun.file(host.registration).exists()).toBe(false)
 }, 20_000)
 
-test.each([false, true])("last terminal closes a busy host without a health gate, legacy result=%s", async (result) => {
+test.each([false, true])("last terminal detaches and honors the conditional runtime close result=%s", async (result) => {
   await using temp = await tmpdir()
   await using host = await start(temp.path)
   await host.configure({ health: false, result })
   await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  if (!result) {
+    expect((await Bun.file(host.registration).json()).closing).toBe(false)
+    expect(await SessionHostProcess.matches(host.record)).toBe(true)
+    await host.configure({ result: true })
+    await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
+  }
   await host.exited
-  expect(await host.requests()).toEqual([{ route: `/api/session/${host.record.sessionID}/runtime/close`, method: "POST" }])
+  expect((await host.requests()).slice(-1)).toEqual([{ route: `/api/session/${host.record.sessionID}/runtime/close`, method: "POST" }])
   expect(await Bun.file(host.registration).exists()).toBe(false)
   expect(await Bun.file(host.secret).exists()).toBe(false)
 }, 20_000)
@@ -228,7 +234,7 @@ test.each(["failure", "redirect", "invalid", "missingRoute"])("actual close %s r
   expect((await Bun.file(host.registration).json()).closing).toBe(true)
   expect((await Bun.file(host.registration).json()).runtimeSettledAt).toBeUndefined()
   expect((await host.requests()).every((item) => item.route.endsWith("/runtime/close"))).toBe(true)
-  await host.configure({ close: "success", result: false })
+  await host.configure({ close: "success", result: true })
   await Effect.runPromise(host.manager.stopIfUnattached(host.record.sessionID, host.record.hostID))
   await host.exited
   expect((await host.requests()).filter((item) => item.route.endsWith("/runtime/close"))).toHaveLength(2)

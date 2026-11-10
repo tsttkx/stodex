@@ -73,7 +73,8 @@ test.each([100, 32])("manual compact result groups command, completion and Tip a
   stdout.resume()
   const view = (expanded: boolean, tips: boolean) => <ThemeProvider initialState="dark">
     <UiSettingsProvider value={{ spinnerTipsEnabled: tips }}>
-      <CompactBoundaryMessage result={{ id: "manual", summary: "KEEP_THIS_REQUIREMENT\nSECOND_LINE" }} expanded={expanded} />
+      <CompactBoundaryMessage result={{ id: "manual", summary: "KEEP_THIS_REQUIREMENT\nSECOND_LINE" }}
+        screen={expanded ? "transcript" : "prompt"} />
     </UiSettingsProvider>
   </ThemeProvider>
   const instance = renderSync(view(false, true), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false })

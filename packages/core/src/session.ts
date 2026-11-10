@@ -1,3 +1,4 @@
+import { liveCompactions } from "./session/compaction-status"
 import { SessionGoal } from "./session/goal"
 export * as SessionV2 from "./session"
 export * from "./session/schema"
@@ -279,7 +280,7 @@ export interface Interface {
   /** Explicit interactive departure; preserves the Session and its tasks. */
   readonly closeRuntime: (
     sessionID: SessionSchema.ID,
-    options?: { force?: boolean },
+    options?: { force?: boolean; ifIdle?: boolean },
   ) => Effect.Effect<boolean, NotFoundError | OperationUnavailableError>
   readonly revert: {
     readonly stage: (input: {
@@ -918,6 +919,14 @@ ${input.question}`,
               session.metadata.agentView.background === true
             )
               return false
+            // A renderer lease can disappear while the host owns other sessions,
+            // a manual summary, or a detached shell process.
+            if (options?.ifIdle) {
+              if ((yield* execution.active).size || liveCompactions.size) return false
+              if ((yield* background.list()).some(job => job.status === "running")) return false
+              // Admission is durable before the advisory wake appears in execution.active.
+              if (yield* SessionInput.hasPending(db, sessionID)) return false
+            }
             const team = yield* teams.findBySession(sessionID)
             if (team && team.leadSessionID !== sessionID) return false
             const members = yield* Effect.forEach(team?.members ?? [], (member) =>
@@ -1010,7 +1019,8 @@ ${input.question}`,
                 Effect.provideContext(worktreeGlobals),
                 Effect.mapError(() => new OperationUnavailableError({ operation: "closeRuntime" })),
               )
-            return cleared
+            // A standalone session has no Team to clear, but its idle runtime settled.
+            return options?.ifIdle ? true : cleared
           }),
         ),
       resume: Effect.fn("V2Session.resume")(function* (sessionID) {

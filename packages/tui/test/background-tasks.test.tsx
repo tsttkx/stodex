@@ -23,6 +23,27 @@ import { BackgroundTask } from "../src-claude/components/tasks/BackgroundTask"
 import type { LocalWorkflowTaskState } from "../src-claude/tasks/LocalWorkflowTask/types"
 import type { TuiInput } from "../src-ink/types"
 
+test("resume restores ordinary child identities from the durable roster with no launch or child transcript", () => {
+  const now = Date.now()
+  const state = taskState(now, [], [])
+  const member = { parentID: "root", name: "public", agent: "general", background: true, timeCreated: now - 90000, timeUpdated: now }
+  state.agentMembers = { root: [
+    { ...member, childID: "public", taskID: "new-public-run", description: "Public experiments", state: "running", active: true },
+    { ...member, childID: "private", taskID: "private-run", description: "Private experiments", state: "running", active: false },
+    { ...member, childID: "reserved", taskID: "reserved-run", description: "Unstarted experiment", state: "preparing", active: false },
+    { ...member, childID: "finished", taskID: "finished-run", description: "Finished experiments", state: "settled", outcome: { status: "completed", reason: "done" } },
+  ] }
+  const agents = buildTaskViewModel(state, now).agents
+  expect(agents.map(task => [task.id, task.status])).toEqual([
+    ["public", "running"], ["private", "paused"], ["reserved", "paused"], ["finished", "completed"],
+  ])
+  expect(buildTaskViewModel({ ...state, sessionID: "other" }, now).agents).toEqual([])
+  const later = buildTaskViewModel(state, now + PANEL_GRACE_MS + 1)
+  expect(later.agents.map(task => task.id)).toEqual(["public", "private", "reserved"])
+  expect(later.agentHistory.map(task => task.id)).toEqual(["finished"])
+  expect(buildTaskViewModel({ ...state, sessionID: "other" }, now).agentHistory).toEqual([])
+})
+
 test.each([
   [undefined, "running"], [0, "0agents"], [1, "1agent"], [2, "2agents"],
 ] as const)("native workflow task handles agent count %s", async (agentCount, label) => {

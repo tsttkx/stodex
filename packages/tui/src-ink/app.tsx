@@ -40,7 +40,7 @@ import { permissionModeDisplay, permissionModes, sessionPermissionMode } from ".
 import { PromptInput } from "./prompt"
 import { Identifier } from "./id"
 import { SelectList } from "./select-list"
-import { selectAgent, selectModel, selectSession, selectSessionModel, selectVariant, useAppActions, useAppState, useAppStateStore } from "./state"
+import { selectAgent, selectModel, selectSession, selectSessionModel, selectVariant, selectVisibleCompaction, useAppActions, useAppState, useAppStateStore } from "./state"
 import { captureTransientError, clearTransientError, footerError, setTransientErrorView } from "./transient-error"
 import type { AppState, MessageBundle } from "./state"
 import { Transcript, messagesForAgentTranscript } from "./transcript"
@@ -262,6 +262,7 @@ function TuiAppView({
   const model = useAppState(selectModel)
   const sessionID = useAppState((state) => state.sessionID)
   const taskSessions = useAppState((state) => state.sessions)
+  const taskMembers = useAppState((state) => state.agentMembers)
   const taskMessages = useAppState((state) => state.messages)
   const taskDreamSessions = useAppState((state) => state.dreamSessions)
   const taskStatus = useAppState((state) => state.status)
@@ -324,6 +325,7 @@ function TuiAppView({
       taskPendingInputs,
       taskPermissions,
       taskSessions,
+      taskMembers,
       taskStatus,
       taskInactiveSessions,
     ],
@@ -435,18 +437,19 @@ function TuiAppView({
   const busy = useAppState((state) => {
     const target = viewingAgentID ?? state.sessionID
     const status = target ? state.status[target] : undefined
-    if (target && state.inactiveSessions?.[target] && !state.compactionProgress?.[target] && status?.type !== "busy" && status?.type !== "retry") return false
+    const compaction = selectVisibleCompaction(state, target)
+    if (target && state.inactiveSessions?.[target] && !compaction && status?.type !== "busy" && status?.type !== "retry") return false
     return status?.type === "busy" ||
       status?.type === "retry" ||
       Boolean(target && state.liveActivity?.[target]) ||
-      Boolean(target && state.compactionProgress?.[target]) ||
+      Boolean(compaction) ||
       Boolean(target && state.pendingInputs[target]?.length)
   })
   const showBusySpinner = busy || Boolean(userInputOnProcessing)
   // ccb 的状态行按阶段换动画节奏与措辞：等首包 / 正在输出 / 工具执行中
   const spinnerMode = useAppState((state): import("./state").SpinnerMode => {
     const target = viewingAgentID ?? state.sessionID
-    const compaction = target ? state.compactionProgress?.[target] : undefined
+    const compaction = selectVisibleCompaction(state, target)
     if (compaction) return compaction.phase === "compact" && compaction.responding ? "responding" : "requesting"
     const live = target ? state.liveActivity?.[target] : undefined
     if (live) return live.mode
@@ -801,8 +804,8 @@ function TuiAppView({
       : undefined
   })
   useEffect(() => {
-    if (lastHumanMessageID) repinTranscript()
-  }, [lastHumanMessageID, repinTranscript])
+    if (lastHumanMessageID && !expanded) repinTranscript()
+  }, [lastHumanMessageID, expanded, repinTranscript])
   useEffect(() => {
     setCursor(null)
   }, [viewedSession?.id])
@@ -2188,7 +2191,6 @@ function TuiAppView({
           sessionID={viewingAgentID}
           agentPrompt={viewedAgentTask?.prompt}
           scrollRef={transcriptScrollRef}
-          hidePastReasoning
           localOutputs={transcriptLocalOutputs}
           jumpRef={transcriptJumpRef}
           cursor={cursor}
@@ -2363,7 +2365,7 @@ function TuiAppView({
       if (result.shouldQuery && result.goal) void actions.send(buildContinuationPrompt(result.goal))
     }} /> : overlay === "backgroundTasks" ? (
       <BackgroundTasksDialog
-        tasks={backgroundDialogTasks}
+        tasks={[...backgroundDialogTasks, ...taskView.agentHistory]}
         shells={shells}
         onStopShell={stopShell}
         readShellOutput={actions.readShellOutput}
@@ -2752,6 +2754,7 @@ function TuiAppView({
         <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null && !dialogOpen} />
         <FullscreenLayout
           key="prompt"
+          expandedBottom={showTodos || expandedTaskView === "teammates"}
           scrollRef={transcriptRef}
           dividerYRef={dividerYRef}
           hidePill={Boolean(viewedAgentTask)}
@@ -3013,12 +3016,13 @@ function StatusLineInner({
   const busy = useAppState((state) => {
     const target = sessionID ?? state.sessionID
     const status = target ? state.status?.[target] : undefined
-    if (target && state.inactiveSessions?.[target] && !state.compactionProgress?.[target] && status?.type !== "busy" && status?.type !== "retry") return false
+    const compaction = selectVisibleCompaction(state, target)
+    if (target && state.inactiveSessions?.[target] && !compaction && status?.type !== "busy" && status?.type !== "retry") return false
     return status?.type === "busy" ||
       status?.type === "retry" ||
       Boolean(target && state.liveActivity?.[target]) ||
       Boolean(target && state.pendingInputs[target]?.length) ||
-      Boolean(target && state.compactionProgress?.[target])
+      Boolean(compaction)
   })
   const hasTaskItems = useAppState((state) => {
     const target = sessionID ?? state.sessionID

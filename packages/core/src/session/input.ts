@@ -286,7 +286,7 @@ export const cancelPendingInteractive = Effect.fn("SessionInput.cancelPendingInt
 export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  delivery: Delivery,
+  delivery?: Delivery,
 ) {
   const row = yield* db
     .select({ id: SessionInputTable.id })
@@ -297,7 +297,7 @@ export const hasPending = Effect.fn("SessionInput.hasPending")(function* (
         isNull(SessionInputTable.promoted_seq),
         isNull(SessionInputTable.cancelled_seq),
         eq(SessionInputTable.held, false),
-        eq(SessionInputTable.delivery, delivery),
+        delivery === undefined ? undefined : eq(SessionInputTable.delivery, delivery),
       ),
     )
     .limit(1)

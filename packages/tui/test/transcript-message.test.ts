@@ -421,8 +421,15 @@ describe("Claude transcript compaction boundary", () => {
         },
       }] as MessageBundle["parts"],
     }
-    expect(adaptMessageBundles([running]).messages).toEqual([])
-    expect(adaptMessageBundles([completed]).messages.map((item) => item.type)).toEqual(["assistant", "user"])
+    const open = [running]
+    const live = adaptMessageBundles(open, undefined, "live")
+    expect(live.messages.map(item => item.type)).toEqual(["assistant", "progress"])
+    expect(live.inProgressToolUseIDs.size).toBe(1)
+    expect(adaptMessageBundles(open).messages).toEqual([])
+    expect(adaptMessageBundles(open, undefined, "live")).toBe(live)
+    const final = adaptMessageBundles([completed])
+    expect(final.messages.map(item => item.type)).toEqual(["assistant", "user"])
+    expect(final.messages[0]?.uuid).toBe(live.messages[0]?.uuid)
   })
 
   test("only replaces Claude messages for the changed Stodex bundle", () => {

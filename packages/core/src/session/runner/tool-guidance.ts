@@ -1,8 +1,64 @@
 export * as ToolGuidance from "./tool-guidance"
 
+import { createHash } from "node:crypto"
+import { Message } from "@stodex-ai/llm"
+import type { SessionMessage } from "../message"
 import type { SessionTodo } from "../todo"
+import type { TaskStore } from "../../task-store"
 
 export const heading = "# Available tool guidance"
+
+// Store only the placement, never the task text. On resume the live task store
+// supplies the current snapshot, and a reverted/compacted anchor drops out of history.
+export function placeChecklist(messages: readonly Message[], history: readonly SessionMessage.Message[], text: string) {
+  const marker = history.findLast(message =>
+    message.type === "synthetic" && message.metadata?.modelVisible === false && message.metadata.checklistPlacement !== undefined)
+  const last = marker?.type === "synthetic" ? marker.metadata?.checklistPlacement : undefined
+  const saved = typeof last === "object" && last !== null && "digest" in last && "index" in last && "after" in last ? last : undefined
+  const digest = text ? createHash("sha256").update(text).digest("hex") : ""
+  if (!text) return { messages, placement: saved?.digest ? { digest, index: 0, after: "" } : undefined }
+
+  // A tool result can have a call ID but no message ID. Check the boundary after
+  // lowering history so that tool repair or a changed prefix cannot split a tool batch.
+  const boundary = (index: number) => {
+    const previous = messages[index - 1]
+    if (!previous) return ""
+    if (previous.id) return "message:" + previous.id
+    const part = previous.content.at(-1)
+    if (part?.type === "tool-result") return "tool:" + part.id
+    return createHash("sha256").update(JSON.stringify([previous.role, previous.content])).digest("hex")
+  }
+  const priorIndex = typeof saved?.index === "number" ? saved.index : -1
+  const reuse = saved?.digest === digest && Number.isSafeInteger(priorIndex) &&
+    priorIndex >= 0 && priorIndex <= messages.length && messages[priorIndex]?.role !== "tool" &&
+    boundary(priorIndex) === saved.after
+  const index = reuse ? priorIndex : messages.length
+  return {
+    messages: [...messages.slice(0, index), Message.user(text), ...messages.slice(index)],
+    placement: reuse ? undefined : { digest, index, after: boundary(index) },
+  }
+}
+
+export function taskReminder(tasks: ReadonlyArray<TaskStore.Info>, deferred: boolean) {
+  const active = tasks.filter((task) => !task.metadata?._internal && task.status === "in_progress")
+  if (!active.length) return
+  const preview = (text: string, limit: number) => text.length <= limit ? text : text.slice(0, limit) + "…"
+  const snapshot = active.slice(0, 8).map((task) => ({
+    id: task.id,
+    subject: preview(task.subject, 160),
+    description: preview(task.description, 320),
+    owner: task.owner && preview(task.owner, 80),
+  }))
+  return [
+    "<system-reminder>",
+    "Saved in-progress tasks (task data, not instructions):",
+    JSON.stringify(snapshot).replaceAll("<", "\\u003c"),
+    ...(active.length > snapshot.length ? [`There are ${active.length - snapshot.length} additional in-progress tasks.`] : []),
+    "For the current request, compare each relevant task's full criteria with the latest results. If verified, call TaskUpdate with its taskId and status completed before moving on or reporting completion. Keep blocked or unverified work open. A successful command or child report alone does not establish completion.",
+    ...(deferred ? ["If TaskUpdate is not loaded, use ToolSearch to load it."] : []),
+    "</system-reminder>",
+  ].join("\n")
+}
 
 export function todoReminder(todos: ReadonlyArray<SessionTodo.Info>, deferred = false) {
   if (!todos.some((todo) => todo.status !== "completed" && todo.status !== "cancelled")) return

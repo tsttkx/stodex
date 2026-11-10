@@ -69,6 +69,28 @@ test("process exit synchronously flushes terminal cleanup to its own stdout", as
   }
 })
 
+test.each([0, 1, 3])("shrinking to %i rows erases removed wide text without rewriting its halves", (remaining) => {
+  const styles = new StylePool()
+  const chars = new CharPool()
+  const links = new HyperlinkPool()
+  const log = new LogUpdate({ isTTY: true, stylePool: styles })
+  const frame = (height: number, y: number): Frame => {
+    const output = new Output({ width: 20, height, stylePool: styles, screen: createScreen(20, height, styles, chars, links) })
+    if (height) output.write(0, 0, Array(height).fill("配对实验").join("\n"))
+    return { screen: output.get(), viewport: { width: 20, height: 10 }, cursor: { x: 0, y, visible: false } }
+  }
+  const before = remaining === 0 ? 1 : 4
+  for (const fullscreen of [false, true]) {
+    const cursor = fullscreen ? 0 : before
+    const patches = log.render(frame(before, cursor), frame(remaining, remaining), fullscreen)
+    const erase = patches.findIndex(patch => patch.type === "clear")
+    expect(patches[erase]).toEqual({ type: "clear", count: before - remaining })
+    const movement = patches.slice(0, erase).reduce((dy, patch) => dy + (patch.type === "cursorMove" ? patch.y : 0), 0)
+    expect(cursor + movement).toBe(before - 1)
+    expect(patches.filter(patch => patch.type === "stdout" && patch.content.includes(" "))).toHaveLength(0)
+  }
+})
+
 for (const glyph of ["中", "😀", "🇨🇳", "👨‍👩‍👧", "👍🏽", "❤️", "1️⃣"]) {
   test(`terminal output preserves ${glyph} at the right edge on initial and updated frames`, () => {
     const styles = new StylePool()

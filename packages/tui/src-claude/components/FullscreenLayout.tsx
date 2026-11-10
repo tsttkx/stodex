@@ -35,6 +35,8 @@ export const ScrollChromeContext = createContext<{
   setStickyPrompt: () => {}
 });
 type Props = {
+  /** An expanded task list can share the space above the editor with the live status. */
+  expandedBottom?: boolean;
   /** Workflow agent pages own an alternate screen even when the host prompt is inline. */
   forceFullscreen?: boolean;
   /** Content that scrolls (messages, tool output) */
@@ -276,7 +278,7 @@ export function computeUnseenDivider(messages: readonly Message[], dividerIndex:
  * so nothing can accidentally render outside it.
  */
 export function FullscreenLayout(t0: Props): React.ReactNode {
-  const $ = c(47) as unknown[] & {
+  const $ = c(48) as unknown[] & {
   2: (listener: () => void) => () => void;
   0: ({ setStickyPrompt: React.Dispatch<React.SetStateAction<StickyPrompt | null>>; }) | typeof MEMO_CACHE_SENTINEL;
   5: (() => boolean);
@@ -436,10 +438,12 @@ export function FullscreenLayout(t0: Props): React.ReactNode {
       t16 = $[30];
     }
     let t17;
-    if ($[31] !== bottom) {
-      t17 = <Box flexDirection="column" flexShrink={0} width="100%" maxHeight="50%">{t15}{t16}<Box flexDirection="column" width="100%" flexGrow={1} overflowY="hidden">{bottom}</Box></Box>;
+    const footerLimit = t0.expandedBottom ? Math.max(1, terminalRows - MODAL_TRANSCRIPT_PEEK) : "50%";
+    if ($[31] !== bottom || $[47] !== footerLimit) {
+      t17 = <Box flexDirection="column" flexShrink={0} width="100%" maxHeight={footerLimit}>{t15}{t16}<Box flexDirection="column" width="100%" flexGrow={1} overflowY="hidden">{bottom}</Box></Box>;
       $[31] = bottom;
       $[32] = t17;
+      $[47] = footerLimit;
     } else {
       t17 = $[32];
     }

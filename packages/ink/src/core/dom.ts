@@ -79,7 +79,7 @@ export type DOMElement = {
   // imperative scrollTo(N) which bakes in a number that's stale by the
   // time the throttled render fires, the element ref defers the position
   // read to paint time. One-shot.
-  scrollAnchor?: { el: DOMElement; offset: number }
+  scrollAnchor?: { el: DOMElement; offset: number; preserve?: boolean }
   // Only set on ink-root. The document owns focus — any node can
   // reach it by walking parentNode, like browser getRootNode().
   focusManager?: FocusManager

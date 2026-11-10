@@ -39,7 +39,7 @@ export type Props = {
   isTranscriptMode: boolean;
   isStatic: boolean;
   onOpenRateLimitOptions?: () => void;
-  isActiveCollapsedGroup?: boolean;
+  collapsedGroupState?: "active" | "tail";
   isUserContinuation?: boolean;
   /** ID of the last thinking block (uuid:index) to show, used for hiding past thinking in transcript mode */
   lastThinkingBlockId?: string | null;
@@ -83,7 +83,7 @@ function MessageImpl(t0: Props): React.ReactNode {
     width,
     isTranscriptMode,
     onOpenRateLimitOptions,
-    isActiveCollapsedGroup,
+    collapsedGroupState,
     isUserContinuation: t1,
     lastThinkingBlockId,
     latestBashOutputUUID,
@@ -246,7 +246,7 @@ function MessageImpl(t0: Props): React.ReactNode {
       {
         if (message.subtype === "compact_boundary") {
           const { CompactBoundaryMessage } = require('./messages/CompactBoundaryMessage.js') as typeof import('./messages/CompactBoundaryMessage.js');
-          return <CompactBoundaryMessage result={message.compactResult} expanded={isTranscriptMode || verbose} />;
+          return <CompactBoundaryMessage result={message.compactResult} screen={isTranscriptMode ? "transcript" : "prompt"} />;
         }
         if (message.subtype === "microcompact_boundary") {
           return null;
@@ -311,11 +311,11 @@ function MessageImpl(t0: Props): React.ReactNode {
       {
         const t2 = verbose || isTranscriptMode;
         let t3;
-        if ($[86] !== inProgressToolUseIDs || $[87] !== isActiveCollapsedGroup || $[88] !== lookups || $[89] !== message || $[90] !== shouldAnimate || $[91] !== t2 || $[92] !== tools) {
+        if ($[86] !== inProgressToolUseIDs || $[87] !== collapsedGroupState || $[88] !== lookups || $[89] !== message || $[90] !== shouldAnimate || $[91] !== t2 || $[92] !== tools) {
           const { CollapsedReadSearchContent } = require('./messages/CollapsedReadSearchContent.js') as typeof import('./messages/CollapsedReadSearchContent.js');
-          t3 = <OffscreenFreeze><CollapsedReadSearchContent message={message} inProgressToolUseIDs={inProgressToolUseIDs} shouldAnimate={shouldAnimate} verbose={t2} tools={tools} lookups={lookups} isActiveGroup={isActiveCollapsedGroup} /></OffscreenFreeze>;
+          t3 = <OffscreenFreeze><CollapsedReadSearchContent message={message} inProgressToolUseIDs={inProgressToolUseIDs} shouldAnimate={shouldAnimate} verbose={t2} tools={tools} lookups={lookups} isActiveGroup={collapsedGroupState === "active"} isSettledTail={collapsedGroupState === "tail"} /></OffscreenFreeze>;
           $[86] = inProgressToolUseIDs;
-          $[87] = isActiveCollapsedGroup;
+          $[87] = collapsedGroupState;
           $[88] = lookups;
           $[89] = message;
           $[90] = shouldAnimate;

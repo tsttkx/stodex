@@ -27,6 +27,11 @@ const message: SessionMessage = {
 }
 
 describe("V2 durable tool output", () => {
+  test("a checklist placement between messages contributes no timeline row", () => {
+    const placement: SessionMessage = { type: "synthetic", sessionID: session.id, id: "placement", text: "",
+      time: { created: 2 }, metadata: { modelVisible: false, checklistPlacement: { digest: "test", index: 1, after: "message:first" } } }
+    expect(adaptSessionMessages([placement, message], session)).toEqual(adaptSessionMessages([message], session))
+  })
   test("workflow blueprint display uses a phase table without rewriting its durable text", () => {
     const text =
       "蓝图已发布：example，修订 1，1 个任务。\n阶段：1. Research\n任务：t-001: Candidate（阶段 1）\n执行状态：paused。"

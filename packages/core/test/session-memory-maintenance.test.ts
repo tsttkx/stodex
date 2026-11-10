@@ -558,6 +558,27 @@ test("an extract effect created before reset cannot admit its old snapshot when 
     }),
   ))
 
+test("a forced summary captured before reset cannot consume the new generation's pending snapshot", () =>
+  fixture((ctx) =>
+    Effect.gen(function* () {
+      const stale = ctx.memory.summarize(ctx.input("old-force", 12_000))
+      yield* ctx.memory.resetLastSummarizedMessageID(ctx.parent.id)
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const running = yield* ctx.memory.extract(ctx.input("current", 12_000, { started, gate })).pipe(Effect.forkChild)
+      yield* Deferred.await(started)
+      yield* ctx.memory.extract(ctx.input("latest", 24_000))
+      const waiting = yield* stale.pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(gate, undefined)
+      yield* Fiber.join(waiting)
+      yield* Fiber.join(running)
+      expect(ctx.calls).toEqual(["current", "latest"])
+      expect(ctx.maxActive()).toBe(1)
+      expect(yield* ctx.fs.readFileString(ctx.memory.memoryPath(ctx.parent.id))).toBe(notes("latest"))
+    }),
+  ))
+
 test("cancelling a forced summary preserves an automatic snapshot queued before it", () =>
   fixture((ctx) =>
     Effect.gen(function* () {

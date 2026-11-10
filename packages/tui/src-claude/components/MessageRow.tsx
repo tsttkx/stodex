@@ -94,7 +94,7 @@ export function hasContentAfterIndex(messages: RenderableMessage[], index: numbe
 }
 function MessageRowImpl(t0: Props): React.ReactNode {
   const $ = c(64) as unknown[] & {
-  5: (boolean);
+  5: ("active" | "tail" | undefined);
   9: (Exclude<RenderableMessage, { type: 'grouped_tool_use' | 'collapsed_read_search' }>);
   14: (import("../types/message.js").ProgressMessage[]);
   22: (boolean);
@@ -131,7 +131,9 @@ function MessageRowImpl(t0: Props): React.ReactNode {
   const isCollapsed = msg.type === "collapsed_read_search";
   let t1;
   if ($[0] !== hasContentAfter || $[1] !== inProgressToolUseIDs || $[2] !== isCollapsed || $[3] !== isLoading || $[4] !== msg) {
-    t1 = isCollapsed && (hasAnyToolInProgress(msg, inProgressToolUseIDs) || isLoading && !hasContentAfter);
+    if (isCollapsed && (hasAnyToolInProgress(msg, inProgressToolUseIDs) || isLoading && !hasContentAfter)) t1 = "active" as const;
+    else if (isCollapsed && !hasContentAfter) t1 = "tail" as const;
+    else t1 = undefined;
     $[0] = hasContentAfter;
     $[1] = inProgressToolUseIDs;
     $[2] = isCollapsed;
@@ -141,7 +143,7 @@ function MessageRowImpl(t0: Props): React.ReactNode {
   } else {
     t1 = $[5];
   }
-  const isActiveCollapsedGroup = t1;
+  const collapsedGroupState = t1;
   let t2;
   if ($[6] !== isCollapsed || $[7] !== isGrouped || $[8] !== msg) {
     t2 = isGrouped ? msg.displayMessage : isCollapsed ? getDisplayMessageFromCollapsed(msg) : msg;
@@ -245,11 +247,11 @@ function MessageRowImpl(t0: Props): React.ReactNode {
   const t6 = !hasMetadata;
   const t7 = hasMetadata ? undefined : columns;
   let t8;
-  if ($[37] !== commands || $[38] !== inProgressToolUseIDs || $[39] !== isActiveCollapsedGroup || $[40] !== isStatic || $[41] !== isTranscriptMode || $[42] !== isUserContinuation || $[43] !== lastThinkingBlockId || $[44] !== latestBashOutputUUID || $[45] !== lookups || $[46] !== msg || $[47] !== onOpenRateLimitOptions || $[48] !== progressMessagesForMessage || $[49] !== shouldAnimate || $[50] !== t6 || $[51] !== t7 || $[52] !== tools || $[53] !== verbose) {
-    t8 = <Message message={msg} lookups={lookups} addMargin={t6} containerWidth={t7} tools={tools} commands={commands} verbose={verbose} inProgressToolUseIDs={inProgressToolUseIDs} progressMessagesForMessage={progressMessagesForMessage} shouldAnimate={shouldAnimate} shouldShowDot={true} isTranscriptMode={isTranscriptMode} isStatic={isStatic} onOpenRateLimitOptions={onOpenRateLimitOptions} isActiveCollapsedGroup={isActiveCollapsedGroup} isUserContinuation={isUserContinuation} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} />;
+  if ($[37] !== commands || $[38] !== inProgressToolUseIDs || $[39] !== collapsedGroupState || $[40] !== isStatic || $[41] !== isTranscriptMode || $[42] !== isUserContinuation || $[43] !== lastThinkingBlockId || $[44] !== latestBashOutputUUID || $[45] !== lookups || $[46] !== msg || $[47] !== onOpenRateLimitOptions || $[48] !== progressMessagesForMessage || $[49] !== shouldAnimate || $[50] !== t6 || $[51] !== t7 || $[52] !== tools || $[53] !== verbose) {
+    t8 = <Message message={msg} lookups={lookups} addMargin={t6} containerWidth={t7} tools={tools} commands={commands} verbose={verbose} inProgressToolUseIDs={inProgressToolUseIDs} progressMessagesForMessage={progressMessagesForMessage} shouldAnimate={shouldAnimate} shouldShowDot={true} isTranscriptMode={isTranscriptMode} isStatic={isStatic} onOpenRateLimitOptions={onOpenRateLimitOptions} collapsedGroupState={collapsedGroupState} isUserContinuation={isUserContinuation} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} />;
     $[37] = commands;
     $[38] = inProgressToolUseIDs;
-    $[39] = isActiveCollapsedGroup;
+    $[39] = collapsedGroupState;
     $[40] = isStatic;
     $[41] = isTranscriptMode;
     $[42] = isUserContinuation;

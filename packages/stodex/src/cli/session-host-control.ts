@@ -99,12 +99,12 @@ async function credentials(record: Registration, options: Options): Promise<Agen
   return { ...record, headers }
 }
 
-async function connection(record: Registration, options: Options, signal?: AbortSignal): Promise<AgentHost.Connection | undefined> {
+async function connection(record: Registration, options: Options, signal?: AbortSignal, timeoutMs = 1_500): Promise<AgentHost.Connection | undefined> {
   const host = await credentials(record, options)
   if (!host) return
   const response = await fetch(new URL("/api/health", host.url), {
     headers: host.headers,
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     redirect: "error",
   }).catch(() => undefined)
   if (!response?.ok) return
@@ -125,7 +125,7 @@ export async function find(sessionID: SessionID, options: Options = {}) {
 /** One authenticated process per complete Session ID. This owns processes, never model execution. */
 export function manager(options: Options = {}) {
   const idle = new Map<SessionID, Idle>()
-  const stopping = new Map<string, Promise<void>>()
+  const stopping = new Map<string, Promise<boolean>>()
   const locked = <A>(sessionID: SessionID, operation: (signal: AbortSignal) => Promise<A>, signal = new AbortController().signal) =>
     FlockAsync.withLock(lockKey(sessionID), () => operation(signal), {
       dir: path.join(directory(options), "locks"),
@@ -142,16 +142,16 @@ export function manager(options: Options = {}) {
       await Bun.sleep(75)
     }
   }
-  const retire = (target: { record: Registration; live: AgentHost.Connection } | undefined, signal?: AbortSignal) => {
+  const retire = (target: { record: Registration; live: AgentHost.Connection; reason: string } | undefined, signal?: AbortSignal) => {
     // The Effect adapter previously checked interruption between its locked
     // operation and flatMap(retire). Keep that boundary for both callers.
     signal?.throwIfAborted()
-    if (!target) return Promise.resolve()
+    if (!target) return Promise.resolve(false)
     const previous = stopping.get(target.record.hostID)
     if (previous) return previous
     // Runtime settlement can call back into host admission. Never hold its file lock while waiting.
-    const pending = stopHost(target.record, target.live, options)
-      .then(() => { idle.delete(target.record.sessionID) })
+    const pending = stopHost(target.record, target.live, options, target.reason)
+      .then(stopped => { idle.delete(target.record.sessionID); return stopped })
       .finally(() => { stopping.delete(target.record.hostID) })
     stopping.set(target.record.hostID, pending)
     return pending
@@ -168,7 +168,9 @@ export function manager(options: Options = {}) {
         await terminateRetiredHost(previous)
       }
     }
-    const live = previous && previous.runtimeSettledAt === undefined && (await connection(previous, options, signal))
+    // A loaded owner may answer after the short discovery timeout. Keep the
+    // same authenticated probe for interactive admission, with room to respond.
+    const live = previous && previous.runtimeSettledAt === undefined && (await connection(previous, options, signal, 4_000))
     signal.throwIfAborted()
     if (live && previous?.closing) throw new Error("The Session host is closing; wait for it to settle")
     if (live) return live
@@ -185,7 +187,9 @@ export function manager(options: Options = {}) {
     // The file spans many launches. Mark this attempt, and keep its raw
     // diagnostics out of single-line UI errors such as the resume picker.
     await appendFile(target.log, `\n${JSON.stringify({
-      event: "session-host-launch", hostID, startedAt: new Date().toISOString(), entry: command[0],
+      event: "session-host-launch", hostID,
+      ...(previous && { previousHostID: previous.hostID, previousExit: previous.runtimeSettledAt ? "settled" : "exit-unconfirmed" }),
+      startedAt: new Date().toISOString(), entry: command[0],
     })}\n`, { mode: 0o600 })
     const log = await open(target.log, "a", 0o600)
     if (signal.aborted) {
@@ -313,12 +317,12 @@ export function manager(options: Options = {}) {
         const live = await credentials(record, options)
         if (!live) throw new Error("Session host credentials are unavailable; retry closing it")
         await write(files(sessionID, options).registration, { ...record, closing: true })
-        return { record, live }
-      }, signal).then((target) => retire(target, signal)),
+        return { record, live, reason: "explicit-stop" }
+      }, signal).then(async target => { if (!await retire(target, signal) && target) throw new Error("Session host is still running; retry stopping it") }),
     stopIfUnattached: (sessionID: SessionID, hostID: string, signal?: AbortSignal) =>
       locked(sessionID, async () => {
         const record = await read(sessionID, options)
-        if (!record || record.hostID !== hostID || record.background) return
+        if (!record || record.hostID !== hostID || record.background || !record.idleClose) return
         if ((await attachment(sessionID, options)).attached || !await SessionHostProcess.matches(record)) return
         // Closing has its own authenticated settlement request and timeout. A short health
         // probe must not prevent a busy host from receiving that request in the first place.
@@ -328,13 +332,13 @@ export function manager(options: Options = {}) {
         // Attachment admission uses this same lock. Once closing is persisted,
         // a new renderer cannot attach between this check and runtime settlement.
         await write(files(sessionID, options).registration, { ...record, closing: true })
-        return { record, live }
-      }, signal).then((target) => retire(target, signal)),
+        return { record, live, reason: "last-client-detached" }
+      }, signal).then(async target => { await retire(target, signal) }),
     collectIdle: (sessionID: SessionID, now = Date.now(), signal?: AbortSignal) =>
       locked(sessionID, async () => {
         const record = await read(sessionID, options)
         const live = record && (await connection(record, options))
-        if (!record || !live || record.closing) {
+        if (!record || !live || record.closing || !record.idleClose) {
           idle.delete(sessionID)
           return
         }
@@ -363,11 +367,8 @@ export function manager(options: Options = {}) {
         idle.set(sessionID, state)
         if (state.elapsed < idleRetentionMs) return
         await write(files(sessionID, options).registration, { ...record, closing: true })
-        return { record, live }
-      }, signal).then(async (target) => {
-        await retire(target, signal)
-        return !!target
-      }),
+        return { record, live, reason: "idle-expired" }
+      }, signal).then(target => retire(target, signal)),
   }
 }
 
@@ -427,10 +428,11 @@ export function idleTime(
   }
 }
 
-async function stopHost(record: Registration, live: AgentHost.Connection, options: Options) {
-  if (!await SessionHostProcess.matches(record)) return
+async function stopHost(record: Registration, live: AgentHost.Connection, options: Options, reason: string) {
+  if (!await SessionHostProcess.matches(record)) return true
+  const conditional = reason !== "explicit-stop"
   const self = record.pid === process.pid
-  const response = await fetch(`${live.url}/api/session/${record.sessionID}/runtime/close?force=true`, {
+  const response = await fetch(`${live.url}/api/session/${record.sessionID}/runtime/close?force=true${conditional ? "&ifIdle=true" : ""}`, {
     method: "POST",
     headers: live.headers,
     signal: AbortSignal.timeout(60_000),
@@ -440,6 +442,15 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
   const settled = response.ok && typeof result?.data === "boolean"
   const missing = response.status === 404 && result?._tag === "SessionNotFoundError" && result.sessionID === record.sessionID
   if (!settled && !missing) throw new Error(`Session runtime could not close (${response.status})`)
+  if (conditional && settled && result.data === false) {
+    await FlockAsync.withLock(lockKey(record.sessionID), async () => {
+      const current = await read(record.sessionID, options)
+      if (current?.hostID === record.hostID && !current.runtimeSettledAt) {
+        await write(files(record.sessionID, options).registration, { ...current, closing: false })
+      }
+    }, { dir: path.join(directory(options), "locks"), timeoutMs: 10_000 })
+    return false
+  }
   await FlockAsync.withLock(
     lockKey(record.sessionID),
     async () => {
@@ -450,6 +461,7 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
       await write(files(record.sessionID, options).registration, {
         ...current, closing: true, runtimeSettledAt: current.runtimeSettledAt ?? Date.now(),
       })
+      await appendFile(files(record.sessionID, options).log, JSON.stringify({ event: "session-host-retire", hostID: record.hostID, reason, at: new Date().toISOString() }) + "\n").catch(() => undefined)
       // Self-retirement must run the host's cleanup and cannot wait for its own PID to exit.
       // Windows SIGTERM would terminate immediately, bypassing those cleanup handlers.
       if (self) {
@@ -460,11 +472,12 @@ async function stopHost(record: Registration, live: AgentHost.Connection, option
     },
     { dir: path.join(directory(options), "locks"), timeoutMs: 10_000 },
   )
-  if (self) return
+  if (self) return true
   const exited = Date.now() + transportDrainMs
   while (await SessionHostProcess.matches(record) && Date.now() < exited) await Bun.sleep(50)
   await terminateRetiredHost(record)
   await removeRegistration(record, options)
+  return true
 }
 
 async function terminateRetiredHost(record: Registration) {
@@ -634,6 +647,7 @@ export async function run(input: { sessionID: SessionID; directory: string; host
     directory: input.directory,
     version: InstallationVersion,
     background: false,
+    idleClose: true,
     startedAt: Date.now(),
     processStartedAt,
   } satisfies Registration).catch(async (error) => {
@@ -653,10 +667,11 @@ export async function run(input: { sessionID: SessionID; directory: string; host
       })
   }, 60_000)
   maintenance.unref()
-  await new Promise<void>((resolve) => {
-    process.once("SIGINT", resolve)
-    process.once("SIGTERM", resolve)
+  const signal = await new Promise<string>((resolve) => {
+    process.once("SIGINT", () => resolve("SIGINT"))
+    process.once("SIGTERM", () => resolve("SIGTERM"))
   })
+  console.info(JSON.stringify({ event: "session-host-shutdown", hostID: input.hostID, signal, at: new Date().toISOString() }))
   clearInterval(maintenance)
   preparing.abort()
   const registration = await read(input.sessionID, options)

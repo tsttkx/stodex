@@ -2,6 +2,8 @@ import type { ToolResultBlockParam, ToolUseBlockParam } from '@anthropic-ai/sdk/
 import * as React from 'react'
 import { z } from 'zod/v4'
 import { buildTool, type Tool, type Tools } from '../Tool.js'
+import { Text } from '../ink.js'
+import { MessageResponse } from '../components/MessageResponse.js'
 import {
   isSearchOrReadBashCommand,
   isSearchOrReadPowerShellCommand,
@@ -31,6 +33,8 @@ type ToolUiModule = Partial<Pick<PresentationTool,
 }
 
 const presentationSchema = z.object({}).passthrough()
+const checklistTools = new Set(['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
+const checklistResult = lazySchema(() => z.object({ output: z.string(), subject: z.string().optional() }))
 const hunkSchema = lazySchema(() =>
   z.object({
     oldStart: z.number(),
@@ -358,6 +362,7 @@ function createPresentationTool(name: string): PresentationTool {
   const tool = buildTool({
     name: toolName,
     inputSchema: presentationSchema,
+    ...(checklistTools.has(toolName) ? { outputSchema: checklistResult() } : {}),
     ...(toolName === 'Bash'
       ? { outputSchema: bashOutputSchema() }
       : toolName === 'PowerShell'
@@ -395,6 +400,12 @@ function createPresentationTool(name: string): PresentationTool {
       return uiFor(toolName)?.userFacingName?.(input) ?? toolName
     },
     renderToolUseMessage(input, options) {
+      if (options.verbose && checklistTools.has(toolName)) {
+        if (toolName === 'TaskCreate') return typeof input.subject === 'string' ? input.subject : ''
+        const id = typeof input.taskId === 'string' ? `#${input.taskId}` : ''
+        if (toolName === 'TaskUpdate') return [id, input.status, input.subject].filter(value => typeof value === 'string' && value.length > 0).join(' · ')
+        return id
+      }
       if (isHiddenTool(toolName)) return null
       const ui = uiFor(toolName)
       return ui?.renderToolUseMessage?.(input, options) ?? ui?.getToolUseSummary?.(input) ?? null
@@ -428,7 +439,17 @@ function createPresentationTool(name: string): PresentationTool {
   return tool
 }
 
-function presentationUi(toolName: string) {
+function presentationUi(toolName: string): Partial<PresentationTool> {
+  if (checklistTools.has(toolName)) return {
+    renderToolResultMessage(output, _progress, options) {
+      if (!options.verbose && !options.isTranscriptMode) return null
+      const result = checklistResult().safeParse(output)
+      if (!result.success || !result.data.output) return null
+      const { output: text, subject } = result.data
+      const redundant = toolName === 'TaskCreate' && subject && text.endsWith(`: ${subject}`)
+      return <MessageResponse><Text dimColor>{redundant ? text.slice(0, -(subject.length + 2)) : text}</Text></MessageResponse>
+    },
+  } satisfies Partial<PresentationTool>
   const ui = uiFor(toolName)
   const grouped = ui?.renderGroupedToolUse ?? ui?.renderGroupedAgentToolUse
   return {

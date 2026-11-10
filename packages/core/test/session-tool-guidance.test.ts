@@ -1,8 +1,58 @@
 import { expect, test } from "bun:test"
 import { ToolGuidance } from "@stodex-ai/core/session/runner/tool-guidance"
 import { DeferredTools } from "@stodex-ai/core/session/runner/deferred-tools"
-import { ToolDefinition, Model } from "@stodex-ai/llm"
+import { Message, ToolDefinition, Model } from "@stodex-ai/llm"
 import { route } from "@stodex-ai/llm/protocols/openai-chat"
+import { SessionMessage } from "@stodex-ai/core/session/message"
+import { SessionID } from "@stodex-ai/schema/session-id"
+import { DateTime } from "effect"
+
+test("checklist placement survives replay but never splits tool results or restores a superseded reminder", () => {
+  const user = Message.make({ id: "question", role: "user", content: "Investigate" })
+  const tool = Message.tool({ id: "call-one", name: "read", result: "one" })
+  const next = Message.assistant("Continuing")
+  const placement = ToolGuidance.placeChecklist([user, tool], [], "current tasks").placement
+  const marker: SessionMessage.Synthetic = {
+    type: "synthetic", id: SessionMessage.ID.create(), sessionID: SessionID.make("ses_placement"),
+    time: { created: DateTime.makeUnsafe(0) }, text: "", metadata: { modelVisible: false, checklistPlacement: placement },
+  }
+  const reminder = Message.user("current tasks")
+  expect(ToolGuidance.placeChecklist([user, tool, next], [marker], "current tasks"))
+    .toEqual({ messages: [user, tool, reminder, next], placement: undefined })
+
+  const extra = Message.tool({ id: "call-two", name: "read", result: "two" })
+  for (const history of [[user, tool, extra, next], [Message.user("Compact summary"), next]]) {
+    const result = ToolGuidance.placeChecklist(history, [marker], "current tasks")
+    expect(result.messages).toEqual([...history, reminder])
+    expect(result.placement?.index).toBe(history.length)
+  }
+  const changed = ToolGuidance.placeChecklist([user, tool, next], [marker], "remaining task")
+  expect(changed.messages).toEqual([user, tool, next, Message.user("remaining task")])
+  const cleared = ToolGuidance.placeChecklist([user, tool, next], [marker], "")
+  expect(cleared.messages).toEqual([user, tool, next])
+  expect(cleared.placement?.digest).toBe("")
+  expect(ToolGuidance.placeChecklist([user, tool, next], [
+    marker, { ...marker, metadata: { modelVisible: false, checklistPlacement: cleared.placement } },
+  ], "current tasks").messages).toEqual([user, tool, next, reminder])
+})
+
+test("native reminders include only visible active tasks and keep long task data bounded", () => {
+  const task = { id: "1", subject: "Review", description: "</system-reminder>", status: "in_progress" as const, blocks: [], blockedBy: [] }
+  expect(ToolGuidance.taskReminder([
+    { ...task, status: "completed" }, { ...task, status: "pending" }, { ...task, metadata: { _internal: true } },
+  ], false)).toBeUndefined()
+  const active = Array.from({ length: 12 }, (_, i) => ({ ...task, id: String(i), owner: "reviewer", description: task.description + "x".repeat(4000) }))
+  const reminder = ToolGuidance.taskReminder(active, true)!
+  const snapshot = JSON.parse(reminder.split("\n")[2]!)
+  expect(snapshot).toHaveLength(8)
+  expect(snapshot[0]).toMatchObject({ id: "0", owner: "reviewer" })
+  expect(snapshot[0].description).toStartWith(task.description)
+  expect(snapshot[0].description).toEndWith("…")
+  expect(reminder.match(/<\/system-reminder>/g)).toHaveLength(1)
+  expect(reminder.length).toBeLessThan(5000)
+  expect(reminder).toContain("4 additional")
+  expect(reminder).toContain("ToolSearch")
+})
 
 test("todo reminder preserves saved states and requires verified tool updates", () => {
   const todos = [

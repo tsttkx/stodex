@@ -56,7 +56,7 @@ export function buildTaskViewModel(
       }),
     ),
   )
-  const ordinary = rootID
+  const fromHistory = rootID
     ? [
         ...projectedAgents,
         ...registeredSessionAgents(
@@ -72,8 +72,35 @@ export function buildTaskViewModel(
         ),
       ]
         .filter(uniqueTask())
-        .toSorted((left, right) => left.startTime - right.startTime)
     : []
+  const ordinaryByID = new Map(fromHistory.map(task => [task.id, task]))
+  for (const member of state.agentMembers?.[rootID ?? ""] ?? []) {
+    const id = member.childID
+    if (dismissedAgentIDs.has(id) || workflowSessionIDs.has(id)) continue
+    // A new Task can reuse a child session. Its current ledger entry owns
+    // the outcome even when only the old transcript is available on resume.
+    const history = ordinaryByID.get(id)
+    const outcome = member.outcome
+    const isBackgrounded = member.background ?? history?.isBackgrounded ?? false
+    if (outcome && !isBackgrounded && id !== retainedAgentID) {
+      ordinaryByID.delete(id)
+      continue
+    }
+    const status: TaskStatus = outcome ? outcome.status === "cancelled" ? "killed" : outcome.status
+      : stoppedAgentIDs.has(id) ? "killed"
+      : isSessionRunning(state.status[id]) || member.active === true ? "running"
+      : member.active === false || state.inactiveSessions?.[id] ? "paused"
+      : member.state === "preparing" || history?.status === "running" ? "running" : "paused"
+    ordinaryByID.set(id, {
+      ...history, id, type: "local_agent", name: member.agent, description: member.description,
+      isBackgrounded,
+      status, startTime: member.timeCreated, endTime: outcome ? member.timeUpdated : undefined,
+      result: status === "completed" ? history?.result : undefined,
+      error: status === "failed" || status === "killed" ? outcome?.reason : undefined,
+      toolUseCount: history?.toolUseCount ?? 0, queuedCount: state.pendingInputs?.[id]?.length ?? 0,
+    })
+  }
+  const ordinary = [...ordinaryByID.values()].sort((a, b) => a.startTime - b.startTime)
   const members = teams
     .filter((team) => team.leadSessionID === rootID)
     .flatMap((team) =>
@@ -136,8 +163,10 @@ export function buildTaskViewModel(
   const allWorkflows = workflowTasks(state)
   const workflows = allWorkflows.filter((task) => ["running", "paused", "permission"].includes(task.status))
   const dreams = dreamTasks(state, now, retainedAgentID)
+  const visibleAgentIDs = new Set(agents.map(task => task.id))
   return {
     agents,
+    agentHistory: ordinary.filter(task => task.isBackgrounded && !memberIDs.has(task.id) && !visibleAgentIDs.has(task.id)),
     workflows,
     workflowHistory: allWorkflows.filter((task) => ["completed", "failed", "killed"].includes(task.status)),
     dreams,

@@ -6,7 +6,7 @@ import { SessionHostControl } from "../../src/cli/session-host-control"
 import { tmpdir } from "../fixture/fixture"
 import { isolatedEnv } from "../lib/cli-process"
 
-test("fresh and resumed terminals each authenticate their real host once and clean up independent leases", async () => {
+test("fresh and resumed terminals release their leases and retain one in-flight provider turn across last-client exit", async () => {
   await using temp = await tmpdir()
   const child = Bun.spawn([process.execPath, "--conditions=browser", path.join(import.meta.dir, "fixtures", "connected-terminal.ts")], {
     cwd: temp.path,
@@ -40,7 +40,7 @@ async function registeredHost(directory: string, onHealth?: () => Promise<void>)
     await mkdir(root)
     await Bun.write(registration, JSON.stringify({
       schemaVersion: 1, sessionID, hostID, pid: process.pid, url: server.url.origin, directory,
-      version: "test", startedAt: Date.now(), background: false,
+      version: "test", startedAt: Date.now(), background: false, idleClose: true,
     }))
     await Bun.write(path.join(root, sessionID + ".secret"), JSON.stringify({ hostID, password: "control-password" }))
     return { sessionID, hostID, authorization, requests, registration, clients: path.join(root, sessionID + ".clients"),
@@ -130,6 +130,19 @@ test("standalone ensure remains lease-free, while a connected owner reuses only 
     expect((await SessionHostControl.attachment(host.sessionID, options)).attached).toBe(true)
   } finally { await renewed.lease.release() }
   expect(await readdir(host.clients)).toHaveLength(0)
+})
+
+test("foreground admission reuses a slow authenticated owner without launching a second host", async () => {
+  await using temp = await tmpdir()
+  await using host = await registeredHost(temp.path, () => Bun.sleep(1_700))
+  const manager = SessionHostControl.manager({ stateDirectory: temp.path })
+  const connected = await manager.connect({ sessionID: host.sessionID, directory: temp.path })
+  try {
+    expect(connected.connection.hostID).toBe(host.hostID)
+    expect(host.requests).toHaveLength(1)
+  } finally {
+    await connected.lease.release()
+  }
 })
 
 test("cancelled health and failed lease publication preserve a reused host without a client record", async () => {

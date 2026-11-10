@@ -16,6 +16,8 @@ test.each([
     { type: "system", id: "context-update", text, time: { created: 1 } },
     { type: "user", id: "user-quote", text, time: { created: 2 } },
     { type: "synthetic", sessionID: "session", id: "notice", text: "Visible notification", time: { created: 3 } },
+    { type: "synthetic", sessionID: "session", id: "placement", text: "", time: { created: 3 },
+      metadata: { modelVisible: false, checklistPlacement: { digest: "test", index: 1, after: "message:user-quote" } } },
     { type: "model-switched", id: "model", model: { providerID: "test", id: "model" }, time: { created: 4 } },
     { type: "agent-switched", id: "agent", agent: "general", time: { created: 5 } },
     { type: "agent-switched", id: "plan-agent", agent: "plan", time: { created: 6 } },
@@ -113,6 +115,27 @@ test("useAppState only rerenders when its selected slice changes", async () => {
     instance.unmount()
     instance.cleanup()
   }
+})
+
+test("restored files and a queued prompt stay after the compact boundary across partial and mixed snapshots", () => {
+  const projected: SessionMessage[] = [
+    { type: "user", id: "first", text: "Begin", time: { created: 1 } },
+    { type: "compaction", id: "boundary", reason: "auto", summary: "Saved summary", recent: "", time: { created: 110 } },
+    { type: "synthetic", sessionID: "session", id: "restored", text: "Read file", time: { created: 100 } },
+    { type: "user", id: "queued", text: "Continue", time: { created: 90 } },
+  ]
+  const known = adaptSessionMessages(projected, undefined)
+  expect(mergeSessionHistory({ projected, legacy: [known[0]!] }, undefined)).toEqual(known)
+  const simultaneous = adaptSessionMessages(["z-first", "a-second"].map(id => ({
+    type: "user", id, text: id, time: { created: 1 },
+  })), undefined)
+  expect(mergeSessionHistory({ projected, legacy: simultaneous }, undefined)).toEqual([...simultaneous, ...known])
+  // History can refresh while the durable projector is catching up to events.
+  for (const subset of [[], [known[0]!], [known[1]!], [known[0]!, known[2]!]]) {
+    expect(mergeSessionMessages(structuredClone(subset), known, true, known)).toBe(known)
+  }
+  const later = adaptSessionMessages([{ type: "user", id: "later", text: "Next", time: { created: 140 } }], undefined)
+  expect(mergeSessionMessages([known[0]!, known[1]!, ...later], known, true, known)).toEqual([...known, ...later])
 })
 
 test.each([false, true])("useAppState refreshes selectors after prop changes without a store event (derived=%j)", async derived => {
@@ -305,6 +328,15 @@ test.each(["text", "reasoning"] as const)("projected history refresh retains str
 
   const refreshed = mergeSessionMessages(live, before, true, before)
   expect(refreshed[0]?.parts[0]).toBe(live[0]!.parts[0])
+})
+
+test("a stale history read cannot reopen completed thinking while the reply is still streaming", () => {
+  const message = { type: "assistant" as const, id: "owner", agent: "general",
+    model: { providerID: "test", id: "model" }, time: { created: 1 } }
+  const part = { id: "rs_123", type: "reasoning" as const, text: "thinking", time: { created: 20 } }
+  const live = adaptSessionMessages([{ ...message, content: [{ ...part, time: { created: 20, completed: 350 } }] }], undefined)
+  const stale = adaptSessionMessages([{ ...message, content: [part] }], undefined)
+  expect(mergeSessionMessages(stale, live, true, live)[0]?.parts[0]).toMatchObject({ time: { start: 20, end: 350 } })
 })
 
 test("projected history refresh cannot regress a completed live assistant while its projector catches up", () => {

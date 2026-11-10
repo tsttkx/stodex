@@ -421,12 +421,14 @@ export function update(adapter: Adapter, event: SessionEvent.Event) {
             type: "synthetic",
             text: event.data.committed
               ? `Conversation compacted; cleanup failed: ${event.data.error}\nThe summary is saved. You can continue the conversation.`
+              : event.data.interrupted ? "Compaction interrupted before the summary was saved. Original conversation history is available."
               : `Compaction failed: ${event.data.error}\nConversation history is preserved. Retry with /compact.`,
             metadata: {
               modelVisible: false,
               displayRole: "assistant",
               compactionFailure: {
                 reason: event.data.reason,
+                ...(event.data.interrupted ? { interrupted: true } : {}),
                 ...(event.data.committed ? { committed: true } : {}),
               },
             },

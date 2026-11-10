@@ -14,6 +14,7 @@ import { Hook } from "../src/hook"
 import { ProjectTable } from "../src/project/sql"
 import { AbsolutePath } from "../src/schema"
 import { SessionCompaction } from "../src/session/compaction"
+import { compactionStatus } from "../src/session/compaction-status"
 import { SessionEvent } from "../src/session/event"
 import { SessionMessage } from "../src/session/message"
 import { SessionProjector } from "../src/session/projector"
@@ -230,6 +231,7 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
         const result = mode === "retry-cancelled" ? yield* Effect.gen(function* () {
           const fiber = yield* operation.pipe(Effect.forkChild)
           yield* Deferred.await(retrying)
+          expect(yield* compactionStatus(database.db, sessionID)).toMatchObject({ state: "running", responseLength: 0 })
           yield* Fiber.interrupt(fiber)
           return yield* Fiber.await(fiber)
         }) : yield* operation.pipe(Effect.exit)
@@ -276,14 +278,23 @@ test.each(["model-cleanup", "memory-cleanup", "incomplete-summary", "restore-fai
           expect(starts[0]!.seq).toBeLessThan(retries[0]!.seq)
         }
         if (mode === "retry-success" || mode === "retry-cancelled") {
-          expect(failures).toHaveLength(0)
+          expect(failures).toHaveLength(mode === "retry-cancelled" ? 1 : 0)
           expect(completed).toHaveLength(mode === "retry-success" ? 1 : 0)
           expect(calls.filter(call => call === "summary")).toHaveLength(1)
           if (mode === "retry-success") {
             expect((yield* sessions.context(sessionID)).find(message => message.type === "compaction")?.summary).toBe(summary)
           } else {
+            expect(yield* compactionStatus(database.db, sessionID)).toBeNull()
             expect(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)).toBe(true)
-            expect(yield* sessions.context(sessionID)).toEqual(before)
+            expect(failures[0]?.data).toMatchObject({ messageID: starts[0]?.data.messageID, interrupted: true })
+            const history = yield* sessions.context(sessionID)
+            expect(history.filter(message => message.type !== "synthetic" || message.metadata?.modelVisible !== false)).toEqual(before)
+            expect(history.at(-1)).toMatchObject({ type: "synthetic", metadata: { modelVisible: false },
+              text: "Compaction interrupted before the summary was saved. Original conversation history is available." })
+            // A historical start from a vanished host is not a committed summary or live work.
+            const orphan = SessionMessage.ID.create()
+            yield* events.publish(SessionEvent.Compaction.Started, { sessionID, messageID: orphan, reason: "auto", timestamp: yield* DateTime.now })
+            expect(yield* compactionStatus(database.db, sessionID)).toMatchObject({ state: "unconfirmed", messageID: orphan })
           }
           return
         }

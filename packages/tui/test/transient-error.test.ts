@@ -5,6 +5,7 @@ import { createStore } from "../src-ink/store"
 import {
   captureTransientError,
   clearTransientError,
+  clearTransientProviderError,
   footerError,
   isTransientErrorSession,
   setTransientErrorView,
@@ -25,6 +26,26 @@ test("a provider failure leaves the fixed footer when the same error reaches the
   expect(footerError(other, history)).toBe(other)
   expect(footerError("Failed to load history", history)).toBe("Failed to load history")
   expect(footerError(notice, adaptSessionMessages([prompt, failed, { ...prompt, id: "retry" }], undefined))).toBe(notice)
+})
+
+test("a new provider step clears only its visible session's transport notice and preserves the recorded failure", () => {
+  const cause = "Failed to read codemao/openai-responses stream: The socket connection was closed unexpectedly."
+  const notice = "HttpTransport.frames: " + cause
+  const history = adaptSessionMessages([{ type: "assistant", id: "failed", sessionID: "main", agent: "general",
+    model: { providerID: "codemao", id: "gpt-6-astra" }, content: [], time: { created: 1, completed: 2 },
+    error: { type: "unknown", message: cause } }], undefined)
+  const store = createStore({ sessionID: "main", messages: { main: history } } as unknown as AppState)
+  captureTransientError(store).set(notice)
+  expect(footerError(notice, [])).toBe(notice)
+  expect(footerError(notice, history)).toBeUndefined()
+  clearTransientProviderError(store, "child")
+  expect(store.getState().error).toBe(notice)
+  clearTransientProviderError(store, "main")
+  expect(store.getState().error).toBeUndefined()
+  expect(store.getState().messages.main).toBe(history)
+  captureTransientError(store).set("Failed to save configuration")
+  clearTransientProviderError(store, "main")
+  expect(store.getState().error).toBe("Failed to save configuration")
 })
 
 test("capturing and clearing empty transient scopes do not notify the UI", () => {

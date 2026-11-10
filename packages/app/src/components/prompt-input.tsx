@@ -1793,11 +1793,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         t={(key) => language.t(key as Parameters<typeof language.t>[0])}
       />
       <Show when={platform.platform === "web" && !!props.controls.session.id && sync().data.session_compaction?.[props.controls.session.id!]}>
-        {value => <WebCompactionProgressView value={value()} dismiss={() => {
-          const id = props.controls.session.id
-          if (id && sync().data.session_compaction?.[id]?.messageID === value().messageID)
-            sync().set("session_compaction", id, undefined)
-        }} />}
+        {value => (
+          <Show when={value().status !== "interrupted"}>
+            <WebCompactionProgressView value={value()} dismiss={() => {
+              const id = props.controls.session.id
+              if (id && sync().data.session_compaction?.[id]?.messageID === value().messageID)
+                sync().set("session_compaction", id, undefined)
+            }} />
+          </Show>
+        )}
       </Show>
       <Switch>
         <Match when={props.controls.newLayoutDesigns}>

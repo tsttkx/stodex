@@ -1,13 +1,70 @@
 import { expect, test } from "bun:test"
 import { PassThrough } from "node:stream"
 import React from "react"
-import { instances, KeybindingSetup, parseBindings, renderSync, Text, ThemeProvider } from "@anthropic/ink"
+import figures from "figures"
+import { Box, instances, KeybindingSetup, parseBindings, renderSync, Text, ThemeProvider } from "@anthropic/ink"
 import type { Todo } from "@stodex-ai/sdk/v2"
-import { cellAt } from "../../ink/src/core/screen"
+import { cellAt, CellWidth } from "../../ink/src/core/screen"
 import type { Frame } from "../../ink/src/core/frame"
 import { ClaudeAppStateProvider } from "../src-claude/stodex/runtime"
 import { GlobalKeybindingHandlers } from "../src-claude/hooks/useGlobalKeybindings"
 import { TodoList, useExpandedTaskView } from "../src-ink/TaskListV2"
+import { BusySpinner } from "../src-ink/busy-spinner"
+import { AppStoreContext, type AppState } from "../src-ink/state"
+import { createStore } from "../src-ink/store"
+
+test.each(["busy", "standalone"])("%s checklist keeps icons and whole titles together when its footer shrinks and expands", async mode => {
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+  stdout.resume()
+  const tasks: Todo[] = [
+    "准备发布", "完成复核交付包", "执行配对实验", "整理面试材料",
+    "独立验收与交付", "实现版本校验", "实现补件复审", "完成工作台",
+  ].map((content, index) => ({
+    content, status: [0, 1, 5, 7].includes(index) ? "completed" : "in_progress", priority: "medium",
+  }))
+  const store = createStore({ sessionID: "parent", messages: {}, todos: { parent: tasks }, status: {} } as AppState)
+  const started = { current: Date.now() }
+  const view = (height: number) => (
+    <ThemeProvider initialState="dark">
+      <ClaudeAppStateProvider>
+        <AppStoreContext.Provider value={store}>
+          <Box flexDirection="column">
+            <Box height={height} flexDirection="column" overflowY="hidden">
+              {mode === "busy"
+                ? <BusySpinner mode="thinking" showTodos loadingStartTimeRef={started} />
+                : <TodoList tasks={tasks} isStandalone />}
+            </Box>
+            <Text>Prompt</Text>
+          </Box>
+        </AppStoreContext.Provider>
+      </ClaudeAppStateProvider>
+    </ThemeProvider>
+  )
+  const instance = renderSync(view(8), { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false })
+  try {
+    for (const height of [11, 8, 6, 9, 11]) {
+      instance.rerender(view(height))
+      await Bun.sleep(60)
+      const screen = instances.get(stdout)!.frontFrame.screen
+      const lines = Array.from({ length: height + 1 }, (_, y) => Array.from({ length: screen.width }, (_, x) => {
+        const cell = cellAt(screen, x, y)
+        return cell?.width === CellWidth.SpacerTail ? "" : cell?.char
+      }).join("").trimEnd())
+      expect(lines[height]).toBe("Prompt")
+      const first = lines.findIndex(line => line.endsWith(tasks[0]!.content))
+      expect(first).toBeGreaterThanOrEqual(0)
+      const count = Math.min(tasks.length, height - first)
+      if (height === 11) expect(count).toBe(tasks.length)
+      tasks.slice(0, count).forEach((task, index) => {
+        const icon = task.status === "completed" ? figures.tick : figures.squareSmallFilled
+        expect(lines[first + index]!.replace(/\s+/gu, "")).toEndWith(icon + task.content)
+      })
+    }
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
 
 const loadBindings = () => ({
   bindings: parseBindings([{ context: "Global", bindings: { "ctrl+t": "app:toggleTodos" } }]),

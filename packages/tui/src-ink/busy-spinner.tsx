@@ -4,7 +4,7 @@ import { MessageResponse } from "./message-response"
 import { SpinnerAnimationRow } from "./spinner/SpinnerAnimationRow"
 import { TeammateSpinnerTree } from "./spinner/TeammateSpinnerTree"
 import type { AppState, CompactionCompletion, SpinnerMode } from "./state"
-import { useAppState } from "./state"
+import { selectVisibleCompaction, useAppState } from "./state"
 import { TodoList } from "./TaskListV2"
 import type { LocalAgentTask } from "./tasks/types"
 import { getSpinnerVerbs } from "../src-claude/constants/spinnerVerbs"
@@ -43,7 +43,7 @@ export function BusySpinner({
   const settings = useSettings()
   const fallbackResponseLength = useRef(0)
   const target = useAppState((state) => sessionID ?? state.sessionID)
-  const compaction = useAppState((state) => target ? state.compactionProgress?.[target] : undefined)
+  const compaction = useAppState((state) => selectVisibleCompaction(state, target))
   const completed = useAppState((state) => target ? state.compactionCompletion?.[target] : undefined)
   const compactPresentation = Boolean(compaction || completion)
   const compactStartRef = useRef(0)
@@ -146,9 +146,6 @@ export function BusySpinner({
     }
   }, [thinking, target])
 
-  // A slow post-summary history refresh must not restart the compact animation.
-  if (!completion && completed && compaction?.phase === "compact" && compaction.messageID === completed.messageID) return null
-
   if (leaderIsIdle && !foregroundedTeammate) {
     return (
       <Box flexDirection="column" width="100%" alignItems="flex-start">
@@ -179,7 +176,7 @@ export function BusySpinner({
         loadingStartTimeRef={compactPresentation ? compactStartRef : loadingStartTimeRef}
         overrideColor={compactPresentation ? "claudeBlue_FOR_SYSTEM_SPINNER" : undefined}
         overrideShimmerColor={compactPresentation ? "claudeBlueShimmer_FOR_SYSTEM_SPINNER" : undefined}
-        compactProgressActive={Boolean(completion) || (!completed && (compaction?.phase === "compact" || compaction?.responding === true))}
+        compactProgressActive={Boolean(completion) || compaction?.phase === "compact" || (!completed && compaction?.responding === true)}
         compactComplete={Boolean(completion)}
         onCompactComplete={onCompactComplete}
         isCompacting={compactPresentation}
@@ -209,8 +206,10 @@ export function BusySpinner({
           leaderTokenCount={leaderTokenCount}
         />
       ) : showTodos && (todos.length > 0 || nativeTasks?.length) ? (
-        <Box width="100%" flexDirection="column">
-          <MessageResponse><TodoList key={target} tasks={todos} nativeTasks={nativeTasks} /></MessageResponse>
+        <Box width="100%" flexDirection="column" minHeight={0} overflowY="hidden">
+          <Box flexDirection="column" flexShrink={0}>
+            <MessageResponse><TodoList key={target} tasks={todos} nativeTasks={nativeTasks} /></MessageResponse>
+          </Box>
         </Box>
       ) : null}
     </Box>

@@ -21,6 +21,7 @@ import { presentationToolsFor } from "../src-claude/stodex/presentation-tools"
 import { createAssistantMessage, createUserMessage } from "../src-claude/utils/messages"
 import { UserChannelMessage } from "../src-ink/messages/UserChannelMessage"
 import { UserTeammateMessage } from "../src-ink/messages/UserTeammateMessage"
+import { TeammateMessageContent } from "../src-claude/components/messages/UserTeammateMessage"
 import { adaptSessionMessages } from "../src-ink/state"
 
 test("Workflow interactions render their resolved state in the ordinary transcript without a duplicate pending reminder", async () => {
@@ -333,10 +334,10 @@ test.each([40, 100])("active hint reserves one row before and between progress u
     memoryWriteCount: 0, readFilePaths: [], searchArgs: [],
   }
   const lookups = buildMessageLookups([assistant], [assistant])
-  const view = (hint?: string, active = true) => <ThemeProvider initialState="dark"><ClaudeAppStateProvider>
+  const view = (hint?: string, active = true, counts: Partial<CollapsedReadSearchGroup> = {}, tail = false) => <ThemeProvider initialState="dark"><ClaudeAppStateProvider>
     <Box flexDirection="column"><Text>BEFORE_ACTIVITY</Text>
-      <CollapsedReadSearchContent message={{ ...group, latestDisplayHint: hint }} inProgressToolUseIDs={new Set()}
-        shouldAnimate={false} verbose={false} tools={presentationTools} isActiveGroup={active} lookups={lookups} />
+      <CollapsedReadSearchContent message={{ ...group, ...counts, latestDisplayHint: hint }} inProgressToolUseIDs={new Set()}
+        shouldAnimate={false} verbose={false} tools={presentationTools} isActiveGroup={active} isSettledTail={tail} lookups={lookups} />
       <Text>AFTER_ACTIVITY</Text>
     </Box>
   </ClaudeAppStateProvider></ThemeProvider>
@@ -352,9 +353,20 @@ test.each([40, 100])("active hint reserves one row before and between progress u
       expect(screen).toContain("Reading 1 file")
       if (hint === undefined) expect(screen).not.toContain("⎿")
     }
-    instance.rerender(view(undefined, false))
+    instance.rerender(view(undefined, false, {}, true))
     const ended = await waitForScreen(stdout, screen => screen.includes("Read 1 file"))
-    expect(ended.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row - 1)
+    expect(ended.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row)
+    const counts = { thinkingDurationMs: 1000, readCount: 12, searchCount: 4, listCount: 2, memoryWriteCount: 3 }
+    instance.rerender(view("src/report.md", true, counts))
+    const mixed = await waitForScreen(stdout, screen => screen.includes("Thought for"))
+    expect(mixed.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row)
+    instance.rerender(view(undefined, false, { ...counts, hookCount: 1, hookTotalMs: 900 }, true))
+    const tail = await waitForScreen(stdout, screen => screen.includes("PreToolUse"))
+    expect(tail.split("\n").findIndex(line => line.includes("AFTER_ACTIVITY"))).toBe(row)
+    expect(tail).not.toContain("src/report.md")
+    instance.rerender(view(undefined, false, counts))
+    const settled = await waitForScreen(stdout, screen => /wrote\s+3\s+memories/i.test(screen))
+    expect(settled).not.toContain("src/report.md")
   } finally { instance.unmount(); instance.cleanup() }
 })
 
@@ -818,6 +830,95 @@ test("Claude teammate messages render the CCB handle and summary", async () => {
   expect(output).toContain("Filesinspected")
 })
 
+test.each(["prompt", "transcript"] as const)("only the sender handle takes the teammate color on the %s screen", async screen => {
+  const name = "Build evidence review web"
+  const summary = "Readonly review complete."
+  const body = "Full audit details."
+  const from = { agentId: "ses_review", taskID: "task_review", name }
+  const messages = adaptMessageBundles(adaptSessionMessages([{
+    type: "user", id: "report", time: { created: 1 },
+    text: `<agent-message>\n${JSON.stringify({ from, summary, message: body })}\n</agent-message>`,
+    metadata: { ordinaryTaskProgress: true, origin: { kind: "agent-message", sessionID: from.agentId, taskID: from.taskID } },
+  }], undefined)).messages
+  const previousLevel = chalk.level
+  chalk.level = 3
+  try {
+    await renderText(<ClaudeAppStateProvider>
+      <Text><Text color="cyan_FOR_SUBAGENTS_ONLY">Cyan</Text><Text color="purple_FOR_SUBAGENTS_ONLY">Purple</Text>Plain</Text>
+      <Messages messages={messages} tools={presentationTools} commands={[]} verbose={screen === "transcript"}
+        screen={screen} conversationId="report-colors" toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+        isMessageSelectorVisible={false} streamingToolUses={[]} isLoading={false} hideLogo />
+      <TeammateMessageContent displayName="reviewer" inkColor="purple_FOR_SUBAGENTS_ONLY" content="Configured report" summary="Configured preview" />
+    </ClaudeAppStateProvider>, true, 100, (frame, lines) => {
+      const styles = (text: string) => {
+        const y = lines.findIndex(line => line.includes(text))
+        expect(y).toBeGreaterThanOrEqual(0)
+        const x = lines[y]!.indexOf(text)
+        return new Set(Array.from(text, (char, i) => char === " " ? undefined : cellAt(frame, x + i, y)?.styleId)
+          .filter(id => id !== undefined))
+      }
+      expect(styles("Cyan")).not.toEqual(styles("Plain"))
+      expect(styles(`@${name}${figures.pointer}`)).toEqual(styles("Cyan"))
+      expect(styles(`@reviewer${figures.pointer}`)).toEqual(styles("Purple"))
+      expect(styles(summary)).toEqual(styles("Plain"))
+      if (screen === "transcript") expect(styles(body)).toEqual(styles("Plain"))
+      else expect(lines.join("\n")).not.toContain(body)
+    })
+  } finally {
+    chalk.level = previousLevel
+  }
+})
+
+test.each([40, 80, 124])("long ordinary agent reports keep a compact preview and one full transcript at %i columns", async columns => {
+  const name = "Implement public evaluation experiments"
+  const intro = "v2 bounded extension COMPLETE and verified."
+  const body = [
+    intro + " API: src/agent_eval/artifacts.py " + "additional evidence ".repeat(10),
+    "结论：已核对缓存。",
+    "FULL_REPORT_END",
+  ].join("\n")
+  const history: SessionMessage[] = [{
+    type: "user", id: "agent-report", time: { created: 1 },
+    text: "<agent-message>\n" + JSON.stringify({ from: { agentId: "ses_child", taskID: "task_child", name }, message: body }) + "\n</agent-message>",
+    metadata: { ordinaryTaskProgress: true, origin: { kind: "agent-message", sessionID: "ses_child", taskID: "task_child" } },
+  }]
+  const adapted = adaptMessageBundles(adaptSessionMessages(history, undefined))
+  const view = (detail: boolean) => renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={detail}
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+      isMessageSelectorVisible={false} conversationId="agent-report" screen={detail ? "transcript" : "prompt"}
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>, true, columns)
+  const prompt = await view(false)
+  expect(prompt).toContain("v2 bounded")
+  expect(prompt).not.toContain("src/agent_eval")
+  expect(prompt).not.toContain("FULL_REPORT_END")
+  expect(prompt.split("\n").filter(line => line.trim()).length).toBeLessThanOrEqual(3)
+  if (columns === 124) expect(prompt).toContain(`@${name}${figures.pointer} ${intro}`)
+  const transcript = (await view(true)).split("\n")
+  const sender = transcript.find(line => line.includes("@Implement"))!
+  const first = transcript.find(line => line.includes("v2 bounded"))!
+  expect(first.indexOf("v2 bounded")).toBe(sender.indexOf("@") + 2)
+  expect(transcript.filter(line => line.includes("v2 bounded"))).toHaveLength(1)
+  expect(transcript.some(line => line.includes("FULL_REPORT_END"))).toBe(true)
+  expect(transcript.some(line => line.includes("结论：已核对缓存。"))).toBe(true)
+})
+
+test("a long summary shared with the body is truncated by terminal cells and restored once in detail", async () => {
+  const summary = "已完成验证".repeat(12) + " END_OF_UPDATE"
+  const view = (detail: boolean) => renderText(
+    <TeammateMessageContent displayName="审核员" content={summary} summary={summary} isTranscriptMode={detail} inkColor="cyan" />,
+    true, 40,
+  )
+  const preview = (await view(false)).trim().split("\n")
+  expect(preview).toHaveLength(2)
+  expect(preview[1]).toMatch(/^  已完成验证.*…$/)
+  expect(preview.join("")).not.toContain("END_OF_UPDATE")
+  const full = await view(true)
+  expect(full.split("END_OF_UPDATE")).toHaveLength(2)
+  expect(full).not.toContain("…")
+})
+
 test.each(["host", "child"].flatMap(scope => [false, true].flatMap(restored =>
   [false, true].map(verbose => ({ scope, restored, verbose })),
 )))("post-compact context uses attachment rows in $scope with restored=$restored, verbose=$verbose", async ({ scope, restored, verbose }) => {
@@ -978,6 +1079,59 @@ test.each([
   expect(boundary.compactResult?.summary).toContain("D:/transcripts/session.jsonl")
 })
 
+test.each(["auto", "manual"] as const)("only the transcript can display a committed %s compact summary", async reason => {
+  const adapted = adaptMessageBundles(adaptSessionMessages([{
+    type: "compaction", id: "compact-only", reason, time: { created: 1 }, summary: "TRANSCRIPT_ONLY_SUMMARY", recent: "",
+  }], undefined))
+  const boundary = adapted.messages.find(message => message.type === "system" && message.subtype === "compact_boundary")!
+  const view = (screen: "prompt" | "transcript", verbose: boolean, expanded: boolean) => renderText(
+    <ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={verbose}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()} isMessageSelectorVisible={false}
+        conversationId="compact-only" screen={screen} streamingToolUses={[]} isLoading={false} hideLogo
+        cursor={expanded ? { uuid: boundary.uuid, msgType: "system", expanded: true } : null} />
+    </ClaudeAppStateProvider>, true,
+  )
+  for (const [verbose, expanded] of [[false, false], [false, true], [true, false]] as const) {
+    const main = await view("prompt", verbose, expanded)
+    expect(main).toContain(reason === "auto" ? "Conversation compacted" : "Compacted")
+    expect(main).not.toMatch(/Compact summary|TRANSCRIPT_ONLY_SUMMARY|This session is being continued/)
+  }
+  const detail = await view("transcript", false, false)
+  expect(detail).toContain("Compact summary")
+  expect(detail.split("TRANSCRIPT_ONLY_SUMMARY")).toHaveLength(2)
+})
+
+test("a summary-tagged assistant reply stays out of the prompt while ordinary quoted summary text remains visible", async () => {
+  const [reply] = adaptSessionMessages([{
+    type: "assistant", id: "summary-result", agent: "compaction", model: { providerID: "test", id: "model" },
+    time: { created: 1, completed: 2 }, content: [
+      { type: "text", id: "goal", text: "LEGACY_SUMMARY_GOAL" },
+      { type: "text", id: "next", text: "LEGACY_SUMMARY_NEXT" },
+    ],
+  }], undefined)
+  if (!reply || reply.info.role !== "assistant") throw new Error("Expected assistant")
+  const adapted = adaptMessageBundles([
+    { ...reply, info: { ...reply.info, summary: true } },
+    ...adaptSessionMessages([{ type: "user", id: "quote", time: { created: 3 },
+      text: "This session is being continued — a user quote." }], undefined),
+  ])
+  for (const screen of ["prompt", "transcript"] as const) {
+    const frame = await renderText(<ClaudeAppStateProvider>
+      <Messages messages={adapted.messages} tools={presentationTools} commands={[]} verbose={screen === "transcript"}
+        toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()} isMessageSelectorVisible={false}
+        conversationId="summary-tagged" screen={screen} streamingToolUses={[]} isLoading={false} hideLogo />
+    </ClaudeAppStateProvider>, true)
+    expect(frame).toContain("a user quote")
+    if (screen === "prompt") expect(frame).not.toMatch(/Compact summary|LEGACY_SUMMARY/)
+    if (screen === "transcript") {
+      expect(frame).toContain("Compact summary")
+      expect(frame.split("LEGACY_SUMMARY_GOAL")).toHaveLength(2)
+      expect(frame.split("LEGACY_SUMMARY_NEXT")).toHaveLength(2)
+    }
+  }
+})
+
 test("context attachment metadata only consumes synthetic parts", () => {
   const adapted = adaptMessageBundles([{
     info: { id: "quoted-preview", role: "assistant", time: { created: 1, completed: 2 } } as never,
@@ -1038,8 +1192,10 @@ test.each(["manual", "auto"] as const)("%s compact restore files immediately fol
   expect(lines[boundary + 2]).toContain("Read second.md (2 lines)")
 })
 
-async function renderText(node: React.ReactNode, preserveLayout = false) {
-  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30, isTTY: true })
+async function renderText(node: React.ReactNode, preserveLayout = false, columns = 100,
+  inspect?: (screen: Frame["screen"], lines: string[]) => void,
+) {
+  const stdout = Object.assign(new PassThrough(), { columns, rows: 30, isTTY: true })
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
   const chunks: string[] = []
   stdout.on("data", (chunk) => chunks.push(chunk.toString()))
@@ -1052,9 +1208,11 @@ async function renderText(node: React.ReactNode, preserveLayout = false) {
     await Bun.sleep(30)
     if (preserveLayout) {
       const screen = (instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame }).frontFrame.screen
-      return Array.from({ length: screen.height }, (_, row) =>
+      const lines = Array.from({ length: screen.height }, (_, row) =>
         Array.from({ length: screen.width }, (_, col) => cellAt(screen, col, row)?.char ?? " ").join("").trimEnd(),
-      ).join("\n")
+      )
+      inspect?.(screen, lines)
+      return lines.join("\n")
     }
     return stripAnsi(chunks.join("")).replace(/\s/g, "")
   } finally {
@@ -1094,6 +1252,30 @@ test.each(["todowrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"])("Cla
   expect(output).toContain("Visiblereply")
   expect(output).not.toContain(name)
   expect(output).not.toContain("Hiddentask")
+})
+
+test("Ctrl+O identifies the tasks created, the requested status and the recorded list", async () => {
+  const rows = [
+    ["TaskCreate", { subject: "Publish checked report" }, "Task #8 created successfully: Publish checked report"],
+    ["TaskUpdate", { taskId: "8", status: "in_progress" }, "Task #8 updated: status"],
+    ["TaskList", {}, "#8 [in_progress] Publish checked report"],
+    ["TaskGet", { taskId: "82" }, "Task not found"],
+  ] as const
+  const adapted = adaptMessageBundles([{
+    info: { id: "native-tasks", role: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls" } as never,
+    parts: rows.map(([tool, input, output], i) => ({ id: "part" + i, type: "tool", tool, callID: "call" + i,
+      state: { status: "completed", input, output, time: { start: 1, end: 2 } } })) as never,
+  }])
+  const text = await renderText(<ClaudeAppStateProvider>
+    <Messages messages={adapted.messages} tools={presentationToolsFor(adapted.toolNames)} commands={[]} verbose
+      toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={new Set()}
+      isMessageSelectorVisible={false} conversationId="task-ui" screen="transcript"
+      streamingToolUses={[]} isLoading={false} hideLogo />
+  </ClaudeAppStateProvider>)
+  expect(text).toContain("Publishcheckedreport")
+  expect(text).toContain("#8")
+  expect(text).toContain("in_progress")
+  expect(text).toContain("Tasknotfound")
 })
 
 test.each([

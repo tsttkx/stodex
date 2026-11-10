@@ -18,7 +18,7 @@ import type {
   UserMessage,
 } from '../types/message.js'
 import type { Attachment } from '../types/attachment.js'
-import { REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
+import { createUserMessage, REJECT_MESSAGE_WITH_REASON_PREFIX } from '../utils/uiMessages.js'
 import { INTERRUPT_MESSAGE_FOR_TOOL_USE } from './message-text.js'
 import { CompactionPrompt } from '@stodex-ai/core/session/compaction-prompt'
 import { CompactionRecent } from '@stodex-ai/core/session/compaction-recent'
@@ -51,9 +51,10 @@ const adaptedBundleCache = new WeakMap<MessageBundle, AdaptedBundle>()
 const emptyHookActivities: SessionHookActivity[] = []
 /** Stable identity so a cache miss does not hand `Messages` a fresh array. */
 const emptyStreamingToolUses: [] = []
+type TranscriptProjection = 'finalized' | 'live'
 const adaptedMessageCache = new WeakMap<
   MessageBundle[],
-  WeakMap<SessionHookActivity[], ClaudeMessageAdapterResult>
+  WeakMap<SessionHookActivity[], Partial<Record<TranscriptProjection, ClaudeMessageAdapterResult>>>
 >()
 
 /**
@@ -64,8 +65,10 @@ const adaptedMessageCache = new WeakMap<
 export function adaptMessageBundles(
   messages: MessageBundle[],
   hookActivities: SessionHookActivity[] = emptyHookActivities,
+  projection: TranscriptProjection = 'finalized',
 ): ClaudeMessageAdapterResult {
-  const cached = adaptedMessageCache.get(messages)?.get(hookActivities)
+  const previous = adaptedMessageCache.get(messages)?.get(hookActivities)
+  const cached = previous?.[projection]
   if (cached) return cached
   const output: Message[] = []
   const inProgressToolUseIDs = new Set<string>()
@@ -74,9 +77,18 @@ export function adaptMessageBundles(
   const toolNames = new Set<string>()
 
   for (const bundle of messages) {
-    if (!isFinalizedClaudeMessage(bundle)) continue
-    const adapted = adaptedBundleCache.get(bundle) ?? adaptBundle(bundle)
-    adaptedBundleCache.set(bundle, adapted)
+    const finalized = isFinalizedClaudeMessage(bundle)
+    if (!finalized && projection === 'finalized') continue
+    let adapted = adaptedBundleCache.get(bundle)
+    if (!adapted) {
+      if (finalized) adapted = adaptBundle(bundle)
+      else {
+        const end = liveTranscriptPrefixEnd(bundle)
+        if (end < 0) continue
+        adapted = adaptBundle({ ...bundle, parts: bundle.parts.slice(0, end + 1) })
+      }
+      adaptedBundleCache.set(bundle, adapted)
+    }
     adapted.toolNames.forEach(name => toolNames.add(name))
     adapted.inProgressToolUseIDs.forEach(id => inProgressToolUseIDs.add(id))
     for (const message of adapted.messages) {
@@ -136,9 +148,9 @@ export function adaptMessageBundles(
     messageIDByUUIDPrefix,
     primaryUUIDByMessageID,
   } satisfies ClaudeMessageAdapterResult
-  const cache = adaptedMessageCache.get(messages) ?? new WeakMap<SessionHookActivity[], ClaudeMessageAdapterResult>()
+  const cache = adaptedMessageCache.get(messages) ?? new WeakMap<SessionHookActivity[], Partial<Record<TranscriptProjection, ClaudeMessageAdapterResult>>>()
   adaptedMessageCache.set(messages, cache)
-  cache.set(hookActivities, result)
+  cache.set(hookActivities, { ...previous, [projection]: result })
   return result
 }
 
@@ -150,6 +162,15 @@ function isFinalizedClaudeMessage(bundle: MessageBundle): boolean {
     if (part.type !== 'text') return false
     return Boolean(part.synthetic || part.metadata?.claudeType === 'synthetic' || part.metadata?.claudeType === 'system')
   })
+}
+
+// A finished reasoning block already has its final duration. Commit its row
+// before streaming the following reply, just as we do for an identified tool.
+export function liveTranscriptPrefixEnd(bundle: MessageBundle | undefined): number {
+  if (!bundle || bundle.info.role !== 'assistant' || bundle.info.time.completed !== undefined ||
+      bundle.info.error || bundle.info.summary || bundle.contextSummary !== undefined) return -1
+  return bundle.parts.findLastIndex(part => part.type === 'tool' ||
+    (part.type === 'reasoning' && part.time?.end !== undefined))
 }
 
 function adaptBundle(source: MessageBundle): AdaptedBundle {
@@ -379,9 +400,16 @@ function adaptAssistantBundle(
   const results: Message[] = []
   const progress: Message[] = []
   const toolParts: PartTool[] = []
+  // The compatibility API stores the summarizer's output as assistant text.
+  // A completed part must not pass through the ordinary reply renderer.
+  const summaryText: string[] | undefined = bundle.info.role === 'assistant' && bundle.info.summary ? [] : undefined
 
   for (const part of bundle.parts) {
     if (part.type === 'text') {
+      if (summaryText) {
+        if (!part.ignored) summaryText.push(part.text)
+        continue
+      }
       const interaction = part.metadata?.workflowInteraction
       if (part.synthetic && isRecord(interaction) && typeof interaction.kind === 'string' &&
         typeof interaction.event === 'string' && typeof interaction.requestID === 'string' &&
@@ -396,7 +424,8 @@ function adaptAssistantBundle(
         continue
       }
       if (part.synthetic && isRecord(part.metadata?.compactionFailure) && part.text.trim()) {
-        progress.push(systemMessage(bundle, part.id, 'informational', part.text, 'error'))
+        progress.push(systemMessage(bundle, part.id, 'informational', part.text,
+          part.metadata.compactionFailure.interrupted === true ? 'info' : 'error'))
         continue
       }
       const task = parseTaskEnvelope(part.text)
@@ -509,6 +538,16 @@ function adaptAssistantBundle(
     }
   }
 
+  const summary = summaryText?.join('\n\n')
+  if (summary?.trim() && !(bundle.contextSummary && bundle.parts.some(part => part.type === 'compaction'))) {
+    progress.push(createUserMessage({
+      uuid: stableUUID(`compact-summary:${bundle.info.id}`),
+      timestamp: new Date(bundle.info.time.created).toISOString(),
+      isCompactSummary: true,
+      isVisibleInTranscriptOnly: true,
+      content: summary,
+    }))
+  }
   const error = assistantError(bundle)
   if (error) content.push({ type: 'text', text: error })
 
@@ -723,6 +762,9 @@ function parseTaskEnvelope(value: string): {
 function normalizeToolResult(part: PartTool, output: string): unknown {
   const name = presentationToolNameForPart(part).toLowerCase()
   const metadata = toolMetadata(part)
+  if (name === 'taskcreate' || name === 'taskupdate' || name === 'tasklist' || name === 'taskget') {
+    return { output, subject: typeof part.state.input.subject === 'string' ? part.state.input.subject : undefined }
+  }
   if (name === 'grep' || name === 'glob') {
     return {
       mode: 'content',

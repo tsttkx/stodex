@@ -418,7 +418,7 @@ test("CCB teammate tree exposes the selectable hide row and preserves narrow-ter
     <TeammateSpinnerTree tasks={[task]} selectedIndex={1} isInSelectionMode />,
     100,
   )
-  expect(selected.replace(/\s/g, "")).toContain("❯╘═hide·entertocollapse")
+  expect(selected.replace(/\s/g, "")).toContain(`${figures.pointer}╘═hide·entertocollapse`)
 
   const narrow = await renderSpinnerTree(<TeammateSpinnerTree tasks={[task]} />, 50)
   expect(narrow.replace(/\s/g, "")).toContain("Inspectthenarrowterminalboundary")

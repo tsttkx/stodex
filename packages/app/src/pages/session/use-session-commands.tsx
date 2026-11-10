@@ -635,6 +635,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       }).catch((error: unknown) => {
         const message = formatServerError(error, language.t, language.t("common.requestFailed"))
         const active = target.data.session_compaction?.[sessionID]
+        if (active?.status === "interrupted" && active.requestID === requestID) return
         if (active?.status === "running" && active.requestID === requestID)
           target.set("session_compaction", sessionID, { ...active, status: "failed", error: message })
         if (!owner.current()) return

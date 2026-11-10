@@ -345,7 +345,7 @@ export function VirtualMessageList({
     getItemElement,
     getItemHeight,
     scrollToIndex
-  } = useVirtualScroll(scrollRef, keys, columns);
+  } = useVirtualScroll(scrollRef, keys, columns, messages);
   const [start, end] = range;
 
   // Unmeasured (undefined height) falls through — assume visible.

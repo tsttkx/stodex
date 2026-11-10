@@ -24,6 +24,12 @@ export function listID(sessionID: string, teamName?: string) {
   return process.env.CLAUDE_CODE_TASK_LIST_ID ?? teamName ?? sessionID
 }
 
+export function sessionListID(sessionID: string, metadata: Readonly<Record<string, unknown>> | null | undefined, team?: TeamStore.Info) {
+  if (metadata?.staticWorkflow !== undefined || metadata?.dynamicWorkflow !== undefined) return listID(sessionID)
+  const binding = TeamStore.taskBinding(metadata)
+  return listID(sessionID, binding && (!team || binding.teamName === team.name) ? binding.listID : team?.name)
+}
+
 export interface Interface {
   readonly forSession: (sessionID: string) => Effect.Effect<{ readonly listID: string; readonly team?: TeamStore.Info }>
   readonly create: (input: Omit<Info, "id"> & { readonly listID: string }) => Effect.Effect<Info>
@@ -84,9 +90,7 @@ const layer = Layer.effect(
       if (session?.metadata?.staticWorkflow !== undefined || session?.metadata?.dynamicWorkflow !== undefined)
         return { listID: listID(sessionID) }
       const team = yield* teams.findBySession(sessionID)
-      const binding = TeamStore.taskBinding(session?.metadata)
-      const boundList = binding && (!team || binding.teamName === team.name) ? binding.listID : team?.name
-      return { listID: listID(sessionID, boundList), ...(team ? { team } : {}) }
+      return { listID: sessionListID(sessionID, session?.metadata, team), ...(team ? { team } : {}) }
     })
     const withListLock = <A>(listID: string, effect: Effect.Effect<A>) =>
       flock.withLock(effect, `task-list:${sanitize(listID)}`).pipe(Effect.orDie)

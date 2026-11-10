@@ -210,7 +210,7 @@ export function SpinnerAnimationRow({
       Math.max(250, 900 - (performance.now() - completionDisplay.paintedAt)))
   })
   const spinnerRow = (
-    <Box ref={viewportRef} flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
+    <Box ref={viewportRef} flexDirection="row" flexShrink={0} flexWrap="wrap" marginTop={1} width="100%">
       <SpinnerGlyph
         frame={frame}
         messageColor={overrideColor ?? "claude"}
@@ -235,13 +235,24 @@ export function SpinnerAnimationRow({
 
   if (!compactActive) return spinnerRow
 
+  const waiting = !compactComplete && currentResponseLength === 0
+  const waitLabel = columns >= 32 ? "Waiting for summary…" : "Waiting…"
+  const track = Math.min(40, Math.max(0, columns - stringWidth(waitLabel) - 3))
+  const pulse = Math.min(4, track)
+  const travel = track - pulse
+  const offset = reducedMotion || travel === 0 ? 0 : travel - Math.abs(Math.floor(time / 110) % (2 * travel) - travel)
   return (
-    <Box flexDirection="column" width="100%">
+    <Box flexDirection="column" flexShrink={0} width="100%">
       {spinnerRow}
-      <Box ref={compactPaintRef} flexDirection="row" marginLeft={2}>
+      <Box ref={compactPaintRef} flexDirection="row" flexShrink={0} height={1} marginLeft={2}>
+        {waiting ? <Text wrap="truncate-end" dimColor>
+          {track > 0 && !reducedMotion ? <>{'▱'.repeat(offset)}<Text color="text">{'▰'.repeat(pulse)}</Text>{'▱'.repeat(travel - offset)} </> : null}
+          {waitLabel}
+        </Text> : <>
         <Text color="text">{"▰".repeat(compactFilledWidth)}</Text>
         <Text color="inactive">{"▱".repeat(compactBarWidth - compactFilledWidth)}</Text>
         <Text dimColor> {Math.round(compactRatio * 100)}%</Text>
+        </>}
       </Box>
     </Box>
   )

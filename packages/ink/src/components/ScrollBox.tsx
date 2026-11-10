@@ -26,6 +26,8 @@ export type ScrollBoxHandle = {
    * SAME Yoga pass that computes scrollHeight. Deterministic. One-shot.
    */
   scrollToElement: (el: DOMElement, offset?: number) => void
+  /** Carry the current reading position into the next layout without initiating user navigation. */
+  preserveScrollAnchor: (el: DOMElement, offset: number) => void
   scrollToBottom: () => void
   getScrollTop: () => number
   getPendingDelta: () => number
@@ -160,6 +162,12 @@ function ScrollBox({
         box.scrollAnchor = { el, offset }
         scrollMutated(box)
       },
+      preserveScrollAnchor(el, offset) {
+        const box = domRef.current
+        if (box?.stickyScroll === false && !box.pendingScrollDelta && !box.scrollAnchor) {
+          box.scrollAnchor = { el, offset, preserve: true }
+        }
+      },
       scrollBy(dy: number) {
         const el = domRef.current
         if (!el) return
@@ -176,6 +184,7 @@ function ScrollBox({
         const el = domRef.current
         if (!el) return
         el.pendingScrollDelta = undefined
+        el.scrollAnchor = undefined
         el.stickyScroll = true
         markDirty(el)
         notify()

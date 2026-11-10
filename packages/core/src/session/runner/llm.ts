@@ -15,6 +15,8 @@ import {
   type ProviderErrorEvent,
 } from "@stodex-ai/llm"
 import { SessionContext } from "@stodex-ai/schema/session-context"
+import { PermissionModeRules } from "@stodex-ai/schema/permission-mode"
+import { permissionModeSystemPrompt } from "@stodex-ai/schema/permission-mode-prompt"
 import {
   Cause,
   Context,
@@ -73,6 +75,7 @@ import { Prompt } from "../prompt"
 import { SessionGoal } from "../goal"
 import { SessionTodo } from "../todo"
 import { measureCompactionInput } from "../compaction-usage"
+import { TaskStore } from "../../task-store"
 import { AutoMode } from "../../permission/auto-mode"
 import { PlanModePrompt } from "../plan-mode-prompt"
 import { SessionPlan } from "../plan"
@@ -346,6 +349,7 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const goals = yield* SessionGoal.Service
     const todos = yield* SessionTodo.Service
+    const tasks = yield* TaskStore.Service
     const autoMode = AutoMode.make(llm)
     const recovery = yield* SessionRecovery.Service
     const location = yield* Location.Service
@@ -1075,7 +1079,7 @@ const layer = Layer.effect(
         },
         forkContextMessages: [...inheritedMessages, ...messages],
       }
-      return { session, agent, permissions, entries, inheritedMessages, cacheSafeParams }
+      return { session, agent, permissions, entries, inheritedMessages, cacheSafeParams, team }
     })
 
     const refreshCacheSafeParams = Effect.fn("SessionRunner.refreshCacheSafeParams")(function* (
@@ -1592,6 +1596,15 @@ const layer = Layer.effect(
       }
       const lastUserIndex = entries.findLastIndex((entry) => entry.message.type === "user")
       const lastUser = lastUserIndex < 0 ? undefined : entries[lastUserIndex]?.message
+      // Agent reports and background receipts are admitted as user messages.
+      // They carry no CLI/Web system override and do not change the session's permission mode.
+      const interactiveMode = (querySource === "repl_main_thread" || manualCompact !== undefined) &&
+        !session.parentID && session.metadata?.interactive === true &&
+        session.metadata.staticWorkflow === undefined && session.metadata.dynamicWorkflow === undefined
+        ? PermissionModeRules.modes.find(mode => mode === session.metadata?.permissionMode)
+        : undefined
+      const turnSystem = (lastUser?.type === "user" ? lastUser.system : undefined) ??
+        (interactiveMode ? permissionModeSystemPrompt(interactiveMode) : undefined)
       // Only trusted admission provenance enables this single-response boundary.
       // Workflow agents retain their execution tools and question permissions.
       const workflowNotification = querySource === "repl_main_thread" && !session.parentID &&
@@ -1967,12 +1980,23 @@ const layer = Layer.effect(
       const rosterPrompt = cacheSafeParams.userContext["agent-roster"]
         ? `<system-reminder>\n${cacheSafeParams.userContext["agent-roster"]}\n</system-reminder>`
         : undefined
-      // Read durable state each turn, including after resume/compaction. Keep the
-      // snapshot out of persisted history and inherited sidechain cache prefixes.
+      // Read durable state each turn without moving an unchanged reminder past the latest tool results.
       const todoReminder = querySource === "repl_main_thread" && !session.parentID &&
         toolMaterialization?.definitions.some((tool) => tool.name === "todowrite")
         ? ToolGuidance.todoReminder(yield* todos.get(session.id), deferred.enabled)
         : undefined
+      const taskReminder = querySource === "repl_main_thread" && !session.parentID && !manualCompact &&
+        session.metadata?.staticWorkflow === undefined && session.metadata?.dynamicWorkflow === undefined &&
+        toolMaterialization?.definitions.some((tool) => tool.name === "TaskUpdate")
+        ? ToolGuidance.taskReminder(
+          yield* tasks.list(TaskStore.sessionListID(session.id, session.metadata, prepared.team)),
+          deferred.enabled,
+        )
+        : undefined
+      const checklist = [todoReminder, taskReminder].filter(Boolean).join("\n")
+      const checklistInput = querySource === "repl_main_thread" && !session.parentID
+        ? ToolGuidance.placeChecklist(messagesWithMCPInstructions, historyMessages, checklist)
+        : { messages: messagesWithMCPInstructions, placement: undefined }
       const request = yield* sessionPlugin.transformRequest({
         sessionID: session.id,
         agent: agent.id,
@@ -2007,7 +2031,7 @@ const layer = Layer.effect(
             ...(toolGuidance && !preserveToolGuidance ? [SystemPart.make(toolGuidance)] : []),
             ...(rosterPrompt && !cacheSafeParams.systemPrompt.some((part) => part.text === rosterPrompt)
               ? [SystemPart.make(rosterPrompt)] : []),
-            ...(lastUser?.type === "user" && lastUser.system ? [SystemPart.make(lastUser.system)] : []),
+            ...(turnSystem ? [SystemPart.make(turnSystem)] : []),
             ...Object.values(cacheSafeParams.systemContext)
               .filter((part) => part.length > 0)
               .map(SystemPart.make),
@@ -2019,9 +2043,7 @@ const layer = Layer.effect(
             SystemPart.make(`You are powered by the model ${model.provider}/${model.id}.`),
             ...(responseGuidance ? [SystemPart.make(responseGuidance)] : []),
           ],
-          messages: todoReminder
-            ? [...messagesWithMCPInstructions, Message.make({ role: "user", content: todoReminder })]
-            : messagesWithMCPInstructions,
+          messages: checklistInput.messages,
           tools: deferred.tools,
           toolChoice: structuredFormat ? "required" : undefined,
         }),
@@ -2295,6 +2317,12 @@ const layer = Layer.effect(
           assistantMessageID: publisher.messageID(),
           failed: true,
         }
+      }
+      if (checklistInput.placement && !pendingSubtask) {
+        yield* events.publish(SessionEvent.Synthetic, {
+          sessionID: session.id, messageID: SessionMessage.ID.create(), timestamp: yield* DateTime.now, text: "",
+          metadata: { modelVisible: false, checklistPlacement: checklistInput.placement },
+        })
       }
       latestContextRequests.set(session.id, contextRequestView(request, toolMaterialization?.definitions ?? []))
       let overflowFailure: ProviderErrorEvent | undefined
@@ -3881,6 +3909,7 @@ export const node: LocationNode<Service, FSUtil.Error> = makeLocationNode({
     SessionStore.node,
     SessionGoal.node,
     SessionTodo.node,
+    TaskStore.node,
     SessionRecovery.node,
     Location.node,
     MCPInstructions.node,

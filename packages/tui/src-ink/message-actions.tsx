@@ -77,7 +77,7 @@ export function isExpandableMessage(message: NavigableMessage) {
   if (message.info.role !== "assistant") return false
   if (message.info.error) return true
   return message.parts.some((part) => part.type === "tool" || part.type === "reasoning" || part.type === "subtask" ||
-    part.type === "file" || part.type === "retry" || part.type === "compaction" || part.type === "snapshot" ||
+    part.type === "file" || part.type === "retry" || part.type === "snapshot" ||
     part.type === "patch" || part.type === "agent" || (part.type === "text" && part.text.length > 500))
 }
 

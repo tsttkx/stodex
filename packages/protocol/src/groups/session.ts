@@ -200,6 +200,15 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         ),
     )
     .add(
+      HttpApiEndpoint.get("session.compactionStatus", "/api/session/:sessionID/compaction-status", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.NullOr(SessionEvent.Compaction.Status) }),
+        error: SessionNotFoundError,
+      }).middleware(sessionLocationMiddleware).annotateMerge(OpenApi.annotations({
+        identifier: "v2.session.compactionStatus", summary: "Read the current or unconfirmed compaction attempt",
+      })),
+    )
+    .add(
       HttpApiEndpoint.post("session.switchAgent", "/api/session/:sessionID/agent", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ agent: Agent.ID }),
@@ -332,7 +341,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.post("session.closeRuntime", "/api/session/:sessionID/runtime/close", {
         params: { sessionID: Session.ID },
-        query: { force: Schema.Literal("true").pipe(optional) },
+        query: { force: Schema.Literal("true").pipe(optional), ifIdle: Schema.Literal("true").pipe(optional) },
         success: Schema.Struct({ data: Schema.Boolean }),
         error: [SessionNotFoundError, ServiceUnavailableError],
       })

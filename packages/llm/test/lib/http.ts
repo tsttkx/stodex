@@ -72,12 +72,14 @@ export const truncatedStream = (chunks: ReadonlyArray<string>) =>
   dynamicResponse((input) =>
     Effect.sync(() => {
       const encoder = new TextEncoder()
+      const remaining = chunks.values()
       const stream = new ReadableStream({
-        start(controller) {
-          for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
-          controller.error(new Error("connection reset"))
+        pull(controller) {
+          const chunk = remaining.next()
+          if (chunk.done) return controller.error(new Error("connection reset"))
+          controller.enqueue(encoder.encode(chunk.value))
         },
-      })
+      }, { highWaterMark: 0 })
       return input.respond(stream, { headers: SSE_HEADERS })
     }),
   ).pipe(

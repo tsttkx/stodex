@@ -6,6 +6,7 @@ import { getTheme, instances, renderSync, ThemeProvider } from "@anthropic/ink"
 import { cellAt } from "../../ink/src/core/screen"
 import type { StylePool } from "../../ink/src/core/screen"
 import type { Frame } from "../../ink/src/core/frame"
+import reconciler from "../../ink/src/core/reconciler"
 import { ClockContext } from "../../ink/src/components/ClockContext"
 import { SpinnerAnimationRow } from "../src-ink/spinner/SpinnerAnimationRow"
 import { BusySpinner } from "../src-ink/busy-spinner"
@@ -62,7 +63,9 @@ function compactFrames(options: { columns?: number; reducedMotion?: boolean; com
     render: async () => { instance.rerender(view()); await Bun.sleep(60) },
     advance: async (elapsed: number) => {
       state.time += elapsed
-      subscribers.forEach(listener => listener())
+      // Commit the simulated tick before sampling the terminal frame, even
+      // when the React scheduler is competing with other package tests.
+      reconciler.flushSyncFromReconciler(() => subscribers.forEach(listener => listener()))
       await Bun.sleep(60)
     },
     close: () => {
@@ -77,7 +80,7 @@ test("compact frames catch up to large and small real chunks by elapsed time and
   const frames = compactFrames()
   try {
     await frames.render()
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
     frames.state.response.current = 240_000
     await frames.render()
     expect(frames.percent()).toBe(0)
@@ -93,7 +96,7 @@ test("compact frames catch up to large and small real chunks by elapsed time and
     expect(frames.percent()).toBe(99)
     frames.state.response = { current: 0 }
     await frames.render()
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
     frames.state.response.current = 200
     await frames.render()
     await frames.advance(150)
@@ -110,9 +113,9 @@ test("compact frames catch up to large and small real chunks by elapsed time and
     expect(frames.percent()).toBe(8)
     frames.state.response.current = 0
     await frames.render()
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
     await frames.advance(450)
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
   } finally { frames.close() }
 })
 
@@ -120,7 +123,7 @@ test.each([false, true])("compact frames finish smoothly only after completion, 
   const frames = compactFrames({ complete: firstMount })
   try {
     await frames.render()
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBe(firstMount ? 0 : NaN)
     if (!firstMount) {
       frames.state.response.current = 1920
       await frames.render()
@@ -141,7 +144,7 @@ test.each([false, true])("compact frames finish smoothly only after completion, 
     frames.state.complete = false
     frames.state.response = { current: 0 }
     await frames.render()
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
   } finally { frames.close() }
 })
 
@@ -152,18 +155,21 @@ test("compact waiting and responding share one continuing title animation withou
   try {
     await frames.render()
     const first = frames.lines().find(line => line.includes("Compacting"))
+    const waiting = frames.lines().find(line => line.includes("Waiting for summary"))
+    expect(waiting).toContain("▰")
     await frames.advance(5_500)
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
+    expect(frames.lines().find(line => line.includes("Waiting for summary"))).not.toBe(waiting)
     expect(frames.lines().find(line => line.includes("Compacting"))).not.toBe(first)
     const styles = frames.titleStyles()
     expect(styles.join(" ")).toContain(`38;2;${getTheme("dark").claudeBlueShimmer_FOR_SYSTEM_SPINNER.slice(4, -1).replaceAll(",", ";")}`)
     frames.state.mode = "responding"
     await frames.render()
     expect(frames.titleStyles()).toEqual(styles)
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
     await frames.advance(200)
     expect(frames.titleStyles()).not.toEqual(styles)
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
   } finally { frames.close(); chalk.level = colorLevel }
 })
 
@@ -173,6 +179,7 @@ test("compact shows elapsed time immediately and counts only its output, then re
     await frames.render()
     expect(frames.lines().join("\n")).toMatch(/Compacting conversation… \([^)]+\)/)
     expect(frames.lines().join("\n")).not.toContain("tokens")
+    expect(frames.lines().find(line => line.includes("Waiting for summary"))).not.toContain("▰")
     frames.state.mode = "responding"
     frames.state.response.current = 3984
     await frames.render()
@@ -185,7 +192,7 @@ test("compact shows elapsed time immediately and counts only its output, then re
     frames.state.response = { current: 0 }
     await frames.render()
     expect(frames.lines().join("\n")).not.toContain("996")
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
   } finally { frames.close() }
 })
 
@@ -228,7 +235,7 @@ test("compact completion timer is cancelled when a new attempt replaces its resp
     await frames.render()
     await Bun.sleep(1_000)
     expect(frames.state.finishedAt).toBe(0)
-    expect(frames.percent()).toBe(0)
+    expect(frames.percent()).toBeNaN()
   } finally { frames.close() }
 })
 
@@ -296,7 +303,8 @@ test.each([100, 24, 12])("compact bar resets, stays below completion and fits %s
     response.current = 0
     instance.rerender(view(true))
     await Bun.sleep(80)
-    expect(lines().find((line) => line.includes("%"))).toMatch(/^  ▱+ 0%$/)
+    expect(lines().find((line) => line.includes("Waiting"))).toBeDefined()
+    expect(lines().some(line => line.includes("%"))).toBe(false)
     instance.rerender(view(false))
     await Bun.sleep(80)
     expect(lines().some((line) => line.includes("%"))).toBe(false)

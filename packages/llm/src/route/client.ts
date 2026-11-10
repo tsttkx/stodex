@@ -17,6 +17,7 @@ import * as ProviderShared from "../protocols/shared"
 import type { LLMError, LLMEvent, PreparedRequestOf, ProtocolID, ProviderOptions } from "../schema"
 import type { RetryObserver } from "./executor"
 import {
+  TransportReason,
   GenerationOptions,
   HttpOptions,
   LLMRequest,
@@ -238,13 +239,12 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
   const protocol = input.protocol
   const encodeBody = Schema.encodeSync(Schema.fromJsonString(protocol.body.schema))
   const decodeEventEffect = Schema.decodeUnknownEffect(protocol.stream.event)
-  const decodeEvent = (route: string) => (frame: Frame) =>
+  const decodeEvent = (route: string, frame: Frame, index: number) =>
     decodeEventEffect(frame).pipe(
       Effect.mapError(() =>
         ProviderShared.eventError(
           input.id,
-          `Invalid ${route} stream event`,
-          typeof frame === "string" ? frame : ProviderShared.encodeJson(frame),
+          `Invalid ${route} stream event at frame ${index} (protocol validation failed)`,
         ),
       ),
     )
@@ -314,8 +314,9 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
               Stream.unwrap(
                 Effect.sync(() => {
                   let failed = false
+                  let frameIndex = 0
                   const events = routeInput.transport.frames(prepared, request, runtime).pipe(
-                    Stream.mapEffect(decodeEvent(route)),
+                    Stream.mapEffect(frame => decodeEvent(route, frame, ++frameIndex)),
                     protocol.stream.terminal ? Stream.takeUntil(protocol.stream.terminal) : (stream) => stream,
                     Stream.catchCause((cause) => {
                       failed = true
@@ -341,7 +342,30 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
             request,
             runtime.admission,
           )
-        return routeInput.transport.id === "http-json" ? retryProviderStream(read, request, runtime) : read(runtime)
+        const stream = routeInput.transport.id === "http-json" ? retryProviderStream(read, request, runtime) : read(runtime)
+        return Stream.unwrap(Effect.sync(() => {
+          let outputStarted = false
+          return stream.pipe(
+            Stream.map(event => {
+              if (event.type === "tool-call" || event.type === "tool-input-start" ||
+                ((event.type === "text-delta" || event.type === "reasoning-delta") && event.text.length > 0)) {
+                outputStarted = true
+              }
+              return event
+            }),
+            Stream.mapError(error => {
+              if (error.reason._tag !== "Transport" || !outputStarted) return error
+              return new LLMErrorClass({
+                module: error.module,
+                method: error.method,
+                reason: new TransportReason({
+                  ...error.reason,
+                  message: `${error.reason.message}. Stream interrupted after output began. Continue from the saved session.`,
+                }),
+              })
+            }),
+          )
+        }))
       },
     } satisfies Route<Body, Prepared>
     return route

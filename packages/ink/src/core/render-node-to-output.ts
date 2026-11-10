@@ -483,7 +483,15 @@ function renderNodeToOutput(
     const x = offsetX + yogaNode.getComputedLeft()
     const yogaTop = yogaNode.getComputedTop()
     let y = offsetY + yogaTop
-    const width = yogaNode.getComputedWidth()
+    // A flex text leaf may retain its intrinsic width after its parent shrinks.
+    // Use the measured column's right edge for wrapping, damage and cached blits.
+    const parent = node.nodeName === 'ink-text' && node.style.position !== 'absolute' ? node.parentNode?.yogaNode : undefined
+    const width = node.nodeName === 'ink-text' ? Math.max(0, Math.min(
+      yogaNode.getComputedWidth(),
+      output.width - x,
+      parent ? parent.getComputedWidth() - parent.getComputedPadding(LayoutEdge.Right) -
+        parent.getComputedBorder(LayoutEdge.Right) - yogaNode.getComputedLeft() : Infinity,
+    )) : yogaNode.getComputedWidth()
     const height = yogaNode.getComputedHeight()
 
     // Absolute-positioned overlays (e.g. autocomplete menus with bottom='100%')
@@ -601,7 +609,7 @@ function renderNodeToOutput(
         output.write(x, y, text)
       }
     } else if (node.nodeName === 'ink-text') {
-      const maxWidth = Math.min(getMaxWidth(yogaNode), output.width - x)
+      const maxWidth = getMaxWidth(yogaNode, width)
       const paddingX = node.childNodes[0]?.yogaNode?.getComputedLeft() ?? 0
       const paddingY = node.childNodes[0]?.yogaNode?.getComputedTop() ?? 0
       const prepared = textRenderCache.get(node)
@@ -620,14 +628,7 @@ function renderNodeToOutput(
         // First, get plain text to check if wrapping is needed
         const plainText = segments.map(s => s.text).join('')
 
-        if (plainText.length > 0) {
-          // Upstream Ink uses getMaxWidth(yogaNode) unclamped here. That
-          // width comes from Yoga's AtMost pass and can exceed the actual
-          // screen space (see getMaxWidth docstring). Yoga's height for this
-          // node already reflects the constrained Exactly pass, so clamping
-          // the wrap width here keeps line count consistent with layout.
-          // Without this, characters past the screen edge are dropped by
-          // setCellAt's bounds check.
+        if (plainText.length > 0 && maxWidth > 0) {
           const textWrap = node.style.textWrap ?? 'wrap'
 
           // Check if wrapping is needed
@@ -738,16 +739,21 @@ function renderNodeToOutput(
           : undefined
 
         y1 = clipVertically
-          ? y + yogaNode.getComputedBorder(LayoutEdge.Top)
+          ? y + yogaNode.getComputedBorder(LayoutEdge.Top) + (isScrollY ? yogaNode.getComputedPadding(LayoutEdge.Top) : 0)
           : undefined
 
         y2 = clipVertically
           ? y +
             yogaNode.getComputedHeight() -
-            yogaNode.getComputedBorder(LayoutEdge.Bottom)
+            yogaNode.getComputedBorder(LayoutEdge.Bottom) - (isScrollY ? yogaNode.getComputedPadding(LayoutEdge.Bottom) : 0)
           : undefined
 
         output.clip({ x1, x2, y1, y2 })
+        // A growing clip can expose an unchanged child's previously hidden rows.
+        // The prior frame contains whatever was outside the clip at those cells.
+        if (overflowY === 'hidden' && cached && (y < cached.y || y + height > cached.y + cached.height)) {
+          prevScreen = undefined
+        }
       }
 
       if (isScrollY) {
@@ -757,14 +763,9 @@ function renderNodeToOutput(
         // comes from the wrapper's intrinsic Yoga height. The wrapper is
         // rendered with its Y translated by -scrollTop; its children are
         // culled against the visible window.
-        const padTop = yogaNode.getComputedPadding(LayoutEdge.Top)
-        const innerHeight = Math.max(
-          0,
-          (y2 ?? y + height) -
-            (y1 ?? y) -
-            padTop -
-            yogaNode.getComputedPadding(LayoutEdge.Bottom),
-        )
+        // All paint paths use the same content viewport. A long child must
+        // not paint a line into the padding when history forces a full redraw.
+        const innerHeight = Math.max(0, (y2 ?? y + height) - (y1 ?? y))
 
         const content = node.childNodes.find(c => (c as DOMElement).yogaNode) as
           | DOMElement
@@ -785,7 +786,7 @@ function renderNodeToOutput(
         // Absolute screen-buffer row where the scrollable area (inside
         // padding) begins. Exposed via ScrollBoxHandle.getViewportTop() so
         // drag-to-scroll can detect when the drag leaves the scroll viewport.
-        node.scrollViewportTop = (y1 ?? y) + padTop
+        node.scrollViewportTop = y1 ?? y
 
         const maxScroll = Math.max(0, scrollHeight - innerHeight)
         // scrollAnchor: scroll so the anchored element's top is at the
@@ -799,10 +800,14 @@ function renderNodeToOutput(
         // → firstVisible wrong. Also: SCROLL_MIN_PER_FRAME=4 with snap-at-1
         // ping-ponged forever at delta=2. Smooth needs drain-end notify
         // plumbing; shipping instant first. stickyScroll overrides.
+        const preservePosition = node.scrollAnchor?.preserve === true
         if (node.scrollAnchor) {
-          const anchorTop = node.scrollAnchor.el.yogaNode?.getComputedTop()
-          if (anchorTop != null) {
-            node.scrollTop = anchorTop + node.scrollAnchor.offset
+          const anchor = node.scrollAnchor.el.yogaNode
+          if (anchor) {
+            const offset = preservePosition
+              ? Math.min(node.scrollAnchor.offset, Math.max(0, anchor.getComputedHeight() - 1))
+              : node.scrollAnchor.offset
+            node.scrollTop = anchor.getComputedTop() + offset
             node.pendingScrollDelta = undefined
           }
           node.scrollAnchor = undefined
@@ -828,7 +833,7 @@ function renderNodeToOutput(
         // because the user was at bottom.
         const grew = scrollHeight >= prevScrollHeight
         const atBottom =
-          sticky || (grew && scrollTopBeforeFollow >= prevMaxScroll)
+          sticky || (!preservePosition && grew && scrollTopBeforeFollow >= prevMaxScroll)
         if (atBottom && (node.pendingScrollDelta ?? 0) >= 0) {
           node.scrollTop = maxScroll
           node.pendingScrollDelta = undefined
@@ -917,7 +922,7 @@ function renderNodeToOutput(
           // The content wrapper's cached y (which encodes -scrollTop) is
           // the only node that survives to witness the scroll.
           const contentCached = nodeCache.get(content)
-          if (contentCached && cached?.y === y && contentCached.y !== contentY && innerHeight > 0) {
+          if (!preservePosition && contentCached && cached?.y === y && contentCached.y !== contentY && innerHeight > 0) {
             (followScroll ??= []).push({
               delta: Math.floor(contentCached.y) - Math.floor(contentY),
               viewport: {
@@ -939,6 +944,9 @@ function renderNodeToOutput(
             const regionTop = Math.floor(y + contentYoga.getComputedTop())
             const regionBottom = regionTop + innerHeight - 1
             if (
+              // The offset can change solely to keep the same text on screen.
+              // Shifting old terminal cells in that case moves the text twice.
+              !preservePosition &&
               cached?.y === y &&
               cached.height === height &&
               // DECSTBM shifts whole terminal rows, including any neighboring panes.
@@ -1107,7 +1115,7 @@ function renderNodeToOutput(
                 // cannot zero cells that the blit already wrote.
                 const screenBottom = Math.min(
                   Math.floor(contentY + childBottom),
-                  Math.floor((y1 ?? y) + padTop + innerHeight),
+                  Math.floor((y1 ?? y) + innerHeight),
                 )
                 if (screenY < screenBottom) {
                   const fill = Array(screenBottom - screenY)

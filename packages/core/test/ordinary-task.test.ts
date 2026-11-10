@@ -255,6 +255,7 @@ describe("Claude ordinary scheduling", () => {
           } }), LLMEvent.stepFinish({ index: 0, reason: "tool-calls" }), LLMEvent.finish({ reason: "tool-calls" }),
         ])
         yield* ctx.session.prompt({ sessionID: ctx.parent.id, prompt: Prompt.make({ text: "Delegate", tools: { "*": false, Task: true }, execution: { interactive: true } }), resume: false })
+        expect(yield* ctx.session.closeRuntime(ctx.parent.id, { force: true, ifIdle: true })).toBe(false)
         yield* ctx.session.resume(ctx.parent.id)
         const job = (yield* ctx.jobs.list()).find((job) => job.metadata?.ordinaryTask === true)!
         expect((yield* ctx.jobs.wait({ id: job.id })).info?.status).toBe("error")
@@ -610,6 +611,8 @@ describe("OrdinaryTask production lifecycle", () => {
       const job = yield* previous.launch(ctx)
       yield* Deferred.await(previous.childStarted)
       yield* ctx.execution.wait(ctx.parent.id)
+      // The last renderer can detach after the lead finished dispatching.
+      expect(yield* ctx.session.closeRuntime(ctx.parent.id, { force: true, ifIdle: true })).toBe(false)
       if (state === "closing") {
         yield* Deferred.succeed(previous.childGate, undefined)
         yield* Deferred.await(claimed).pipe(Effect.timeout("5 seconds"))

@@ -564,10 +564,12 @@ const MessagesImpl = ({
   const renderMessageRow = (msg_8: RenderableMessage, index: number) => {
     const prevType = index > 0 ? renderableMessages[index - 1]?.type : undefined;
     const isUserContinuation = msg_8.type === 'user' && prevType === 'user';
-    // Stream previews are cleared between text/reasoning blocks before the
-    // durable message arrives. Only finalized content closes the tool group,
-    // otherwise its hint row repeatedly disappears and returns at handoff.
-    const hasContentAfter = msg_8.type === 'collapsed_read_search' && hasContentAfterIndex(renderableMessages, index, tools, streamingToolUseIDs);
+    // Real tool groups retain their detail row across stream handoffs. A
+    // thought-only group has no tool hint to reserve above a visible reply.
+    const hasContentAfter = msg_8.type === 'collapsed_read_search' &&
+      (hasContentAfterIndex(renderableMessages, index, tools, streamingToolUseIDs) ||
+        (index === renderableMessages.length - 1 && Boolean(streamingText) &&
+          msg_8.thinkingDurationMs !== undefined && msg_8.messages.every(isThinkingMessage)));
     const k_0 = messageKey(msg_8);
     const row = <MessageRow key={k_0} message={msg_8} isUserContinuation={isUserContinuation} hasContentAfter={hasContentAfter} tools={tools} commands={commands} verbose={verbose || isItemExpanded(msg_8) || cursor?.expanded === true && index === selectedIdx} inProgressToolUseIDs={inProgressToolUseIDs} streamingToolUseIDs={streamingToolUseIDs} screen={screen} canAnimate={canAnimate} onOpenRateLimitOptions={onOpenRateLimitOptions} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} columns={columns} isLoading={isLoading} lookups={lookups_0} />;
 

@@ -4,11 +4,49 @@ import { PassThrough } from "node:stream"
 import React from "react"
 import { renderSync } from "../../index.js"
 import Box from "../../components/Box.js"
+import Text from "../../components/Text.js"
 import { Ansi } from "../Ansi.js"
 import type { DOMElement } from "../dom.js"
 import type { Frame } from "../frame.js"
 import instances from "../instances.js"
 import { cellAt, type StylePool } from "../screen.js"
+
+test("indented tool output fills the measured rows up to the following message", async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 84, rows: 140, isTTY: true })
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin })
+  const content = "abcdefghij".repeat(240) + "\r\n    warnings.warn("
+  const view = (width: number) => (
+    <Box flexDirection="column" width={width} paddingRight={5}>
+      <Box overflowY="hidden">
+        <Box flexShrink={0}><Text>{"  ⎿  "}</Text></Box>
+        <Box flexShrink={1} flexGrow={1}><Text>{content}</Text></Box>
+      </Box>
+      <Text>FOLLOWING</Text>
+    </Box>
+  )
+  const instance = renderSync(view(64), {
+    stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false,
+  })
+  const ink = instances.get(stdout as unknown as NodeJS.WriteStream) as unknown as { frontFrame: Frame }
+  try {
+    for (const width of [64, 40, 80]) {
+      instance.rerender(view(width))
+      await Bun.sleep(50)
+      const screen = ink.frontFrame.screen
+      const lines = Array.from({ length: screen.height }, (_, y) =>
+        Array.from({ length: screen.width }, (_, x) => cellAt(screen, x, y)?.char ?? "").join("").trimEnd(),
+      )
+      const last = lines.findIndex(line => line.includes("warnings.warn("))
+      expect(last).toBeGreaterThan(30)
+      expect(lines[last + 1]?.trim()).toBe("FOLLOWING")
+      expect(lines.slice(0, last).every(line => line.trim() && line.length <= width - 5)).toBe(true)
+      expect(lines.slice(0, last).map(line => line.slice(5)).join("")).toBe("abcdefghij".repeat(240))
+    }
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})
 
 test("dim ANSI merges equivalent emphasis and refreshes text, color and wrapping after movement", async () => {
   const level = chalk.level

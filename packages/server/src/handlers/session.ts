@@ -16,6 +16,7 @@ import { AbsolutePath } from "@stodex-ai/core/schema"
 import { BackgroundShell } from "../background-shell"
 import { Database } from "@stodex-ai/core/database/database"
 import { members } from "../session-agent-tasks"
+import { compactionStatus } from "@stodex-ai/core/session/compaction-status"
 
 const DefaultSessionsLimit = 50
 const DefaultSessionHistoryLimit = 50
@@ -26,6 +27,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const database = yield* Database.Service
 
     return handlers
+      .handle("session.compactionStatus", Effect.fn(function* (ctx) {
+        return { data: yield* compactionStatus(database.db, ctx.params.sessionID) }
+      }))
       .handle(
         "session.backgroundTasks",
         Effect.fn(function* (ctx) {
@@ -168,9 +172,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fn(function* (ctx) {
           // The existing session middleware resolves this root's actual location
           // and rejects missing sessions. The ledger owns tree membership/state.
-          return {
-            data: yield* members(database.db, ctx.params.sessionID),
-          }
+          const tasks = yield* members(database.db, ctx.params.sessionID)
+          const active = yield* session.active
+          return { data: tasks.map(task => ({ ...task, active: active.has(task.childID) })) }
         }),
       )
       .handle(
@@ -370,7 +374,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.closeRuntime",
         Effect.fn(function* (ctx) {
           return {
-            data: yield* session.closeRuntime(ctx.params.sessionID, { force: ctx.query.force === "true" }).pipe(
+            data: yield* session.closeRuntime(ctx.params.sessionID, { force: ctx.query.force === "true", ifIdle: ctx.query.ifIdle === "true" }).pipe(
               Effect.catchTag("Session.OperationUnavailableError", () =>
                 Effect.fail(
                   new ServiceUnavailableError({

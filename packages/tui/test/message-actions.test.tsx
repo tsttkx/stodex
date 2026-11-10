@@ -4,7 +4,7 @@ import { KeybindingSetup, parseBindings, renderSync, ThemeProvider } from "@anth
 import React from "react"
 import stripAnsi from "strip-ansi"
 import { MessageSelector } from "../src-ink/MessageSelector"
-import { MessageActionsBar, copyTextOf, isNavigableMessage, selectableUserMessage } from "../src-ink/message-actions"
+import { MessageActionsBar, copyTextOf, isExpandableMessage, isNavigableMessage, selectableUserMessage } from "../src-ink/message-actions"
 import type { MessageBundle } from "../src-ink/state"
 
 test("native system message copying falls back when optional content is absent", async () => {
@@ -33,6 +33,13 @@ test("message actions bar exposes Claude action affordances", async () => {
   expect(output).toContain("copy")
   expect(output).toContain("navigate")
   expect(output).toContain("escback")
+})
+
+test("the compact boundary remains navigable without offering inline expansion", () => {
+  const message = bundle("assistant", "")
+  message.parts = [{ id: "boundary", sessionID: message.info.sessionID, messageID: message.info.id, type: "compaction", auto: true }]
+  expect(isNavigableMessage(message)).toBe(true)
+  expect(isExpandableMessage(message)).toBe(false)
 })
 
 test("rewind selector keeps a current sentinel and confirms the selected prompt", async () => {

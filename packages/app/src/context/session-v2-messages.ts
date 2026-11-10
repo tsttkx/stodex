@@ -230,6 +230,7 @@ export function adaptSessionMessages(messages: SessionMessage[], session: Sessio
       return [{ info, parts }]
     }
     if (message.type === "synthetic") {
+      if (!message.text && message.metadata?.checklistPlacement !== undefined) return []
       const text = message.text
       const info: Message = {
         id: message.id,

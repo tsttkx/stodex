@@ -153,6 +153,24 @@ describe("Web compaction", () => {
     expect(updateWebCompaction(newer, ended)).toEqual(newer)
   })
 
+  test("replayed chunks do not inflate progress or reopen a cancelled summary", () => {
+    const delta: WebCompactionEvent = {
+      id: "delta", type: "session.next.compaction.delta",
+      properties: { ...started.properties, text: "x", responseLength: 400 },
+    }
+    const progress = updateWebCompaction(updateWebCompaction(undefined, started), delta)
+    expect(updateWebCompaction(progress, delta).chars).toBe(400)
+    const cancellation: WebCompactionEvent = {
+      id: "cancel", type: "session.next.compaction.failed",
+      properties: { ...started.properties, error: "Interrupted", interrupted: true, reason: "manual" },
+    }
+    const interrupted = updateWebCompaction(progress, cancellation)
+    expect(interrupted).toMatchObject({ status: "interrupted", error: undefined })
+    expect(updateWebCompaction(interrupted, delta)).toEqual(interrupted)
+    const committed = updateWebCompaction(progress, ended)
+    expect(updateWebCompaction(committed, cancellation)).toEqual(committed)
+  })
+
   test.each([false, true])("failure retains commit status %s without inventing a summary", (committed) => {
     const state = updateWebCompaction(undefined, {
       id: "failed",
