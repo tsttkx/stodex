@@ -166,6 +166,8 @@ import type {
   McpWebSocketConfig,
   ModelRef,
   MoveSessionDestination,
+  NativeBrowserErrors,
+  NativeBrowserResponses,
   NativeDirectoryPickerAvailableErrors,
   NativeDirectoryPickerAvailableResponses,
   NativeDirectoryPickerOpenErrors,
@@ -1935,6 +1937,16 @@ export class DirectoryPicker extends HeyApiClient {
 }
 
 export class Native extends HeyApiClient {
+  /**
+   * Connect an interactive sidebar browser over WebSocket
+   */
+  public browser<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
+    return (options?.client ?? this.client).get<NativeBrowserResponses, NativeBrowserErrors, ThrowOnError>({
+      url: "/native/browser",
+      ...options,
+    })
+  }
+
   private _directoryPicker?: DirectoryPicker
   get directoryPicker(): DirectoryPicker {
     return (this._directoryPicker ??= new DirectoryPicker({ client: this.client }))

@@ -1641,4 +1641,10 @@ export const dict = {
   "web.compaction.viewSummary": "查看摘要",
   "web.compaction.running": "正在压缩会话…",
   "web.compaction.failed": "压缩失败",
+  "web.browser.back": "后退",
+  "web.browser.forward": "前进",
+  "web.browser.reload": "重新加载",
+  "web.browser.addressHint": "输入网址",
+  "web.browser.keyboard": "网页键盘输入",
+  "web.browser.disconnected": "侧栏浏览器连接失败。请在新版本机 Web 服务中重新打开。",
 } satisfies Partial<Record<Keys, string>>

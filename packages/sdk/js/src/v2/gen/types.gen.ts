@@ -2664,11 +2664,11 @@ export type NativePickerForbidden = {
   message: string
 }
 
-export type NativePickerBusy = {
+export type NativePickerUnavailable = {
   message: string
 }
 
-export type NativePickerUnavailable = {
+export type NativePickerBusy = {
   message: string
 }
 
@@ -10593,6 +10593,39 @@ export type GlobalUpgradeResponses = {
 }
 
 export type GlobalUpgradeResponse = GlobalUpgradeResponses[keyof GlobalUpgradeResponses]
+
+export type NativeBrowserData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/native/browser"
+}
+
+export type NativeBrowserErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * NativePickerForbidden
+   */
+  403: NativePickerForbidden
+  /**
+   * NativePickerUnavailable
+   */
+  503: NativePickerUnavailable
+}
+
+export type NativeBrowserError = NativeBrowserErrors[keyof NativeBrowserErrors]
+
+export type NativeBrowserResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type NativeBrowserResponse = NativeBrowserResponses[keyof NativeBrowserResponses]
 
 export type NativeDirectoryPickerAvailableData = {
   body?: never

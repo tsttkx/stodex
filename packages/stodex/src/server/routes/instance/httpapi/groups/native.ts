@@ -22,6 +22,15 @@ export class NativePickerUnavailable extends Schema.ErrorClass<NativePickerUnava
 
 export const NativeApi = HttpApi.make("native").add(
   HttpApiGroup.make("native").add(
+    HttpApiEndpoint.get("browser", "/native/browser", {
+      success: Schema.Boolean,
+      error: [NativePickerForbidden, NativePickerUnavailable],
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "native.browser",
+        summary: "Connect an interactive sidebar browser over WebSocket",
+      }),
+    ),
     HttpApiEndpoint.get("directoryPickerAvailable", "/native/directory-picker", {
       success: Schema.Struct({ available: Schema.Boolean }),
       error: NativePickerForbidden,

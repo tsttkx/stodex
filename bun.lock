@@ -702,6 +702,7 @@
         "opencode-gitlab-auth": "2.1.0",
         "opencode-poe-auth": "0.0.1",
         "partial-json": "0.1.7",
+        "playwright-core": "1.59.1",
         "remeda": "catalog:",
         "semver": "^7.6.3",
         "strip-ansi": "7.1.2",

@@ -27,6 +27,7 @@ import { RenameSession } from "./web-session-actions"
 import { WebSessionCardIcon } from "./web-session-card-icon"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { WebBrowserSidebar } from "./session/web-workbench-content"
+import { browserLocation } from "./session/web-browser-tab"
 import "./web-subagents.css"
 import "./web-session-header.css"
 
@@ -58,7 +59,7 @@ export function WebSessionHeader() {
     if (tab === "workflows") return language.t("web.workflow.title")
     if (tab === "sources") return language.t("web.sessionCard.sources")
     if (tab === "subagents") return language.t("web.subagents.title")
-    if (tab.startsWith("browser:")) return language.t("web.header.newTab")
+    if (tab.startsWith("browser:")) return browserLocation(tab)?.title || language.t("web.header.newTab")
     if (tab.startsWith("terminal:")) return language.t("terminal.title")
     if (tab === "context") return language.t("session.tab.context")
     const path = tab.startsWith("file://") ? decodeFilePath(tab) : tab

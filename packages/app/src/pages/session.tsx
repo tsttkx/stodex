@@ -452,6 +452,7 @@ export default function Page() {
     workbenchElement: undefined as HTMLDivElement | undefined,
     workbenchTabs: undefined as HTMLDivElement | undefined,
     webResizeWidth: undefined as number | undefined,
+    browserChatFraction: undefined as number | undefined,
     scrollGesture: 0,
     scroll: {
       overflow: false,
@@ -633,7 +634,8 @@ export default function Page() {
   // instead of the review pane, without overwriting the persisted width.
   const sessionPanelResizedWidth = createMemo(() => {
     const available = sessionPanelAvailable() ?? 1000
-    const width = ui.webResizeWidth ?? layout.session.width()
+    const browser = platform.platform === "web" && tabs().active()?.startsWith("browser:")
+    const width = ui.webResizeWidth ?? (browser ? available * (ui.browserChatFraction ?? 0.525) : layout.session.width())
     if (platform.platform === "web") return Math.max(sessionPanelMin(), Math.min(width, sessionPanelMax()))
     return clampSessionPanelWidth({
       width,
@@ -2729,7 +2731,8 @@ export default function Page() {
                   onEnd={() => {
                     const width = ui.webResizeWidth
                     if (width === undefined) return
-                    layout.session.resize(width)
+                    if (tabs().active()?.startsWith("browser:")) setUi("browserChatFraction",width / Math.max(1,sessionPanelAvailable() ?? width))
+                    else layout.session.resize(width)
                     setUi("webResizeWidth", undefined)
                   }}
                 />

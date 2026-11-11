@@ -1674,4 +1674,10 @@ export const dict = {
   "web.compaction.viewSummary": "View summary",
   "web.compaction.running": "Compacting conversation…",
   "web.compaction.failed": "Compaction failed",
+  "web.browser.back": "Back",
+  "web.browser.forward": "Forward",
+  "web.browser.reload": "Reload",
+  "web.browser.addressHint": "Enter a web address",
+  "web.browser.keyboard": "Page keyboard",
+  "web.browser.disconnected": "Could not connect to the sidebar browser. Open the updated local Web service and try again.",
 }

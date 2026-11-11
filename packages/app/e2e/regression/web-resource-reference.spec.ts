@@ -24,7 +24,10 @@ const latestDiff = diff("src/first.ts", "latest-first")
 
 async function setup(page: Page, plainFiles = false, external: false | "summary" | "shell" = false) {
   const externalPath = "C:/Users/PC/Downloads/已审核-三级模拟卷（模板版）.md"
-  const current = session({ title: "资源链接与变更验收", ...(external === "summary" ? { summary: { diffs: [diff(externalPath, "document")] } } : {}) })
+  const current = session({
+    title: "资源链接与变更验收",
+    ...(external === "summary" ? { summary: { additions: 1, deletions: 1, files: 1, diffs: [diff(externalPath, "document")] } } : {}),
+  })
   await mockStodexServer(page.context(), {
     sessions: [current],
     directory,

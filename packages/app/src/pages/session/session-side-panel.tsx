@@ -29,7 +29,7 @@ import { TerminalPanelV2 } from "@/pages/session/terminal-panel-v2"
 import { terminalTabLabel } from "@/pages/session/terminal-label"
 import { useSettings } from "@/context/settings"
 import { usePlatform } from "@/context/platform"
-import { WebBrowserTab } from "@/components/session/web-workbench-content"
+import { WebBrowserTab, BrowserTabIcon, browserLocation } from "@/components/session/web-browser-tab"
 import { WebSessionCardIcon } from "@/components/web-session-card-icon"
 import { createFileTabListSync } from "@/pages/session/file-tab-scroll"
 import { FileTabContent } from "@/pages/session/file-tabs"
@@ -421,28 +421,36 @@ export function SessionSidePanel(props: {
                       }
                     >
                       <span class="flex items-center gap-1.5">
+                        <Show when={!tab.startsWith("browser:")} fallback={<BrowserTabIcon tab={tab}/>}>
                         <WebSessionCardIcon
                           kind={
-                            tab === "sources" ? "sources" : tab === "workflows"
-                              ? "workflow"
-                              : tab === "subagents"
-                                ? "subagents"
-                                : tab.startsWith("browser:")
-                                  ? "preview"
-                                  : tab.startsWith("terminal:")
-                                    ? "terminal"
-                                    : "changes"
+                            tab === "sources"
+                              ? "sources"
+                              : tab === "workflows"
+                                ? "workflow"
+                                : tab === "subagents"
+                                  ? "subagents"
+                                  : tab.startsWith("browser:")
+                                    ? "preview"
+                                    : tab.startsWith("terminal:")
+                                      ? "terminal"
+                                      : "changes"
                           }
                         />
+                        </Show>
+                        <span class="sidebar-browser-tab-title">
                         {tab.startsWith("terminal:")
                           ? terminalLabel(tab)
-                          : language.t(
-                              tab === "sources" ? "web.sessionCard.sources" : tab === "workflows"
-                                ? "web.workflow.title"
-                                : tab === "subagents"
-                                  ? "web.subagents.title"
-                                  : "session.workbench.browser",
+                          : tab.startsWith("browser:") && browserLocation(tab)?.title ? browserLocation(tab)?.title : language.t(
+                              tab === "sources"
+                                ? "web.sessionCard.sources"
+                                : tab === "workflows"
+                                  ? "web.workflow.title"
+                                  : tab === "subagents"
+                                    ? "web.subagents.title"
+                                    : "session.workbench.browser",
                             )}
+                        </span>
                       </span>
                     </Tabs.Trigger>
                   </Show>
@@ -600,7 +608,7 @@ export function SessionSidePanel(props: {
                             class="h-full min-h-0 overflow-hidden"
                             style={{ display: activeTab() === tab ? "block" : "none" }}
                           >
-                            <WebBrowserTab />
+                            <WebBrowserTab tab={tab} />
                           </div>
                         )}
                       </For>

@@ -31,7 +31,7 @@ export function WebWorkbenchHeader(props: {
     <Show when={mount()}>
       {(target) => (
         <Portal mount={target()}>
-          <div class="web-workbench-header" data-expanded={props.expanded} style={{ width: `${props.width}px` }}>
+          <div class="web-workbench-header" data-browser-active={tabs().active()?.startsWith("browser:") || undefined} data-expanded={props.expanded} style={{ width: `${props.width}px` }}>
             <div class="web-workbench-tabs" ref={props.tabsRef} />
             <MenuV2 placement="bottom-end">
               <MenuV2.Trigger
