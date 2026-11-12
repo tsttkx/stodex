@@ -7,6 +7,7 @@ import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Permission } from "@stodex-ai/schema/permission"
 import { FSUtil } from "./fs-util"
 import { EffectFlock } from "./util/effect-flock"
+import { ConfigFonts } from "./config/fonts"
 import { Global } from "./global"
 import { Location } from "./location"
 import { Policy } from "./policy"
@@ -108,6 +109,7 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   })
     .pipe(Schema.optional)
     .annotate({ description: "Custom status line display configuration" }),
+  fonts: Schema.optional(ConfigFonts.Fonts),
   copyFullResponse: Schema.Boolean.pipe(Schema.optional).annotate({
     description: "Copy the complete assistant response instead of selecting a code block",
   }),

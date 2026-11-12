@@ -14,6 +14,7 @@ import { useServerSDK } from "@/context/server-sdk"
 import { ScopedKey } from "@/utils/server-scope"
 import { useServerSync } from "@/context/server-sync"
 import { useSDK } from "@/context/sdk"
+import "./session-question-dock.css"
 
 const cache = new Map<string, { tab: number; answers: QuestionAnswer[]; custom: string[]; customOn: boolean[] }>()
 
@@ -62,7 +63,7 @@ function Option(props: {
   )
 }
 
-export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit: () => void }> = (props) => {
+export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit?: () => void }> = (props) => {
   const serverSDK = useServerSDK()
   const serverSync = useServerSync()
   const sdk = useSDK()
@@ -231,7 +232,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
         : sdk().client.question.reply({ requestID: props.request.id, answers }))
     },
     onMutate: () => {
-      props.onSubmit()
+      props.onSubmit?.()
     },
     onSuccess: () => {
       replied = true
@@ -247,7 +248,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
         : sdk().client.question.reject({ requestID: props.request.id }))
     },
     onMutate: () => {
-      props.onSubmit()
+      props.onSubmit?.()
     },
     onSuccess: () => {
       replied = true

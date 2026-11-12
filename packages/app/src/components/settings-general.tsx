@@ -17,6 +17,7 @@ import { useServerSDK } from "@/context/server-sdk"
 import { useUpdaterAction } from "./updater-action"
 import {
   monoDefault,
+  messageFontSizes,
   monoFontFamily,
   monoInput,
   sansDefault,
@@ -384,6 +385,7 @@ export const SettingsGeneral: Component = () => {
           </div>
         </SettingsRow>
 
+
       </SettingsList>
     </div>
   )
@@ -520,6 +522,25 @@ export const SettingsGeneral: Component = () => {
             triggerVariant="settings"
           />
         </SettingsRow>
+
+        <Show when={platform.platform === "web"}>
+          <SettingsRow
+            title={language.t("settings.general.row.messageFontSize.title")}
+            description={language.t("settings.general.row.messageFontSize.description")}
+          >
+            <Select
+              variant="secondary"
+              size="small"
+              triggerVariant="settings"
+              data-action="settings-message-font-size"
+              aria-label={language.t("settings.general.row.messageFontSize.title")}
+              options={messageFontSizes}
+              current={String(settings.appearance.messageFontSize() ?? "default")}
+              label={(size) => size === "default" ? language.t("common.default") : `${size} px`}
+              onSelect={(size) => size && settings.appearance.setMessageFontSize(size === "default" ? undefined : Number(size))}
+            />
+          </SettingsRow>
+        </Show>
 
         <SettingsRow
           title={language.t("settings.general.row.uiFont.title")}

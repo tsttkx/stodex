@@ -3,6 +3,7 @@ export * as ConfigV1 from "./config"
 import { Schema } from "effect"
 import { NonNegativeInt, PositiveInt, type DeepMutable } from "../../schema"
 import { ConfigExperimental } from "../../config/experimental"
+import { ConfigFonts } from "../../config/fonts"
 import { ConfigModelAPI } from "../../config/model-api"
 import { ConfigReference } from "../../config/reference"
 import { ConfigAgentV1 } from "./agent"
@@ -63,6 +64,7 @@ export const Info = Schema.Struct({
     description:
       "Enable or disable snapshot tracking. When false, filesystem snapshots are not recorded and undoing or reverting will not undo/redo file changes. Defaults to true.",
   }),
+  fonts: Schema.optional(ConfigFonts.Fonts),
   copyFullResponse: Schema.optional(Schema.Boolean).annotate({
     description: "Copy the complete assistant response instead of selecting a code block",
   }),

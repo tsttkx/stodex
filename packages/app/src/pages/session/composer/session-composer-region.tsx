@@ -42,7 +42,7 @@ export function SessionComposerRegion(props: {
         <Show when={controller.state.questionRequest()} keyed>
           {(request) => (
             <div>
-              <SessionQuestionDock request={request} onSubmit={controller.onResponseSubmit} />
+              <SessionQuestionDock request={request} onSubmit={platform.platform === "web" ? undefined : controller.onResponseSubmit} />
             </div>
           )}
         </Show>

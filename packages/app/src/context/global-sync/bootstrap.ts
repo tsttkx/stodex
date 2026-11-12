@@ -193,7 +193,7 @@ export const loadAgentsQuery = (scope: ServerScope, directory: string | null, sd
 export const loadPathQuery = (scope: ServerScope, directory: string | null, sdk: StodexClient) =>
   queryOptions<Path>({
     queryKey: [scope, directory, "path"],
-    queryFn: () => retry(() => sdk.path.get({}, { throwOnError: true }).then((x) => x.data!)),
+    queryFn: () => retry(() => sdk.path.get({ directory: directory ?? undefined }, { throwOnError: true }).then((x) => x.data!)),
   })
 
 export const loadReferencesQuery = (scope: ServerScope, directory: string, sdk: StodexClient) =>

@@ -117,27 +117,36 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
 
   let queue: Queued[] = []
   let buffer: Queued[] = []
+  let offset = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let last = 0
 
-  const flush = () => {
+  const flush = (finish = false) => {
     if (timer) clearTimeout(timer)
     timer = undefined
 
-    if (queue.length === 0) return
-
-    const events = queue
-    queue = buffer
-    buffer = events
-    queue.length = 0
-
     last = Date.now()
-    const output = coalesceServerEvents(events)
-    batch(() => {
-      output.forEach((event) => emitter.emit(event.directory, event.payload))
-    })
-
-    buffer.length = 0
+    // A burst can contain many distinct parts, each of which updates the timeline.
+    // Bound the work between paints without moving a reply ahead of earlier deltas.
+    do {
+      if (offset === buffer.length) {
+        if (!queue.length) return
+        const next = queue
+        queue = buffer
+        queue.length = 0
+        buffer = next
+        offset = 0
+      }
+      const end = Math.min(buffer.length, offset + 32)
+      const output = coalesceServerEvents(buffer.slice(offset, end))
+      offset = end
+      batch(() => output.forEach((event) => emitter.emit(event.directory, event.payload)))
+    } while (finish)
+    if (offset < buffer.length || queue.length) schedule()
+    else {
+      buffer.length = 0
+      offset = 0
+    }
   }
 
   const schedule = () => {
@@ -236,7 +245,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     })().finally(() => {
       if (run !== current) return
       run = undefined
-      flush()
+      flush(true)
     })
     run = current
     return run
@@ -264,7 +273,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
   onCleanup(() => {
     stop()
     abort.abort()
-    flush()
+    flush(true)
   })
 
   const sdk = createSdkForServer({

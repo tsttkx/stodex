@@ -45,7 +45,7 @@
   }
 
   [data-component="user-message"] {
-    font-size: 14px;
+    font-size: var(--web-message-font-size, 14px);
     line-height: 1.65;
     [data-slot="user-message-body"] {
       max-width: min(85%, 64ch);
@@ -96,7 +96,7 @@
   [data-component="markdown"] {
     color: var(--web-chat-body);
     font-family: var(--font-family-sans);
-    font-size: 14px;
+    font-size: var(--web-message-font-size, 14px);
     font-weight: 400;
     line-height: 1.65;
     letter-spacing: 0;
@@ -135,7 +135,7 @@
     h6 {
       color: var(--web-chat-body);
       font-family: inherit;
-      font-size: 16px;
+      font-size: calc(var(--web-message-font-size, 14px) + 2px);
       letter-spacing: 0;
       margin: 24px 0 8px;
       font-weight: 600;
@@ -197,7 +197,7 @@
       display: table;
       width: 100%;
       margin: 0;
-      font-size: 13px;
+      font-size: calc(var(--web-message-font-size, 14px) - 1px);
       line-height: 1.65;
       /* Preserve the columns' intrinsic word widths so wide tables scroll
          inside their existing viewport instead of breaking every character. */
@@ -286,7 +286,7 @@
       .shiki {
         background: transparent;
         color: var(--web-chat-body);
-        font-size: 12px;
+        font-size: calc(var(--web-message-font-size, 14px) - 2px);
         font-family: var(--font-family-mono);
         line-height: 20px;
         padding: 6px 20px 18px;
@@ -321,7 +321,7 @@
     margin-inline: 4px;
   }
   [data-component="web-layout"] [data-component="session-timeline"] [data-component="user-message"] {
-    font-size: 16px;
+    font-size: var(--web-message-font-size, 16px);
     line-height: 1.7;
     [data-slot="user-message-body"] {
       max-width: 92%;
@@ -330,7 +330,7 @@
   [data-component="web-layout"]
     :is([data-component="session-timeline"], .web-subagent-detail)
     [data-component="markdown"] {
-    font-size: 16px;
+    font-size: var(--web-message-font-size, 16px);
     line-height: 1.7;
     table {
       overscroll-behavior-inline: contain;
@@ -367,7 +367,7 @@
     align-items: center;
     gap: 5px;
     min-width: 0;
-    font-size: 13px;
+    font-size: var(--web-message-font-size, 13px);
     color: var(--web-chat-muted);
   }
   .web-activity-file {
@@ -601,8 +601,8 @@
     margin-inline-start: 0;
     padding-block: 6px;
     color: var(--web-chat-muted);
-    font-size: 13px;
-    line-height: 22px;
+    font-size: var(--web-message-font-size, 13px);
+    line-height: max(22px, 1.5em);
     [data-slot="notification-heading"] {
       display: flex;
       align-items: center;
@@ -648,7 +648,7 @@
     }
     [data-slot="notification-state"] {
       flex: none;
-      font-size: 12px;
+      font-size: var(--web-message-font-size, 12px);
     }
     [data-slot="notification-heading"] > button:last-child {
       flex: none;
@@ -791,7 +791,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--web-chat-muted);
-    font-size: 13px;
+    font-size: var(--web-message-font-size, 13px);
     font-weight: 400;
     line-height: 22px;
   }
@@ -825,8 +825,8 @@
     color: var(--web-chat-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    font-size: 12.5px;
-    line-height: 20px;
+    font-size: var(--web-message-font-size, 12.5px);
+    line-height: max(20px, 1.5em);
   }
   .assistant-process-steps-outer {
     display: grid;
@@ -852,7 +852,8 @@
     min-width: 0;
     min-height: 0;
     max-height: min(360px, 45dvh);
-    overflow: auto;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
     overscroll-behavior: contain;
   }
   :is(.assistant-process-steps, .web-shell-detail [data-slot="bash-scroll"]) {
@@ -900,7 +901,7 @@
     border-radius: 6px;
     cursor: pointer;
     text-align: left;
-    font-size: 13px;
+    font-size: var(--web-message-font-size, 13px);
     font-weight: 400;
     line-height: 22px;
   }
@@ -922,7 +923,7 @@
   }
   .assistant-process-message [data-component="markdown"] {
     color: var(--web-chat-muted);
-    font-size: 14px;
+    font-size: var(--web-message-font-size, 14px);
     line-height: 1.66;
     margin-top: 0;
     p {
@@ -1096,8 +1097,8 @@
     align-items: center;
     gap: 7px;
     color: var(--web-chat-muted);
-    font-size: 13px;
-    line-height: 26px;
+    font-size: var(--web-message-font-size, 13px);
+    line-height: max(26px, 1.5em);
     > svg {
       width: 14px;
       height: 14px;
@@ -1123,8 +1124,8 @@
     padding: 2px 0;
     color: var(--web-chat-muted);
     text-align: left;
-    font-size: 13px;
-    line-height: 22px;
+    font-size: var(--web-message-font-size, 13px);
+    line-height: max(20px, 1.5em);
     cursor: pointer;
     span {
       overflow: hidden;
@@ -1316,8 +1317,8 @@
   }
   .web-memory-notice {
     color: var(--web-chat-muted);
-    font-size: 13px;
-    line-height: 22px;
+    font-size: var(--web-message-font-size, 13px);
+    line-height: max(22px, 1.5em);
     margin: 0;
     > summary {
       display: flex;
@@ -1392,8 +1393,8 @@
   padding-bottom: 8px;
   border-bottom: 1px solid light-dark(#e8e8e8, #383838);
   color: light-dark(#8e8e8e, #a1a1aa);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-message-font-size, 13px);
+  line-height: max(20px, 1.5em);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1408,6 +1409,6 @@
   display: flex;
   align-items: center;
   color: var(--web-chat-muted);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--web-message-font-size, 13px);
+  line-height: max(20px, 1.5em);
 }

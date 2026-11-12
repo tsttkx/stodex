@@ -18,6 +18,83 @@ import {
   type TimelineMessage,
 } from "../performance/timeline-stability/fixture"
 
+test("a pending question keeps streaming and submitting preserves the historical reading position", async ({ page }, info) => {
+  const transport = await installSseTransport(page, { server: fixture.serverKey })
+  await page.addInitScript(() => localStorage.setItem("stodex.global.dat:language", JSON.stringify({ locale: "zh" })))
+  await openConversation(page, [
+    ...historyMessages(50), userMessage(), assistantMessage([textPart("prt_live", "实时进度")], { completed: false }),
+  ], true)
+  await transport.waitForConnection()
+  const requestID = "que_stream"
+  await transport.send({ directory: session().directory, payload: { type: "question.asked", id: "evt_question", properties: {
+    sessionID, id: requestID, questions: [{ header: "实施范围", question: "第一版是否按推荐方案做：先支持本地数据质量诊断，再输出质量报告和修复建议？",
+      options: [{label: "按推荐方案", description: "先做一个可以验证结果的版本。"}, {label: "调整范围", description: "重新定义目标用户、输入材料或交付结果。"}] }],
+  } } })
+  const dock = page.locator('[data-component="session-question-dock"]')
+  await dock.locator('[data-custom="true"]').first().click()
+  const input = dock.locator("textarea")
+  await input.fill("请先做质量报告")
+  const live = page.locator('[data-timeline-part-id="prt_live"]')
+  for (const phase of [1, 2, 3]) {
+    const note = `prt_note_${phase}`
+    await transport.send(partUpdated(textPart(note, `后台消息 ${phase}`)))
+    await transport.burst(Array.from({ length: 120 }, (_, index) => partDelta("prt_live", index === 119 ? ` 阶段${phase}完成` : "·")))
+    await expect(page.locator(`[data-timeline-part-id="${note}"]`)).toHaveText(`后台消息 ${phase}`)
+    await expect(live).toContainText(`阶段${phase}完成`)
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue("请先做质量报告")
+  }
+  await dock.screenshot({path: info.outputPath("question-dock.png")})
+  const desktop = page.viewportSize()!
+  await page.setViewportSize({width: 390, height: 720})
+  await expect(dock.locator('[data-slot="question-footer-actions"] button').last()).toBeInViewport({ratio: 1})
+  expect(await dock.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await expect(input).toHaveValue("请先做质量报告")
+  await page.setViewportSize(desktop)
+  const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
+  await viewport.hover({ position: { x: 35, y: 60 } })
+  await page.mouse.wheel(0, -1400)
+  await expect(live).not.toBeInViewport()
+  const before = await viewport.evaluate(el => el.scrollTop)
+  await page.route(`**/question/${requestID}/reply*`, async route => {
+    expect(route.request().postDataJSON()).toEqual({ answers: [["请先做质量报告"]] })
+    await route.fulfill({json: true})
+    await transport.send({directory: session().directory, payload: {type: "question.replied", id: "evt_replied",
+      properties: {sessionID, requestID, answers: [["请先做质量报告"]]}}})
+  })
+  await dock.locator('[data-slot="question-footer-actions"] button').last().click()
+  await expect(dock).toHaveCount(0)
+  await expect(live).not.toBeInViewport()
+  expect(Math.abs(await viewport.evaluate(el => el.scrollTop) - before)).toBeLessThan(8)
+})
+
+test("first opening a clipped process reveals its bottom without scrolling the inner content", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await openConversation(page, [
+    ...historyMessages(8), userMessage(), assistantMessage([
+      ...Array.from({length: 20}, (_, i) => toolPart(`prt_cmd_${i.toString().padStart(2, "0")}`, "bash", "completed", {command: `echo ${i}`}, {output: String(i)})),
+      textPart("prt_z_answer", "下文。\n\n".repeat(90)),
+    ]),
+  ])
+  const header = page.locator(".assistant-process-header").first()
+  const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
+  await viewport.hover({position: {x: 8, y: 60}})
+  await page.mouse.wheel(0, -400)
+  await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(100)
+  await header.scrollIntoViewIfNeeded()
+  await header.evaluate(el => {
+    const view = el.closest<HTMLElement>(".scroll-view__viewport")!
+    view.scrollTop += el.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom + 55
+  })
+  await expect.poll(() => header.evaluate(el => Math.round(el.closest(".scroll-view__viewport")!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom))).toBeCloseTo(55, -1)
+  const before = await viewport.evaluate(el => el.scrollTop)
+  await header.evaluate(el => (el as HTMLButtonElement).click())
+  const steps = page.locator(".assistant-process-steps").first()
+  await expect.poll(() => steps.evaluate(el => el.closest(".scroll-view__viewport")!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0)
+  expect(await viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(before + 40)
+  expect(await steps.evaluate(el => el.scrollTop)).toBe(0)
+})
+
 test("a running read hands off to thinking after the image arrives and clears on idle", async ({ page }) => {
   const transport = await installSseTransport<TimelineEvent>(page, { server: fixture.serverKey })
   const file = { filePath: "diagram.png" }

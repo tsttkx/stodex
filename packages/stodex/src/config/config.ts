@@ -183,7 +183,7 @@ export type Diagnostics = {
 
 export interface Interface {
   readonly get: () => Effect.Effect<Info>
-  readonly getGlobal: () => Effect.Effect<Info>
+  readonly getGlobal: (fresh?: boolean) => Effect.Effect<Info>
   readonly getPermissionSource: (source: PermissionSource) => Effect.Effect<PermissionSourceInfo>
   readonly permissionSourceFile: (source: PermissionSource) => Effect.Effect<string>
   readonly getConsoleState: () => Effect.Effect<ConsoleState>
@@ -506,7 +506,8 @@ const layer = Layer.effect(
       Duration.infinity,
     )
 
-    const getGlobal = Effect.fn("Config.getGlobal")(function* () {
+    const getGlobal = Effect.fn("Config.getGlobal")(function* (fresh = false) {
+      if (fresh) yield* invalidateGlobal
       return yield* cachedGlobal
     })
 

@@ -15,6 +15,7 @@ import { useServerSDK } from "@/context/server-sdk"
 import { useUpdaterAction } from "../updater-action"
 import {
   monoDefault,
+  messageFontSizes,
   monoFontFamily,
   monoInput,
   sansDefault,
@@ -362,7 +363,6 @@ export const SettingsGeneralV2: Component<{
           </div>
         </SettingsRowV2>
 
-
         <Show when={mobile() && import.meta.env.VITE_STODEX_CHANNEL !== "prod"}>
           <SettingsRowV2
             title={language.t("settings.general.row.mobileTitlebarBottom.title")}
@@ -502,6 +502,23 @@ export const SettingsGeneralV2: Component<{
             }}
           />
         </SettingsRowV2>
+
+        <Show when={platform.platform === "web"}>
+          <SettingsRowV2
+            title={language.t("settings.general.row.messageFontSize.title")}
+            description={language.t("settings.general.row.messageFontSize.description")}
+          >
+            <SelectV2
+              appearance="inline"
+              data-action="settings-message-font-size"
+              aria-label={language.t("settings.general.row.messageFontSize.title")}
+              options={messageFontSizes}
+              current={String(settings.appearance.messageFontSize() ?? "default")}
+              label={(size) => size === "default" ? language.t("common.default") : `${size} px`}
+              onSelect={(size) => size && settings.appearance.setMessageFontSize(size === "default" ? undefined : Number(size))}
+            />
+          </SettingsRowV2>
+        </Show>
 
         <SettingsRowV2
           title={language.t("settings.general.row.uiFont.title")}

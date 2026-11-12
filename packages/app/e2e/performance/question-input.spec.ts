@@ -95,7 +95,7 @@ for (const action of ["Submit", "Dismiss"]) {
     expect(errors).toEqual([])
     await button.click()
     await expect.poll(() => attempts).toBe(2)
-    await expect(button).toBeEnabled()
+    await expect(dock).toHaveCount(0)
     expect(errors).toEqual([])
   })
 }

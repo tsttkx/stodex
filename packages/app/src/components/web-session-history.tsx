@@ -104,6 +104,7 @@ function SessionHistory(props: {
     ),
   )
   const byID = createMemo(() => new Map(sessions().map((session) => [session.id, session])))
+  const projectsOpened = createMemo<boolean>((opened) => opened || !!props.grouped, false)
   const currentDirectory = createMemo(() => {
     const id = props.currentSessionID
     if (!id) return
@@ -216,8 +217,8 @@ function SessionHistory(props: {
         </p>
       </Show>
       {props.projectsHeader}
-      <Show when={props.grouped}>
-        <div class="web-history-projects">
+      <Show when={projectsOpened()}>
+        <div class="web-history-projects" hidden={!props.grouped}>
           <For each={[...directories().keys()]}>
             {(directory) => (
               <DirectoryHistory
@@ -234,7 +235,7 @@ function SessionHistory(props: {
                 pinned={preferences.pinned}
                 onPin={(id) => setPreferences("pinned", id, (value) => !value)}
                 expanded={preferences.expandedByUser[directory] ?? false}
-                visible={props.visible}
+                visible={props.visible && !!props.grouped}
                 currentSessionID={props.currentSessionID}
                 current={historyDirectoryKey(currentDirectory() ?? "") === directory}
                 onToggle={() => setPreferences("expandedByUser", directory, (value) => !value)}
@@ -501,49 +502,32 @@ function DirectoryHistory(props: {
   const tabs = useTabs()
   const notification = useNotification()
   const id = createUniqueId()
-  const pathClient = createMemo(() => props.context.sdk.createClient({ directory: props.paths[0], throwOnError: true }))
   const availability = useQuery(() => ({
-    ...loadPathQuery(props.context.sdk.scope, props.paths[0] ?? null, pathClient()),
+    ...loadPathQuery(props.context.sdk.scope, props.paths[0] ?? null, props.context.sdk.client),
     enabled: props.visible && !!props.paths[0],
     staleTime: 15_000,
   }))
   const [sources, setSources] = createStore<Record<string, DirectoryHistoryPage | undefined>>({})
   const [state, setState] = createStore({ count: 5, present: props.expanded })
+  const historyOpened = createMemo<boolean>((opened) => opened || props.expanded, false)
   const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)")
   let content: HTMLDivElement | undefined
   createEffect(
     on(
       () => [props.expanded, reducedMotion()] as const,
       ([expanded, reduced]) => {
-        const height = content?.getBoundingClientRect().height ?? 0
         if (expanded) setState("present", true)
-        if (reduced) {
+        const node = content
+        if (reduced || !node) {
           setState("present", expanded)
           return
         }
-        let animation: Animation | undefined
-        const frame = requestAnimationFrame(() => {
-          const node = content
-          if (!node) return
-          animation = node.animate(
-            [
-              { height: `${height}px`, opacity: expanded ? 0 : 1 },
-              { height: expanded ? `${node.scrollHeight}px` : "0px", opacity: expanded ? 1 : 0 },
-            ],
-            { duration: expanded ? 180 : 150, easing: "cubic-bezier(.2,.7,.3,1)", fill: "both" },
-          )
-          void animation.finished.then(
-            () => {
-              if (!expanded) setState("present", false)
-              animation?.cancel()
-            },
-            () => {},
-          )
-        })
-        onCleanup(() => {
-          cancelAnimationFrame(frame)
-          animation?.cancel()
-        })
+        const animation = node.animate(
+          [{ transform: "translateY(-4px)", opacity: 0 }, { transform: "translateY(0)", opacity: 1 }],
+          { duration: expanded ? 150 : 110, direction: expanded ? "normal" : "reverse", easing: "ease-out" },
+        )
+        animation.onfinish = () => { if (!expanded) setState("present", false) }
+        onCleanup(() => animation.cancel())
       },
       { defer: true },
     ),
@@ -554,7 +538,7 @@ function DirectoryHistory(props: {
   const next = () => histories().find((source) => source.hasNext)
   const fetching = () => histories().some((source) => source.fetching)
   const sessions = createMemo(() =>
-    mergeHistory([...props.seed, ...histories().flatMap((source) => source.sessions)], props.context, props.deleted)
+    !historyOpened() ? props.seed : mergeHistory([...props.seed, ...histories().flatMap((source) => source.sessions)], props.context, props.deleted)
       .filter((session) => historyDirectoryKey(session.directory) === props.directory)
       .sort((a, b) => Number(!!props.pinned[b.id]) - Number(!!props.pinned[a.id])),
   )
@@ -562,7 +546,7 @@ function DirectoryHistory(props: {
 
   return (
     <>
-      <For each={props.paths}>
+      <For each={historyOpened() ? props.paths : []}>
         {(directory) => (
           <DirectoryHistorySource
             directory={directory}

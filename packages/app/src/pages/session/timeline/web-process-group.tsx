@@ -170,6 +170,32 @@ export function WebProcessGroup(props: {
   // A tool may fail and be retried successfully. Its error belongs to that step;
   // this header reports whether the process is still running.
   const open = () => props.open ?? false
+  let reveal: AbortController | undefined
+  onCleanup(() => reveal?.abort())
+  const toggleProcess = () => {
+    reveal?.abort()
+    const first = props.open === undefined
+    props.onOpenChange(!open())
+    const viewport = header?.closest<HTMLElement>(".scroll-view__viewport")
+    if (!first || !viewport || !open()) return
+    const controller = new AbortController()
+    reveal = controller
+    // Let a new gesture take over while the grid is opening.
+    for (const event of ["wheel", "touchstart", "pointerdown", "keydown"])
+      viewport.addEventListener(event, () => controller.abort(), { signal: controller.signal, passive: true, capture: true })
+    requestAnimationFrame(async () => {
+      const group = content?.parentElement
+      if (!group || controller.signal.aborted) return
+      group.getBoundingClientRect() // Resolve the disclosure transition before reading its animations.
+      await Promise.allSettled(group.getAnimations().map((animation) => animation.finished))
+      if (controller.signal.aborted || !open() || !group.isConnected) return
+      const dock = viewport.closest('[data-component="session-panel"]')?.querySelector('[data-component="session-prompt-dock"]')
+      const bottom = Math.min(viewport.getBoundingClientRect().bottom, dock?.getBoundingClientRect().top ?? Infinity)
+      const delta = group.getBoundingClientRect().bottom - bottom + 8
+      if (delta > 0) viewport.scrollBy({ top: delta, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" })
+      controller.abort()
+    })
+  }
   const seconds = () => (props.busy ? Math.max(duration(), state.baseline + state.elapsed) : duration())
   createEffect(() => {
     if (open()) {
@@ -218,7 +244,7 @@ export function WebProcessGroup(props: {
             class="assistant-process-header"
             aria-expanded={open()}
             aria-controls={id}
-            onClick={() => props.onOpenChange(!open())}
+            onClick={toggleProcess}
           >
             <Show
               when={agents().length}
@@ -252,7 +278,7 @@ export function WebProcessGroup(props: {
           </button>
           <div class="assistant-process-steps-outer" classList={{ expanded: open() }}>
             <Show when={state.mounted}>
-              <div ref={content} id={id} class="assistant-process-steps" aria-hidden={!open()} inert={!open()}>
+              <div ref={content} id={id} class="assistant-process-steps" data-scrollable tabIndex={0} aria-hidden={!open()} inert={!open()}>
                 <For each={props.groups}>
                   {(group) => <div class="assistant-process-step">{props.render(group)}</div>}
                 </For>

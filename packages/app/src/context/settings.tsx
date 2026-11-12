@@ -1,5 +1,6 @@
+import type { Config, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { createStore, produce, reconcile } from "solid-js/store"
-import { createEffect, createMemo } from "solid-js"
+import { createEffect, createMemo, on, onCleanup } from "solid-js"
 import { createSimpleContext } from "@stodex-ai/ui/context"
 import { persisted } from "@/utils/persist"
 import { usePlatform } from "./platform"
@@ -37,6 +38,7 @@ export interface Settings {
   }
   appearance: {
     fontSize: number
+    messageFontSize?: number
     mono: string
     sans: string
     terminal: string
@@ -50,6 +52,7 @@ export interface Settings {
 }
 
 export const monoDefault = "System Mono"
+export const messageFontSizes = ["default", ...Array.from({ length: 13 }, (_, i) => String(12 + i))]
 export const sansDefault = "System Sans"
 export const terminalDefault = "JetBrainsMono Nerd Font Mono"
 
@@ -150,9 +153,60 @@ function withFallback<T>(read: () => T | undefined, fallback: T) {
 export const { use: useSettings, provider: SettingsProvider } = createSimpleContext({
   name: "Settings",
   gate: false,
-  init: () => {
+  init: (props: { fontClient?: () => StodexClient | undefined; onFontSaveError?: () => void }) => {
     const platform = usePlatform()
     const [store, setStore, _, ready] = persisted("settings.v3", createStore<Settings>(defaultSettings))
+    type Fonts = NonNullable<Config["fonts"]>
+    let saveFont: ((patch: Fonts) => void) | undefined
+    createEffect(on(() => props.fontClient?.(), (client) => {
+      if (!client) return
+      let active = true
+      let pending: Fonts = {}
+      let writing = false
+      const edited = new Set<string>()
+      // Serialize writes from text inputs and coalesce edits while a write is in flight.
+      const flush = async () => {
+        if (writing) return
+        writing = true
+        try {
+          while (Object.keys(pending).length) {
+            const fonts = pending
+            pending = {}
+            const result = await client.global.config.update({ config: { fonts } }, { throwOnError: true, keepalive: true })
+            if (!Object.entries(fonts).every(([key, value]) => result.data?.fonts?.[key as keyof Fonts] === value))
+              throw new Error("Font preferences were not saved")
+          }
+        } catch {
+          if (active) props.onFontSaveError?.()
+        } finally {
+          writing = false
+          if (Object.keys(pending).length) void flush()
+        }
+      }
+      saveFont = (patch) => {
+        Object.keys(patch).forEach((key) => edited.add(key))
+        Object.assign(pending, patch)
+        void flush()
+      }
+      void client.global.config.get({ headers: { "Cache-Control": "no-cache" }, throwOnError: true }).then(({ data }) => {
+        if (!active || !data) return
+        const migrate: Fonts = {}
+        for (const key of ["messageFontSize", "mono", "sans", "terminal"] as const) {
+          if (edited.has(key)) continue
+          if (key === "messageFontSize") {
+            const size = data.fonts?.messageFontSize
+            if (size !== undefined) setStore("appearance", key, size === "default" ? undefined : size)
+            else if (store.appearance?.messageFontSize) migrate.messageFontSize = store.appearance.messageFontSize
+            continue
+          }
+          const family = data.fonts?.[key]
+          if (family !== undefined) setStore("appearance", key, family)
+          else if (store.appearance?.[key]) migrate[key] = store.appearance[key]
+        }
+        if (Object.keys(migrate).length) saveFont?.(migrate)
+      }, () => {})
+      onCleanup(() => { active = false; saveFont = undefined })
+    }))
     const showFileTree = withFallback(() => store.general?.showFileTree, defaultSettings.general.showFileTree)
     const showSearch = withFallback(() => store.general?.showSearch, defaultSettings.general.showSearch)
     const showStatus = withFallback(() => store.general?.showStatus, defaultSettings.general.showStatus)
@@ -165,6 +219,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       const root = document.documentElement
       root.style.setProperty("--font-family-mono", monoFontFamily(store.appearance?.mono))
       root.style.setProperty("--font-family-sans", sansFontFamily(store.appearance?.sans))
+      if (platform.platform === "web") {
+        const size = store.appearance?.messageFontSize
+        root.style.setProperty("--web-message-font-size", size ? `${size}px` : "")
+      }
     })
 
     createEffect(() => {
@@ -256,20 +314,28 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         customAgents: showCustomAgents,
       },
       appearance: {
+        messageFontSize: () => store.appearance?.messageFontSize,
+        setMessageFontSize(value: number | undefined) {
+          saveFont?.({ messageFontSize: value ?? "default" })
+          setStore("appearance", "messageFontSize", value)
+        },
         fontSize: withFallback(() => store.appearance?.fontSize, defaultSettings.appearance.fontSize),
         setFontSize(value: number) {
           setStore("appearance", "fontSize", value)
         },
         font: withFallback(() => store.appearance?.mono, defaultSettings.appearance.mono),
         setFont(value: string) {
+          saveFont?.({ mono: value.trim() ? value : "" })
           setStore("appearance", "mono", value.trim() ? value : "")
         },
         uiFont: withFallback(() => store.appearance?.sans, defaultSettings.appearance.sans),
         setUIFont(value: string) {
+          saveFont?.({ sans: value.trim() ? value : "" })
           setStore("appearance", "sans", value.trim() ? value : "")
         },
         terminalFont: withFallback(() => store.appearance?.terminal, defaultSettings.appearance.terminal),
         setTerminalFont(value: string) {
+          saveFont?.({ terminal: value.trim() ? value : "" })
           setStore("appearance", "terminal", value.trim() ? value : "")
         },
       },

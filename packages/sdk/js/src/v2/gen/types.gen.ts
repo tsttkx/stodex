@@ -2520,6 +2520,12 @@ export type Config = {
     ignore?: Array<string>
   }
   snapshot?: boolean
+  fonts?: {
+    messageFontSize?: "default" | number
+    sans?: string
+    mono?: string
+    terminal?: string
+  }
   copyFullResponse?: boolean
   autoMemoryEnabled?: boolean
   autoMemoryDirectory?: string

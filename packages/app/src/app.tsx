@@ -1,3 +1,4 @@
+import { showToast } from "@/utils/toast"
 import "@/index.css"
 import * as Sentry from "@sentry/solid"
 import { I18nProvider } from "@stodex-ai/ui/context"
@@ -208,6 +209,20 @@ function LegacyTargetSessionRedirect() {
 // Wraps the non-draft routes. They are gated on (and keyed to) the globally selected
 // server via ServerKey, then provide the server-scoped shell (Permission/Layout/
 // Notification/Models + the visual Layout) for that server.
+function AppSettings(props: ParentProps) {
+  const server = useServer()
+  const global = useGlobal()
+  const language = useLanguage()
+  return (
+    <SettingsProvider
+      fontClient={() => server.current && server.isLocal() ? global.ensureServerCtx(server.current).sdk.client : undefined}
+      onFontSaveError={() => showToast({ variant: "error", title: language.t("web.settings.saveFailed") })}
+    >
+      {props.children}
+    </SettingsProvider>
+  )
+}
+
 function SelectedServerProviders(props: ParentProps) {
   return (
     <ServerKey>
@@ -637,7 +652,7 @@ export function AppInterface(props: {
       servers={props.servers}
     >
       <GlobalProvider>
-        <SettingsProvider>
+        <AppSettings>
           <ConnectionGate disableHealthCheck={props.disableHealthCheck} startup={props.startup}>
             <Dynamic
               component={props.router ?? Router}
@@ -654,7 +669,7 @@ export function AppInterface(props: {
               <Routes serverScoped={props.serverScoped} />
             </Dynamic>
           </ConnectionGate>
-        </SettingsProvider>
+        </AppSettings>
       </GlobalProvider>
     </ServerProvider>
   )

@@ -90,13 +90,14 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       return yield* eventResponse()
     })
 
-    const configGet = Effect.fn("GlobalHttpApi.configGet")(function* () {
-      return yield* config.getGlobal()
+    const configGet = Effect.fn("GlobalHttpApi.configGet")(function* (ctx: { request: HttpServerRequest.HttpServerRequest }) {
+      return yield* config.getGlobal(ctx.request.headers["cache-control"] === "no-cache")
     })
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
       const result = yield* config.updateGlobal(ctx.payload)
-      if (result.changed) bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      if (result.changed && Object.keys(ctx.payload).some((key) => key !== "fonts"))
+        bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
       return result.info
     })
 
