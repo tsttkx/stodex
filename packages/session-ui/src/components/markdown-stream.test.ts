@@ -153,6 +153,15 @@ describe("markdown stream", () => {
     })
   })
 
+  test("continued prose preserves completed blocks but re-lexes structural edits", () => {
+    const before = project(undefined, "> 引用\n\n普通段落", true)
+    const after = project(before, before.text + "继续输出", true)
+    expect(after.blocks[0]).toBe(before.blocks[0])
+    for (const suffix of [" 下一行", "\n---", "\n\n[ref]: /file", "\n| 表格 |", " **加粗**"]) {
+      expect(project(after, after.text + suffix, true).blocks).toEqual(stream(after.text + suffix, true))
+    }
+  })
+
   test("does not add a blank line before the first streamed code", () => {
     const previous = project(undefined, "```ts\n", true)
     const next = project(previous, `${previous.text}const x = 1`, true)

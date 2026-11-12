@@ -173,12 +173,14 @@
       }
     }
     blockquote {
-      border-left: 3px solid var(--border-weak-base);
+      border-left: 2px solid var(--border-weak-base);
       background: transparent;
-      color: var(--web-chat-muted);
-      border-radius: 0 8px 8px 0;
+      color: inherit;
+      border-radius: 0;
       margin: 12px 0;
-      padding: 7px 12px;
+      padding: 0 0 0 12px;
+      > :first-child { margin-block-start: 0; }
+      > :last-child { margin-block-end: 0; }
     }
     hr {
       height: 0;

@@ -36,6 +36,7 @@ export function WebFileLinksProvider(props: ParentProps<{ enabled: boolean; refe
       value={
         props.enabled
           ? {
+              references: () => props.references,
               matchesCode: (text, kind) => !!(localFileLink(text, sdk().directory) || knownFileLink(text, props.references ?? [], sdk().directory)) &&
                 (kind === "path" || /\.(?:md|markdown|pdf|txt|docx?|xlsx?|pptx?|csv|zip)$/i.test(text)),
               renderCode: (text) => <WebCodeFileLink text={text} known={knownFileLink(text, props.references ?? [], sdk().directory)} resolve={resolve} directory={sdk().directory} onOpen={props.onOpen} />,

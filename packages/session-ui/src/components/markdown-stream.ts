@@ -94,6 +94,13 @@ export function project(previous: Projection | undefined, text: string, live: bo
   if (!live || !previous || !text.startsWith(previous.text)) return { text, blocks: stream(text, live) }
   const tail = previous.blocks.at(-1)
   const suffix = text.slice(previous.text.length)
+  // Continuing a plain paragraph on the same line cannot reinterpret earlier
+  // blocks. Fall back to the full lexer for line breaks and Markdown syntax.
+  if (tail?.mode === "live" && previous.blocks.length > 1 && /^\p{L}/u.test(tail.raw) &&
+      !/[\r\n]/.test(tail.raw) && suffix && !/[^\p{L}\p{M}\p{N} ，。！？、]/u.test(suffix)) {
+    const raw = tail.raw + suffix
+    return { text, blocks: [...previous.blocks.slice(0, -1), { mode: "live", raw, src: heal(raw) }] }
+  }
   if (!suffix || tail?.mode !== "code" || tail.complete || !tail.raw.includes("\n") || closesFence(tail.raw, suffix))
     return { text, blocks: stream(text, live) }
   return {

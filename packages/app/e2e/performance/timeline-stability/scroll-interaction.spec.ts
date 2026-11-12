@@ -27,14 +27,14 @@ test("does not reverse visible rows when the user wheels during shell remeasurem
         completed: false,
       }),
     ],
-    settings: { shellToolPartsExpanded: true },
+    settings: { newLayoutDesigns: true, shellToolPartsExpanded: true },
     cpuRate: 4,
     reducedMotion: true,
     seedHistory: true,
   })
   const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
   const regions = defineVisualRegions({
-    shell: { selector: `[data-timeline-part-id="${shellID}"]`, closest: '[data-timeline-row="AssistantPart"]' },
+    shell: { selector: ".assistant-process-header", closest: "[data-timeline-row]" },
     following: { selector: `[data-timeline-part-id="${followingID}"]`, closest: '[data-timeline-row="AssistantPart"]' },
   })
   await startVisualProbe(page, regions)
@@ -93,7 +93,7 @@ test("does not pull a keyboard-scrolled user during shell remeasurement", async 
         completed: false,
       }),
     ],
-    settings: { shellToolPartsExpanded: true },
+    settings: { newLayoutDesigns: true, shellToolPartsExpanded: true },
     cpuRate: 4,
   })
   const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
@@ -138,19 +138,17 @@ test("tracks keyboard scrolling from a focused timeline descendant", async ({ pa
   const shellID = "prt_descendant_keyboard_01_shell"
   const timeline = await setupTimeline(page, {
     messages: [...history(12), userMessage(), assistantMessage([shell(shellID, "completed", lines(5))])],
-    settings: { shellToolPartsExpanded: false },
+    settings: { newLayoutDesigns: true, shellToolPartsExpanded: false },
     cpuRate: 4,
     reducedMotion: true,
   })
   const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
-  const row = page.locator(`[data-timeline-part-id="${shellID}"]`).first()
-  const trigger = page.locator(`[data-timeline-part-id="${shellID}"] [data-slot="collapsible-trigger"]`)
+  await page.locator(".assistant-process-header").click()
+  const row = page.locator(`[data-tool-part-id="${shellID}"]`).first()
   await row.evaluate((element) => element.setAttribute("tabindex", "0"))
   await row.focus()
-  for (let index = 0; index < 3; index++) {
-    await row.press("PageUp")
-    await page.waitForTimeout(250)
-  }
+  await page.keyboard.press("PageUp")
+  await page.waitForTimeout(300)
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
     .toBeGreaterThan(5)
@@ -166,7 +164,7 @@ test("tracks keyboard scrolling from a focused timeline descendant", async ({ pa
     anchor: { selector: `[data-timeline-key="${anchor}"]` },
   })
   await startVisualProbe(page, regions)
-  await trigger.click()
+  await timeline.send(partUpdated(shell(shellID, "completed", lines(40))))
   await page.waitForTimeout(300)
   const trace = await stopVisualProbe<keyof typeof regions>(page)
   await reportVisualStability(testInfo, "descendant-keyboard-resize", trace, anchorPlan(regions))
@@ -175,14 +173,18 @@ test("tracks keyboard scrolling from a focused timeline descendant", async ({ pa
 test("does not claim keyboard scrolling owned by a nested scrollable", async ({ page }) => {
   const shellID = "prt_nested_keyboard_shell"
   await setupTimeline(page, {
-    messages: [userMessage(), assistantMessage([shell(shellID, "completed", lines(50))])],
-    settings: { shellToolPartsExpanded: true },
+    messages: [...history(12), userMessage(), assistantMessage([shell(shellID, "completed", lines(50))])],
+    settings: { newLayoutDesigns: true, shellToolPartsExpanded: true },
     cpuRate: 4,
     reducedMotion: true,
     seedHistory: true,
   })
   const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
-  const nested = page.locator(`[data-timeline-part-id="${shellID}"] [data-scrollable]`)
+  await page.locator(".assistant-process-header").click()
+  const tool = page.locator(`[data-tool-part-id="${shellID}"]`)
+  const toggle = tool.locator(".web-tool-row")
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click()
+  const nested = tool.locator('[data-slot="bash-scroll"]')
   await nested.evaluate((element) => (element.scrollTop = element.scrollHeight))
   await nested.focus()
   await page.waitForFunction(() => {
@@ -203,20 +205,19 @@ test("does not claim keyboard scrolling owned by a nested scrollable", async ({ 
   expect(await nested.evaluate((element) => element.scrollTop)).toBeLessThan(nestedBefore)
 
   await nested.evaluate((element) => (element.scrollTop = 0))
-  await scroller.evaluate((element) => (element.scrollTop = Math.min(300, element.scrollHeight - element.clientHeight)))
   const boundaryBefore = await scroller.evaluate((element) => element.scrollTop)
   expect(boundaryBefore).toBeGreaterThan(0)
   await nested.press("PageUp")
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeLessThan(boundaryBefore)
 
-  const nonOverflowing = page.locator(`[data-timeline-part-id="${shellID}"]`).first()
+  const nonOverflowing = scroller.locator("[data-timeline-key]").filter({ visible: true }).first()
   await nonOverflowing.evaluate((element) => {
     element.setAttribute("data-scrollable", "")
     element.setAttribute("tabindex", "0")
   })
-  await nonOverflowing.focus()
+  await nonOverflowing.evaluate(el => (el as HTMLElement).focus({preventScroll: true}))
   const nonOverflowBefore = await scroller.evaluate((element) => element.scrollTop)
-  await nonOverflowing.press("PageUp")
+  await page.keyboard.press("PageUp")
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeLessThan(nonOverflowBefore)
 })
 
@@ -229,7 +230,7 @@ test("jump to latest lands on stable final rows after offscreen growth", async (
       userMessage(),
       assistantMessage([shell(shellID, "running"), textPart(followingID, "Latest visible row")], { completed: false }),
     ],
-    settings: { shellToolPartsExpanded: true },
+    settings: { newLayoutDesigns: true, shellToolPartsExpanded: true },
     cpuRate: 4,
   })
   const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
@@ -238,7 +239,7 @@ test("jump to latest lands on stable final rows after offscreen growth", async (
   )
   await timeline.send(partUpdated(shell(shellID, "running", lines(50))), 300)
   const regions = defineVisualRegions({
-    shell: { selector: `[data-timeline-part-id="${shellID}"]`, closest: '[data-timeline-row="AssistantPart"]' },
+    shell: { selector: ".assistant-process-header", closest: "[data-timeline-row]" },
     following: { selector: `[data-timeline-part-id="${followingID}"]`, closest: '[data-timeline-row="AssistantPart"]' },
   })
   await startVisualProbe(page, regions)
@@ -271,13 +272,13 @@ test("handles a single row taller than the viewport", async ({ page }, testInfo)
       userMessage(),
       assistantMessage([shell(shellID, "running"), textPart(followingID, "After tall row")], { completed: false }),
     ],
-    settings: { shellToolPartsExpanded: true },
+    settings: { newLayoutDesigns: true, shellToolPartsExpanded: true },
     viewport: { width: 900, height: 360 },
     cpuRate: 4,
     seedHistory: true,
   })
   const regions = defineVisualRegions({
-    shell: { selector: `[data-timeline-part-id="${shellID}"]`, closest: '[data-timeline-row="AssistantPart"]' },
+    shell: { selector: ".assistant-process-header", closest: "[data-timeline-row]" },
     following: { selector: `[data-timeline-part-id="${followingID}"]`, closest: '[data-timeline-row="AssistantPart"]' },
   })
   await startVisualProbe(page, regions)

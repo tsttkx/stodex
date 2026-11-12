@@ -10,6 +10,7 @@ export type FileLinkInput = {
 }
 
 export const FileLinkContext = createContext<{
+  references?: () => readonly string[] | undefined
   matches: (href: string) => boolean
   render: (input: FileLinkInput) => JSX.Element
   matchesCode?: (text: string, kind?: "path" | "url") => boolean

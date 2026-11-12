@@ -406,7 +406,7 @@ export function Markdown(
         projection: projection(),
       }
     },
-    async (src) => {
+    async (src, previous): Promise<RenderResult> => {
       if (isServer)
         return {
           text: src.text,
@@ -427,6 +427,9 @@ export function Markdown(
         src.projection.blocks.map(async (block, index) => {
           const key = base ? `${base}:${index}:${block.mode}` : undefined
           const blockKey = markdownBlockKey(owner, src.key, index, block.mode)
+          const shown = previous.value?.blocks[index]
+          if (!local.transformHtml && block.mode === "full" && shown?.mode === "full" && shown.key === blockKey && shown.raw === block.raw)
+            return shown
 
           if (block.mode === "code") {
             const cached = completedCode.get(blockKey)
@@ -507,6 +510,8 @@ export function Markdown(
   )
 
   let copyCleanup: (() => void) | undefined
+  let copyLabels: CopyLabels | undefined
+  let previousReferences: readonly string[] | undefined
 
   createEffect(() => {
     const container = root()
@@ -537,7 +542,7 @@ export function Markdown(
     })
     activeCodeKeys.clear()
     nextCodeKeys.forEach((key) => activeCodeKeys.add(key))
-    content.forEach((block, index) => updateBlock(container, index, block, labels))
+    const changed = content.flatMap((block, index) => updateBlock(container, index, block, labels) ?? [])
     while (container.children.length > content.length) {
       const child = container.lastElementChild
       if (!child) break
@@ -551,55 +556,62 @@ export function Markdown(
         dispose()
         fileCards.delete(node)
       })
-      container.querySelectorAll<HTMLAnchorElement>("a[href], a[data-file-href]").forEach((link) => {
-        if (link.closest("[data-markdown-resource]") || link.querySelector("img")) return
-        const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
-        if (!fileLink.matches(href)) return
-        const title = link.textContent ?? ""
-        const code = !!link.querySelector("code")
-        // Full cards belong to standalone links. Keep prose, list descriptions and table cells inline.
-        const block = link.closest("p, li, td, th, h1, h2, h3, h4, h5, h6")
-        const inline =
-          /^https?:\/\//i.test(href) || code ||
-          !!link.closest("td, th, h1, h2, h3, h4, h5, h6") ||
-          !block ||
-          block.textContent?.trim() !== title.trim() ||
-          block.querySelectorAll("a").length > 1
-        const host = document.createElement("span")
-        host.dataset.markdownResource = ""
-        if (!inline) host.dataset.markdownFileCard = ""
-        link.replaceWith(host)
-        fileCards.set(
-          host,
-          runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title, inline, code }), host))!,
-        )
-      })
-      if (fileLink.renderCode) container.querySelectorAll<HTMLElement>(":not(pre) > code").forEach((code) => {
-        if (code.closest("a, [data-markdown-resource]")) return
-        const text = code.textContent ?? ""
-        if (!fileLink.matchesCode?.(text, inlineCodeKind(text))) return
-        const host = document.createElement("span")
-        host.dataset.markdownResource = ""
-        code.replaceWith(host)
-        fileCards.set(host, runWithOwner(solidOwner, () => render(() => fileLink.renderCode!(text), host))!)
-      })
-      // An unordered list made only of file cards is an attachment group. Keep
-      // ordinary lists, descriptions, nested content and numbered steps intact.
-      container.querySelectorAll("ul").forEach((list) => {
-        list.toggleAttribute(
-          "data-markdown-file-list",
-          list.children.length > 0 &&
-            Array.from(list.children).every((item) =>
-              item.matches(
-                "li:has(> [data-markdown-file-card]:only-child), li:has(> p:only-child > [data-markdown-file-card]:only-child)",
+      const references = fileLink.references?.()
+      const roots = references === previousReferences ? changed : Array.from(container.children)
+      previousReferences = references
+      for (const root of roots) {
+        root.querySelectorAll<HTMLAnchorElement>("a[href], a[data-file-href]").forEach((link) => {
+          if (link.closest("[data-markdown-resource]") || link.querySelector("img")) return
+          const href = link.getAttribute("data-file-href") ?? link.getAttribute("href") ?? ""
+          if (!fileLink.matches(href)) return
+          const title = link.textContent ?? ""
+          const code = !!link.querySelector("code")
+          // Full cards belong to standalone links. Keep prose, list descriptions and table cells inline.
+          const block = link.closest("p, li, td, th, h1, h2, h3, h4, h5, h6")
+          const inline =
+            /^https?:\/\//i.test(href) || code ||
+            !!link.closest("td, th, h1, h2, h3, h4, h5, h6") ||
+            !block ||
+            block.textContent?.trim() !== title.trim() ||
+            block.querySelectorAll("a").length > 1
+          const host = document.createElement("span")
+          host.dataset.markdownResource = ""
+          if (!inline) host.dataset.markdownFileCard = ""
+          link.replaceWith(host)
+          fileCards.set(
+            host,
+            runWithOwner(solidOwner, () => render(() => fileLink.render({ href, title, inline, code }), host))!,
+          )
+        })
+        if (fileLink.renderCode) root.querySelectorAll<HTMLElement>(":not(pre) > code").forEach((code) => {
+          if (code.closest("a, [data-markdown-resource]")) return
+          const text = code.textContent ?? ""
+          if (!fileLink.matchesCode?.(text, inlineCodeKind(text))) return
+          const host = document.createElement("span")
+          host.dataset.markdownResource = ""
+          code.replaceWith(host)
+          fileCards.set(host, runWithOwner(solidOwner, () => render(() => fileLink.renderCode!(text), host))!)
+        })
+        // An unordered list made only of file cards is an attachment group. Keep
+        // ordinary lists, descriptions, nested content and numbered steps intact.
+        root.querySelectorAll("ul").forEach((list) => {
+          list.toggleAttribute(
+            "data-markdown-file-list",
+            list.children.length > 0 &&
+              Array.from(list.children).every((item) =>
+                item.matches(
+                  "li:has(> [data-markdown-file-card]:only-child), li:has(> p:only-child > [data-markdown-file-card]:only-child)",
+                ),
               ),
-            ),
-        )
-      })
+          )
+        })
+      }
     }
-    container
-      .querySelectorAll<HTMLElement>('[data-slot="markdown-copy-button"]')
-      .forEach((button) => setCopyState(button, labels, button.dataset.copied === "true"))
+    if (labels.copy !== copyLabels?.copy || labels.copied !== copyLabels.copied) {
+      container.querySelectorAll<HTMLElement>('[data-slot="markdown-copy-button"]')
+        .forEach((button) => setCopyState(button, labels, button.dataset.copied === "true"))
+      copyLabels = labels
+    }
     if (!copyCleanup)
       copyCleanup = setupCodeCopy(container, () => ({
         copy: i18n.t("ui.message.copy"),
@@ -641,6 +653,9 @@ function pendingBlocks(
   return projection.blocks.map((block, index) => {
     const current = initial ? undefined : result.blocks[index]
     if (current && canReusePendingBlock(current, block)) return current
+    // Keep the rendered paragraph or table until its updated HTML is ready;
+    // replacing it with plain text for a frame changes the reader's scroll position.
+    if (current?.mode === "live" && block.mode === "live" && block.raw.startsWith(current.raw)) return current
     const key = markdownBlockKey(owner, cacheKey, index, block.mode)
     if (block.mode !== "code")
       return { key, mode: block.mode, raw: block.raw, hash: String(block.raw.length), html: fallback(block.src) }
@@ -685,7 +700,7 @@ function updateBlock(container: HTMLDivElement, index: number, block: RenderedBl
 
   if (!(current instanceof HTMLDivElement)) {
     container.appendChild(next)
-    return
+    return next
   }
 
   morphdom(current, next, {
@@ -708,6 +723,7 @@ function updateBlock(container: HTMLDivElement, index: number, block: RenderedBl
   })
   // Nodes adopted by morphdom have left this tree; dispose only the unused Solid roots.
   disposeCopyButtons(next)
+  return current
 }
 
 function updateCodeBlock(
