@@ -749,10 +749,11 @@ export function handleMouseEvent(app: App, m: ParsedMouse): void {
   // encode release with the motion bit or button=3 "no button" (carried
   // over from pre-SGR X10 encoding) — filtering those would orphan
   // isDragging=true and leave drag-to-scroll's timer running until the
-  // scroll boundary. Only act on non-left releases when we ARE dragging
-  // (so an unrelated middle/right click-release doesn't touch selection).
+  // scroll boundary. Windows Terminal can open a link on Ctrl+press and
+  // forward just the release. A completed selection retains its anchor,
+  // so only an active press can own this release.
+  if (!sel.isDragging) return
   if (baseButton !== 0) {
-    if (!sel.isDragging) return
     finishSelection(sel)
     app.props.onSelectionChange()
     return
@@ -768,8 +769,7 @@ export function handleMouseEvent(app: App, m: ParsedMouse): void {
   // A press+release with no drag in char mode is a click: anchor set,
   // focus null → hasSelection false. In word/line mode the press already
   // set anchor+focus (hasSelection true), so release just keeps the
-  // highlight. The anchor check guards against an orphaned release (no
-  // prior press — e.g. button was held when mouse tracking was enabled).
+  // highlight.
   if (!hasSelection(sel) && sel.anchor) {
     // Single click: dispatch DOM click immediately (cursor repositioning
     // etc. are latency-sensitive). If no DOM handler consumed it, defer
