@@ -87,6 +87,7 @@ import { MessageComment, SummaryDiff, TimelineRow, TimelineRowMap } from "./rows
 import { filterVirtualIndexes } from "./virtual-items"
 import { observeTimelineOffset } from "./observe-offset"
 import { WebPromptRail } from "./web-prompt-rail"
+import { firstReplyText, isIndexedPrompt, readOlderPrompts } from "./web-prompt-index"
 import { WebContextGroup, WebImageActivity, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
 import { isWebCompactionContext, isWebMemoryNotification, webMemoryUpdate } from "./web-process-rows"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
@@ -326,9 +327,8 @@ export function MessageTimeline(props: {
   centered: boolean
   setContentRef: (el: HTMLDivElement) => void
   userMessages: UserMessage[]
-  promptLabel: (id: string) => string
-  onSelectPrompt: (message: UserMessage) => void
-  loadEarlierPrompts: () => Promise<void>
+  promptLabel: (id: string, parts?: PartType[]) => string
+  onSelectPrompt: (id: string) => void
   anchor: (id: string) => string
   setRevealMessage?: (fn: (id: string) => void) => void
   setScrollToEnd?: (fn: () => void) => void
@@ -433,11 +433,35 @@ export function MessageTimeline(props: {
   const messageRowIndex = projection.messageRowIndex
   const timelineRowByKey = projection.rowByKey
   const timelineRows = projection.rows
-  const railMessages = createMemo(() => props.userMessages.filter(message => {
-    const parts = sync().data.part[message.id] ?? []
-    return parts.some(part => part.type === "file" || part.type === "text" && !part.synthetic && !part.ignored)
-      && !webTaskNotification(message, parts)
+  const livePrompts = createMemo(() => props.userMessages.filter(message => isIndexedPrompt(message, getMsgParts(message.id))))
+  const [olderPrompts, setOlderPrompts] = createSignal<Awaited<ReturnType<typeof readOlderPrompts>>>()
+  const indexedSession = createMemo(() => {
+    const id = info()?.id
+    if (id && webLayout() && sync().session.history.more(id)) return id
+  })
+  createEffect(on([indexedSession, () => info()?.revert], ([id]) => {
+    setOlderPrompts(undefined)
+    const session = info()
+    const before = id && sync().session.history.cursor(id)
+    if (!before || !session) return
+    const controller = new AbortController()
+    const frame = requestAnimationFrame(() => {
+      void readOlderPrompts({ client: sdk().client, session, before, label: props.promptLabel, signal: controller.signal })
+        .then(index => { if (!controller.signal.aborted) setOlderPrompts(index) })
+        .catch(error => { if (!controller.signal.aborted) console.warn("Could not load the session prompt index", error) })
+    })
+    onCleanup(() => { cancelAnimationFrame(frame); controller.abort() })
   }))
+  const railMessages = createMemo(() => {
+    const live = livePrompts()
+    const index = olderPrompts()
+    if (!index) return live.map(message => message.id)
+    const loaded = new Set(props.userMessages.map(message => message.id))
+    return [
+      ...[...index.prompts.values()].filter(prompt => !loaded.has(prompt.id)),
+      ...live.map(message => ({ id: message.id, created: message.time.created })),
+    ].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id)).map(prompt => prompt.id)
+  })
   const [readingTurns, setReadingTurns] = createSignal<string[]>([], {
     equals: (before, after) => before.length === after.length && before.every((id, index) => id === after[index]),
   })
@@ -2079,16 +2103,15 @@ export function MessageTimeline(props: {
     <div data-component="session-timeline" data-fill-history={openedWithHistory || undefined} class="relative w-full h-full min-w-0">
       <Show when={webLayout() && railMessages().length > 0 && listRoot()?.closest<HTMLElement>('[data-component="session-panel"]')}>{panel =>
         <Portal mount={panel()}><WebPromptRail session={sessionID()!} messages={railMessages()}
-          active={readingTurns()} current={props.shouldAnchorBottom() ? railMessages().at(-1)?.id : readingTurns()[0]}
-          label={props.promptLabel} select={props.onSelectPrompt}
-          more={!!sessionID() && sync().session.history.more(sessionID()!)} loadEarlier={props.loadEarlierPrompts}
+          active={readingTurns()} current={props.shouldAnchorBottom() ? railMessages().at(-1) : readingTurns()[0]}
+          label={id => messageByID().has(id) ? props.promptLabel(id) : olderPrompts()?.prompts.get(id)?.label ?? ""}
+          select={props.onSelectPrompt}
           excerpt={id => {
             for (const reply of assistantMessagesByParent().get(id) ?? []) {
-              for (const part of getMsgParts(reply.id)) {
-                if (part.type === "text" && !part.synthetic && !part.ignored && part.text.trim()) return part.text.trim().slice(0, 1000)
-              }
+              const text = firstReplyText(getMsgParts(reply.id))
+              if (text) return text
             }
-            return ""
+            return olderPrompts()?.excerpts.get(id) ?? ""
           }} /></Portal>
       }</Show>
       <div

@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
-import type { UserMessage } from "@stodex-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
 import { Lexer, Parser } from "marked"
 import { useSDK } from "@/context/sdk"
@@ -10,14 +9,12 @@ import "./web-prompt-rail.css"
 
 export function WebPromptRail(props: {
   session: string
-  messages: UserMessage[]
+  messages: string[]
   current?: string
   active: string[]
   label: (id: string) => string
   excerpt: (id: string) => string
-  more: boolean
-  loadEarlier: () => Promise<void>
-  select: (message: UserMessage) => void
+  select: (id: string) => void
 }) {
   const language = useLanguage()
   const sdk = useSDK()
@@ -28,13 +25,13 @@ export function WebPromptRail(props: {
   )
   const [top, setTop] = createSignal(0)
   const [height, setHeight] = createSignal(640)
-  const [preview, setPreview] = createSignal<UserMessage>()
+  const [preview, setPreview] = createSignal<string>()
   const [cardTop, setCardTop] = createSignal(0)
   const excerpt = createMemo(() => {
     const message = preview()
     if (!message) return ""
     const template = document.createElement("template")
-    template.innerHTML = Parser.parse(Lexer.lex(props.excerpt(message.id)))
+    template.innerHTML = Parser.parse(Lexer.lex(props.excerpt(message)))
     // Extract text in an inert fragment. Reply widgets and their SVG controls
     // belong to the transcript and have no place in a three-line excerpt.
     template.content.querySelectorAll("svg, script, style, button, iframe, video, audio, canvas, img, object").forEach(node => node.remove())
@@ -47,7 +44,7 @@ export function WebPromptRail(props: {
   const start = createMemo(() => Math.max(0, Math.floor(top() / 10) - 4))
   const end = createMemo(() => Math.ceil((top() + height()) / 10) + 4)
   const visible = createMemo(() => props.messages.slice(start(), end()))
-  const positions = createMemo(() => new Map(props.messages.map((message, i) => [message.id, i])))
+  const positions = createMemo(() => new Map(props.messages.map((message, i) => [message, i])))
   let list!: HTMLDivElement
   let host!: HTMLDivElement
   let card: HTMLDivElement | undefined
@@ -55,29 +52,12 @@ export function WebPromptRail(props: {
   let drag: number | undefined
   let lastDrag: string | undefined
   let moved = false
-  let loading = false
-  const earlier = async () => {
-    if (loading || !props.more) return
-    const first = props.messages[0]?.id
-    loading = true
-    try {
-      await props.loadEarlier()
-      if (!first || !list.isConnected) return
-      const added = positions().get(first)
-      if (added) {
-        list.scrollTop += added * 10
-        setTop(list.scrollTop)
-      }
-    } finally {
-      loading = false
-    }
-  }
   const hold = () => clearTimeout(leave)
   const close = () => {
     hold()
     leave = setTimeout(() => setPreview(undefined), 120)
   }
-  const inspect = (button: HTMLElement, message: UserMessage) => {
+  const inspect = (button: HTMLElement, message: string) => {
     hold()
     setCardTop(button.getBoundingClientRect().top + 5 - host.getBoundingClientRect().top)
     setPreview(message)
@@ -89,7 +69,7 @@ export function WebPromptRail(props: {
     const next = index * 10 < offset ? index * 10 : Math.max(offset, (index + 1) * 10 - size)
     if (next === offset) return
     list.scrollTop = next
-    setTop(next)
+    setTop(list.scrollTop)
   }
   createEffect(() => {
     const index = positions().get(props.current ?? "")
@@ -115,9 +95,6 @@ export function WebPromptRail(props: {
           ref={list}
           data-fade-start={top() > 1 || undefined}
           data-fade-end={top() + height() < props.messages.length * 10 - 1 || undefined}
-          onWheel={(e) => {
-            if (e.deltaY < 0 && list.scrollTop <= 1) void earlier()
-          }}
           onScroll={() => {
             setTop(list.scrollTop)
             if (drag === undefined) setPreview(undefined)
@@ -134,10 +111,10 @@ export function WebPromptRail(props: {
             list.setPointerCapture(e.pointerId)
             const index = Math.floor((e.clientY - list.getBoundingClientRect().top + list.scrollTop) / 10)
             const message = props.messages[Math.max(0, Math.min(props.messages.length - 1, index))]
-            if (!message || lastDrag === message.id) return
-            lastDrag = message.id
-            reveal(positions().get(message.id)!)
-            const button = list.querySelector<HTMLElement>(`[data-prompt-id="${CSS.escape(message.id)}"]`)
+            if (!message || lastDrag === message) return
+            lastDrag = message
+            reveal(positions().get(message)!)
+            const button = list.querySelector<HTMLElement>(`[data-prompt-id="${CSS.escape(message)}"]`)
             if (button) inspect(button, message)
             props.select(message)
           }}
@@ -155,14 +132,14 @@ export function WebPromptRail(props: {
                 {(message) => (
                   <button
                     type="button"
-                    data-prompt-id={message.id}
+                    data-prompt-id={message}
                     aria-label={language.t("session.promptRail.jump", {
-                      number: (positions().get(message.id) ?? 0) + 1,
+                      number: (positions().get(message) ?? 0) + 1,
                     })}
-                    aria-current={active().has(message.id) ? "true" : undefined}
-                    aria-describedby={preview()?.id === message.id ? previewId : undefined}
-                    data-preview={preview()?.id === message.id || undefined}
-                    data-bookmark={marked().has(message.id) || undefined}
+                    aria-current={active().has(message) ? "true" : undefined}
+                    aria-describedby={preview() === message ? previewId : undefined}
+                    data-preview={preview() === message || undefined}
+                    data-bookmark={marked().has(message) || undefined}
                     onPointerEnter={(e) => {
                       if (drag === undefined) inspect(e.currentTarget, message)
                     }}
@@ -177,25 +154,16 @@ export function WebPromptRail(props: {
                       }
                       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return
                       e.preventDefault()
-                      if (e.key === "ArrowUp" && message === props.messages[0] && props.more) {
-                        void earlier().then(() => {
-                          const previous = props.messages[(positions().get(message.id) ?? 0) - 1]
-                          if (!previous || !list.isConnected) return
-                          reveal(positions().get(previous.id)!)
-                          list.querySelector<HTMLElement>(`[data-prompt-id="${CSS.escape(previous.id)}"]`)?.focus()
-                        })
-                        return
-                      }
                       const index = Math.max(
                         0,
                         Math.min(
                           props.messages.length - 1,
-                          (positions().get(message.id) ?? 0) + (e.key === "ArrowUp" ? -1 : 1),
+                          (positions().get(message) ?? 0) + (e.key === "ArrowUp" ? -1 : 1),
                         ),
                       )
                       reveal(index)
                       list
-                        .querySelector<HTMLElement>(`[data-prompt-id="${CSS.escape(props.messages[index].id)}"]`)
+                        .querySelector<HTMLElement>(`[data-prompt-id="${CSS.escape(props.messages[index])}"]`)
                         ?.focus()
                     }}
                     onClick={() => {
@@ -230,16 +198,16 @@ export function WebPromptRail(props: {
             }}
           >
             <div class="web-prompt-preview-heading">
-              <strong>{props.label(message().id)}</strong>
+              <strong>{props.label(message())}</strong>
               <button
                 type="button"
                 aria-label={language.t(
-                  marked().has(message().id) ? "session.promptRail.unmark" : "session.promptRail.mark",
+                  marked().has(message()) ? "session.promptRail.unmark" : "session.promptRail.mark",
                 )}
-                aria-pressed={marked().has(message().id)}
+                aria-pressed={marked().has(message())}
                 onClick={() =>
                   setMarks("ids", (ids) =>
-                    ids.includes(message().id) ? ids.filter((id) => id !== message().id) : [...ids, message().id],
+                    ids.includes(message()) ? ids.filter((id) => id !== message()) : [...ids, message()],
                   )
                 }
               >

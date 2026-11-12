@@ -1,6 +1,6 @@
 import type { UserMessage } from "@stodex-ai/sdk/v2"
 import { useLocation, useNavigate } from "@solidjs/router"
-import { createEffect, createMemo, onCleanup, onMount } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { messageIdFromHash } from "./message-id-from-hash"
 
 export const useSessionHashScroll = (input: {
@@ -11,6 +11,7 @@ export const useSessionHashScroll = (input: {
   historyMore: () => boolean
   historyLoading: () => boolean
   loadMore: (sessionID: string) => Promise<void>
+  onLoadError: (error: unknown) => void
   currentMessageId: () => string | undefined
   pendingMessage: () => string | undefined
   setPendingMessage: (value: string | undefined) => void
@@ -24,6 +25,7 @@ export const useSessionHashScroll = (input: {
 }) => {
   const visibleUserMessages = createMemo(() => input.visibleUserMessages())
   const messageById = createMemo(() => new Map(visibleUserMessages().map((m) => [m.id, m])))
+  const [failedTarget, setFailedTarget] = createSignal<string>()
   let pendingKey = ""
   let clearing = false
 
@@ -181,9 +183,18 @@ export const useSessionHashScroll = (input: {
     if (!targetId && !clearing) targetId = messageIdFromHash(location.hash)
     if (!targetId) return
     if (messageById().has(targetId)) return
+    const target = sessionID + "/" + targetId
+    if (failedTarget() === target) return
     if (!input.historyMore() || input.historyLoading()) return
 
-    void input.loadMore(sessionID)
+    // The history store publishes its cursor before releasing the previous
+    // request. Starting the next page synchronously would rejoin that request.
+    const frame = requestAnimationFrame(() => void input.loadMore(sessionID).catch(error => {
+      if (input.sessionID() !== sessionID) return
+      setFailedTarget(target)
+      input.onLoadError(error)
+    }))
+    onCleanup(() => cancelAnimationFrame(frame))
   })
 
   onMount(() => {
@@ -197,6 +208,18 @@ export const useSessionHashScroll = (input: {
   return {
     clearMessageHash,
     scrollToMessage,
+    selectPrompt(id: string) {
+      cancel()
+      setFailedTarget(undefined)
+      const message = messageById().get(id)
+      if (message) {
+        input.setPendingMessage(undefined)
+        scrollToMessage(message, "instant")
+        return
+      }
+      // The hash loader owns pagination and seeks only after the turn is rendered.
+      updateHash(id)
+    },
     applyHash,
   }
 }

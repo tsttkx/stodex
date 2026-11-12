@@ -1,5 +1,121 @@
 import { test, expect } from "@playwright/test"
-import { historyMessages, setupTimeline } from "../performance/timeline-stability/fixture"
+import { base64Encode } from "@stodex-ai/core/util/encode"
+import { assistantMessage, historyMessages, session, sessionID, setupTimeline, userMessage } from "../performance/timeline-stability/fixture"
+import { fixture } from "../smoke/session-timeline.fixture"
+import { mockStodexServer } from "../utils/mock-server"
+
+test("older prompts appear before any scroll and navigate across multiple unmounted history pages", async ({ page }) => {
+  const messages = historyMessages(36)
+  for (const [index, entry] of messages.entries()) {
+    if (entry.info.role === "user" && entry.parts[0]?.type === "text") entry.parts[0].text = `Question ${index / 2 + 1}`
+  }
+  const gate = Promise.withResolvers<void>()
+  const transcriptPages: string[] = []
+  await mockStodexServer(page, {
+    sessions: [session()], directory: session().directory, provider: fixture.provider, project: fixture.project,
+    beforeMessagesResponse: async ({ before }) => { if (before) await gate.promise },
+    pageMessages: (_session, limit, before) => {
+      if (before && limit === 200) transcriptPages.push(before)
+      if (!before) return { items: messages.slice(44), cursor: "middle" }
+      if (before === "middle") return { items: messages.slice(12, 44), cursor: "oldest" }
+      return { items: messages.slice(0, 12) }
+    },
+  })
+  await page.setViewportSize({ width: 1700, height: 940 })
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+  const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
+  const rail = page.locator(".web-prompt-rail")
+  const earliest = rail.locator(`[data-prompt-id="${messages[0].info.id}"]`)
+  const latest = viewport.getByText("Question 36", { exact: true })
+  let position: number
+  try {
+    await expect(latest).toBeInViewport()
+    await expect(rail.getByRole("button")).toHaveCount(14)
+    position = (await latest.boundingBox())!.y
+  } finally {
+    gate.resolve()
+  }
+  await expect(rail.getByRole("button")).toHaveCount(36)
+  await expect(viewport.getByText("Question 1", { exact: true })).toHaveCount(0)
+  expect(transcriptPages).toEqual([])
+  expect((await latest.boundingBox())!.y).toBeCloseTo(position, 0)
+  await earliest.hover()
+  await expect(page.locator(".web-prompt-preview strong")).toHaveText("Question 1")
+  await expect(page.locator(".web-prompt-excerpt")).toContainText("Historical response 0.")
+  await expect(page.locator('[data-slot="session-history-loading"]')).toHaveCount(0)
+  await earliest.click()
+  await expect(page).toHaveURL(/#message-msg_00000_history_a_user$/)
+  await expect.poll(() => transcriptPages).toEqual(["middle", "oldest"])
+  await expect(viewport.getByText("Question 1", { exact: true })).toBeInViewport()
+  await expect(rail.getByRole("button")).toHaveCount(36)
+})
+
+test("native history merges overlapping prompts and omits hidden inputs and reverted turns", async ({ page }) => {
+  const messages = historyMessages(12)
+  const earliest = messages[0].info
+  const reverted = "msg_test_reverted"
+  await mockStodexServer(page, {
+    sessions: [{ ...session(), revert: { messageID: reverted, messageIDs: [reverted] } }],
+    directory: session().directory, provider: fixture.provider, project: fixture.project,
+    pageMessages: () => ({ items: messages.slice(2) }),
+  })
+  await page.route(url => url.pathname === `/api/session/${sessionID}/message`, route => {
+    const older = new URL(route.request().url()).searchParams.has("cursor")
+    const overlap = [messages[4].info, messages[2].info].map(info => ({
+      id: info.id, type: "user", time: info.time, text: "Native prompt",
+    }))
+    return route.fulfill({ json: older ? { data: [
+      { id: reverted, type: "user", text: "Reverted prompt", time: earliest.time },
+      { id: "hidden", type: "system", text: "Internal context", time: earliest.time },
+      { id: earliest.id, type: "user", text: "Earliest native input", time: earliest.time },
+    ], cursor: {} } : { data: overlap, cursor: { next: "older-native" } } })
+  })
+  await page.setViewportSize({ width: 1700, height: 940 })
+  await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+  const rail = page.locator(".web-prompt-rail")
+  const first = rail.locator(`[data-prompt-id="${earliest.id}"]`)
+  await expect(rail.getByRole("button")).toHaveCount(12)
+  await first.hover()
+  await expect(page.locator(".web-prompt-preview strong")).toHaveText("Earliest native input")
+  await first.click()
+  await expect(page.locator('[data-slot="user-message-text"]').filter({ hasText: "Earliest native input" })).toBeInViewport()
+  await expect(rail.getByRole("button")).toHaveCount(12)
+})
+
+test("switching conversations discards an unfinished historical index", async ({ page }) => {
+  const other = session({ id: "ses_next_index", title: "Next conversation" })
+  const messages = historyMessages(24)
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const aborted = page.waitForEvent("requestfailed", request =>
+    new URL(request.url()).pathname === `/session/${sessionID}/message` && new URL(request.url()).searchParams.has("before"))
+  await mockStodexServer(page, {
+    sessions: [session(), other], directory: session().directory, provider: fixture.provider, project: fixture.project,
+    beforeMessagesResponse: async ({ before }) => {
+      if (!before) return
+      started.resolve()
+      await release.promise
+    },
+    pageMessages: (id, _limit, before) => {
+      if (id === other.id) return { items: [userMessage(), assistantMessage()].map(item => ({
+        info: { ...item.info, sessionID: id }, parts: item.parts.map(part => ({ ...part, sessionID: id })),
+      })) }
+      return before ? { items: messages.slice(0, 12) } : { items: messages.slice(12), cursor: "older" }
+    },
+  })
+  await page.setViewportSize({ width: 1700, height: 940 })
+  try {
+    await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+    await started.promise
+    await page.locator(`[data-session-id="${other.id}"]`).first().click()
+    await expect(page).toHaveURL(/ses_next_index$/)
+    release.resolve()
+    await aborted
+    await expect(page.locator(".web-prompt-rail button")).toHaveCount(1)
+  } finally {
+    release.resolve()
+  }
+})
 
 test("prompt ticks expand by proximity, preview the matching turn, persist bookmarks and navigate", async ({
   page,

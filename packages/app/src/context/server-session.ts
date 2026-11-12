@@ -1597,6 +1597,7 @@ export function createServerSession(
       })
     },
     history: {
+      cursor: (sessionID: string) => meta.cursor[sessionID],
       more: (sessionID: string) =>
         data.message[sessionID] !== undefined &&
         meta.limit[sessionID] !== undefined &&

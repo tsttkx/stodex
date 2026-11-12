@@ -1957,14 +1957,14 @@ export default function Page() {
     ),
   )
 
-  const draft = (id: string) =>
-    extractPromptFromParts(sync().session.parts(id), {
+  const draft = (id: string, parts = sync().session.parts(id)) =>
+    extractPromptFromParts(parts, {
       directory: sdk().directory,
       attachmentName: language.t("common.attachment"),
     })
 
-  const line = (id: string) => {
-    const text = draft(id)
+  const line = (id: string, parts = sync().session.parts(id)) => {
+    const text = draft(id, parts)
       .map((part) => (part.type === "image" ? `[image:${part.filename}]` : part.content))
       .join("")
       .replace(/\s+/g, " ")
@@ -2280,7 +2280,7 @@ export default function Page() {
     },
   )
 
-  const { clearMessageHash, scrollToMessage } = useSessionHashScroll({
+  const { clearMessageHash, scrollToMessage, selectPrompt } = useSessionHashScroll({
     sessionKey,
     sessionID: () => params.id,
     messagesReady,
@@ -2288,6 +2288,7 @@ export default function Page() {
     historyMore,
     historyLoading,
     loadMore: (sessionID) => sync().session.history.loadMore(sessionID),
+    onLoadError: fail,
     currentMessageId: () => store.messageId,
     pendingMessage: () => ui.pendingMessage,
     setPendingMessage: (value) => setUi("pendingMessage", value),
@@ -2613,10 +2614,9 @@ export default function Page() {
                   }}
                   userMessages={visibleUserMessages()}
                   promptLabel={line}
-                  loadEarlierPrompts={loadOlder}
-                  onSelectPrompt={message => {
+                  onSelectPrompt={id => {
                     autoScroll.pause(true)
-                    scrollToMessage(message, "instant")
+                    selectPrompt(id)
                   }}
                   setHistoryAnchor={(handlers) => {
                     captureHistoryAnchor = handlers.capture
