@@ -1,0 +1,148 @@
+.prompt-mention-popover {
+  z-index: 70;
+  padding: 0;
+  max-height: min(390px, calc(100dvh - 240px));
+  overflow: hidden;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 16px;
+  background: var(--v2-background-bg-base, var(--surface-raised-stronger-non-alpha));
+  box-shadow: 0 12px 36px #00000012, 0 2px 8px #00000006;
+  color: var(--text-base);
+  animation: prompt-mention-open 140ms cubic-bezier(.2,.7,.3,1);
+}
+.prompt-mention-heading, .prompt-mention-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-weak);
+  font-size: 11px;
+  line-height: 18px;
+}
+.prompt-mention-heading {
+  padding: 12px 14px 8px;
+  font-weight: 500;
+}
+.prompt-mention-results {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-weak-base) transparent;
+  padding: 0 6px 6px;
+}
+.prompt-mention-option {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  text-align: start;
+  scroll-margin-block: 6px;
+  transition: background-color 100ms ease;
+}
+.prompt-mention-option[data-active],
+.prompt-mention-option:hover {
+  background: var(--surface-base-hover);
+}
+.prompt-mention-option:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+.prompt-mention-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.prompt-mention-icon [data-component="file-icon"] {
+  width: 20px;
+  height: 20px;
+}
+.prompt-mention-copy {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.prompt-mention-name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.prompt-mention-parent {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-weaker);
+}
+.prompt-mention-type {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-weaker);
+  font-size: 11px;
+}
+.prompt-mention-enter {
+  flex: none;
+  opacity: 0;
+  color: var(--text-weak);
+}
+.prompt-mention-option[data-active] .prompt-mention-enter { opacity: 1; }
+.prompt-mention-state {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-height: 56px;
+  padding: 12px 10px;
+  color: var(--text-weak);
+  font-size: 13px;
+}
+.prompt-mention-state .web-loading-ring {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.prompt-mention-footer {
+  justify-content: flex-start;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-weaker-base);
+}
+.prompt-mention-footer > span { display: flex; align-items: center; gap: 4px; }
+.prompt-mention-popover kbd {
+  font: inherit;
+  font-size: 10px;
+  line-height: 16px;
+  padding-inline: 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-weaker-base);
+  color: var(--text-weak);
+}
+@keyframes prompt-mention-open {
+  from { opacity: 0; margin-top: 5px; }
+  to { opacity: 1; margin-top: 0; }
+}
+@media (max-width: 639px) {
+  .prompt-mention-copy { flex-direction: column; gap: 0; align-items: stretch; }
+  .prompt-mention-type { display: none; }
+  .prompt-mention-popover { max-height: min(320px, calc(100dvh - 230px)); border-radius: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prompt-mention-popover { animation: none; }
+  .prompt-mention-option { transition: none; }
+}

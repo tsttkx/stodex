@@ -514,6 +514,11 @@ export const dict = {
   "prompt.example.25": "How do environment variables work here?",
 
   "prompt.popover.emptyResults": "No matching results",
+  "prompt.mention.title": "Files and folders",
+  "prompt.mention.folder": "Folder",
+  "prompt.mention.file": "File",
+  "prompt.mention.navigate": "Select",
+  "prompt.mention.insert": "Insert",
   "prompt.popover.emptyCommands": "No matching commands",
   "prompt.dropzone.label": "Drop images, PDFs, or text files here",
   "prompt.dropzone.file.label": "Drop to @mention file",

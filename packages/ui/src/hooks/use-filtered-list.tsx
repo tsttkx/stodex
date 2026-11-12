@@ -57,7 +57,7 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
 
   const flat = createMemo(() => {
     return pipe(
-      grouped.latest || [],
+      grouped.error ? [] : grouped.latest || [],
       flatMap((x) => x.items),
     )
   })
@@ -106,7 +106,7 @@ export function useFilteredList<T>(props: FilteredListProps<T>) {
   }
 
   createEffect(
-    on(grouped, () => {
+    on(() => grouped.error ? undefined : grouped(), () => {
       reset()
     }),
   )

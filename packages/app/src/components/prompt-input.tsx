@@ -701,13 +701,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const handleAtSelect = (option: AtOption | undefined) => {
-    if (!option) return
+    if (!option || atResults.loading) return
     addPart({ type: "file", path: option.path, content: "@" + option.path, start: 0, end: 0 })
   }
 
   const atKey = (option: AtOption | undefined) => (option ? `file:${option.path}` : "")
 
   const {
+    grouped: atResults,
     flat: atFlat,
     active: atActive,
     setActive: setAtActive,
@@ -724,13 +725,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         .map((path) => (platform.platform === "web" ? path.replace(/\\/g, "/") : path))
         .filter((path) => !seen.has(path))
         .map((path) => ({ type: "file", path, display: path }))
-      return [...pinned, ...fileOptions]
+      return [...pinned, ...fileOptions].slice(0, 40)
     },
     key: atKey,
     filterKeys: ["display"],
     skipFilter: (item) => item.type === "file" && !item.recent,
-    groupBy: (item) => (item.recent ? "recent" : "file"),
-    sortGroupsBy: (a, b) => Number(b.category === "recent") - Number(a.category === "recent"),
+    groupBy: (item) => item.path.endsWith("/") ? "directory" : item.recent ? "recent" : "file",
+    sortGroupsBy: (a, b) =>
+      ["directory", "recent", "file"].indexOf(a.category) - ["directory", "recent", "file"].indexOf(b.category),
     onSelect: handleAtSelect,
   })
 
@@ -1772,6 +1774,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         popover={store.popover}
         setSlashPopoverRef={(el) => (slashPopoverRef = el)}
         atFlat={atFlat()}
+        atLoading={atResults.loading}
+        atError={atResults.error ? language.t("common.requestFailed") : undefined}
         atActive={atActive() ?? undefined}
         atKey={atKey}
         setAtActive={setAtActive}
