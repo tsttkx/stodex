@@ -19,6 +19,7 @@ import {
   createMemo,
   createEffect,
   createComputed,
+  mapArray,
   createSignal,
   on,
   onMount,
@@ -2030,7 +2031,6 @@ export default function Page() {
         if (!saved || !owner.current() || !directoryReady()) return
       }
 
-      if (input.manual) setFollowup("paused", input.sessionID, undefined)
       setFollowup("failed", input.sessionID, undefined)
 
       const ok = await sendFollowupDraft({
@@ -2044,9 +2044,10 @@ export default function Page() {
             ? {
                 scope: sdk().scope,
                 system: permissionModeSystemPrompt(permission.mode(item.sessionID, item.sessionDirectory)),
+                delivery: input.manual ? "steer" : "queue",
               }
             : undefined,
-        optimisticBusy: item.sessionDirectory === sdk().directory,
+        optimisticBusy: item.sessionDirectory === sdk().directory && !busy(input.sessionID),
       }).catch((err) => {
         setFollowup("failed", input.sessionID, input.id)
         fail(err)
@@ -2055,18 +2056,18 @@ export default function Page() {
       if (!ok) return
 
       setFollowup("items", input.sessionID, (items) => (items ?? []).filter((entry) => entry.id !== input.id))
-      if (input.manual) owner.run(resumeScroll)
+      if (input.manual) setFollowup("paused", input.sessionID, undefined)
     },
   }))
 
-  const followupBusy = (sessionID: string) =>
-    followupMutation.isPending && followupMutation.variables?.sessionID === sessionID
+  // Reserve a row before the mutation dispatches, including across session switches.
+  const [sendingRows, setSendingRow] = createStore<Record<string, string | undefined>>({})
+  const followupBusy = (sessionID: string) => !!sendingRows[sessionID]
 
   const sendingFollowup = createMemo(() => {
     const id = params.id
     if (!id) return
-    if (!followupBusy(id)) return
-    return followupMutation.variables?.id
+    return sendingRows[id]
   })
 
   const queueEnabled = createMemo(() => {
@@ -2078,7 +2079,7 @@ export default function Page() {
   const followupText = (item: FollowupDraft) => {
     const text = item.prompt
       .map((part) => {
-        if (part.type === "image") return `[image:${part.filename}]`
+        if (part.type === "image") return ""
         if (part.type === "file") return `[file:${part.path}]`
         if (part.type === "agent") return `@${part.name}`
         return part.content
@@ -2089,7 +2090,7 @@ export default function Page() {
       .find((line) => !!line)
 
     if (text) return text
-    return `[${language.t("common.attachment")}]`
+    return item.prompt.find((part) => part.type === "image")?.filename || language.t("common.attachment")
   }
 
   const queueFollowup = (draft: FollowupDraft) => {
@@ -2101,7 +2102,14 @@ export default function Page() {
     setFollowup("paused", draft.sessionID, undefined)
   }
 
-  const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
+  const followupDock = createMemo(mapArray(queuedFollowups, (item) => {
+    const image = item.prompt.find((part) => part.type === "image")
+    return {
+      id: item.id,
+      text: followupText(item),
+      thumbnail: image?.dataUrl.startsWith("data:image/") ? image.dataUrl : undefined,
+    }
+  }))
 
   const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
     if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
@@ -2109,7 +2117,9 @@ export default function Page() {
     if (!item) return Promise.resolve()
     if (followupBusy(sessionID)) return Promise.resolve()
 
+    setSendingRow(sessionID, id)
     return followupMutation.mutateAsync({ sessionID, id, manual: opts?.manual })
+      .finally(() => setSendingRow(sessionID, undefined))
   }
 
   const editFollowup = (id: string) => {
@@ -2359,6 +2369,12 @@ export default function Page() {
               sending: sendingFollowup(),
               onSend: (id) => void sendFollowup(params.id!, id, { manual: true }),
               onEdit: editFollowup,
+              onRemove: (id) => {
+                const sessionID = params.id
+                if (!sessionID || followupBusy(sessionID)) return
+                setFollowup("items", sessionID, (items) => items?.filter((entry) => entry.id !== id))
+                setFollowup("failed", sessionID, (failed) => failed === id ? undefined : failed)
+              },
             }
           : undefined,
       revert: () =>

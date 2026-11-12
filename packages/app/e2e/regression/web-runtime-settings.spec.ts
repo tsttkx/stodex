@@ -48,7 +48,7 @@ async function setup(page: Page, options: { busy?: boolean; fail?: boolean; dela
   await page.addInitScript(
     ({ server, id }) => {
       if (!localStorage.getItem("settings.v3"))
-        localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true, followup: "steer" } }))
+        localStorage.setItem("settings.v3", JSON.stringify({ general: { newLayoutDesigns: true } }))
       localStorage.setItem(
         "stodex.window.browser.dat:tabs",
         JSON.stringify([{ type: "session", server, sessionId: id }]),
@@ -138,7 +138,7 @@ test("writes to different settings are serialized and do not show unconfirmed va
   expect(state.patches).toEqual([{ compaction: { auto: false } }, { autoMemoryEnabled: false }])
 })
 
-test("busy queue preference survives reload, defers provider admission, and Send now releases the real prompt", async ({
+test("busy queue preference survives reload, defers provider admission, and Steer releases the chosen prompt", async ({
   page,
 }) => {
   const state = await setup(page, { busy: true })
@@ -157,7 +157,7 @@ test("busy queue preference survives reload, defers provider admission, and Send
   const dock = page.locator('[data-component="session-followup-dock"]')
   await expect(dock).toContainText("Queue this follow-up")
   expect(state.prompts).toEqual([])
-  await dock.getByRole("button", { name: "Send now", exact: true }).click()
+  await dock.getByRole("button", { name: "Steer", exact: true }).click()
   await expect.poll(() => state.prompts.length).toBe(1)
   expect(state.prompts[0].delivery).toBe("steer")
   await expect(dock).toHaveCount(0)
@@ -180,6 +180,7 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
     payload: { type: "session.status", properties: { sessionID: fixture.sourceID, status: { type: "idle" } } },
   })
   await expect.poll(() => state.prompts.length).toBe(1)
+  expect(state.prompts[0].delivery).toBe("queue")
   await openSettings(page)
   await page.locator('[data-web-setting="busySend"]').getByRole("button").click()
   await page.getByRole("option", { name: "Inject into current turn", exact: true }).click()
@@ -194,6 +195,114 @@ test("busy queue drains at idle and immediate mode admits a follow-up while busy
   await expect.poll(() => state.prompts.length).toBe(2)
   expect(state.prompts[1].delivery).toBe("steer")
   await expect(page.locator('[data-component="session-followup-dock"]')).toHaveCount(0)
+})
+
+test("default queue steers an attached row once, preserves the active run on error and drains the rest in order", async ({ page }, info) => {
+  const state = await setup(page, { busy: true })
+  const editor = page.locator('[data-component="prompt-input"]')
+  const dock = page.locator('[data-component="session-followup-dock"]')
+  const row = (text: string) => dock.getByRole("listitem").filter({ hasText: text })
+  const send = (text: string) => row(text).getByRole("button", { name: "Steer", exact: true })
+  const requests: { id: string; delivery: string; prompt: { text: string; files: { name: string }[] } }[] = []
+  const interrupts: string[] = []
+  page.on("request", (request) => {
+    if (/\/(interrupt|abort|stop)$/.test(new URL(request.url()).pathname)) interrupts.push(request.url())
+  })
+  await page.route(`**/api/session/${fixture.sourceID}/prompt*`, async route => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) return route.fulfill({ status: 503, json: { message: "Try again" } })
+    if (requests.length === 2) await state.gate.promise
+    await route.fulfill({ json: { data: true } })
+  })
+  for (const text of ["First queued", "Second with screenshot", "Third queued", "Remove me"]) {
+    await editor.fill(text)
+    if (text.startsWith("Second")) {
+      await page.locator('input[type="file"][multiple]').first().setInputFiles({
+        name: "layout.png", mimeType: "image/png",
+        buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2iV8AAAAASUVORK5CYII=", "base64"),
+      })
+      await expect(page.locator('[data-component="prompt-attachment"]').first()).toBeVisible()
+    }
+    await editor.press("Enter")
+    await expect(row(text)).toBeVisible()
+  }
+  await expect(row("Second").locator("img")).toBeVisible()
+  await page.reload()
+  await expect(dock.getByRole("listitem")).toHaveCount(4)
+  await expect(row("Second").locator("img")).toBeVisible()
+  await dock.screenshot({ path: info.outputPath("queue.png") })
+  expect(requests).toHaveLength(0)
+  await row("Remove me").getByRole("button", { name: "Delete" }).click()
+  await send("Second").click()
+  await expect.poll(() => requests.length).toBe(1)
+  await expect(send("Second")).toBeEnabled()
+  await expect(page.locator('[data-action="prompt-submit"]')).toHaveAttribute("data-stopping", "true")
+  await send("Second").click()
+  await expect(send("Second")).toBeDisabled()
+  state.gate.resolve()
+  await expect(row("Second")).toHaveCount(0)
+  expect(requests[1].id).toBe(requests[0].id)
+  expect(requests[1]).toMatchObject({ delivery: "steer", prompt: { text: "Second with screenshot", files: [{ name: "layout.png" }] } })
+  await expect(dock.locator(".queue-text")).toHaveText(["First queued", "Third queued"])
+  for (const [index, text] of ["First queued", "Third queued"].entries()) {
+    await state.transport.send({
+      directory: fixture.directory,
+      payload: { type: "session.status", properties: { sessionID: fixture.sourceID, status: { type: "idle" } } },
+    })
+    await expect(row(text)).toHaveCount(0)
+    expect(requests[index + 2]).toMatchObject({ delivery: "queue", prompt: { text } })
+  }
+  await expect(dock).toHaveCount(0)
+  expect(requests).toHaveLength(4)
+  expect(interrupts).toEqual([])
+})
+
+test.describe("Chinese message queue", () => {
+  test.use({ locale: "zh-CN" })
+
+  test("compact tray stays attached to the composer and its actions work at narrow widths", async ({ page }, info) => {
+    const state = await setup(page, { busy: true })
+    const editor = page.locator('[data-component="prompt-input"]')
+    const dock = page.locator('[data-component="session-followup-dock"]')
+    const composer = page.locator('form').filter({ has: editor })
+    const sidebar = (await page.locator(".web-sidebar-actions").boundingBox())!
+    const screenshot = await page.screenshot({ clip: { x: sidebar.x, y: sidebar.y, width: 240, height: 240 } })
+    const messages = [
+      "按照第一张图调整输入栏上面的留白",
+      "看看主消息区可以直接展示哪些格式",
+      "返回会话后，确认正在运行的任务还在继续",
+      "把历史消息也加进左侧的索引",
+    ]
+    for (const [index, message] of messages.entries()) {
+      await editor.fill(message)
+      if (index !== 1) {
+        await composer.locator('input[type=file]').setInputFiles({ name: "界面截图.png", mimeType: "image/png", buffer: screenshot })
+        await expect(composer.locator('[data-component="prompt-attachment"]')).toBeVisible()
+      }
+      await editor.press("Enter")
+      await expect(dock.getByRole("listitem")).toHaveCount(index + 1)
+    }
+    const tray = (await dock.boundingBox())!
+    const form = (await composer.boundingBox())!
+    expect(tray.x - form.x).toBeCloseTo(14, 0)
+    expect(form.y - (tray.y + tray.height)).toBeCloseTo(-15, 0)
+    await page.screenshot({ path: info.outputPath("消息队列.png"), clip: {
+      x: form.x - 3, y: tray.y - 5, width: form.width + 6, height: form.y + form.height - tray.y + 10,
+    } })
+    await page.setViewportSize({ width: 420, height: 740 })
+    const row = dock.getByRole("listitem").last()
+    await row.getByRole("button", { name: "引导", exact: true }).focus()
+    const right = (await dock.boundingBox())!
+    expect(right.x + right.width).toBeLessThanOrEqual(420)
+    await row.getByRole("button", { name: "更多选项" }).click()
+    await page.getByRole("menuitem", { name: "折叠排队消息" }).click()
+    await dock.getByRole("button", { name: "4 条排队消息" }).click()
+    await row.getByRole("button", { name: "更多选项" }).click()
+    await page.getByRole("menuitem", { name: "编辑", exact: true }).click()
+    await expect(editor).toHaveText(messages[3]!)
+    await expect(dock.getByRole("listitem")).toHaveCount(3)
+    expect(state.prompts).toEqual([])
+  })
 })
 
 test("failed MCP connection exposes a recovery action and keeps diagnostic details collapsible", async ({ page }) => {

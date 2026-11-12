@@ -1,0 +1,80 @@
+[data-component="session-followup-dock"] {
+  margin: 0 14px -15px;
+  padding: 2px 4px 16px;
+  border: 1px solid var(--border-weaker-base);
+  border-radius: 15px 15px 0 0;
+  background: var(--v2-background-bg-base);
+  color: var(--v2-text-text-base);
+  font-size: 13px;
+
+  .queue-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    max-height: min(238px, 28dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .queue-row, .queue-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 35px;
+    padding-inline: 6px 3px;
+    border-radius: 9px;
+  }
+  .queue-row:hover, .queue-row:focus-within, .queue-summary:hover {
+    background: var(--v2-background-bg-layer-01);
+  }
+  .queue-text {
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .queue-glyph, .queue-action svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+  .queue-glyph, .queue-steer svg {
+    stroke: currentColor;
+    stroke-width: 1.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .queue-glyph, .queue-action, .queue-summary { color: var(--text-weak); }
+  .queue-thumbnail {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    object-fit: contain;
+    border: 1px solid var(--border-weaker-base);
+    border-radius: 5px;
+  }
+  .queue-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 25px;
+    height: 26px;
+    gap: 4px;
+    padding-inline: 4px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .queue-action:not(:disabled):hover, .queue-action[data-expanded] {
+    background: var(--surface-base-hover);
+    color: var(--text-strong);
+  }
+  .queue-action:disabled { opacity: .55; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--text-base); outline-offset: -2px; }
+  .queue-summary { width: 100%; cursor: pointer; }
+  @media (pointer: coarse) {
+    .queue-action { min-width: 32px; height: 34px; }
+  }
+}

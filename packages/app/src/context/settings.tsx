@@ -155,7 +155,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   gate: false,
   init: (props: { fontClient?: () => StodexClient | undefined; onFontSaveError?: () => void }) => {
     const platform = usePlatform()
-    const [store, setStore, _, ready] = persisted("settings.v3", createStore<Settings>(defaultSettings))
+    const [store, setStore, _, ready] = persisted("settings.v3", createStore<Settings>({
+      ...defaultSettings,
+      general: { ...defaultSettings.general, followup: platform.platform === "web" ? "queue" : "steer" },
+    }))
     type Fonts = NonNullable<Config["fonts"]>
     let saveFont: ((patch: Fonts) => void) | undefined
     createEffect(on(() => props.fontClient?.(), (client) => {
