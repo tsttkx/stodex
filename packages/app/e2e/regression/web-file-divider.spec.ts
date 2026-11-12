@@ -29,13 +29,13 @@ test("file actions and the divider remain usable after releasing over embedded c
   const max = Number(await divider.getAttribute("aria-valuemax"))
   await expect(divider).toHaveAttribute("aria-valuenow", min!)
   // Exercise the actual divider against an opaque document, independently of the installed viewer.
-  await page.locator(".web-file-workbench-content").evaluate((content) => {
+  await page.evaluate(() => {
     const iframe = document.createElement("iframe")
     iframe.setAttribute("sandbox", "")
     iframe.title = "Embedded interaction fixture"
-    iframe.style.cssText = "display:block;width:100%;height:100%;border:0"
+    iframe.style.cssText = "position:fixed;right:8px;top:30vh;width:160px;height:40vh;z-index:10;border:0"
     iframe.srcdoc = '<label><input type="checkbox">Check input</label>'
-    content.prepend(iframe)
+    document.body.append(iframe)
   })
   const iframe = page.getByTitle("Embedded interaction fixture")
   const checkbox = iframe.contentFrame().getByRole("checkbox", { name: "Check input" })
