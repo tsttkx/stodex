@@ -9,7 +9,7 @@ export function WebResizeHandle(props: {
   edge?: "start" | "end"
   onResize: (width: number) => void
   onStart?: () => void
-  onEnd?: () => void
+  onEnd?: (release?: { requested: number; start: number }) => void
 }) {
   let frame: number | undefined
   let pending: number | undefined
@@ -21,9 +21,9 @@ export function WebResizeHandle(props: {
     pending = undefined
     props.onResize(width)
   }
-  const finish = () => {
+  const finish = (release?: { requested: number; start: number }) => {
     flush()
-    props.onEnd?.()
+    props.onEnd?.(release)
   }
   onCleanup(() => {
     if (frame !== undefined) cancelAnimationFrame(frame)
@@ -53,9 +53,10 @@ export function WebResizeHandle(props: {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
         event.preventDefault()
         const delta = (event.key === "ArrowLeft" ? -16 : 16) * (props.edge === "start" ? -1 : 1)
-        const width = event.key === "Home" ? props.min : event.key === "End" ? props.max : props.size + delta
+        const start = props.size
+        const width = event.key === "Home" ? props.min : event.key === "End" ? props.max : start + delta
         props.onResize(Math.min(props.max, Math.max(props.min, width)))
-        props.onEnd?.()
+        props.onEnd?.({ requested: width, start })
       }}
     />
   )

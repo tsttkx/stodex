@@ -113,6 +113,7 @@ import { Identifier } from "@/utils/id"
 import { diffs as list } from "@/utils/diffs"
 import { Persist, persisted } from "@/utils/persist"
 import { WebResizeHandle } from "@/components/web-resize-handle"
+import { minimumFileToolbarWidth } from "@/components/web-file-toolbar-width"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 import { isHttpServerKey, legacySessionHref, parseServerKey, requireServerKey, sessionHref } from "@/utils/session-route"
@@ -605,9 +606,21 @@ export default function Page() {
   )
   let panelRow: HTMLDivElement | undefined
   const [panelRowWidth, setPanelRowWidth] = createSignal<number>()
+  const closeWorkbench = () => {
+    setUi("webResizeWidth", undefined)
+    view().reviewPanel.close()
+    view().terminal.close()
+    layout.fileTree.close()
+  }
   createResizeObserver(
     () => panelRow,
-    ({ width }) => setPanelRowWidth(width),
+    ({ width }) => {
+      const previous = panelRowWidth()
+      setPanelRowWidth(width)
+      if (previous === undefined || width >= previous || !webWorkbench() || ui.workbenchExpanded) return
+      const minimum = minimumFileToolbarWidth(ui.workbenchElement)
+      if (minimum !== undefined && width - sessionPanelResizedWidth() < minimum) closeWorkbench()
+    },
   )
   const splitReview = createMemo(
     () =>
@@ -2655,11 +2668,7 @@ export default function Page() {
             width={ui.workbenchWidth}
             expanded={ui.workbenchExpanded}
             expand={() => setUi("workbenchExpanded", (value) => !value)}
-            close={() => {
-              view().reviewPanel.close()
-              view().terminal.close()
-              layout.fileTree.close()
-            }}
+            close={closeWorkbench}
           />
         </Show>
         <Show when={directoryReady()}>
@@ -2733,7 +2742,13 @@ export default function Page() {
                     size.touch()
                     setUi("webResizeWidth", width)
                   }}
-                  onEnd={() => {
+                  onEnd={(release) => {
+                    if (release && release.requested > release.start) {
+                      const available = sessionPanelAvailable()
+                      const minimum = minimumFileToolbarWidth(ui.workbenchElement)
+                      if (available !== undefined && minimum !== undefined && available - release.requested < minimum)
+                        return closeWorkbench()
+                    }
                     const width = ui.webResizeWidth
                     if (width === undefined) return
                     if (tabs().active()?.startsWith("browser:")) setUi("browserChatFraction",width / Math.max(1,sessionPanelAvailable() ?? width))

@@ -123,24 +123,20 @@ export function WebFileWorkbench(props: {
       <div class="web-file-workbench-toolbar" role="toolbar" aria-label={label("文件操作", "File actions")}>
         <div
           class="web-file-breadcrumb"
+          role="group"
           aria-label={absolute()}
           title={absolute()}
-          ref={(element) =>
-            queueMicrotask(() => {
-              element.scrollLeft = element.scrollWidth
-            })
-          }
         >
-          <For each={segments()}>
-            {(segment, index) => (
-              <>
-                <Show when={index() > 0}>
-                  <Icon name="chevron-right" size="small" />
-                </Show>
-                <span data-current={index() === segments().length - 1 || undefined}>{segment}</span>
-              </>
-            )}
-          </For>
+          <div class="web-file-path-line" aria-hidden="true">
+            <For each={segments().reverse()}>
+              {(segment, index) => (
+                <span class="web-file-crumb" data-current={index() === 0 || undefined}>
+                  {segment}
+                  <Show when={index() > 0}><Icon name="chevron-right" size="small" /></Show>
+                </span>
+              )}
+            </For>
+          </div>
         </div>
         <div class="web-file-toolbar-actions">
           <div class="web-file-toolbar-group">

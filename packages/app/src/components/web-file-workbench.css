@@ -12,7 +12,7 @@
   display: flex;
   align-items: center;
   flex: none;
-  gap: 12px;
+  gap: 6px;
   min-height: 48px;
   padding: 7px 8px;
   background: var(--surface-raised-stronger-non-alpha, #fff);
@@ -27,31 +27,41 @@
     sans-serif;
 }
 .web-file-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   min-width: 0;
   width: max-content;
   max-width: 100%;
-  overflow: auto;
+  overflow: hidden;
   white-space: nowrap;
   padding: 7px 10px;
   border: 1px solid var(--border-weaker-base, #efefef);
   border-radius: 999px;
-  scrollbar-width: none;
 }
-.web-file-breadcrumb::-webkit-scrollbar {
-  display: none;
+.web-file-path-line {
+  /* Pack from the filename backwards; only the first complete row is visible. */
+  display: flex;
+  flex-flow: row-reverse wrap;
+  justify-content: flex-start;
+  align-content: flex-start;
+  gap: 0 6px;
+  height: 18px;
+  overflow: hidden;
 }
-.web-file-breadcrumb > span,
-.web-file-breadcrumb > [data-component="icon"] {
+.web-file-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: none;
+  line-height: 18px;
 }
-.web-file-breadcrumb > [data-current] {
+.web-file-crumb[data-current] {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-base);
   font-weight: 600;
 }
-.web-file-breadcrumb > [data-component="icon"] {
+.web-file-crumb > [data-component="icon"] {
   width: 10px;
   height: 10px;
   opacity: 0.65;
@@ -154,32 +164,6 @@
 .web-file-default-app-icon > * {
   width: 16px;
   height: 16px;
-}
-@media (max-width: 480px) {
-  .web-file-workbench-toolbar {
-    gap: 5px;
-    flex-wrap: wrap;
-  }
-  .web-file-breadcrumb {
-    flex: 1 1 100%;
-  }
-  .web-file-toolbar-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-}
-@container web-file (max-width:420px) {
-  .web-file-workbench-toolbar {
-    gap: 5px;
-    flex-wrap: wrap;
-  }
-  .web-file-breadcrumb {
-    flex: 1 1 100%;
-  }
-  .web-file-toolbar-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .web-file-toolbar-group button {

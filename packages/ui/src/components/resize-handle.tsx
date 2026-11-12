@@ -8,7 +8,7 @@ export interface ResizeHandleProps extends Omit<JSX.HTMLAttributes<HTMLDivElemen
   max: number
   onResize: (size: number) => void
   onResizeStart?: () => void
-  onResizeEnd?: () => void
+  onResizeEnd?: (release?: { requested: number; start: number }) => void
   onCollapse?: () => void
   collapseThreshold?: number
 }
@@ -67,10 +67,10 @@ export function ResizeHandle(props: ResizeHandleProps) {
       previous.forEach((item) => style.setProperty(item.name, item.value, item.priority))
       cleanup = undefined
     }
-    const finish = () => {
+    const finish = (released = false) => {
       if (!cleanup) return
       cleanup()
-      local.onResizeEnd?.()
+      local.onResizeEnd?.(released ? { requested: current, start: startSize } : undefined)
     }
     const options = { signal: listeners.signal }
     handle.addEventListener(
@@ -87,7 +87,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
       (event) => {
         if (event.pointerId !== pointer) return
         resize(event)
-        finish()
+        finish(true)
         const threshold = local.collapseThreshold ?? 0
         if (threshold > 0 && current < threshold) local.onCollapse?.()
       },
@@ -98,7 +98,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
     }
     handle.addEventListener("pointercancel", cancel, options)
     handle.addEventListener("lostpointercapture", cancel, options)
-    window.addEventListener("blur", finish, options)
+    window.addEventListener("blur", () => finish(), options)
     local.onResizeStart?.()
   }
 
