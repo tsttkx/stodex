@@ -2331,6 +2331,14 @@ export default function Page() {
 
   useUsageExceededDialogs()
 
+  const showComposerChanges = createMemo(
+    () => platform.platform === "web" && newSessionDesign() && !!params.id && turnDiffs().length > 0,
+  )
+  const floatingComposerChanges = createMemo(
+    () => showComposerChanges() && !isChildSession() && !composer.blocked() && !composer.dock() &&
+      !rolled().length && !followupDock().length && !sync().data.bootstrapError && !directoryUnavailable(),
+  )
+
   const composerRegion = () => {
     const controller = createSessionComposerRegionController({
       state: composer,
@@ -2398,26 +2406,24 @@ export default function Page() {
               inert={platform.platform === "web" && !prompt.ready()}
               aria-busy={!directoryReady() || !prompt.ready()}
             >
-              <Show when={platform.platform === "web" && newSessionDesign() && params.id}>
-                <div class="web-composer-changes-slot">
-                  <Show when={turnDiffs().length > 0}>
-                    <button
-                      type="button"
-                      class="web-composer-changes"
-                      title={language.t("session.tab.changes")}
-                      onClick={() => batch(() => {
-                        setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
-                        reviewV2State.setFilter("")
-                        selectReviewMode("turn")
-                        tabs().setActive("review")
-                        if (!isDesktop()) setStore("mobileTab", "changes")
-                        openReviewPanel()
-                      })}
-                    >
-                      <span>{language.plural("session.review.filesChanged", turnDiffs().length)}</span>
-                      <DiffChanges changes={turnDiffs()} />
-                    </button>
-                  </Show>
+              <Show when={showComposerChanges()}>
+                <div class="web-composer-changes-slot" data-floating={floatingComposerChanges() || undefined}>
+                  <button
+                    type="button"
+                    class="web-composer-changes"
+                    title={language.t("session.tab.changes")}
+                    onClick={() => batch(() => {
+                      setUi({ webReviewOwner: params.id ?? "", webReviewMode: undefined, webReviewCommit: "" })
+                      reviewV2State.setFilter("")
+                      selectReviewMode("turn")
+                      tabs().setActive("review")
+                      if (!isDesktop()) setStore("mobileTab", "changes")
+                      openReviewPanel()
+                    })}
+                  >
+                    <span>{language.plural("session.review.filesChanged", turnDiffs().length)}</span>
+                    <DiffChanges changes={turnDiffs()} />
+                  </button>
                 </div>
               </Show>
               <PromptInput
@@ -2582,6 +2588,7 @@ export default function Page() {
                     tabs().setActive("review")
                     openReviewPanel()
                   }}
+                  floatingComposerChanges={floatingComposerChanges()}
                   scroll={ui.scroll}
                   onResumeScroll={resumeScroll}
                   onPauseAutoScroll={() => autoScroll.pause(true)}

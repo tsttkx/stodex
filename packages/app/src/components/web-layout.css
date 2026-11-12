@@ -670,8 +670,14 @@
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    min-height: 42px;
     padding: 0 12px 8px;
+    &[data-floating] {
+      position: relative;
+      height: 0;
+      padding: 0;
+      pointer-events: none;
+      > button { position: absolute; bottom: 8px; pointer-events: auto; }
+    }
   }
   .web-composer-changes {
     display: inline-flex;
@@ -845,7 +851,8 @@
   [data-slot="session-jump-to-latest"] {
     left: 50%;
     right: auto;
-    bottom: 16px;
+    bottom: 8px;
+    &[data-above-changes] { bottom: 50px; }
     transform: translateX(-50%);
     button {
       width: 32px;
@@ -1099,7 +1106,6 @@
 }
 @media (max-height: 540px) {
   [data-component="web-layout"] {
-    .web-composer-changes-slot:empty { min-height: 8px; }
     [data-component="session-composer"], [data-component="session-new-composer"] {
       > .relative > .overflow-y-auto { max-height: 18dvh; }
       .prompt-attachments { max-height: 22dvh; }

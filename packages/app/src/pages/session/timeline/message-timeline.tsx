@@ -310,6 +310,7 @@ function TimelineDiffView(props: { diff: SummaryDiff }) {
 export function MessageTimeline(props: {
   actions?: UserActions
   onOpenReview?: (file?: string, turn?: { messageID: string; diffs: SummaryDiff[] }) => void
+  floatingComposerChanges?: boolean
   scroll: { overflow: boolean; bottom: boolean; jump: boolean }
   onResumeScroll: () => void
   setScrollRef: (el: HTMLDivElement | undefined) => void
@@ -414,6 +415,7 @@ export function MessageTimeline(props: {
     return language.t("command.session.new")
   })
   const webLayout = () => platform.platform === "web" && settings.general.newLayoutDesigns()
+  const tailSpace = () => webLayout() ? (props.floatingComposerChanges ? 50 : 8) : 64
   const showHeader = createMemo(() => !!parentID() || (!webLayout() && !!titleValue()))
   const projection = createTimelineProjection({
     messages: sessionMessages,
@@ -561,7 +563,9 @@ export function MessageTimeline(props: {
       // Keep the cold-mount expansion in the virtual index memo's dependencies.
       return renderOverscan()
     },
-    paddingEnd: 64,
+    get paddingEnd() {
+      return tailSpace()
+    },
     rangeExtractor: (range) => {
       const id = !webLayout() || props.shouldAnchorBottom() ? activeMessageID() : undefined
       const active = id ? (messageLastRowIndex().get(id) ?? -1) : -1
@@ -2089,6 +2093,7 @@ export function MessageTimeline(props: {
       }</Show>
       <div
         data-slot="session-jump-to-latest"
+        data-above-changes={props.floatingComposerChanges || undefined}
         class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-all duration-200 ease-out"
         classList={{
           "bottom-8": settings.general.newLayoutDesigns(),
@@ -2274,15 +2279,15 @@ export function MessageTimeline(props: {
           {/* Keep consecutive mounted replies in document flow at the live end.
               An old height estimate must never clip the preceding paragraph
               while ResizeObserver measures memory notices or Markdown. */}
-          <div style={naturalTail() ? { position: "absolute", bottom: "64px", left: "0", right: "0" } : { display: "contents" }}>
+          <div style={naturalTail() ? { position: "absolute", bottom: `${tailSpace()}px`, left: "0", right: "0" } : { display: "contents" }}>
             <For each={virtualRowKeys()}>{(rowKey) => <VirtualTimelineRow rowKey={rowKey} />}</For>
           </div>
           <Show when={timelineRows().length > 0}>
             <div
               data-timeline-row="bottom-spacer"
               aria-hidden="true"
-              class="h-16 absolute top-0 left-0 w-full"
-              style={{ transform: `translateY(${virtualizer.getTotalSize() - 64}px)` }}
+              class="absolute bottom-0 left-0 w-full"
+              style={{ height: `${tailSpace()}px` }}
             />
           </Show>
         </div>
