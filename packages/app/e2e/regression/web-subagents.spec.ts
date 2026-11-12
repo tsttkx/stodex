@@ -1341,7 +1341,8 @@ test("subagent groups coexist, completed rows expand ten at a time, and close pr
   await expect(panel).toHaveCount(0)
   await expect(editor).toHaveText("Parent draft is preserved")
   await expect(page).toHaveURL(href(sessionID))
-  await expect(page.locator('.web-workbench-header [role="tab"][data-value="review"]')).toBeVisible()
+  await expect(page.locator(".web-workbench-header")).toBeHidden()
+  await expect(page.locator('[data-action="open-workbench-tabs"]')).toHaveCount(0)
   expect(writes(data.state.requests)).toEqual([])
 })
 

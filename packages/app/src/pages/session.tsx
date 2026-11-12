@@ -682,7 +682,7 @@ export default function Page() {
   const isChildSession = createMemo(() => !!info()?.parentID)
   const diffs = createMemo(() => (params.id ? list(sync().data.session_diff[params.id]) : []))
   const canReview = createMemo(() => (platform.platform === "web" ? directoryReady() : !!sync().project))
-  const reviewTab = createMemo(() => isDesktop())
+  const reviewTab = createMemo(() => isDesktop() && (platform.platform !== "web" || tabs().showReviewTab()))
   const tabState = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
@@ -2656,7 +2656,6 @@ export default function Page() {
             expanded={ui.workbenchExpanded}
             expand={() => setUi("workbenchExpanded", (value) => !value)}
             close={() => {
-              if (!tabs().active()) tabs().setActive("review")
               view().reviewPanel.close()
               view().terminal.close()
               layout.fileTree.close()

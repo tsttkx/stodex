@@ -139,7 +139,7 @@ export const DialogSettings: Component<{
           <SettingsModelsV2 />
         </TabsV2.Content>
         <Show when={platform.platform === "web"}>
-          <TabsV2.Content value="computer-control" class="settings-v2-panel">
+          <TabsV2.Content value="computer-control" class="settings-v2-panel settings-v2-computer-panel">
             <SettingsCapabilities kind="computer-control" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />
           </TabsV2.Content>
           <TabsV2.Content value="skills" class="settings-v2-panel">

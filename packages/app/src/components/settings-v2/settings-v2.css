@@ -969,7 +969,15 @@
   cursor: pointer;
 }
 
+.settings-v2-web .settings-v2 .settings-v2-panel.settings-v2-computer-panel[data-selected] {
+  animation: none;
+}
+
 .settings-v2-web .computer-settings {
+  .computer-switch-space {
+    width: 44px;
+    height: 30px;
+  }
   .computer-control-panel {
     padding: 2px 16px 14px;
     border: 1px solid var(--border-weaker-base);

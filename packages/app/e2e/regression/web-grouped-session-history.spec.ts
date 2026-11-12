@@ -408,6 +408,14 @@ test("project rows show five conversations then reveal more, and create a draft 
   await expect(project.locator('[data-action="history-session-select"]')).toHaveCount(5)
   const more = project.locator('[data-action="history-directory-more"]')
   await expect(more).toBeVisible()
+  const textLeft = (element: Element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    return range.getBoundingClientRect().left
+  }
+  const title = project.locator('.web-history-session > span').first()
+  expect(await more.evaluate(textLeft)).toBeCloseTo(await title.evaluate(textLeft), 1)
+  await expect(more).toHaveCSS("color", "rgb(141, 142, 143)")
   await more.hover()
   await more.click()
   await expect(project.locator('[data-action="history-session-select"]')).toHaveCount(7)

@@ -1,4 +1,7 @@
 [data-component="web-layout"] {
+  .web-history-directory[data-directory-missing="true"] .web-history-directory-toggle {
+    color: light-dark(#afb0b1, #797a7b);
+  }
   display: flex;
   flex: 1;
   min-width: 0;
@@ -126,7 +129,7 @@
     min-height: 30px;
     padding: 5px 10px;
     border-radius: 8px;
-    color: light-dark(#505050, #dedede);
+    color: light-dark(#3c3e40, #dedede);
     font-size: 13px;
     line-height: 20px;
     text-decoration: none;
@@ -260,7 +263,7 @@
     min-height: 34px;
     padding: 6px 8px;
     border-radius: 8px;
-    color: light-dark(#505050, #dedede);
+    color: light-dark(#3c3e40, #dedede);
     font-size: 13px;
     font-weight: 400;
     line-height: 20px;
@@ -281,20 +284,23 @@
     }
   }
   .web-history-directory-sessions {
+    --session-indent: 32px;
     overflow: hidden;
     margin-inline-start: 0;
     padding-bottom: 6px;
     .web-history-session {
-      padding-inline-start: 32px;
+      padding-inline-start: var(--session-indent);
       font-size: 13px;
       min-height: 30px;
     }
     .web-history-more {
       width: fit-content;
-      margin: 4px 0 4px 32px;
-      padding: 3px 8px;
+      margin-block: 1px;
+      margin-inline-start: calc(var(--session-indent) - 8px);
+      padding: 5px 8px;
+      line-height: 20px;
       font-size: 13px;
-      color: var(--v2-text-text-subtle);
+      color: light-dark(#8d8e8f, #9b9b9b);
       &:hover {
         background: light-dark(#eee, #2b2b2b);
         color: var(--v2-text-text-base);

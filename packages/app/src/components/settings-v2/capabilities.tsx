@@ -31,7 +31,7 @@ export function SettingsCapabilities(props: {
   const dialog = useDialog()
   const modal = useDialogContext()
   const [search] = useSearchParams<{ draftId?: string }>()
-  const [state, setState] = createStore({ pending: [] as string[] })
+  const [state, setState] = createStore({ pending: [] as string[], requestedDesktop: undefined as boolean | undefined })
   const lifetime = { alive: true }
   const controller = new AbortController()
   const options = { signal: controller.signal }
@@ -60,7 +60,7 @@ export function SettingsCapabilities(props: {
   )
   createEffect(() => {
     client()
-    setState("pending", [])
+    setState({ pending: [], requestedDesktop: undefined })
   })
   const capabilityScope = createMemo<WebCapabilityScope | undefined>(() => {
     const current = directory()
@@ -120,6 +120,7 @@ export function SettingsCapabilities(props: {
       if (current() && client() === owner) await mcpActions.refetch()
     }
     setState("pending", (items) => [...items, name])
+    if (props.kind === "computer-control") setState("requestedDesktop", requested === "enable")
     await runWebMcpAction(owner, action, props.capabilityScope?.current ? { ...options, current } : undefined)
       .then(async (result) => {
         if (!current() || client() !== owner) return
@@ -136,7 +137,8 @@ export function SettingsCapabilities(props: {
             ))
           return
         }
-        await refreshOwner()
+        if (props.kind === "computer-control") mcpActions.mutate(result.statuses)
+        else await refreshOwner()
         if (result.error) throw new Error(result.error)
       })
       .catch((error: unknown) => {
@@ -148,7 +150,8 @@ export function SettingsCapabilities(props: {
           })
       })
       .finally(() => {
-        if (current() && client() === owner) setState("pending", (items) => items.filter((item) => item !== name))
+        if (current() && client() === owner)
+          setState((state) => ({ pending: state.pending.filter((item) => item !== name), requestedDesktop: undefined }))
       })
   }
   const statusLabel = (status: string) => {
@@ -160,21 +163,26 @@ export function SettingsCapabilities(props: {
   }
 
   if (props.kind === "computer-control") {
-    const desktop = () => mcp.error ? undefined : mcp()?.["computer-control"]
+    // Read only resolved data so opening this tab never suspends the settings dialog.
+    const desktop = () => (mcp.state === "ready" || mcp.state === "refreshing") ? mcp.latest?.["computer-control"] : undefined
+    const loading = () => !!directory() && mcp.state === "pending"
     return (
       <>
         <div class="settings-v2-tab-header"><h2 class="settings-v2-tab-title">{language.t("settings.computer.title")}</h2></div>
         <div class="settings-v2-tab-body computer-settings" data-component="settings-computer-control">
           <section class="computer-control-panel">
             <SettingsRowV2 title={language.t("settings.computer.enable")} description={language.t("settings.computer.scope")}>
-              <Switch hideLabel checked={!!desktop() && desktop()?.status !== "disabled"}
-                disabled={!directory() || !desktop() || mcp.loading || state.pending.includes("computer-control")}
-                onChange={(checked) => void toggle("computer-control", checked ? "enable" : "disable")}>{language.t("settings.computer.enable")}</Switch>
+              <Show when={!loading()} fallback={<span class="computer-switch-space" aria-hidden="true" />}>
+                <Switch hideLabel checked={state.requestedDesktop ?? (!!desktop() && desktop()?.status !== "disabled")}
+                  disabled={!directory() || !desktop()} readOnly={state.requestedDesktop !== undefined}
+                  onChange={(checked) => void toggle("computer-control", checked ? "enable" : "disable")}>{language.t("settings.computer.enable")}</Switch>
+              </Show>
             </SettingsRowV2>
             <p class="computer-connection" role="status" data-connected={desktop()?.status === "connected"}>
               <span aria-hidden="true" />
               {!directory() ? language.t("web.skills.chooseDirectory")
-                : mcp.loading ? language.t("common.loading") : mcp.error ? language.t("common.requestFailed")
+                : loading() ? language.t("common.loading") : mcp.error ? language.t("common.requestFailed")
+                : state.requestedDesktop !== undefined ? language.t("common.saving")
                 : desktop() ? statusLabel(desktop()!.status) : language.t("settings.computer.unavailable")}
             </p>
           </section>

@@ -110,7 +110,10 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     fileBrowser: actions.fileBrowser,
   })
   const activeFileTab = tabState.activeFileTab
-  const closableTab = tabState.closableTab
+  const closableTab = () =>
+    platform.platform === "web" && tabState.activeTab() === "review" && tabs().showReviewTab()
+      ? "review"
+      : tabState.closableTab()
   const shown = settings.visibility.fileTree
 
   const messages = () => {
@@ -858,7 +861,9 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       onSelect: () => {
         if (!actions.workbenchTerminals?.()) return view().terminal.toggle()
         if (view().reviewPanel.opened() && tabs().active()?.startsWith("terminal:")) {
-          tabs().setActive("review")
+          const next = tabs().all().find((tab) => !tab.startsWith("terminal:")) ?? (tabs().showReviewTab() ? "review" : undefined)
+          if (next) tabs().setActive(next)
+          else view().reviewPanel.close()
           view().terminal.close()
           return
         }

@@ -800,7 +800,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           if (typeof file === "string") return file
         })
         const terminalOpened = createMemo(() => store.terminal?.opened ?? false)
-        const reviewPanelOpened = createMemo(() => store.review?.panelOpened ?? DEFAULT_REVIEW_PANEL_OPENED)
+        const reviewPanelOpened = createMemo(() => {
+          if (!store.review?.panelOpened) return false
+          if (platform.platform !== "web") return true
+          const tabs = store.sessionTabs[key()]
+          return !!(tabs?.active || tabs?.all.length || tabs?.reviewOpened)
+        })
         const reviewPanelSource = createMemo(() => (reviewPanelOpened() ? ephemeral.reviewPanelSource : "other"))
 
         function setTerminalOpened(next: boolean) {
@@ -878,7 +883,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
               setReviewPanelOpened(false, "other")
             },
             toggle() {
-              setReviewPanelOpened(!reviewPanelOpened(), "other")
+              const open = !reviewPanelOpened()
+              if (open && platform.platform === "web" && !store.sessionTabs[key()]?.active)
+                setStore("sessionTabs", key(), (tabs) => ({ ...tabs, all: tabs?.all ?? [], active: "review", reviewOpened: true }))
+              setReviewPanelOpened(open, "other")
             },
           },
           review: {
@@ -984,13 +992,17 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           const reviewOpened = closed !== "review" &&
             (next.tabs.active === "review" || previous?.active === "review" || previous?.reviewOpened)
           batch(() => {
-            setStore("sessionTabs", session, { ...next.tabs, reviewOpened: reviewOpened || undefined })
+            setStore("sessionTabs", session, {
+              ...next.tabs,
+              active: next.tabs.active ?? (reviewOpened ? "review" : undefined),
+              reviewOpened: reviewOpened || undefined,
+            })
             setEphemeral("sessionTabPreview", session, next.preview)
           })
         }
         return {
           tabs,
-          showReviewTab: createMemo(() => !!tabs().reviewOpened || tabs().active === "review" || !tabs().all.includes("sources")),
+          showReviewTab: createMemo(() => !!tabs().reviewOpened || tabs().active === "review"),
           active: createMemo(() => tabs().active),
           all: createMemo(() => tabs().all.filter((tab) => tab !== "review")),
           preview: createMemo(() => ephemeral.sessionTabPreview[key()]),

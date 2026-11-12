@@ -23,6 +23,17 @@ const available = session({
 })
 const href = (id: string) => `/server/${base64Encode(fixture.serverKey)}/session/${id}`
 
+test("retained missing projects use the reference gray in the sidebar", async ({ page }) => {
+  await setup(page, { storage: "native", status: "missing" })
+  await page.goto(href(saved.id))
+  const projects = page.getByRole("button", { name: "Projects", exact: true })
+  if ((await projects.getAttribute("aria-expanded")) !== "true") await projects.click()
+  const toggle = page.locator('.web-history-directory[data-directory-missing="true"] .web-history-directory-toggle').first()
+  await expect(toggle).toHaveCSS("color", "rgb(175, 176, 177)")
+  await toggle.hover()
+  await expect(toggle).toHaveCSS("color", "rgb(175, 176, 177)")
+})
+
 for (const input of [
   { storage: "native", status: "missing", reason: "The working directory no longer exists." },
   { storage: "legacy", status: "not-directory", reason: "The working directory path is not a directory." },

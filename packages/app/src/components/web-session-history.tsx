@@ -1,7 +1,8 @@
 import { useCommand } from "@/context/command"
 import { createEffect, createMemo, createUniqueId, For, on, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/solid-query"
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/solid-query"
+import { loadPathQuery } from "@/context/global-sync/bootstrap"
 import type { GlobalSession, StodexClient } from "@stodex-ai/sdk/v2/client"
 import { Icon } from "@stodex-ai/ui/v2/icon"
 import { useNavigate } from "@solidjs/router"
@@ -500,6 +501,12 @@ function DirectoryHistory(props: {
   const tabs = useTabs()
   const notification = useNotification()
   const id = createUniqueId()
+  const pathClient = createMemo(() => props.context.sdk.createClient({ directory: props.paths[0], throwOnError: true }))
+  const availability = useQuery(() => ({
+    ...loadPathQuery(props.context.sdk.scope, props.paths[0] ?? null, pathClient()),
+    enabled: props.visible && !!props.paths[0],
+    staleTime: 15_000,
+  }))
   const [sources, setSources] = createStore<Record<string, DirectoryHistoryPage | undefined>>({})
   const [state, setState] = createStore({ count: 5, present: props.expanded })
   const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)")
@@ -571,6 +578,7 @@ function DirectoryHistory(props: {
           class="web-history-directory"
           data-component="web-history-directory"
           data-directory={props.directory}
+          data-directory-missing={availability.data?.directoryStatus === "missing"}
         >
           <div class="web-history-directory-heading">
             <button

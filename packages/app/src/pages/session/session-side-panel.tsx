@@ -95,7 +95,7 @@ export function SessionSidePanel(props: {
       }),
   )
   const open = createMemo(() => reviewOpen() || fileOpen())
-  const reviewTab = createMemo(() => isDesktop())
+  const reviewTab = createMemo(() => isDesktop() && (platform.platform !== "web" || tabs().showReviewTab()))
   const panelWidth = createMemo(() => {
     if (!open()) return "0px"
     if (reviewOpen()) return "auto"
@@ -188,7 +188,7 @@ export function SessionSidePanel(props: {
     ]
     if (next.length !== previous.length || next.some((tab, index) => tab !== previous[index])) tabs().setAll(next)
     if (tabs().active()?.startsWith("terminal:") && !ids.includes(tabs().active()!))
-      tabs().setActive(next[0] ?? "review")
+      tabs().setActive(next[0] ?? (reviewTab() ? "review" : undefined))
   })
   const closePanelTab = (tab: string) => {
     if (tab.startsWith("terminal:")) {
@@ -322,11 +322,18 @@ export function SessionSidePanel(props: {
           onCleanup(stop)
         }}
       >
-        <Show when={reviewTab() && props.canReview() && (platform.platform !== "web" || tabs().showReviewTab())}>
+        <Show when={reviewTab() && props.canReview()}>
           <Tabs.Trigger
             value="review"
             id={reviewTabID}
             aria-controls={activeTab() === "review" ? reviewTabPanelID : undefined}
+            onMiddleClick={() => platform.platform === "web" && tabs().close("review")}
+            closeButton={platform.platform === "web" && (
+              <IconButton icon="close-small" variant="ghost" class="h-5 w-5"
+                data-action="workbench-tab-close" aria-label={language.t("common.closeTab")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => tabs().close("review")} />
+            )}
           >
             <div class="flex items-center gap-1.5">
               <Show when={platform.platform === "web"}>
