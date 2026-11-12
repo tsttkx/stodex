@@ -1,5 +1,5 @@
 import { useCommand } from "@/context/command"
-import { createEffect, createMemo, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, createUniqueId, For, on, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/solid-query"
 import type { GlobalSession, StodexClient } from "@stodex-ai/sdk/v2/client"
@@ -19,6 +19,7 @@ import { pathKey } from "@/utils/path-key"
 import { Persist, persisted } from "@/utils/persist"
 import { WebSessionActions } from "./web-session-actions"
 import { Portal } from "solid-js/web"
+import { createMediaQuery } from "@solid-primitives/media"
 
 type HistoryCursor = { cursor: number; cursorID?: string }
 type HistoryPage = { sessions: GlobalSession[]; next: HistoryCursor | undefined }
@@ -500,7 +501,46 @@ function DirectoryHistory(props: {
   const notification = useNotification()
   const id = createUniqueId()
   const [sources, setSources] = createStore<Record<string, DirectoryHistoryPage | undefined>>({})
-  const [state, setState] = createStore({ count: 5 })
+  const [state, setState] = createStore({ count: 5, present: props.expanded })
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)")
+  let content: HTMLDivElement | undefined
+  createEffect(
+    on(
+      () => [props.expanded, reducedMotion()] as const,
+      ([expanded, reduced]) => {
+        const height = content?.getBoundingClientRect().height ?? 0
+        if (expanded) setState("present", true)
+        if (reduced) {
+          setState("present", expanded)
+          return
+        }
+        let animation: Animation | undefined
+        const frame = requestAnimationFrame(() => {
+          const node = content
+          if (!node) return
+          animation = node.animate(
+            [
+              { height: `${height}px`, opacity: expanded ? 0 : 1 },
+              { height: expanded ? `${node.scrollHeight}px` : "0px", opacity: expanded ? 1 : 0 },
+            ],
+            { duration: expanded ? 180 : 150, easing: "cubic-bezier(.2,.7,.3,1)", fill: "both" },
+          )
+          void animation.finished.then(
+            () => {
+              if (!expanded) setState("present", false)
+              animation?.cancel()
+            },
+            () => {},
+          )
+        })
+        onCleanup(() => {
+          cancelAnimationFrame(frame)
+          animation?.cancel()
+        })
+      },
+      { defer: true },
+    ),
+  )
   const histories = createMemo(() => props.paths.flatMap((path) => sources[path] ?? []))
   const loading = () => histories().some((source) => source.loading)
   const failed = () => histories().find((source) => source.failed)
@@ -527,7 +567,11 @@ function DirectoryHistory(props: {
         )}
       </For>
       <Show when={sessions().length || loading() || failed() || props.current || props.project}>
-        <section class="web-history-directory" data-component="web-history-directory" data-directory={props.directory}>
+        <section
+          class="web-history-directory"
+          data-component="web-history-directory"
+          data-directory={props.directory}
+        >
           <div class="web-history-directory-heading">
             <button
               class="web-history-directory-toggle"
@@ -539,7 +583,21 @@ function DirectoryHistory(props: {
               aria-controls={id}
               onClick={props.onToggle}
             >
-              <Icon name="folder" size="small" />
+              <svg
+                class="web-project-folder"
+                data-open={props.expanded}
+                width="16"
+                height="16"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.2"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path class="web-project-folder-back" d="M3 16V4h5l2 2h7v10H3Z" />
+                <path class="web-project-folder-front" d="M3 16 5.5 8h13L16 16H3Z" />
+              </svg>
               <span>
                 {props.project?.name || props.paths[0]?.split(/[\\/]/).filter(Boolean).at(-1) || props.paths[0]}
               </span>
@@ -569,8 +627,15 @@ function DirectoryHistory(props: {
               <Icon name="edit" />
             </button>
           </div>
-          <div id={id} class="web-history-directory-sessions" hidden={!props.expanded}>
-            <Show when={props.expanded}>
+          <div
+            ref={content}
+            id={id}
+            class="web-history-directory-sessions"
+            hidden={!state.present}
+            inert={!props.expanded}
+            aria-hidden={!props.expanded}
+          >
+            <Show when={state.present}>
               <For
                 each={sessions()
                   .slice(0, state.count)
@@ -594,7 +659,7 @@ function DirectoryHistory(props: {
                 )}
               </For>
               <Show when={loading()}>
-                <p class="web-history-message" role="status">
+                <p class="web-history-message">
                   {language.t("common.loading")}
                 </p>
               </Show>

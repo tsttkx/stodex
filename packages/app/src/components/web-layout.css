@@ -281,15 +281,13 @@
     }
   }
   .web-history-directory-sessions {
+    overflow: hidden;
     margin-inline-start: 0;
     padding-bottom: 6px;
     .web-history-session {
       padding-inline-start: 32px;
       font-size: 13px;
       min-height: 30px;
-    }
-    .web-history-row {
-      animation: web-history-reveal 160ms ease-out;
     }
     .web-history-more {
       width: fit-content;
@@ -302,6 +300,15 @@
         color: var(--v2-text-text-base);
       }
     }
+  }
+  .web-project-folder { flex: none; }
+  .web-project-folder-back { transition: opacity 150ms ease; }
+  .web-project-folder-front { opacity: 0; transform: translateY(2px); transition: opacity 150ms ease, transform 180ms ease; }
+  .web-project-folder[data-open="true"] .web-project-folder-back { opacity: .65; }
+  .web-project-folder[data-open="true"] .web-project-folder-front { opacity: 1; transform: translateY(0); }
+  @media (prefers-reduced-motion: reduce) {
+    .web-history-directory-sessions { animation: none !important; }
+    .web-project-folder path { transition: none; }
   }
   .web-history-session:focus-visible,
   .web-session-list button:focus-visible {

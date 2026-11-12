@@ -27,10 +27,14 @@ const paths: Record<string, string> = {
   stop: "M4 4h12v12H4V4Z",
   undo: "M3 8h8a5 5 0 0 1 0 10M7 4 3 8l4 4",
   help: "M8 7a2.3 2.3 0 1 1 3.5 2c-1 .6-1.5 1-1.5 2M10 14h.01M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z",
+  search: "M12.5 12.5 17 17M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z",
 }
 
 const kinds: Record<string, string> = {
   mcp: "mcp",
+  resume: "search",
+  sessions: "search",
+  continue: "search",
   review: "review",
   stats: "usage",
   status: "usage",

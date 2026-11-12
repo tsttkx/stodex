@@ -6,7 +6,7 @@ import { session, sessionID } from "../performance/timeline-stability/fixture"
 import { mockStodexServer } from "../utils/mock-server"
 
 for (const scenario of ["known", "missing model", "unknown usage"] as const) {
-  test(`native context tooltip separates latest context from cumulative tokens (${scenario})`, async ({
+  test(`context popover shows the server report instead of cumulative session tokens (${scenario})`, async ({
     page,
   }, testInfo) => {
     const current = session({
@@ -47,11 +47,38 @@ for (const scenario of ["known", "missing model", "unknown usage"] as const) {
       (url) => url.pathname === `/api/session/${sessionID}/message`,
       (route) => route.fulfill({ json: { data: [...messages].reverse(), cursor: {} } }),
     )
+    await page.route(/\/web\/session\/context(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          categories: [{ name: "Messages", tokens: 33_332, color: "purple_FOR_SUBAGENTS_ONLY" }],
+          totalTokens: 33_332,
+          rawMaxTokens: scenario === "missing model" ? 0 : 272_000,
+          maxTokens: 272_000,
+          percentage: 12.3,
+          gridRows: [],
+          model: "Context fixture",
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+          isAutoCompactEnabled: true,
+          apiUsage:
+            scenario === "unknown usage"
+              ? null
+              : {
+                  input_tokens: 33_332,
+                  output_tokens: 2000,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                },
+        },
+      }),
+    )
     const mutations: string[] = []
     page.on("request", (request) => {
       if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) return
       const pathname = new URL(request.url()).pathname
-      if (pathname === `/api/session/${sessionID}/runtime/open` || pathname === `/web/session/${sessionID}/connect`) return
+      if (pathname === `/api/session/${sessionID}/runtime/open` || pathname === `/web/session/${sessionID}/connect`)
+        return
       mutations.push(`${request.method()} ${pathname}`)
     })
     await page.addInitScript(() =>
@@ -70,23 +97,19 @@ for (const scenario of ["known", "missing model", "unknown usage"] as const) {
       }
       const indicator = page.getByRole("button", { name: "View context usage", exact: true })
       await expect(indicator).toBeVisible()
-      await indicator.hover()
-      const tooltip = page.locator(".web-composer-context-tooltip")
-      await expect(tooltip).toBeVisible()
-      await expect(tooltip).toContainText(scenario === "known" ? "12% used" : "— used")
-      await expect(tooltip).toContainText(`Used ${scenario === "unknown usage" ? "—" : "33.3k"} tokens, of ${scenario === "known" ? "272k" : "—"}`)
-      await expect(tooltip).not.toContainText("165%")
-      if (!reload)
-        await testInfo.attach(`context-tooltip-${scenario}`, {
-          body: await tooltip.screenshot(),
-          contentType: "image/png",
-        })
-      await page.mouse.move(0, 0)
       await indicator.click()
-      const panel = page.getByRole("tabpanel").filter({ hasText: "Total Tokens" })
-      await expect(panel.getByText("Total Cost", { exact: true }).locator("..")).toHaveText("Total Cost$1.25")
-      await expect(panel.getByText("Total Tokens", { exact: true }).locator("..")).toHaveText("Total Tokens447.7k")
-      await indicator.click()
+      const popup = page.locator(".web-context-popover")
+      await expect(popup).toBeVisible()
+      await expect(popup).toContainText(scenario === "missing model" ? "—" : "12.3%")
+      await expect(popup.locator(".web-context-total")).toContainText(
+        `33.3k / ${scenario === "missing model" ? "—" : "272k"}`,
+      )
+      await expect(popup).not.toContainText("447.7k")
+      await expect(popup.getByRole("slider")).toHaveCount(0)
+      await testInfo.attach(`context-popover-${scenario}`, { body: await popup.screenshot(), contentType: "image/png" })
+      await page.keyboard.press("Escape")
+      await expect(popup).toBeHidden()
+      await expect(indicator).toBeFocused()
     }
     expect(mutations).toEqual([])
   })

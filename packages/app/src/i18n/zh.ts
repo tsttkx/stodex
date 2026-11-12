@@ -3,6 +3,16 @@ import { dict as en } from "./en"
 type Keys = keyof typeof en
 
 export const dict = {
+  "web.command.terminalOnly": "{{command}} 仅适用于终端，无法在 Web 中使用。",
+  "web.context.estimated": "分类占比为估算值",
+  "web.context.mcp": "连接器及 MCP",
+  "web.context.messages": "对话消息",
+  "web.context.other": "其他上下文",
+  "web.context.skills": "技能",
+  "web.context.system": "系统提示词",
+  "web.context.tools": "工具及子智能体",
+  "web.context.usage": "上下文用量",
+  "web.context.used": "已使用",
   "web.link.open": "打开",
   "web.changes.editedFile": "已编辑 {{file}}",
   "web.changes.editedFiles": "已编辑 {{count}} 个文件",

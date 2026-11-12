@@ -86,7 +86,7 @@ import { WebCompactionProgressView } from "@/components/web-compaction"
 import { parseWebModelCommand, resolveWebModel } from "@/utils/web-model-command"
 import { webSessionRuntime } from "@/utils/web-session-runtime"
 import { parseWebLocalCommand } from "@stodex-ai/schema/web-local-command"
-import { webSlashCatalog } from "@/utils/web-slash-catalog"
+import { isTerminalSlashCommand, webSlashCatalog } from "@/utils/web-slash-catalog"
 import { parseWebSessionCopy } from "@/utils/web-session-copy"
 import { formatServerError } from "@/utils/server-errors"
 
@@ -749,6 +749,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         keybind: opt.keybind,
         type: "builtin" as const,
         disabled: opt.disabled,
+        hidden: opt.hidden,
         onSlash: opt.onSlash,
       })),
   )
@@ -759,6 +760,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         text === `/${item.trigger}` ||
         ((item.disabled || item.onSlash) && trigger?.toLowerCase() === item.trigger.toLowerCase()),
     )
+  }
+  const terminalSlashCommand = (text: string) => {
+    const trigger = /^\/(\S+)(?:\s|$)/.exec(text)?.[1]
+    if (!trigger || !isTerminalSlashCommand({
+      trigger,
+      source: sync().data.command.find(item => item.name.toLowerCase() === trigger.toLowerCase())?.source,
+    })) return
+    return trigger
   }
   const catalogPending = () => {
     if (platform.platform !== "web" || stopping()) return false
@@ -780,7 +789,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const slashCommands = createMemo<SlashCommand[]>(() => {
-    const builtin = builtinSlashCommands().filter((opt) => !opt.disabled)
+    const builtin = builtinSlashCommands().filter((opt) => !opt.disabled && !opt.hidden)
 
     const custom = sync()
       .data.command.filter((cmd) => cmd.name !== "skills" || !builtin.some((item) => item.trigger === "skills"))
@@ -1407,6 +1416,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       .map((part) => ("content" in part ? part.content : ""))
       .join("")
       .trim()
+    const terminalCommand = platform.platform === "web" && store.mode === "normal" ? terminalSlashCommand(text) : undefined
+    if (terminalCommand) {
+      event.preventDefault()
+      showToast({ title: language.t("web.command.terminalOnly", { command: `/${terminalCommand}` }) })
+      return
+    }
     const modelCommand = platform.platform === "web" && store.mode === "normal" ? parseWebModelCommand(text) : undefined
     if (modelCommand) {
       event.preventDefault()
@@ -1651,7 +1666,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         .map((part) => ("content" in part ? part.content : ""))
         .join("")
         .trim()
-      if (parseWebLocalCommand(text) || parseWebSessionCopy(text) || builtinSlashCommand(text)) {
+      if (parseWebLocalCommand(text) || parseWebSessionCopy(text) || builtinSlashCommand(text) || terminalSlashCommand(text)) {
         event.preventDefault()
         if (!event.repeat) void handleSubmit(event)
         return
@@ -1906,7 +1921,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     role="textbox"
                     aria-multiline="true"
                     aria-label={designPlaceholder()}
-                    contenteditable={directoryReady()}
+                    contenteditable={platform.platform === "web" ? prompt.ready() : !props.disabled}
                     autocapitalize={store.mode === "normal" ? "sentences" : "off"}
                     autocorrect={store.mode === "normal" ? "on" : "off"}
                     spellcheck={store.mode === "normal"}
@@ -2183,7 +2198,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   role="textbox"
                   aria-multiline="true"
                   aria-label={placeholder()}
-                  contenteditable={directoryReady()}
+                  contenteditable={platform.platform === "web" ? prompt.ready() : !props.disabled}
                   autocapitalize={store.mode === "normal" ? "sentences" : "off"}
                   autocorrect={store.mode === "normal" ? "on" : "off"}
                   spellcheck={store.mode === "normal"}

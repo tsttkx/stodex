@@ -43,6 +43,12 @@ test("project headings use the compact reference style and reserve selection for
   await expect(current).toHaveCSS("font-size", "13px")
   await expect(current).toHaveCSS("min-height", "32px")
   await current.click()
+  await expect(current.locator(".web-project-folder")).toHaveAttribute("data-open", "true")
+  expect(
+    await page
+      .locator(`#${await current.getAttribute("aria-controls")}`)
+      .evaluate((el) => el.getAnimations().map((animation) => animation.effect?.getTiming().duration)),
+  ).toContain(180)
   const child = current
     .locator('xpath=ancestor::*[@data-component="web-history-directory"]')
     .locator(".web-history-directory-sessions .web-history-session")
@@ -51,6 +57,8 @@ test("project headings use the compact reference style and reserve selection for
   await expect(child).toHaveCSS("line-height", "20px")
   await expect.poll(async () => Math.round((await child.boundingBox())!.height)).toBe(30)
   await current.click()
+  await expect(current.locator(".web-project-folder")).toHaveAttribute("data-open", "false")
+  await expect(child).toBeHidden()
   const other = page.locator('[data-action="history-directory-toggle"]').filter({ hasText: names[1] })
   await other.hover()
   await expect(other).toHaveCSS("background-color", appearance.background)
@@ -85,6 +93,28 @@ test("hovering a history title never intercepts an adjacent session click", asyn
   await link(page, 2).click()
   await expect(page).toHaveURL(href(sessions[2].id))
 })
+
+for (const reduced of [false, true]) {
+  test(`project motion finishes cleanly after rapid toggles with reduced motion ${reduced}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: reduced ? "reduce" : "no-preference" })
+    await setup(page)
+    await page.locator('[data-action="history-projects"]').click()
+    const toggle = page.locator('[data-action="history-directory-toggle"][data-active="true"]')
+    const group = toggle.locator('xpath=ancestor::*[@data-component="web-history-directory"]')
+    for (const open of [true, false, true, false, true, false]) {
+      await toggle.click()
+      await expect(toggle).toHaveAttribute("aria-expanded", String(open))
+    }
+    await expect(group.locator(".web-history-directory-sessions .web-history-session")).toHaveCount(0)
+    await toggle.click()
+    const child = group.locator(".web-history-directory-sessions .web-history-session").first()
+    await expect(child).toBeVisible()
+    if (reduced)
+      expect(await group.locator(".web-history-directory-sessions").evaluate((el) => el.getAnimations().length)).toBe(0)
+    await child.click()
+    await expect(page.locator('[data-component="prompt-input"]')).toBeEditable()
+  })
+}
 
 test("history titles and selected working directories stay distinct when projects share the global ID", async ({
   page,

@@ -1,7 +1,39 @@
 import { describe, expect, test } from "bun:test"
-import { webSlashCatalog } from "./web-slash-catalog"
+import { isTerminalSlashCommand, webSlashCatalog } from "./web-slash-catalog"
 
 describe("Web slash catalog", () => {
+  test("terminal controls are excluded while real Web actions and namespaced plugin commands remain", () => {
+    const names = [
+      "exit",
+      "quit",
+      "terminal-setup",
+      "statusline",
+      "vim",
+      "color",
+      "heapdump",
+      "ide",
+      "session",
+      "remote",
+      "fast",
+      "usage",
+      "output-style",
+    ]
+    for (const trigger of names) expect(isTerminalSlashCommand({ trigger })).toBe(true)
+    const commands = [...names, "terminal", "bg", "mcp", "init", "batch", "plugin:statusline"].map((trigger) => ({
+      trigger,
+      type: "custom" as const,
+    }))
+    expect(webSlashCatalog(commands).map((row) => row.trigger)).toEqual([
+      "terminal",
+      "bg",
+      "mcp",
+      "init",
+      "batch",
+      "plugin:statusline",
+    ])
+    expect(isTerminalSlashCommand({ trigger: "statusline", source: "skill" })).toBe(false)
+    expect(isTerminalSlashCommand({ trigger: "statusline", source: "mcp" })).toBe(false)
+  })
   test("CLI canonical commands and aliases occupy one searchable row", async () => {
     const source = await Bun.file(new URL("../../../tui/src-ink/claude-command-catalog.ts", import.meta.url)).text()
     const catalog = [...source.matchAll(/name:\s*"([^"]+)"(?:,\s*aliases:\s*(\[[^\]]*\]))?/g)].map((match) => ({
@@ -35,5 +67,13 @@ describe("Web slash catalog", () => {
   })
   test("an alias without an available canonical handler is not dropped", () => {
     expect(webSlashCatalog([{ trigger: "new", type: "builtin" }]).map((row) => row.trigger)).toEqual(["new"])
+  })
+  test("session search aliases share one row and remain searchable", () => {
+    const rows = webSlashCatalog(
+      ["resume", "sessions", "continue"].map((trigger) => ({ trigger, type: "builtin" as const })),
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0].trigger).toBe("resume")
+    expect(rows[0].aliases.split(" ")).toEqual(["continue", "sessions"])
   })
 })

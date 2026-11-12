@@ -2382,7 +2382,7 @@ export default function Page() {
             <div
               class="contents"
               data-component="session-composer-availability"
-              inert={platform.platform === "web" && (!directoryReady() || !prompt.ready())}
+              inert={platform.platform === "web" && !prompt.ready()}
               aria-busy={!directoryReady() || !prompt.ready()}
             >
               <Show when={platform.platform === "web" && newSessionDesign() && params.id}>

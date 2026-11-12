@@ -57,6 +57,50 @@ async function submit(page: Page, text: string, action: "Send" | "Enter") {
   if (action === "Enter") await editor.press("Enter")
 }
 
+test("terminal-only commands are hidden and manual submission cannot become a model prompt", async ({ page }) => {
+  const writes = await setup(page, false)
+  const names = [
+    "exit",
+    "quit",
+    "terminal-setup",
+    "statusline",
+    "vim",
+    "color",
+    "heapdump",
+    "ide",
+    "session",
+    "remote",
+    "fast",
+    "usage",
+    "output-style",
+  ]
+  await page.route(/\/command(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: [...names, "project-command"].map((name) => ({
+        name,
+        description: "Server command",
+        template: "$ARGUMENTS",
+        source: "command",
+      })),
+    }),
+  )
+  await page.reload()
+  const editor = page.locator('[data-component="prompt-input"]')
+  await expect(editor).toBeEditable()
+  await editor.fill("/")
+  await expect(page.locator('[data-slash-id="custom.project-command"]')).toBeVisible()
+  for (const name of names) await expect(page.locator(`[data-slash-id="custom.${name}"]`)).toHaveCount(0)
+  for (const action of ["Enter", "Send"] as const)
+    for (const name of names) {
+      await submit(page, `/${name}`, action)
+      await expect(
+        page.getByText(`/${name} is a CLI-only command and is not available in Web.`, { exact: true }).last(),
+      ).toBeVisible()
+      await expect(editor).toHaveText(`/${name}`)
+    }
+  expect(writes).toEqual([])
+})
+
 for (const action of ["Send", "Enter"] as const) {
   for (const draft of [false, true]) {
     test(`disabled commands through ${action} retain their identity in ${draft ? "a fresh draft" : "an empty saved session"}`, async ({
