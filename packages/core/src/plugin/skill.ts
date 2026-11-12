@@ -5,8 +5,15 @@ export * as SkillPlugin from "./skill"
 import { define } from "./internal"
 import { Effect } from "effect"
 import customizeStodexContent from "./skill/customize-stodex.md" with { type: "text" }
+import computerControl from "./skill/computer-control/SKILL.md" with { type: "text" }
 import ultracodeContent from "./skill/ultracode.md" with { type: "text" }
 
+export const ComputerControl = {
+  name: "computer-control",
+  description: "Use to inspect and operate visible Windows and macOS applications through the computer-control MCP.",
+  location: "/builtin/computer-control/SKILL.md",
+  content: computerControl.slice(computerControl.indexOf("---", 3) + 3).trim(),
+}
 export const CustomizeStodexContent = customizeStodexContent
 export const UltracodeContent = ultracodeContent
 export const UltracodeDescription =
@@ -16,6 +23,7 @@ export const Plugin = define({
   id: "skill",
   effect: Effect.fn(function* (ctx) {
     yield* ctx.skill.transform((draft) => {
+      if (["win32", "darwin"].includes(process.platform)) draft.source({ type: "embedded", skill: ComputerControl })
       draft.source({
         type: "embedded",
         skill: {

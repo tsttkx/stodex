@@ -315,6 +315,7 @@ const layer = Layer.effect(
           location: "<built-in>",
           content: CUSTOMIZE_STODEX_SKILL_BODY,
         }
+        if (["win32", "darwin"].includes(process.platform)) s.skills[SkillPlugin.ComputerControl.name] = { ...SkillPlugin.ComputerControl, location: "<built-in>" }
         s.skills[ULTRACODE_SKILL_NAME] = {
           name: ULTRACODE_SKILL_NAME,
           description: ULTRACODE_SKILL_DESCRIPTION,

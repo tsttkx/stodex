@@ -20,7 +20,7 @@ import { SettingsSkills } from "./skills"
 export type WebCapabilityScope = { directory: string; client: StodexClient; sync: ServerSync; current?: () => boolean }
 
 export function SettingsCapabilities(props: {
-  kind: "skills" | "mcp"
+  kind: "skills" | "mcp" | "computer-control"
   sessionID?: string
   capabilityScope?: WebCapabilityScope
 }) {
@@ -93,7 +93,7 @@ export function SettingsCapabilities(props: {
     owner.sync.child(owner.directory)[1]("command", commands.data ?? [])
   }
   const [mcp, mcpActions] = createResource(
-    () => props.kind === "mcp" && client(),
+    () => props.kind !== "skills" && (props.kind === "mcp" || !!directory()) && client(),
     async (current) => {
       const response = await current.mcp.status({}, options)
       return response.data ?? {}
@@ -101,19 +101,19 @@ export function SettingsCapabilities(props: {
   )
   const resource = () => (props.kind === "skills" ? skills : mcp)
   const refresh = () => (props.kind === "skills" ? skillActions.refetch() : mcpActions.refetch())
-  const toggle = async (name: string) => {
+  const toggle = async (name: string, requested?: "enable" | "disable") => {
     const status = mcp()?.[name]
     if (!current() || !directory() || !status || state.pending.includes(name)) return
     const owner = client()
     const action: WebMcpAction = {
-      action:
+      action: requested ?? (
         status.status === "connected"
           ? "disable"
           : status.status === "needs_auth"
             ? "authenticate"
             : status.status === "disabled"
               ? "enable"
-              : "reconnect",
+              : "reconnect"),
       target: name,
     }
     const refreshOwner = async () => {
@@ -159,6 +159,36 @@ export function SettingsCapabilities(props: {
     return status
   }
 
+  if (props.kind === "computer-control") {
+    const desktop = () => mcp.error ? undefined : mcp()?.["computer-control"]
+    return (
+      <>
+        <div class="settings-v2-tab-header"><h2 class="settings-v2-tab-title">{language.t("settings.computer.title")}</h2></div>
+        <div class="settings-v2-tab-body computer-settings" data-component="settings-computer-control">
+          <section class="computer-control-panel">
+            <SettingsRowV2 title={language.t("settings.computer.enable")} description={language.t("settings.computer.scope")}>
+              <Switch hideLabel checked={!!desktop() && desktop()?.status !== "disabled"}
+                disabled={!directory() || !desktop() || mcp.loading || state.pending.includes("computer-control")}
+                onChange={(checked) => void toggle("computer-control", checked ? "enable" : "disable")}>{language.t("settings.computer.enable")}</Switch>
+            </SettingsRowV2>
+            <p class="computer-connection" role="status" data-connected={desktop()?.status === "connected"}>
+              <span aria-hidden="true" />
+              {!directory() ? language.t("web.skills.chooseDirectory")
+                : mcp.loading ? language.t("common.loading") : mcp.error ? language.t("common.requestFailed")
+                : desktop() ? statusLabel(desktop()!.status) : language.t("settings.computer.unavailable")}
+            </p>
+          </section>
+          <section class="computer-capability"><h3>{language.t("settings.computer.windows")}</h3>
+            <p>{language.t("settings.computer.windows.description")}</p></section>
+          <section class="computer-capability"><h3>{language.t("settings.computer.controls")}</h3>
+            <p>{language.t("settings.computer.controls.description")}</p></section>
+          <section class="computer-capability"><h3>{language.t("settings.computer.skill")}</h3>
+            <code>computer-control</code><p>{language.t("settings.computer.skill.description")}</p></section>
+          <p class="computer-permissions">{language.t("settings.computer.macPermissions")}</p>
+        </div>
+      </>
+    )
+  }
   return (
     <>
       <div class="settings-v2-tab-header flex items-center justify-between gap-4">

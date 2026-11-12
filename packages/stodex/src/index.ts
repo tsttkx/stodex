@@ -5,6 +5,9 @@ import { InstallationVersion } from "@stodex-ai/core/installation/version"
 const args = process.argv.slice(2)
 if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
   process.stdout.write(InstallationVersion + "\n")
+} else if (args.length === 2 && args[0] === "mcp" && args[1] === "computer-control") {
+  const { serveComputerControl } = await import("./mcp/computer-control")
+  await serveComputerControl()
 } else {
   // Bun chooses the JSX transform when the process starts. Changing NODE_ENV
   // inside the UI loader mixes jsxDEV calls with production React after a

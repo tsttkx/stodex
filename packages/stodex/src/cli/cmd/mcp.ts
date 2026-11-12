@@ -101,6 +101,14 @@ export const McpCommand = cmd({
   describe: "manage MCP (Model Context Protocol) servers",
   builder: (yargs) =>
     yargs
+      .command(cmd({
+        command: "computer-control",
+        describe: "serve Windows and macOS computer control over MCP stdio",
+        handler: async () => {
+          const { serveComputerControl } = await import("../../mcp/computer-control")
+          await serveComputerControl()
+        },
+      }))
       .command(McpAddCommand)
       .command(McpListCommand)
       .command(McpAuthCommand)

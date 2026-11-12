@@ -917,6 +917,18 @@ const layer = Layer.effect(
           result.compaction = { ...result.compaction, prune: false }
         }
 
+        const desktop = result.mcp?.["computer-control"]
+        if (["win32", "darwin"].includes(process.platform) && (!desktop || !("type" in desktop))) {
+          const source = typeof STODEX_SOURCE_CLI === "string" ? pathToFileURL(STODEX_SOURCE_CLI) : import.meta.url
+          const bundled = /[\\/](?:\$bunfs|~BUN)[\\/]/.test(import.meta.url)
+          const command = bundled ? [process.execPath] : [
+            process.execPath, "run", "--conditions=browser", fileURLToPath(new URL(
+              typeof STODEX_SOURCE_CLI === "string" ? "./index.ts" : "../index.ts", source,
+            )),
+          ]
+          result.mcp = { ...result.mcp, "computer-control": { type: "local", command: [...command, "mcp", "computer-control"], enabled: desktop?.enabled === true } }
+        }
+
         return {
           config: result,
           directories,

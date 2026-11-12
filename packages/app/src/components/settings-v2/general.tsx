@@ -5,7 +5,6 @@ import { SelectV2 } from "@stodex-ai/ui/v2/select-v2"
 import { Switch } from "@stodex-ai/ui/v2/switch-v2"
 import { TextInputV2 } from "@stodex-ai/ui/v2/text-input-v2"
 import { useTheme, type ColorScheme } from "@stodex-ai/ui/theme/context"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
 import { permissionModes } from "@/context/permission-mode"
@@ -90,7 +89,6 @@ export const SettingsGeneralV2: Component<{
   const language = useLanguage()
   const permission = usePermission()
   const platform = usePlatform()
-  const dialog = useDialog()
   const settings = useSettings()
   const serverSync = useServerSync()
   const serverSdk = useServerSDK()
@@ -364,26 +362,6 @@ export const SettingsGeneralV2: Component<{
           </div>
         </SettingsRowV2>
 
-        <SettingsRowV2
-          title={language.t("settings.general.row.newLayoutDesigns.title")}
-          description={language.t("settings.general.row.newLayoutDesigns.description")}
-        >
-          <div data-action="settings-new-layout-designs">
-            <Switch
-              hideLabel
-              checked={settings.general.newLayoutDesigns()}
-              onChange={(checked) => {
-                settings.general.setNewLayoutDesigns(checked)
-                if (checked) return
-                void import("@/components/dialog-settings").then((module) => {
-                  dialog.show(() => <module.DialogSettings />)
-                })
-              }}
-            >
-              {language.t("settings.general.row.newLayoutDesigns.title")}
-            </Switch>
-          </div>
-        </SettingsRowV2>
 
         <Show when={mobile() && import.meta.env.VITE_STODEX_CHANNEL !== "prod"}>
           <SettingsRowV2

@@ -2592,6 +2592,12 @@ export default function Page() {
                     if (root) scheduleScrollState(root)
                   }}
                   userMessages={visibleUserMessages()}
+                  promptLabel={line}
+                  loadEarlierPrompts={loadOlder}
+                  onSelectPrompt={message => {
+                    autoScroll.pause(true)
+                    scrollToMessage(message, "instant")
+                  }}
                   setHistoryAnchor={(handlers) => {
                     captureHistoryAnchor = handlers.capture
                     restoreHistoryAnchor = handlers.restore

@@ -1,0 +1,76 @@
+// Executed by macOS /usr/bin/osascript, JavaScript for Automation.
+ObjC.import("Foundation")
+ObjC.import("CoreGraphics")
+
+function optionalAttribute(read) {
+  try { return read() } catch (error) {
+    // Some AX roles do not publish a name, description, or subrole.
+    if (error.errorNumber === -1728 || error.errorNumber === -1700) return null
+    throw error
+  }
+}
+
+function run() {
+  const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+  const input = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)))
+  const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17, 0)).filter(w =>
+    w.kCGWindowLayer === 0 && w.kCGWindowOwnerPID > 0 && w.kCGWindowNumber > 0 &&
+    w.kCGWindowBounds.Width > 1 && w.kCGWindowBounds.Height > 1)
+  const key = w => w.kCGWindowOwnerPID + ":" + w.kCGWindowNumber
+  if (input.operation === "list_windows") {
+    return JSON.stringify(windows.map(w => ({ window: key(w), title: w.kCGWindowName || w.kCGWindowOwnerName })))
+  }
+  const target = windows.find(w => key(w) === input.window)
+  if (!target) throw Error("The window is no longer visible. List windows again.")
+  if (input.operation === "capture_window") {
+    if (!$.CGPreflightScreenCaptureAccess() && !$.CGRequestScreenCaptureAccess()) throw Error("Allow Screen Recording for the Stodex host in System Settings > Privacy & Security.")
+    return JSON.stringify(target.kCGWindowNumber)
+  }
+
+  const events = Application("System Events")
+  if (!events.uiElementsEnabled()) throw Error("Allow Accessibility for the Stodex host in System Settings > Privacy & Security.")
+  const app = events.applicationProcesses.whose({ unixId: target.kCGWindowOwnerPID })[0]
+  const bounds = target.kCGWindowBounds
+  const matches = app.windows().filter(w => {
+    const origin = w.position(), size = w.size()
+    return Math.abs(origin[0] - bounds.X) <= 2 && Math.abs(origin[1] - bounds.Y) <= 2 &&
+      Math.abs(size[0] - bounds.Width) <= 2 && Math.abs(size[1] - bounds.Height) <= 2 &&
+      (!target.kCGWindowName || w.name() === target.kCGWindowName)
+  })
+  if (matches.length !== 1) throw Error("The accessible window could not be identified uniquely. Inspect the desktop again.")
+  const queue = [{ node: matches[0], path: "0" }]
+  const controls = []
+  let truncated = false
+  for (let i = 0; i < queue.length; i++) {
+    const entry = queue[i], node = entry.node
+    const role = node.role(), subrole = optionalAttribute(() => node.subrole())
+    if (subrole === "AXSecureTextField") continue
+    const name = optionalAttribute(() => node.name()) || optionalAttribute(() => node.description()) || ""
+    // Validate identity as well as the AX child path before acting on a refreshed view.
+    const identity = role + "|" + subrole + "|" + name
+    let fingerprint = 0
+    for (let n = 0; n < identity.length; n++) fingerprint = (fingerprint * 31 + identity.charCodeAt(n)) | 0
+    const control = entry.path + "." + (fingerprint >>> 0)
+    if (input.operation === "inspect_window") controls.push({ control, role, name, enabled: node.enabled() })
+    else if (control === input.control) {
+      if (!node.enabled()) throw Error("The control is disabled.")
+      if (input.operation === "set_text") {
+        if (["AXTextField", "AXTextArea", "AXComboBox"].indexOf(role) < 0) throw Error("This control is not an editable text field.")
+        node.attributes.byName("AXValue").value = input.text
+      } else if (input.operation === "click_control") {
+        node.actions.byName("AXPress").perform()
+      } else throw Error("Unknown operation.")
+      return JSON.stringify({ completed: true })
+    }
+    if (queue.length === 400) { truncated = true; continue }
+    if (input.operation !== "inspect_window" && input.control.indexOf(entry.path + ".") !== 0) continue
+    const children = node.uiElements()
+    for (let j = 0; j < children.length; j++) {
+      if (input.operation !== "inspect_window" && input.control.indexOf(entry.path + "." + j + ".") !== 0) continue
+      if (queue.length === 400) { truncated = true; break }
+      queue.push({ node: children[j], path: entry.path + "." + j })
+    }
+  }
+  if (input.operation !== "inspect_window") throw Error("Control changed. Inspect the window again.")
+  return JSON.stringify({ controls, truncated })
+}

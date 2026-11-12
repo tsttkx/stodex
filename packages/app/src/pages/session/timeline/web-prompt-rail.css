@@ -1,0 +1,179 @@
+[data-component="web-layout"] [data-component="session-panel"] {
+  position: relative;
+}
+.web-prompt-rail-host {
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  pointer-events: none;
+  container: prompt-rail / inline-size;
+  --rail-left: 16px;
+}
+.web-prompt-rail,
+.web-prompt-preview {
+  display: none;
+}
+@container prompt-rail (min-width: 832px) {
+  .web-prompt-rail {
+    display: block;
+    position: absolute;
+    left: var(--rail-left);
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: auto;
+  }
+  .web-prompt-preview {
+    display: block;
+    position: absolute;
+    left: calc(var(--rail-left) + 36px);
+    transform: translateY(-50%);
+    width: 320px;
+    max-width: calc(100% - 64px);
+    padding: 8px;
+    border-radius: 12px;
+    background: var(--surface-raised-stronger-non-alpha);
+    color: var(--text-strong);
+    box-shadow:
+      0 0 0 0.5px var(--border-weak-base),
+      0 6px 16px rgb(0 0 0 / 10%);
+    font-size: 13px;
+    line-height: 20px;
+    pointer-events: auto;
+  }
+}
+.web-prompt-ticks {
+  width: 36px;
+  max-height: min(70vh, 40rem);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.web-prompt-ticks[data-fade-start] {
+  --start-color: transparent;
+  --start-length: 40px;
+}
+.web-prompt-ticks[data-fade-end] {
+  --end-color: transparent;
+  --end-length: 40px;
+}
+.web-prompt-ticks:is([data-fade-start], [data-fade-end]) {
+  mask-image: linear-gradient(
+    to bottom,
+    var(--start-color, black),
+    black var(--start-length, 0px),
+    black calc(100% - var(--end-length, 0px)),
+    var(--end-color, black)
+  );
+}
+.web-prompt-ticks button {
+  display: flex;
+  align-items: center;
+  width: 36px;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  outline-offset: -1px;
+}
+.web-prompt-ticks button > span {
+  --extension: 0;
+  display: flex;
+  align-items: center;
+  width: 26px;
+  height: 2px;
+  position: relative;
+  color: var(--text-weak);
+  opacity: 0.4;
+}
+.web-prompt-ticks i,
+.web-prompt-ticks [data-bookmark] > span::after {
+  background: currentColor;
+  transition: transform 160ms
+    linear(0, 0.398 10%, 0.682 20%, 0.843 30%, 0.925 40%, 0.972 50%, 1.004 60%, 1.008 70%, 1.003 80%, 1);
+}
+.web-prompt-ticks i {
+  width: 26px;
+  height: 2px;
+  transform-origin: left;
+  transform: scaleX(calc(0.2308 + 0.7692 * var(--extension)));
+}
+.web-prompt-ticks [data-bookmark] > span::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  transform: translateX(calc(20px * var(--extension)));
+}
+.web-prompt-ticks [aria-current] > span {
+  color: var(--text-strong);
+  opacity: 0.6;
+}
+.web-prompt-ticks [data-bookmark] > span {
+  opacity: 1;
+}
+.web-prompt-ticks
+  :is(button:has(+ button + button + [data-preview]), [data-preview] + button + button + button)
+  > span {
+  --extension: 0.2;
+}
+.web-prompt-ticks :is(button:has(+ button + [data-preview]), [data-preview] + button + button) > span {
+  --extension: 0.4;
+}
+.web-prompt-ticks :is(button:has(+ [data-preview]), [data-preview] + button) > span {
+  --extension: 0.7;
+}
+.web-prompt-ticks [data-preview] > span {
+  --extension: 1;
+  color: var(--text-strong);
+  opacity: 1;
+}
+.web-prompt-preview-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.web-prompt-preview-heading strong {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.web-prompt-preview-heading button {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--text-weak);
+  cursor: pointer;
+}
+.web-prompt-preview-heading svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  fill: none;
+}
+.web-prompt-preview-heading button[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+.web-prompt-excerpt {
+  margin-top: 4px;
+  color: var(--text-weak);
+  line-height: 21px;
+  max-height: 63px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .web-prompt-ticks i,
+  .web-prompt-ticks [data-bookmark] > span::after {
+    transition: none;
+  }
+}

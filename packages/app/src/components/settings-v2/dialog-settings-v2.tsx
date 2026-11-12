@@ -97,6 +97,13 @@ export const DialogSettings: Component<{
                       {language.t("settings.models.title")}
                     </TabsV2.Trigger>
                     <Show when={platform.platform === "web"}>
+                      <TabsV2.Trigger value="computer-control">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                          <rect x="3" y="4" width="18" height="13" rx="3" />
+                          <path d="M12 17v3m-4 0h8" />
+                        </svg>
+                        {language.t("settings.computer.title")}
+                      </TabsV2.Trigger>
                       <TabsV2.Trigger value="skills">
                         <Icon name="code" />
                         {language.t("web.skills.title")}
@@ -132,6 +139,9 @@ export const DialogSettings: Component<{
           <SettingsModelsV2 />
         </TabsV2.Content>
         <Show when={platform.platform === "web"}>
+          <TabsV2.Content value="computer-control" class="settings-v2-panel">
+            <SettingsCapabilities kind="computer-control" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />
+          </TabsV2.Content>
           <TabsV2.Content value="skills" class="settings-v2-panel">
             <SettingsCapabilities kind="skills" sessionID={props.sessionID} capabilityScope={props.capabilityScope} />
           </TabsV2.Content>

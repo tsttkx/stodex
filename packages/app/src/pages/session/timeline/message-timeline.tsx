@@ -86,6 +86,7 @@ import { revertedMessageIDs, visibleRevertParts } from "@/utils/session-revert"
 import { MessageComment, SummaryDiff, TimelineRow, TimelineRowMap } from "./rows"
 import { filterVirtualIndexes } from "./virtual-items"
 import { observeTimelineOffset } from "./observe-offset"
+import { WebPromptRail } from "./web-prompt-rail"
 import { WebContextGroup, WebImageActivity, WebProcessGroup, WebThinkingStep, WebToolStep } from "./web-process-group"
 import { isWebCompactionContext, isWebMemoryNotification, webMemoryUpdate } from "./web-process-rows"
 import { partTextKey } from "@stodex-ai/session-ui/message-part-text"
@@ -324,6 +325,9 @@ export function MessageTimeline(props: {
   centered: boolean
   setContentRef: (el: HTMLDivElement) => void
   userMessages: UserMessage[]
+  promptLabel: (id: string) => string
+  onSelectPrompt: (message: UserMessage) => void
+  loadEarlierPrompts: () => Promise<void>
   anchor: (id: string) => string
   setRevealMessage?: (fn: (id: string) => void) => void
   setScrollToEnd?: (fn: () => void) => void
@@ -427,6 +431,14 @@ export function MessageTimeline(props: {
   const messageRowIndex = projection.messageRowIndex
   const timelineRowByKey = projection.rowByKey
   const timelineRows = projection.rows
+  const railMessages = createMemo(() => props.userMessages.filter(message => {
+    const parts = sync().data.part[message.id] ?? []
+    return parts.some(part => part.type === "file" || part.type === "text" && !part.synthetic && !part.ignored)
+      && !webTaskNotification(message, parts)
+  }))
+  const [readingTurns, setReadingTurns] = createSignal<string[]>([], {
+    equals: (before, after) => before.length === after.length && before.every((id, index) => id === after[index]),
+  })
 
   let prependAnchor: { key: string; offset: number } | undefined
   let prependAnchorFrame: number | undefined
@@ -506,6 +518,17 @@ export function MessageTimeline(props: {
     },
     getScrollElement: () => listRoot() ?? null,
     observeElementOffset: observeTimelineOffset,
+    onChange: instance => {
+      const range = instance.range
+      if (!webLayout() || !range) return
+      const ids: string[] = []
+      const rows = timelineRows()
+      for (let index = range.startIndex; index <= range.endIndex; index++) {
+        const row = rows[index]
+        if (row && "userMessageID" in row && row.userMessageID !== ids.at(-1)) ids.push(row.userMessageID)
+      }
+      setReadingTurns(ids)
+    },
     initialOffset: () => (props.shouldAnchorBottom() ? Number.MAX_SAFE_INTEGER : 0),
     initialMeasurementsCache: initialMeasurements,
     estimateSize: () => timelineFallbackItemSize,
@@ -2050,6 +2073,20 @@ export function MessageTimeline(props: {
   const openedWithHistory = webLayout() && !!sessionID() && sync().session.history.more(sessionID()!)
   return (
     <div data-component="session-timeline" data-fill-history={openedWithHistory || undefined} class="relative w-full h-full min-w-0">
+      <Show when={webLayout() && railMessages().length > 0 && listRoot()?.closest<HTMLElement>('[data-component="session-panel"]')}>{panel =>
+        <Portal mount={panel()}><WebPromptRail session={sessionID()!} messages={railMessages()}
+          active={readingTurns()} current={props.shouldAnchorBottom() ? railMessages().at(-1)?.id : readingTurns()[0]}
+          label={props.promptLabel} select={props.onSelectPrompt}
+          more={!!sessionID() && sync().session.history.more(sessionID()!)} loadEarlier={props.loadEarlierPrompts}
+          excerpt={id => {
+            for (const reply of assistantMessagesByParent().get(id) ?? []) {
+              for (const part of getMsgParts(reply.id)) {
+                if (part.type === "text" && !part.synthetic && !part.ignored && part.text.trim()) return part.text.trim().slice(0, 1000)
+              }
+            }
+            return ""
+          }} /></Portal>
+      }</Show>
       <div
         data-slot="session-jump-to-latest"
         class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-all duration-200 ease-out"

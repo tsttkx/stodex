@@ -6,7 +6,6 @@ import { Switch } from "@stodex-ai/ui/switch"
 import { TextField } from "@stodex-ai/ui/text-field"
 import { Tooltip } from "@stodex-ai/ui/tooltip"
 import { useTheme, type ColorScheme } from "@stodex-ai/ui/theme/context"
-import { useDialog } from "@stodex-ai/ui/context/dialog"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
@@ -89,7 +88,6 @@ export const SettingsGeneral: Component = () => {
   const language = useLanguage()
   const permission = usePermission()
   const platform = usePlatform()
-  const dialog = useDialog()
   const params = useParams()
   const settings = useSettings()
 
@@ -386,26 +384,6 @@ export const SettingsGeneral: Component = () => {
           </div>
         </SettingsRow>
 
-        <SettingsRow
-          title={language.t("settings.general.row.newLayoutDesigns.title")}
-          description={language.t("settings.general.row.newLayoutDesigns.description")}
-        >
-          <div data-action="settings-new-layout-designs">
-            <Switch
-              hideLabel
-              checked={settings.general.newLayoutDesigns()}
-              onChange={(checked) => {
-                settings.general.setNewLayoutDesigns(checked)
-                if (!checked) return
-                void import("@/components/settings-v2").then((module) => {
-                  dialog.show(() => <module.DialogSettings />)
-                })
-              }}
-            >
-              {language.t("settings.general.row.newLayoutDesigns.title")}
-            </Switch>
-          </div>
-        </SettingsRow>
       </SettingsList>
     </div>
   )
