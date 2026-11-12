@@ -23,12 +23,10 @@ export function WebResizeHandle(props: {
   }
   const finish = () => {
     flush()
-    document.removeEventListener("mouseup", finish)
     props.onEnd?.()
   }
   onCleanup(() => {
     if (frame !== undefined) cancelAnimationFrame(frame)
-    document.removeEventListener("mouseup", finish)
   })
   return (
     <ResizeHandle
@@ -45,10 +43,8 @@ export function WebResizeHandle(props: {
       size={props.size}
       min={props.min}
       max={props.max}
-      onPointerDown={() => {
-        props.onStart?.()
-        document.addEventListener("mouseup", finish)
-      }}
+      onResizeStart={props.onStart}
+      onResizeEnd={finish}
       onResize={(width) => {
         pending = width
         if (frame === undefined) frame = requestAnimationFrame(flush)

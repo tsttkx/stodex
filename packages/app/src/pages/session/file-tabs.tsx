@@ -19,6 +19,7 @@ import { usePlatform } from "@/context/platform"
 import { usePrompt } from "@/context/prompt"
 import { getSessionHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
+import { WebFileWorkbench } from "@/components/web-file-workbench"
 import { createSessionTabs } from "@/pages/session/helpers"
 
 const WebFileEditor = lazy(() => import("@/components/web-file-editor"))
@@ -192,6 +193,7 @@ export function SessionFileView(props: { tab: string }) {
   const prompt = usePrompt()
   const fileComponent = useFileComponent()
   const { sessionKey, tabs, view } = useSessionLayout()
+  const [webView, setWebView] = createStore({ preview: true })
   const activeFileTab = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
@@ -385,6 +387,7 @@ export function SessionFileView(props: { tab: string }) {
       path,
       () => {
         commentsUi.note.reset()
+        setWebView("preview", true)
       },
       { defer: true },
     ),
@@ -479,7 +482,7 @@ export function SessionFileView(props: { tab: string }) {
     </div>
   )
 
-  return (
+  const render = () => (
     <Show
       when={
         platform.platform === "web" && /\.(md|markdown)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
@@ -513,9 +516,23 @@ export function SessionFileView(props: { tab: string }) {
     >
       <Suspense fallback={<div class="p-4">{language.t("common.loading")}</div>}>
         <Show when={path()} keyed>
-          {(path) => <WebMarkdownFile path={path} active={activeFileTab() === props.tab} />}
+          {(path) => <WebMarkdownFile path={path} active={activeFileTab() === props.tab} preview={webView.preview} toolbar={false} />}
         </Show>
       </Suspense>
     </Show>
+  )
+  if (platform.platform !== "web") return render()
+  return (
+    <WebFileWorkbench
+      path={path() ?? ""}
+      preview={webView.preview}
+      onPreview={
+        /\.(md|markdown)$/i.test(path() ?? "") && !path()?.startsWith("__attachments__/")
+          ? (value) => setWebView("preview", value)
+          : undefined
+      }
+    >
+      {render()}
+    </WebFileWorkbench>
   )
 }

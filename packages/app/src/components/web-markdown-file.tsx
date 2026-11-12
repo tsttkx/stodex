@@ -6,22 +6,29 @@ import "./web-file-preview.css"
 
 const WebFileEditor = lazy(() => import("./web-file-editor"))
 
-export default function WebMarkdownFile(props: { path: string; active: boolean }) {
+export default function WebMarkdownFile(props: {
+  path: string
+  active: boolean
+  preview?: boolean
+  toolbar?: boolean
+}) {
   const language = useLanguage()
   const [state, setState] = createStore({ preview: true })
   return (
     <section class="web-markdown-file" data-component="web-markdown-file">
-      <div class="web-markdown-modes" role="group" aria-label={props.path}>
-        <button type="button" aria-pressed={state.preview} onClick={() => setState("preview", true)}>
-          {language.t("web.file.preview")}
-        </button>
-        <button type="button" aria-pressed={!state.preview} onClick={() => setState("preview", false)}>
-          {language.t("web.file.source")}
-        </button>
-      </div>
+      <Show when={props.toolbar !== false}>
+        <div class="web-markdown-modes" role="group" aria-label={props.path}>
+          <button type="button" aria-pressed={state.preview} onClick={() => setState("preview", true)}>
+            {language.t("web.file.preview")}
+          </button>
+          <button type="button" aria-pressed={!state.preview} onClick={() => setState("preview", false)}>
+            {language.t("web.file.source")}
+          </button>
+        </div>
+      </Show>
       <div class="web-markdown-content">
         <Show
-          when={state.preview}
+          when={props.preview ?? state.preview}
           fallback={
             <Suspense fallback={<div role="status">{language.t("common.loading")}</div>}>
               <WebFileEditor path={props.path} active={props.active} />

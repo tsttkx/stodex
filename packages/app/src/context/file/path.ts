@@ -101,6 +101,22 @@ export function encodeFilePath(filepath: string): string {
     .join("/")
 }
 
+export function relativeFilePath(directory: string, file: string) {
+  const root = directory.replaceAll("\\", "/")
+  const path = file.replaceAll("\\", "/")
+  const volume = /^(?:[a-z]:|\/\/[^/]+\/[^/]+|\/)/i
+  const drive = root.match(volume)?.[0]
+  const target = path.match(volume)?.[0]
+  if (!target) return path
+  if (!drive || drive.toLowerCase() !== target.toLowerCase()) return undefined
+  const from = root.slice(drive.length).split("/").filter(Boolean)
+  const to = path.slice(target.length).split("/").filter(Boolean)
+  const equal = (a: string, b: string) => drive === "/" ? a === b : a.toLowerCase() === b.toLowerCase()
+  const index = from.findIndex((part, i) => to[i] === undefined || !equal(part, to[i]!))
+  const shared = index === -1 ? from.length : index
+  return [...from.slice(shared).map(() => ".."), ...to.slice(shared)].join("/") || "."
+}
+
 export function createPathHelpers(scope: () => string) {
   const normalize = (input: string) => {
     const root = scope()

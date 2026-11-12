@@ -1,6 +1,7 @@
 [data-component="resize-handle"] {
   position: absolute;
   z-index: 10;
+  touch-action: none;
 
   &::after {
     content: "";

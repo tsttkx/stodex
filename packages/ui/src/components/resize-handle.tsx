@@ -7,6 +7,8 @@ export interface ResizeHandleProps extends Omit<JSX.HTMLAttributes<HTMLDivElemen
   min: number
   max: number
   onResize: (size: number) => void
+  onResizeStart?: () => void
+  onResizeEnd?: () => void
   onCollapse?: () => void
   collapseThreshold?: number
 }
@@ -19,6 +21,8 @@ export function ResizeHandle(props: ResizeHandleProps) {
     "min",
     "max",
     "onResize",
+    "onResizeStart",
+    "onResizeEnd",
     "onCollapse",
     "collapseThreshold",
     "class",
@@ -28,9 +32,12 @@ export function ResizeHandle(props: ResizeHandleProps) {
   let cleanup: (() => void) | undefined
   onCleanup(() => cleanup?.())
 
-  const handleMouseDown = (e: MouseEvent) => {
+  const handlePointerDown: JSX.EventHandler<HTMLDivElement, PointerEvent> = (e) => {
+    if (!e.isPrimary || e.button !== 0 || cleanup) return
     e.preventDefault()
-    cleanup?.()
+    const handle: HTMLDivElement = e.currentTarget
+    const pointer = e.pointerId
+    handle.setPointerCapture(pointer)
     const edge = local.edge ?? (local.direction === "vertical" ? "start" : "end")
     const start = local.direction === "horizontal" ? e.clientX : e.clientY
     const startSize = local.size
@@ -45,38 +52,54 @@ export function ResizeHandle(props: ResizeHandleProps) {
     style.userSelect = "none"
     style.overflow = "hidden"
 
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const pos = local.direction === "horizontal" ? moveEvent.clientX : moveEvent.clientY
-      const delta =
-        local.direction === "vertical"
-          ? edge === "end"
-            ? pos - start
-            : start - pos
-          : edge === "start"
-            ? start - pos
-            : pos - start
-      current = startSize + delta
-      const clamped = Math.min(local.max, Math.max(local.min, current))
-      local.onResize(clamped)
+    const resize = (event: PointerEvent) => {
+      const pos = local.direction === "horizontal" ? event.clientX : event.clientY
+      const next = startSize + (edge === "start" ? start - pos : pos - start)
+      if (next === current) return
+      current = next
+      local.onResize(Math.min(local.max, Math.max(local.min, current)))
     }
 
-    const onMouseUp = () => {
-      cleanup?.()
-
-      const threshold = local.collapseThreshold ?? 0
-      if (local.onCollapse && threshold > 0 && current < threshold) {
-        local.onCollapse()
-      }
-    }
-
+    const listeners = new AbortController()
     cleanup = () => {
+      listeners.abort()
+      if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer)
       previous.forEach((item) => style.setProperty(item.name, item.value, item.priority))
-      document.removeEventListener("mousemove", onMouseMove)
-      document.removeEventListener("mouseup", onMouseUp)
       cleanup = undefined
     }
-    document.addEventListener("mousemove", onMouseMove)
-    document.addEventListener("mouseup", onMouseUp)
+    const finish = () => {
+      if (!cleanup) return
+      cleanup()
+      local.onResizeEnd?.()
+    }
+    const options = { signal: listeners.signal }
+    handle.addEventListener(
+      "pointermove",
+      (event) => {
+        if (event.pointerId !== pointer) return
+        if (!(event.buttons & 1)) return finish()
+        resize(event)
+      },
+      options,
+    )
+    handle.addEventListener(
+      "pointerup",
+      (event) => {
+        if (event.pointerId !== pointer) return
+        resize(event)
+        finish()
+        const threshold = local.collapseThreshold ?? 0
+        if (threshold > 0 && current < threshold) local.onCollapse?.()
+      },
+      options,
+    )
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === pointer) finish()
+    }
+    handle.addEventListener("pointercancel", cancel, options)
+    handle.addEventListener("lostpointercapture", cancel, options)
+    window.addEventListener("blur", finish, options)
+    local.onResizeStart?.()
   }
 
   return (
@@ -89,7 +112,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
         ...local.classList,
         [local.class ?? ""]: !!local.class,
       }}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handlePointerDown}
     />
   )
 }
