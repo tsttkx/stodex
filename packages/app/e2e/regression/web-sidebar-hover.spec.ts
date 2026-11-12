@@ -28,7 +28,7 @@ const link = (page: Page, index: number) =>
 
 test.use({ viewport: { width: 1440, height: 960 } })
 
-test("project headings match recent row hover and current selection", async ({ page }) => {
+test("project headings use the compact reference style and reserve selection for conversations", async ({ page }) => {
   await setup(page)
   await page.locator('[data-action="history-projects"]').click()
   const current = page.locator('[data-action="history-directory-toggle"][data-active="true"]')
@@ -38,8 +38,19 @@ test("project headings match recent row hover and current selection", async ({ p
     radius: getComputedStyle(element).borderRadius,
   }))
   await page.mouse.move(600, 40)
-  await expect(current).toHaveCSS("background-color", appearance.background)
+  await expect(current).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
   await expect(current).toHaveCSS("border-radius", appearance.radius)
+  await expect(current).toHaveCSS("font-size", "13px")
+  await expect(current).toHaveCSS("min-height", "32px")
+  await current.click()
+  const child = current
+    .locator('xpath=ancestor::*[@data-component="web-history-directory"]')
+    .locator(".web-history-directory-sessions .web-history-session")
+    .first()
+  await expect(child).toHaveCSS("font-size", "13px")
+  await expect(child).toHaveCSS("line-height", "20px")
+  await expect.poll(async () => Math.round((await child.boundingBox())!.height)).toBe(30)
+  await current.click()
   const other = page.locator('[data-action="history-directory-toggle"]').filter({ hasText: names[1] })
   await other.hover()
   await expect(other).toHaveCSS("background-color", appearance.background)
@@ -48,7 +59,7 @@ test("project headings match recent row hover and current selection", async ({ p
   await page.locator(`.web-history-recent a[data-session-id="${sessions[1].id}"]`).click()
   await expect(other).toHaveAttribute("data-active", "true")
   await page.mouse.move(600, 40)
-  await expect(other).toHaveCSS("background-color", appearance.background)
+  await expect(other).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
   await page.screenshot({ path: ".tmp/sidebar-performance/project-selection.png" })
 })
 

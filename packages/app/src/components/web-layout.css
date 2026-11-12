@@ -61,7 +61,7 @@
     flex-shrink: 0;
     padding: 0 8px 0 14px;
     color: var(--v2-text-text-base);
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 600;
   }
 
@@ -75,8 +75,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 36px;
-    padding: 8px 10px;
+    min-height: 32px;
+    padding: 6px 10px;
     border-radius: 8px;
     font-size: 13px;
     text-align: start;
@@ -97,12 +97,12 @@
     padding: 16px 10px 8px;
     cursor: pointer;
     text-align: start;
-    color: var(--v2-text-text-subtle);
+    color: light-dark(#8a8a8a, #999);
     font-size: 13px;
   }
   .web-projects-toggle {
     margin-top: 0;
-    color: var(--v2-text-text-subtle);
+    color: light-dark(#8a8a8a, #999);
     gap: 4px;
   }
 
@@ -115,6 +115,7 @@
     padding: 6px 8px 12px;
     scrollbar-width: thin;
     scrollbar-color: var(--border-weaker-base) transparent;
+    contain: layout paint;
   }
 
   .web-history-session {
@@ -122,10 +123,10 @@
     align-items: center;
     width: 100%;
     min-width: 0;
-    min-height: 32px;
-    padding: 6px 10px;
+    min-height: 30px;
+    padding: 5px 10px;
     border-radius: 8px;
-    color: var(--v2-text-text-base);
+    color: light-dark(#505050, #dedede);
     font-size: 13px;
     line-height: 20px;
     text-decoration: none;
@@ -135,17 +136,17 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    &:hover {
-      background: var(--v2-background-bg-layer-01);
-    }
     &[aria-current="page"] {
       background: var(--v2-background-bg-layer-03);
     }
   }
   .web-history-row {
     position: relative;
+    margin-block: 1px;
     border-radius: 8px;
-    &:hover,
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 30px;
+    &[data-hovered],
     &:focus-within,
     &[data-active="true"] {
       background: light-dark(#eeeeee, #2b2b2b);
@@ -154,14 +155,14 @@
       padding-inline-end: 32px;
       background: transparent;
     }
-    &:hover .web-history-session,
+    &[data-hovered] .web-history-session,
     &:focus-within .web-history-session {
       padding-inline-end: 60px;
     }
     .web-history-actions {
       position: absolute;
       inset-inline-end: 4px;
-      top: 4px;
+      top: 3px;
       display: flex;
       align-items: center;
       opacity: 0;
@@ -194,9 +195,9 @@
         background: var(--v2-background-bg-layer-03);
       }
     }
-    &:hover .web-history-actions,
+    &[data-hovered] .web-history-actions,
     &:focus-within .web-history-actions,
-    &:has([aria-expanded="true"]) .web-history-actions {
+    &[data-menu-open] .web-history-actions {
       opacity: 1;
       pointer-events: auto;
     }
@@ -216,19 +217,19 @@
     }
   }
   .web-history-directory {
-    margin-bottom: 6px;
+    margin-bottom: 0;
   }
   .web-history-directory-heading {
     display: flex;
     align-items: center;
-    border-radius: 12px;
+    border-radius: 8px;
     &:is(:hover, :focus-within) {
       background: light-dark(#eee, #2b2b2b);
     }
     .web-history-directory-toggle {
       flex: 1;
-      font-size: 15px;
-      min-height: 38px;
+      font-size: 13px;
+      min-height: 32px;
       background: transparent;
     }
     .web-project-new-session {
@@ -249,9 +250,6 @@
     &:is(:hover, :focus-within) .web-project-new-session {
       opacity: 1;
     }
-    &:has([data-active="true"]) {
-      background: light-dark(#eee, #2b2b2b);
-    }
   }
   .web-history-directory-toggle {
     display: flex;
@@ -262,7 +260,7 @@
     min-height: 34px;
     padding: 6px 8px;
     border-radius: 8px;
-    color: var(--v2-text-text-base);
+    color: light-dark(#505050, #dedede);
     font-size: 13px;
     font-weight: 400;
     line-height: 20px;
@@ -278,17 +276,17 @@
       flex-shrink: 0;
     }
     &:hover,
-    &:focus,
-    &[data-active="true"] {
+    &:focus-visible {
       background: light-dark(#eeeeee, #2b2b2b);
     }
   }
   .web-history-directory-sessions {
     margin-inline-start: 0;
+    padding-bottom: 6px;
     .web-history-session {
       padding-inline-start: 32px;
-      font-size: 15px;
-      min-height: 36px;
+      font-size: 13px;
+      min-height: 30px;
     }
     .web-history-row {
       animation: web-history-reveal 160ms ease-out;
@@ -297,7 +295,7 @@
       width: fit-content;
       margin: 4px 0 4px 32px;
       padding: 3px 8px;
-      font-size: 14px;
+      font-size: 13px;
       color: var(--v2-text-text-subtle);
       &:hover {
         background: light-dark(#eee, #2b2b2b);
@@ -1241,13 +1239,13 @@
   .web-history-row .web-running-ring {
     position: absolute;
     right: 12px;
-    top: 10px;
+    top: 9px;
   }
-  .web-history-row:hover .web-running-ring,
+  .web-history-row[data-hovered] .web-running-ring,
   .web-history-row:focus-within .web-running-ring {
     right: 60px;
   }
-  .web-history-row[data-busy="true"]:is(:hover, :focus-within) .web-history-session {
+  .web-history-row[data-busy="true"]:is([data-hovered], :focus-within) .web-history-session {
     padding-inline-end: 80px;
   }
   @media (hover: none) {
@@ -1961,15 +1959,15 @@
   .web-history-row .web-unread-dot {
     position: absolute;
     right: 14px;
-    top: 12px;
+    top: 11px;
   }
   .web-history-row[data-busy="true"] .web-unread-dot {
     right: 32px;
   }
-  .web-history-row:is(:hover, :focus-within) .web-unread-dot {
+  .web-history-row:is([data-hovered], :focus-within) .web-unread-dot {
     right: 62px;
   }
-  .web-history-row[data-busy="true"]:is(:hover, :focus-within) .web-unread-dot {
+  .web-history-row[data-busy="true"]:is([data-hovered], :focus-within) .web-unread-dot {
     right: 80px;
   }
 }
@@ -1981,10 +1979,10 @@
   .web-history-row[data-unread="true"][data-busy="true"] .web-history-session {
     padding-inline-end: 50px;
   }
-  .web-history-row[data-unread="true"]:is(:hover, :focus-within) .web-history-session {
+  .web-history-row[data-unread="true"]:is([data-hovered], :focus-within) .web-history-session {
     padding-inline-end: 80px;
   }
-  .web-history-row[data-unread="true"][data-busy="true"]:is(:hover, :focus-within) .web-history-session {
+  .web-history-row[data-unread="true"][data-busy="true"]:is([data-hovered], :focus-within) .web-history-session {
     padding-inline-end: 98px;
   }
   @media (hover: none) {

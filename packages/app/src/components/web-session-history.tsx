@@ -18,7 +18,7 @@ import { getRelativeTime } from "@/utils/time"
 import { pathKey } from "@/utils/path-key"
 import { Persist, persisted } from "@/utils/persist"
 import { WebSessionActions } from "./web-session-actions"
-import { Tooltip } from "@kobalte/core/tooltip"
+import { Portal } from "solid-js/web"
 
 type HistoryCursor = { cursor: number; cursorID?: string }
 type HistoryPage = { sessions: GlobalSession[]; next: HistoryCursor | undefined }
@@ -320,10 +320,46 @@ function HistoryRow(props: {
   const tabs = useTabs()
   const navigate = useNavigate()
   const global = useGlobal()
-  const [state, setState] = createStore({ menu: false, hover: false, hoverTime: Date.now() })
-  const displayTitle = () => isDefaultSessionTitle(props.session.title, props.session.metadata?.manualTitle)
-    ? language.t("command.session.new")
-    : sessionTitle(props.session.title)
+  const [state, setState] = createStore({
+    menu: false,
+    hover: false,
+    pointer: false,
+    hoverTime: Date.now(),
+    left: 0,
+    top: 0,
+  })
+  const previewID = createUniqueId()
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined
+  const hidePreview = () => {
+    clearTimeout(hoverTimer)
+    setState({ hover: false, pointer: false })
+  }
+  const showPreview = (element: HTMLElement) => {
+    clearTimeout(hoverTimer)
+    const rect = element.getBoundingClientRect()
+    setState({
+      pointer: true,
+      hoverTime: Date.now(),
+      left: Math.max(12, Math.min(rect.right + 8, innerWidth - Math.min(320, innerWidth - 24) - 12)),
+      top: Math.max(12, Math.min(rect.top, innerHeight - 96)),
+    })
+    hoverTimer = setTimeout(() => setState("hover", !state.menu), 400)
+  }
+  createEffect(() => {
+    if (!state.pointer) return
+    window.addEventListener("scroll", hidePreview, true)
+    window.addEventListener("resize", hidePreview)
+    onCleanup(() => {
+      clearTimeout(hoverTimer)
+      window.removeEventListener("scroll", hidePreview, true)
+      window.removeEventListener("resize", hidePreview)
+    })
+  })
+  onCleanup(() => clearTimeout(hoverTimer))
+  const displayTitle = () =>
+    isDefaultSessionTitle(props.session.title, props.session.metadata?.manualTitle)
+      ? language.t("command.session.new")
+      : sessionTitle(props.session.title)
   const unread = () => {
     if (props.currentSessionID === props.session.id) return false
     const owner = global.webSessions.owner(props.context.sdk, props.session.id)
@@ -344,6 +380,14 @@ function HistoryRow(props: {
       data-active={props.currentSessionID === props.session.id}
       data-busy={busy()}
       data-unread={unread()}
+      data-menu-open={state.menu || undefined}
+      data-hovered={state.pointer || undefined}
+      onPointerMove={(event) => {
+        if (state.pointer) return
+        const link = event.currentTarget.querySelector<HTMLElement>(".web-history-session")
+        if (link) showPreview(link)
+      }}
+      onPointerLeave={hidePreview}
       onContextMenu={(event) => {
         event.preventDefault()
         setState("menu", true)
@@ -355,26 +399,16 @@ function HistoryRow(props: {
         }
       }}
     >
-      <Tooltip
-        placement="right-start"
-        open={state.hover && !state.menu}
-        openDelay={400}
-        closeDelay={0}
-        ignoreSafeArea
-        gutter={8}
-        onOpenChange={(open) => {
-          setState("hover", open && !state.menu)
-          if (open) setState("hoverTime", Date.now())
-        }}
-      >
-        <Tooltip.Trigger
-          as="a"
-          class="web-history-session"
-          data-action="history-session-select"
-          data-session-id={props.session.id}
-          href={sessionHref(props.server, props.session.id)}
-          aria-current={props.currentSessionID === props.session.id ? "page" : undefined}
-          onClick={(event) => {
+      <a
+        aria-describedby={state.hover ? previewID : undefined}
+        onFocus={(event) => showPreview(event.currentTarget)}
+        onBlur={hidePreview}
+        class="web-history-session"
+        data-action="history-session-select"
+        data-session-id={props.session.id}
+        href={sessionHref(props.server, props.session.id)}
+        aria-current={props.currentSessionID === props.session.id ? "page" : undefined}
+        onClick={(event) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
             event.preventDefault()
             props.context.projects.open(props.session.directory)
@@ -392,17 +426,24 @@ function HistoryRow(props: {
             navigate(sessionHref(props.server, props.session.id))
             props.onNavigate()
           }}
-        >
-          <span>{displayTitle()}</span>
-          <Show when={unread()}>
-            <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
-          </Show>
-          <Show when={busy()}>
-            <span class="web-running-ring" role="status" aria-label={language.t("ui.sessionTurn.status.thinking")} />
-          </Show>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content class="web-history-preview" data-component="web-history-preview">
+      >
+        <span>{displayTitle()}</span>
+        <Show when={unread()}>
+          <span class="web-unread-dot" role="status" aria-label={language.t("web.session.unread")} />
+        </Show>
+        <Show when={busy()}>
+          <span class="web-running-ring" role="status" aria-label={language.t("ui.sessionTurn.status.thinking")} />
+        </Show>
+      </a>
+      <Show when={state.hover && !state.menu}>
+        <Portal>
+          <div
+            id={previewID}
+            role="tooltip"
+            class="web-history-preview"
+            data-component="web-history-preview"
+            style={{ position: "fixed", left: `${state.left}px`, top: `${state.top}px` }}
+          >
             <header>
               <strong>{displayTitle()}</strong>
               <time
@@ -418,9 +459,9 @@ function HistoryRow(props: {
                 {props.session.directory.split(/[\\/]/).filter(Boolean).at(-1) || props.session.directory}
               </span>
             </div>
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip>
+          </div>
+        </Portal>
+      </Show>
       <WebSessionActions
         session={props.session}
         pinned={props.pinned}

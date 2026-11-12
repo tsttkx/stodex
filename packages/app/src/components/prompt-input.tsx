@@ -54,6 +54,7 @@ import { createSessionTabs } from "@/pages/session/helpers"
 import {
   createTextFragment,
   getCursorPosition,
+  getTextLength,
   setCursorPosition,
   setRangeEdge,
   visitEditorDOM,
@@ -839,11 +840,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         editorRef.focus()
         setCursorPosition(editorRef, 0)
         addPart({ type: "text", content: text, start: 0, end: text.length })
+        renderEditor(prompt.current())
         focusEditorEnd()
         return
       }
       setEditorText(text)
       prompt.set([{ type: "text", content: text, start: 0, end: text.length }, ...images], text.length)
+      renderEditor(prompt.current())
       focusEditorEnd()
       return
     }
@@ -868,12 +871,45 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     items: slashCommands,
     key: (x) => x?.id,
     filterKeys: ["trigger", "title", "aliases"],
+    groupBy: item => item.type === "builtin" ? "builtin" : item.source ?? "command",
+    sortGroupsBy: (a, b) =>
+      ["builtin", "command", "workflow", "skill", "mcp"].indexOf(a.category) -
+      ["builtin", "command", "workflow", "skill", "mcp"].indexOf(b.category),
     onSelect: handleSlashSelect,
   })
 
-  const createPill = (part: FileAttachmentPart | AgentPart) => {
+  const createPill = (part: FileAttachmentPart | AgentPart | { type: "command"; content: string; source?: string }) => {
     const pill = document.createElement("span")
-    pill.textContent = part.content
+    pill.className = "prompt-context-token"
+    const icon = document.createElement("span")
+    icon.className = "prompt-token-symbol"
+    icon.setAttribute("aria-hidden", "true")
+    icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M5 2.5h4l3 3V13H4V2.5h1Zm3 0V6h4M6 8h4m-4 2h4"/></svg>'
+    if (part.type === "command") icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="m8 2 5 3v6l-5 3-5-3V5l5-3Zm-5 3 5 3 5-3M8 8v6"/></svg>'
+    const label = document.createElement("span")
+    label.className = "prompt-token-label"
+    label.textContent = part.content
+    const remove = document.createElement("button")
+    remove.type = "button"
+    remove.className = "prompt-token-remove"
+    remove.setAttribute("data-action", "remove-context-reference")
+    remove.setAttribute("aria-label", language.t("prompt.reference.remove") + " " + part.content)
+    remove.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3 3 6 6m0-6-6 6"/></svg>'
+    remove.addEventListener("mousedown", event => event.preventDefault())
+    remove.addEventListener("keydown", event => event.stopPropagation())
+    remove.addEventListener("click", event => {
+      event.stopPropagation()
+      const cursor = getCursorPosition(editorRef)
+      const range = document.createRange()
+      range.selectNodeContents(editorRef)
+      range.setEndBefore(pill)
+      const start = getTextLength(range.cloneContents())
+      pill.remove()
+      editorRef.focus()
+      setCursorPosition(editorRef, cursor > start ? Math.max(start, cursor - part.content.length) : cursor)
+      handleInput()
+    })
+    pill.append(icon, label, remove)
     pill.setAttribute("data-type", part.type)
     if (part.type === "file") {
       pill.setAttribute("data-path", part.path)
@@ -909,6 +945,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       const el = node as HTMLElement
       if (el.dataset.type === "file") return true
       if (el.dataset.type === "agent") return true
+      if (el.dataset.type === "command") return true
       return el.tagName === "BR"
     })
 
@@ -916,6 +953,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     clearEditor()
     for (const part of parts) {
       if (part.type === "text") {
+        const name = /^\/([^\s]+)\s/.exec(part.content)?.[1]
+        const selected = name && slashCommands().find(command => command.type === "custom" && command.trigger === name)
+        if (selected) {
+          editorRef.appendChild(createPill({ type: "command", content: "/" + name, source: selected.source }))
+          editorRef.appendChild(createTextFragment(part.content.slice(name.length + 1)))
+          continue
+        }
         editorRef.appendChild(createTextFragment(part.content))
         continue
       }

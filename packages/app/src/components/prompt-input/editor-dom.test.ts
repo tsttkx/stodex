@@ -74,6 +74,29 @@ describe("prompt-input editor dom", () => {
     expect(pills[1]?.dataset.name).toBe("explore")
   })
 
+  test("command tokens preserve the submitted text and keep the caret outside their controls", () => {
+    const editor = document.createElement("div")
+    editor.innerHTML =
+      '<span data-type="command" contenteditable="false"><svg></svg><span>/expert-manager</span><button aria-label="Remove"><svg></svg></button></span> 中文参数'
+    document.body.appendChild(editor)
+    try {
+      const text: string[] = []
+      visitEditorDOM(editor, {
+        text: (value) => text.push(value),
+        pill: () => {
+          throw new Error("Commands should remain text in the prompt")
+        },
+      })
+      expect(text.join("")).toBe("/expert-manager 中文参数")
+      expect(getTextLength(editor)).toBe("/expert-manager 中文参数".length)
+      setCursorPosition(editor, 3)
+      expect(window.getSelection()?.anchorNode).toBe(editor)
+      expect(window.getSelection()?.anchorOffset).toBe(1)
+    } finally {
+      editor.remove()
+    }
+  })
+
   test("round-trips multiline Unicode, indentation, fences, and trailing newlines without normalization", () => {
     const content = "中文🙂🧪\n\n\n```ts\n  const values = [1, 2]  \n\n```\n\n"
     const editor = document.createElement("div")
