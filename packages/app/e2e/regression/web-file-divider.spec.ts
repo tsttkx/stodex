@@ -31,15 +31,15 @@ test("file actions and the divider remain usable after releasing over embedded c
   // Exercise the actual divider against an opaque document, independently of the installed viewer.
   await page.locator(".web-file-workbench-content").evaluate((content) => {
     const iframe = document.createElement("iframe")
-    iframe.setAttribute("sandbox", "allow-scripts")
+    iframe.setAttribute("sandbox", "")
     iframe.title = "Embedded interaction fixture"
     iframe.style.cssText = "display:block;width:100%;height:100%;border:0"
-    iframe.srcdoc = "<button onclick=\"this.textContent='Clicked'\">Check input</button>"
+    iframe.srcdoc = '<label><input type="checkbox">Check input</label>'
     content.prepend(iframe)
   })
   const iframe = page.getByTitle("Embedded interaction fixture")
-  const button = iframe.contentFrame().getByRole("button")
-  await expect(button).toHaveText("Check input")
+  const checkbox = iframe.contentFrame().getByRole("checkbox", { name: "Check input" })
+  await expect(checkbox).not.toBeChecked()
   const frame = (await iframe.boundingBox())!
   const handle = (await divider.boundingBox())!
   const x = handle.x + handle.width / 2
@@ -52,8 +52,8 @@ test("file actions and the divider remain usable after releasing over embedded c
   await page.mouse.move(x, y)
   await expect(page.locator("body")).not.toHaveCSS("user-select", "none")
   await expect(divider).toHaveAttribute("aria-valuenow", String(max))
-  await button.click()
-  await expect(button).toHaveText("Clicked")
+  await checkbox.click()
+  await expect(checkbox).toBeChecked()
   await toolbar.getByRole("button", { name: "More file actions" }).click()
   await expect(page.getByRole("menuitem", { name: "Go to file" })).toBeVisible()
 })

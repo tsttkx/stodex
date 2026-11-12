@@ -87,9 +87,16 @@
   padding: 5px 6px;
   border-radius: 999px;
   cursor: pointer;
+  color: var(--text-strong);
   transition:
     background-color 120ms ease,
     color 120ms ease;
+}
+.web-file-toolbar-group button [data-component="icon"] {
+  color: inherit;
+}
+.web-file-toolbar-group:first-child > button:first-of-type {
+  min-width: 34px;
 }
 .web-file-toolbar-group button:hover,
 .web-file-toolbar-group button[aria-expanded="true"] {
