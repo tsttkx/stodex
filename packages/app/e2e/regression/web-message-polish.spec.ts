@@ -21,6 +21,8 @@ test("Web process disclosures retain their names and support keyboard expansion 
   await expect(header).toHaveAccessibleName(/Thought.*steps/)
   await toggleWithKeyboard(header)
   await page.keyboard.press("Tab")
+  await expect(process.locator(".assistant-process-steps")).toBeFocused()
+  await page.keyboard.press("Tab")
   // Projected parts retain stable ID order: this fixture displays Read, Task,
   // then Thinking. Follow the actual tab sequence instead of the seed array.
   const context = process.locator(".web-context-group > button")

@@ -2122,6 +2122,7 @@ export function MessageTimeline(props: {
       <div
         data-slot="session-jump-to-latest"
         data-above-changes={props.floatingComposerChanges || undefined}
+        aria-hidden={!props.scroll.overflow || !props.scroll.jump}
         class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-all duration-200 ease-out"
         classList={{
           "bottom-8": settings.general.newLayoutDesigns(),
@@ -2138,7 +2139,9 @@ export function MessageTimeline(props: {
             <button
               type="button"
               aria-label={language.t("session.messages.jumpToLatest")}
-              class="pointer-events-auto flex items-center justify-center w-10 h-8 bg-transparent border-none cursor-pointer p-0 group"
+              disabled={!props.scroll.overflow || !props.scroll.jump}
+              class="flex items-center justify-center w-10 h-8 bg-transparent border-none cursor-pointer p-0 group"
+              style={{ "pointer-events": props.scroll.overflow && props.scroll.jump ? "auto" : "none" }}
               onClick={props.onResumeScroll}
             >
               <div
@@ -2156,8 +2159,10 @@ export function MessageTimeline(props: {
           <button
             type="button"
             aria-label={language.t("session.messages.jumpToLatest")}
-            class="pointer-events-auto flex items-center justify-center w-8 h-7 px-2 py-1.5 rounded-lg border-none cursor-pointer text-v2-text-text-base backdrop-blur-[2px]"
+            disabled={!props.scroll.overflow || !props.scroll.jump}
+            class="flex items-center justify-center w-8 h-7 px-2 py-1.5 rounded-lg border-none cursor-pointer text-v2-text-text-base backdrop-blur-[2px]"
             style={{
+              "pointer-events": props.scroll.overflow && props.scroll.jump ? "auto" : "none",
               background: "color-mix(in srgb, var(--v2-background-bg-base) 92%, transparent)",
               "box-shadow": "var(--v2-elevation-raised), 0px 2px 8px var(--v2-background-bg-base)",
             }}

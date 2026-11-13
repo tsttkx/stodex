@@ -1801,6 +1801,7 @@ export default function Page() {
   )
 
   let scrollStateFrame: number | undefined
+  let scrollStateTimer: number | undefined
   let scrollStateTarget: HTMLDivElement | undefined
   let fillFrame: number | undefined
 
@@ -1820,16 +1821,19 @@ export default function Page() {
 
   const scheduleScrollState = (el: HTMLDivElement) => {
     scrollStateTarget = el
-    if (scrollStateFrame !== undefined) return
+    if (scrollStateFrame !== undefined || scrollStateTimer !== undefined) return
 
     scrollStateFrame = requestAnimationFrame(() => {
       scrollStateFrame = undefined
-
-      const target = scrollStateTarget
-      scrollStateTarget = undefined
-      if (!target) return
-
-      updateScrollState(target)
+      // Virtual rows write their layout in animation frames. Read scroll sizes
+      // after that frame paints instead of forcing a second layout before paint.
+      scrollStateTimer = window.setTimeout(() => {
+        scrollStateTimer = undefined
+        const target = scrollStateTarget
+        scrollStateTarget = undefined
+        if (!target?.isConnected) return
+        updateScrollState(target)
+      }, 0)
     })
   }
 
@@ -2337,6 +2341,7 @@ export default function Page() {
     if (diffFrame !== undefined) cancelAnimationFrame(diffFrame)
     if (diffTimer !== undefined) window.clearTimeout(diffTimer)
     if (scrollStateFrame !== undefined) cancelAnimationFrame(scrollStateFrame)
+    if (scrollStateTimer !== undefined) window.clearTimeout(scrollStateTimer)
     if (fillFrame !== undefined) cancelAnimationFrame(fillFrame)
   })
 
@@ -2608,7 +2613,10 @@ export default function Page() {
                   floatingComposerChanges={floatingComposerChanges()}
                   scroll={ui.scroll}
                   onResumeScroll={resumeScroll}
-                  onPauseAutoScroll={() => autoScroll.pause(true)}
+                  onPauseAutoScroll={() => {
+                    lastScrollGesture = 0
+                    autoScroll.pause(true)
+                  }}
                   setScrollRef={setScrollRef}
                   onScheduleScrollState={scheduleScrollState}
                   onAutoScrollHandleScroll={autoScroll.handleScroll}

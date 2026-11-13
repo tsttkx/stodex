@@ -21,6 +21,7 @@ import { WebSubagentIcon } from "@/components/web-subagent-icon"
 import { webActivityKind, webAgentActivity } from "@/utils/web-activity"
 import { webToolFiles, webToolFileKey, webToolAttachments, webReadImages } from "./web-tool-files"
 import { webSearchResults } from "./web-search-results"
+import { createDisclosureReveal } from "./disclosure-scroll"
 export { webToolFiles } from "./web-tool-files"
 
 export function WebImageActivity(props: {
@@ -32,6 +33,7 @@ export function WebImageActivity(props: {
   const language = useLanguage()
   const dialog = useDialog()
   const id = createUniqueId()
+  const reveal = createDisclosureReveal()
   return (
     <section class="assistant-process web-image-activity" data-component="web-image-activity">
       <button
@@ -39,7 +41,10 @@ export function WebImageActivity(props: {
         class="assistant-process-header"
         aria-expanded={props.open}
         aria-controls={id}
-        onClick={() => props.onOpenChange(!props.open)}
+        onClick={(event) => {
+          props.onOpenChange(!props.open)
+          reveal(event.currentTarget)
+        }}
       >
         <WebSessionCardIcon kind="images" />
         <span class="assistant-process-title">
@@ -170,32 +175,7 @@ export function WebProcessGroup(props: {
   // A tool may fail and be retried successfully. Its error belongs to that step;
   // this header reports whether the process is still running.
   const open = () => props.open ?? false
-  let reveal: AbortController | undefined
-  onCleanup(() => reveal?.abort())
-  const toggleProcess = () => {
-    reveal?.abort()
-    const first = props.open === undefined
-    props.onOpenChange(!open())
-    const viewport = header?.closest<HTMLElement>(".scroll-view__viewport")
-    if (!first || !viewport || !open()) return
-    const controller = new AbortController()
-    reveal = controller
-    // Let a new gesture take over while the grid is opening.
-    for (const event of ["wheel", "touchstart", "pointerdown", "keydown"])
-      viewport.addEventListener(event, () => controller.abort(), { signal: controller.signal, passive: true, capture: true })
-    requestAnimationFrame(async () => {
-      const group = content?.parentElement
-      if (!group || controller.signal.aborted) return
-      group.getBoundingClientRect() // Resolve the disclosure transition before reading its animations.
-      await Promise.allSettled(group.getAnimations().map((animation) => animation.finished))
-      if (controller.signal.aborted || !open() || !group.isConnected) return
-      const dock = viewport.closest('[data-component="session-panel"]')?.querySelector('[data-component="session-prompt-dock"]')
-      const bottom = Math.min(viewport.getBoundingClientRect().bottom, dock?.getBoundingClientRect().top ?? Infinity)
-      const delta = group.getBoundingClientRect().bottom - bottom + 8
-      if (delta > 0) viewport.scrollBy({ top: delta, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" })
-      controller.abort()
-    })
-  }
+  const reveal = createDisclosureReveal()
   const seconds = () => (props.busy ? Math.max(duration(), state.baseline + state.elapsed) : duration())
   createEffect(() => {
     if (open()) {
@@ -244,7 +224,10 @@ export function WebProcessGroup(props: {
             class="assistant-process-header"
             aria-expanded={open()}
             aria-controls={id}
-            onClick={toggleProcess}
+            onClick={(event) => {
+              props.onOpenChange(!open())
+              reveal(event.currentTarget)
+            }}
           >
             <Show
               when={agents().length}
@@ -300,6 +283,7 @@ export function WebThinkingStep(props: {
 }) {
   const language = useLanguage()
   const id = createUniqueId()
+  const reveal = createDisclosureReveal()
   return (
     <div class="assistant-process-thinking">
       <button
@@ -307,7 +291,10 @@ export function WebThinkingStep(props: {
         class="assistant-process-step-label"
         aria-expanded={props.open}
         aria-controls={id}
-        onClick={() => props.onOpenChange(!props.open)}
+        onClick={(event) => {
+          props.onOpenChange(!props.open)
+          reveal(event.currentTarget)
+        }}
       >
         <span class="assistant-process-step-tag">
           {language.t(props.note ? "web.thinking.note" : "web.thinking.label")}
@@ -340,6 +327,7 @@ export function WebContextGroup(props: {
   const language = useLanguage()
   const dialog = useDialog()
   const id = createUniqueId()
+  const reveal = createDisclosureReveal()
   const groups = createMemo(() =>
     [...new Set(props.parts.map((part) => part.tool))]
       .map((tool) => {
@@ -356,7 +344,10 @@ export function WebContextGroup(props: {
           class="web-tool-row"
           aria-expanded={props.open}
           aria-controls={id}
-          onClick={() => props.onOpenChange(!props.open)}
+          onClick={(event) => {
+            props.onOpenChange(!props.open)
+            reveal(event.currentTarget)
+          }}
         >
           <WebSessionCardIcon kind="read" />
           <span>{groups()}</span>
@@ -390,7 +381,10 @@ export function WebContextGroup(props: {
                     class="web-tool-row"
                     aria-expanded={props.partOpen(part)}
                     aria-controls={outputID}
-                    onClick={() => props.onPartOpenChange(part, !props.partOpen(part))}
+                    onClick={(event) => {
+                      props.onPartOpenChange(part, !props.partOpen(part))
+                      reveal(event.currentTarget)
+                    }}
                     title={title()}
                   >
                     <WebActivityIcon tool={part.tool} />
@@ -480,6 +474,7 @@ export function WebToolStep(props: {
   const language = useLanguage()
   const dialog = useDialog()
   const id = createUniqueId()
+  const reveal = createDisclosureReveal()
   const [state, setState] = createStore({ mounted: false, files: {} as Record<string, boolean> })
   let header: HTMLButtonElement | undefined
   let content: HTMLDivElement | undefined
@@ -527,7 +522,10 @@ export function WebToolStep(props: {
               aria-expanded={props.open}
               aria-controls={id}
               title={title()}
-              onClick={() => props.onOpenChange(!props.open)}
+              onClick={(event) => {
+                props.onOpenChange(!props.open)
+                reveal(event.currentTarget)
+              }}
             >
               <Show when={webAgentActivity(props.part)} fallback={<WebActivityIcon tool={props.part.tool} />}>
                 {(agent) => <WebSubagentIcon seed={agent().id} />}
@@ -720,6 +718,7 @@ function WebEditFile(props: {
 }) {
   const language = useLanguage()
   const id = createUniqueId()
+  const reveal = createDisclosureReveal()
   return (
     <div data-component="web-tool-step" data-edit="true" data-edit-file={props.file.file}>
       <div class="web-tool-heading" data-files="true">
@@ -729,7 +728,10 @@ function WebEditFile(props: {
           aria-expanded={props.open}
           aria-controls={id}
           title={props.file.file}
-          onClick={() => props.onOpenChange(!props.open)}
+          onClick={(event) => {
+            props.onOpenChange(!props.open)
+            reveal(event.currentTarget)
+          }}
         >
           <WebActivityIcon tool="edit" />
           <span>{language.t(props.created ? "web.activity.fileCreated" : "web.activity.fileEdited")}</span>
