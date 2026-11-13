@@ -1,6 +1,6 @@
-import { createEffect, createMemo, onCleanup, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, onCleanup, Show, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
-import { IconButton } from "@stodex-ai/ui/icon-button"
+import { WebSubagentHeading, WebSubagentLoading } from "./web-subagent-heading"
 import { DataProvider } from "@stodex-ai/session-ui/context"
 import type { Session } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
@@ -35,8 +35,6 @@ export function WebSubagentConversation(props: {
   const info = () => props.sync.session.data.info[sessionID()]
   const preparing = createMemo(() => selected()?.state === "preparing")
   const current = () => props.current()
-  let backButton: HTMLButtonElement | undefined
-  onMount(() => backButton?.focus({ preventScroll: true }))
   createEffect(() => {
     if (!current()) return
     const id = sessionID()
@@ -76,13 +74,15 @@ export function WebSubagentConversation(props: {
   const status = () => {
     const task = selected()
     if (!task) return
-    return subagentStatus(
+    const value = subagentStatus(
       task,
       props.sync.session.data.session_status[sessionID()],
       !!props.sync.session.data.permission[sessionID()]?.length,
       !!props.sync.session.data.question[sessionID()]?.length,
     )
+    return value === "completed" ? undefined : value
   }
+  const loading = () => state.loading && !state.error && !messages().length
   return (
     <>
       <div
@@ -96,93 +96,84 @@ export function WebSubagentConversation(props: {
           setState("path", (path) => path.slice(0, -1))
         }}
       >
-        <header class="web-subagent-heading">
-          <IconButton
-            ref={backButton}
-            icon="arrow-left"
-            variant="ghost"
-            data-action="subagent-back"
-            aria-label={language.t("common.goBack")}
-            onClick={() => {
-              if (state.path.length) return setState("path", (path) => path.slice(0, -1))
-              props.onBack()
-            }}
-          />
-          <strong title={selected()?.description}>
-            <span class="web-subagent-heading-avatar" aria-hidden="true">
-              ✿
-            </span>
-            {selected()?.name || info()?.title || language.t("web.subagents.title")}
-          </strong>
-          <span>{info()?.model?.id || selected()?.model || selected()?.agent || info()?.agent}</span>
-        </header>
-        <Show when={status() !== "running" && status()}>
-          {(value) => <div class="web-subagent-status">{language.t(`web.subagents.status.${value()}`)}</div>}
-        </Show>
-        <Show when={selected()?.outcome?.status !== "completed" && selected()?.outcome?.reason}>
-          {(reason) => (
-            <div data-subagent-result>
-              <strong>{language.t("web.subagents.result")}</strong>
-              <p>{reason()}</p>
-            </div>
-          )}
-        </Show>
-        <Show when={state.error}>
-          <p role="alert">{state.error}</p>
-          <button
-            type="button"
-            data-action="subagent-detail-retry"
-            onClick={() => setState("retry", (value) => value + 1)}
-          >
-            {language.t("web.settings.retry")}
-          </button>
-        </Show>
-        <Show when={state.loading && !messages().length}>
-          <p role="status">{language.t("common.loading")}</p>
-        </Show>
-        <Show when={!state.loading && !state.error && !messages().length}>
-          <p>{language.t("web.workflow.noTranscript")}</p>
-        </Show>
-        <DataProvider
-          directory={props.sdk.directory}
-          onNavigateToSession={(target) => {
-            if (!current() || target === sessionID()) return
-            setState("path", (path) => [...path, target])
+        <WebSubagentHeading
+          seed={selected()?.name || info()?.title || sessionID()}
+          name={selected()?.name || info()?.title || language.t("web.subagents.title")}
+          description={selected()?.description}
+          model={info()?.model?.id || selected()?.model || selected()?.agent || info()?.agent}
+          variant={info()?.model?.variant}
+          onBack={() => {
+            if (state.path.length) return setState("path", (path) => path.slice(0, -1))
+            props.onBack()
           }}
-          onSessionHref={() => ""}
-          data={{
-            ...props.sync.session.data,
-            session: Object.values(props.sync.session.data.info).filter((item): item is Session => !!item),
-          }}
-        >
-          <Show when={sessionID()} keyed>
-            {(id) => (
-              <WorkflowTranscript
-                sync={props.sync}
-                sessionID={id}
-                messages={messages()}
-                renderMessage={(message, imageGroups) => {
-                  const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
-                  return (
-                    <WebSubagentMessage
-                      imageGroups={imageGroups()}
-                      message={message}
-                      messages={messages()}
-                      sync={props.sync}
-                      sessionID={id}
-                      processOpen={!!state.process[key]}
-                      onProcessChange={(open) => setState("process", key, open)}
-                    />
-                  )
-                }}
-                onLoad={() => setState("error", "")}
-                onError={(target, error) => {
-                  if (current() && sessionID() === target) setState("error", formatServerError(error, language.t))
-                }}
-              />
+        />
+        <Show when={!loading()} fallback={<WebSubagentLoading />}>
+          <Show when={status() !== "running" && status()}>
+            {(value) => <div class="web-subagent-status">{language.t(`web.subagents.status.${value()}`)}</div>}
+          </Show>
+          <Show when={selected()?.outcome?.status !== "completed" && selected()?.outcome?.reason}>
+            {(reason) => (
+              <div data-subagent-result>
+                <strong>{language.t("web.subagents.result")}</strong>
+                <p>{reason()}</p>
+              </div>
             )}
           </Show>
-        </DataProvider>
+          <Show when={state.error}>
+            <p role="alert">{state.error}</p>
+            <button
+              type="button"
+              data-action="subagent-detail-retry"
+              onClick={() => setState("retry", (value) => value + 1)}
+            >
+              {language.t("web.settings.retry")}
+            </button>
+          </Show>
+          <Show when={!state.loading && !state.error && !messages().length}>
+            <p>{language.t("web.workflow.noTranscript")}</p>
+          </Show>
+          <DataProvider
+            directory={props.sdk.directory}
+            onNavigateToSession={(target) => {
+              if (!current() || target === sessionID()) return
+              setState("path", (path) => [...path, target])
+            }}
+            onSessionHref={() => ""}
+            data={{
+              ...props.sync.session.data,
+              session: Object.values(props.sync.session.data.info).filter((item): item is Session => !!item),
+            }}
+          >
+            <Show when={sessionID()} keyed>
+              {(id) => (
+                <WorkflowTranscript
+                  sync={props.sync}
+                  sessionID={id}
+                  scrollHistory
+                  messages={messages()}
+                  renderMessage={(message, imageGroups) => {
+                    const key = `${id}:${message.role === "assistant" ? message.parentID : message.id}`
+                    return (
+                      <WebSubagentMessage
+                        imageGroups={imageGroups()}
+                        message={message}
+                        messages={messages()}
+                        sync={props.sync}
+                        sessionID={id}
+                        processOpen={!!state.process[key]}
+                        onProcessChange={(open) => setState("process", key, open)}
+                      />
+                    )
+                  }}
+                  onLoad={() => setState("error", "")}
+                  onError={(target, error) => {
+                    if (current() && sessionID() === target) setState("error", formatServerError(error, language.t))
+                  }}
+                />
+              )}
+            </Show>
+          </DataProvider>
+        </Show>
       </div>
     </>
   )

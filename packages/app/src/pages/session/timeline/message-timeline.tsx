@@ -46,8 +46,7 @@ import { SessionRetry } from "@stodex-ai/session-ui/session-retry"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner, scrollWheelOwner, ScrollView } from "@stodex-ai/ui/scroll-view"
 import { StickyAccordionHeader } from "@stodex-ai/ui/sticky-accordion-header"
 import { TextField } from "@stodex-ai/ui/text-field"
-import { TextReveal } from "@stodex-ai/ui/text-reveal"
-import { TextShimmer } from "@stodex-ai/ui/text-shimmer"
+import { WebJumpToLatest, WebTurnError, WebTurnThinking } from "@/components/web-turn-state"
 import type {
   AssistantMessage,
   Message as MessageType,
@@ -124,19 +123,6 @@ const markBoundaryGesture = (input: {
 }) => {
   if (scrollWheelOwner(input.root, input.target, input.delta) === input.root)
     input.onMarkScrollGesture(input.root)
-}
-
-function TimelineThinkingRow(props: { reasoningHeading?: string; showReasoningSummaries: boolean }) {
-  const language = useLanguage()
-
-  return (
-    <div data-slot="session-turn-thinking">
-      <TextShimmer text={language.t("ui.sessionTurn.status.thinking")} />
-      <Show when={!props.showReasoningSummaries}>
-        <TextReveal text={props.reasoningHeading} class="session-turn-thinking-heading" travel={25} duration={700} />
-      </Show>
-    </div>
-  )
 }
 
 function TimelineDiffSummaryRow(props: {
@@ -1637,10 +1623,7 @@ export function MessageTimeline(props: {
           <TimelineRowFrame row={thinkingRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
               <Show when={thinkingRow().userMessageID === props.userMessages.at(-1)?.id && compaction()} fallback={
-                <TimelineThinkingRow
-                  reasoningHeading={thinkingRow().reasoningHeading}
-                  showReasoningSummaries={settings.general.showReasoningSummaries()}
-                />
+                <WebTurnThinking text={thinkingRow().reasoningHeading} />
               }>
                 {value => <div data-slot="session-turn-thinking">
                   <WebCompactionProgressView value={value()} dismiss={() => {
@@ -1691,9 +1674,9 @@ export function MessageTimeline(props: {
         return (
           <TimelineRowFrame row={errorRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
-              <Card variant="error" class="error-card">
-                {errorRow().text}
-              </Card>
+              <Show when={webLayout()} fallback={<Card variant="error" class="error-card" role="alert"><span>{errorRow().text}</span></Card>}>
+                <WebTurnError text={errorRow().text} />
+              </Show>
             </div>
           </TimelineRowFrame>
         )
@@ -2166,26 +2149,10 @@ export function MessageTimeline(props: {
             </button>
           }
         >
-          <button
-            type="button"
-            aria-label={language.t("session.messages.jumpToLatest")}
+          <WebJumpToLatest
             disabled={!props.scroll.overflow || !props.scroll.jump}
-            class="flex items-center justify-center w-8 h-7 px-2 py-1.5 rounded-lg border-none cursor-pointer text-v2-text-text-base backdrop-blur-[2px]"
-            style={{
-              "pointer-events": props.scroll.overflow && props.scroll.jump ? "auto" : "none",
-              background: "color-mix(in srgb, var(--v2-background-bg-base) 92%, transparent)",
-              "box-shadow": "var(--v2-elevation-raised), 0px 2px 8px var(--v2-background-bg-base)",
-            }}
             onClick={props.onResumeScroll}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M12.3333 8.66665L8 13L3.66667 8.66665M8 12.6667V2.83332"
-                stroke="currentColor"
-                stroke-linecap="square"
-              />
-            </svg>
-          </button>
+          />
         </Show>
       </div>
       <ScrollView

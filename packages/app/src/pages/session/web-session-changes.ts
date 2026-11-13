@@ -80,7 +80,7 @@ export function createWebSessionArchive(input: {
           if (!content.length) continue
           const parts = adaptSessionMessages([{ ...msg, content }], session).flatMap((row) => row.parts)
           const deliverables = webSessionDeliverables(parts, directory)
-          for (const file of deliverables.files) outputs.set(file.path, file)
+          for (const file of deliverables.files) if (!outputs.has(file.path)) outputs.set(file.path, file)
           for (const tool of deliverables.tools) tools.add(tool)
           const files = webTurnDiffs(parts)
           if (files.length) rows.push({ id: msg.id, files })

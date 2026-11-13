@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/solid-query"
 import { IconButton } from "@stodex-ai/ui/icon-button"
 import { FileIcon } from "@stodex-ai/ui/file-icon"
 import { useFile } from "@/context/file"
-import type { webSessionDeliverables } from "@/utils/web-session-deliverables"
+import { availableWebSessionDeliverables, type webSessionDeliverables } from "@/utils/web-session-deliverables"
 import type { BackgroundShell } from "@stodex-ai/sdk/v2"
 import type { DirectorySDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
@@ -35,7 +35,30 @@ export function WebSessionOutputs(props: {
 }) {
   const language = useLanguage()
   const file = useFile()
-  const [state, setState] = createStore({ url: "", invalid: false })
+  const [state, setState] = createStore({ url: "", invalid: false, expanded: false })
+  const available = useQuery(() => ({
+    queryKey: [
+      props.sdk.scope,
+      props.sdk.directory,
+      "web-output-files",
+      props.files.map((file) => [file.path, !!file.data]),
+    ],
+    enabled: props.visible && props.files.length > 0,
+    staleTime: 30000,
+    retry: false,
+    queryFn: ({ signal }) =>
+      availableWebSessionDeliverables(
+        props.files,
+        props.sdk.directory,
+        async (path) => (await props.sdk.client.file.list({ path }, { signal, throwOnError: true })).data ?? [],
+      ),
+  }))
+  const files = () => (available.isSuccess ? available.data : available.isError ? props.files : [])
+  const duplicates = createMemo(() => {
+    const counts = new Map<string, number>()
+    files().forEach((item) => counts.set(item.name, (counts.get(item.name) ?? 0) + 1))
+    return counts
+  })
   const [saved, setSaved] = persisted(
     Persist.serverSession(props.sdk.scope, props.sdk.directory, props.sessionID, "web-preview-urls"),
     createStore({ urls: [] as string[] }),
@@ -87,7 +110,7 @@ export function WebSessionOutputs(props: {
     <WebSessionCardSection
       name="outputs"
       title={language.t("web.sessionCard.outputs")}
-      when={props.files.length > 0 || urls().length > 0 || props.adding}
+      when={files().length > 0 || urls().length > 0 || props.adding}
       reveal={props.adding}
       actions={
         <IconButton
@@ -102,11 +125,13 @@ export function WebSessionOutputs(props: {
         />
       }
     >
-      <For each={props.files}>
+      <For each={state.expanded ? files() : files().slice(0, 3)}>
         {(item) => (
           <button
             class="web-session-card-row"
             data-action="session-card-output-file"
+            data-duplicate-name={duplicates().get(item.name)! > 1 ? "" : undefined}
+            aria-label={duplicates().get(item.name)! > 1 ? item.path : item.name}
             title={item.path}
             onClick={() => {
               void file.preview(
@@ -124,10 +149,26 @@ export function WebSessionOutputs(props: {
             }}
           >
             <FileIcon node={{ path: item.name, type: "file" }} />
-            <span>{item.name}</span>
+            <span class="web-source-lines">
+              <span class="web-source-name">{item.name}</span>
+              <Show when={duplicates().get(item.name)! > 1}>
+                <span class="web-source-path">{item.path.slice(0, item.path.lastIndexOf("/")) || "."}</span>
+              </Show>
+            </span>
           </button>
         )}
       </For>
+      <Show when={files().length > 3}>
+        <button
+          type="button"
+          class="web-session-card-row web-session-card-all"
+          data-action="session-card-output-more"
+          aria-expanded={state.expanded}
+          onClick={() => setState("expanded", (value) => !value)}
+        >
+          {language.t(state.expanded ? "web.sessionCard.showLess" : "web.sessionCard.showAll")}
+        </button>
+      </Show>
       <For each={urls()}>
         {(url) => (
           <a

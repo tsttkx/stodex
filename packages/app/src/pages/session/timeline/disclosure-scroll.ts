@@ -6,7 +6,7 @@ export function createDisclosureReveal() {
 
   return (trigger: HTMLElement) => {
     active?.abort()
-    const viewport = trigger.closest<HTMLElement>(".scroll-view__viewport")
+    const viewport = trigger.closest<HTMLElement>(".scroll-view__viewport, .web-workflow-transcript")
     const id = trigger.getAttribute("aria-controls")
     if (!viewport || !id || trigger.getAttribute("aria-expanded") !== "true") return
 
@@ -46,9 +46,9 @@ export function createDisclosureReveal() {
           frame = undefined
           if (controller.signal.aborted || !content.isConnected || trigger.getAttribute("aria-expanded") !== "true")
             return controller.abort()
-          const dock = viewport
-            .closest('[data-component="session-panel"]')
-            ?.querySelector('[data-component="session-prompt-dock"]')
+          const dock = viewport.matches(".scroll-view__viewport")
+            ? viewport.closest('[data-component="session-panel"]')?.querySelector('[data-component="session-prompt-dock"]')
+            : undefined
           const moves: { element: HTMLElement; from: number; to: number }[] = []
           let target = content
           for (let parent = content.parentElement; parent; parent = parent.parentElement) {

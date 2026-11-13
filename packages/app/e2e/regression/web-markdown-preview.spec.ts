@@ -27,19 +27,19 @@ test("Markdown resolves document images and links, retains code copy, and surviv
         ]),
       ],
     }),
-    fileList: () =>
-      [
+    fileList: (parent) =>
+      (parent === "." ? ["docs", "assets", "other"] : [
         "docs/guide.md",
         "docs/picture.png",
         "docs/notes.txt",
         "assets/picture.png",
         "other/guide.md",
         "other/picture.png",
-      ].map((path) => ({
+      ]).map((path) => ({
         name: path.split("/").at(-1),
         path,
         absolute: `${session().directory}/${path}`,
-        type: "file",
+        type: path.includes("/") ? "file" : "directory",
         ignored: false,
       })),
     fileContent: (path) => {
@@ -103,7 +103,7 @@ test("Markdown resolves document images and links, retains code copy, and surviv
   await editor.locator(".view-lines").click()
   await page.keyboard.press("Control+End")
   await page.keyboard.insertText("\n\n## Unsaved preview proof")
-  await expect(editor.locator('[data-slot="editor-save-state"]')).toContainText("Unsaved")
+  await expect(editor.locator(".view-lines")).toContainText("Unsaved preview proof")
   await page.getByRole("button", { name: "More file actions", exact: true }).click()
   await page.getByRole("menuitem", { name: "Preview", exact: true }).click()
   await expect(preview.getByRole("heading", { name: "Unsaved preview proof" })).toBeVisible()

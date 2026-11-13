@@ -48,10 +48,12 @@ export function createWebSources(props: SourceContext, all: () => boolean, visib
         .flatMap((m) => props.sync.session.parts(m.id)),
       props.sdk.directory,
     )
+    const files = new Map<string, (typeof recent.files)[number]>()
+    for (const file of [...recent.files, ...(archive.data?.outputs ?? [])]) {
+      if (!files.has(file.path)) files.set(file.path, file)
+    }
     return {
-      files: [
-        ...new Map([...(archive.data?.outputs ?? []), ...recent.files].map((file) => [file.path, file])).values(),
-      ],
+      files: [...files.values()],
       tools: [...new Set([...recent.tools, ...(archive.data?.tools ?? [])])],
     }
   })

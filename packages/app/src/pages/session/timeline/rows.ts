@@ -224,7 +224,7 @@ export namespace Timeline {
     return typeof value.file === "string"
   }
 
-  function reasoningHeading(text: string) {
+  export function reasoningHeading(text: string) {
     const markdown = text.replace(/\r\n?/g, "\n")
     const html = markdown.match(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i)
     if (html?.[1]) {
@@ -259,7 +259,7 @@ export namespace Timeline {
       .trim()
   }
 
-  function unwrapErrorMessage(message: string) {
+  export function unwrapErrorMessage(message: string) {
     const text = message.replace(/^Error:\s*/, "").trim()
 
     const parse = (value: string) => {

@@ -52,6 +52,20 @@ export function ResizeHandle(props: ResizeHandleProps) {
     style.userSelect = "none"
     style.overflow = "hidden"
 
+    // Chromium can lose captured move/up events when a fast drag crosses an
+    // out-of-process iframe. Keep hit testing in this document until release.
+    const shield = document.createElement("div")
+    shield.dataset.component = "resize-shield"
+    shield.setAttribute("aria-hidden", "true")
+    Object.assign(shield.style, {
+      position: "fixed",
+      inset: "0",
+      zIndex: "2147483647",
+      cursor: local.direction === "horizontal" ? "col-resize" : "row-resize",
+      touchAction: "none",
+    })
+    document.body.append(shield)
+
     const resize = (event: PointerEvent) => {
       const pos = local.direction === "horizontal" ? event.clientX : event.clientY
       const next = startSize + (edge === "start" ? start - pos : pos - start)
@@ -63,6 +77,7 @@ export function ResizeHandle(props: ResizeHandleProps) {
     const listeners = new AbortController()
     cleanup = () => {
       listeners.abort()
+      shield.remove()
       if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer)
       previous.forEach((item) => style.setProperty(item.name, item.value, item.priority))
       cleanup = undefined

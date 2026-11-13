@@ -1491,7 +1491,9 @@ test("named Team agents and background processes appear in the session card and 
   await card.locator('[data-shell-id="shell_fixture"]').click()
   await expect(card.locator("pre")).toHaveText("Listening on 127.0.0.1:4780")
   await card.getByRole("button", { name: "Stop Fixture server", exact: true }).click()
-  await expect(card.locator('[data-shell-id="shell_fixture"]')).toContainText("Stopped")
+  await expect(card.locator('[data-shell-id="shell_fixture"]')).toHaveCount(0)
+  await expect(card.locator('[data-card-section="processes"]')).toHaveCount(0)
+  await expect(card.locator("pre")).toHaveCount(0)
   await card.locator('[data-action="subagents-toggle"]').click()
   const row = page.locator(`${panelSelector} [data-subagent-session-id="${childA}"]`)
   await expect(row).toHaveAttribute("data-subagent-status", "completed")
@@ -2473,3 +2475,23 @@ for (const width of [1920, 390]) {
     expect(writes(data.state.requests)).toEqual([])
   })
 }
+
+test("session popup only shows running shells while the task page retains terminal history", async ({ page }) => {
+  const data = await setup(page, { empty: true })
+  data.state.shells = (["running", "completed", "failed", "killed"] as const).map((status) => ({
+    id: `shell_${status}`, sessionID, command: `fixture-${status}`, description: `Fixture ${status}`,
+    kind: "bash", status, startTime: 1700000000000,
+  }))
+  await page.locator('[data-action="subagents-menu"]').click()
+  const card = page.locator('[data-component="web-session-card"]')
+  await expect(card.locator("[data-shell-id]")).toHaveCount(1)
+  await expect(card.locator('[data-shell-id="shell_running"]')).toBeVisible()
+  await page.locator('[data-action="subagents-menu"]').click()
+  await page.getByRole("button", { name: "Background tasks", exact: true }).click()
+  await page.getByRole("button", { name: "This conversation", exact: true }).click()
+  const rows = page.locator(".activity-task-row")
+  for (const status of ["running", "completed", "failed", "killed"]) {
+    await expect(rows.filter({ hasText: `Fixture ${status}` })).toBeVisible()
+  }
+  expect(writes(data.state.requests)).toEqual([])
+})

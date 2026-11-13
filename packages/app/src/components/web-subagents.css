@@ -49,20 +49,26 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.web-subagent-heading-avatar {
-  color: #b5a2e6;
-  font-size: 22px;
-  vertical-align: middle;
-  margin-right: 8px;
+.web-subagent-heading > .web-subagents-avatar {
+  width: 18px;
+  height: 18px;
+}
+.web-subagent-loading {
+  display: grid;
+  flex: 1 1 0;
+  min-height: 0;
+  place-items: center;
 }
 .web-subagent-work-toggle {
   display: flex;
   align-items: center;
   gap: 4px;
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
   min-height: 28px;
-  padding: 2px 0;
+  padding: 2px 0 6px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-weaker-base);
   color: var(--text-weak);
   font-size: 13px;
   text-align: left;
@@ -81,13 +87,28 @@
   gap: 8px;
   align-items: center;
   padding: 12px;
-  background: var(--surface-base);
+  background: var(--v2-background-bg-base);
   border-bottom: 1px solid var(--border-weaker-base);
 }
 .web-subagent-changes > header strong {
   flex: 1;
   font-size: 13px;
   font-weight: 500;
+}
+.web-subagent-changes-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  background: var(--surface-base);
+}
+.web-subagent-changes-title {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  justify-items: start;
 }
 .web-subagent-changes > header button {
   border: 1px solid var(--border-weaker-base);
@@ -102,8 +123,9 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 10px 12px;
-  font-size: 12px;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
 }
 .web-subagent-change-file > span:first-child {
   flex: 1;
@@ -201,31 +223,18 @@
 .web-subagents-avatars [data-color="3"] {
   color: #dc99cb;
 }
-.web-subagents-row[data-subagent-status="running"] .web-subagents-avatar {
-  animation: subagent-spin 4s linear infinite;
-}
-@keyframes subagent-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .web-subagents-row .web-subagents-avatar {
-    animation: none;
-  }
-}
 .web-subagents-empty,
 .web-subagents-more {
   margin: 0 8px 12px;
   color: var(--text-weak);
 }
 .web-subagents-more {
-  margin-left: 44px;
+  margin-left: 42px;
   padding: 6px 0;
 }
 .web-subagents-error,
-.web-subagent-detail [role="alert"] {
-  color: var(--text-diff-delete-base);
+.web-subagent-detail > [role="alert"] {
+  color: var(--text-base);
   padding: 10px 20px;
   overflow-wrap: anywhere;
 }
@@ -509,6 +518,13 @@
 }
 .web-source-list-row .web-source-name { font-weight: 500; color: var(--text-strong); }
 .web-source-path { margin-top: 2px; color: light-dark(#838587, var(--text-weak)); }
+[data-action="session-card-output-file"][data-duplicate-name] {
+  height: 46px;
+}
+[data-action="session-card-output-file"] .web-source-path {
+  font-size: 11px;
+  line-height: 15px;
+}
 .web-source-status { margin-top: 10px; color: light-dark(#76787a, var(--text-weak)); }
 .web-source-list > p { padding-block: 12px; color: var(--text-weak); }
 .web-session-card-section:first-child {
@@ -566,7 +582,7 @@
 }
 .web-session-card [role="alert"] {
   margin-top: 8px;
-  color: var(--text-diff-delete-base);
+  color: var(--text-weak);
   font-size: 12px;
 }
 .web-subagents-popover p {
@@ -602,6 +618,7 @@
   font-size: 18px;
 }
 .web-subagent-detail {
+  position: relative;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
@@ -609,10 +626,39 @@
   min-height: 0;
   overflow: hidden;
 }
+.web-workflow-transcript-container {
+  position: relative;
+}
+.web-subagent-latest {
+  position: absolute;
+  z-index: 21;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+}
+.web-subagent-latest > button {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
 .web-subagent-status {
   color: var(--text-weak);
   font-size: 12px;
   padding: 8px 20px 0;
+}
+.web-subagent-history-loading {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 0;
+  height: 0;
+  pointer-events: none;
+}
+.web-subagent-history-loading > span {
+  position: absolute;
+  inset: 12px 0 auto;
+  margin-inline: auto;
+  --web-loading-ring-size: 16px;
 }
 .web-subagent-detail [data-subagent-result] {
   margin: 8px 20px;
@@ -634,8 +680,10 @@
   flex: 1 1 0;
   height: auto;
   min-height: 0;
-  padding: 0 20px 24px;
+  padding: 0 clamp(14px, 5%, 26px) 24px;
   overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
 .web-subagent-detail .web-workflow-transcript > div {
@@ -646,8 +694,8 @@
   border: 0;
   padding-top: 4px;
   gap: 4px;
-  font-size: 14px;
-  line-height: 1.7;
+  font-size: var(--web-message-font-size, 14px);
+  line-height: 1.6;
 }
 /* The transcript already virtualizes rows. Skipped inner layout produces
    incomplete row measurements when an offscreen file is expanded. */
@@ -683,25 +731,38 @@
 .web-subagent-prose [data-slot="text-part-body"] {
   min-width: 0;
 }
-.web-subagent-prose [data-slot="text-part-meta"] {
-  display: none;
-}
-.web-subagent-prose > time {
-  /* Share the copy footer's row while keeping the message's layout box. */
-  grid-area: 1 / 1;
-  align-self: end;
-  justify-self: start;
-  margin-inline-start: 32px;
+.web-subagent-turn-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px 14px;
   font-size: 12px;
   line-height: 24px;
+  color: var(--text-weak);
+}
+.web-subagent-recap {
+  margin-block: 8px 4px;
+  color: var(--web-chat-muted);
+  font-size: var(--web-message-font-size, 13px);
+  line-height: 1.5;
+}
+.web-subagent-turn-date {
+  display: block;
+  width: 100%;
+  margin-block: 12px 16px;
+  text-align: center;
+  font-size: 12px;
   color: var(--text-weak);
 }
 .web-subagent-detail article[data-message-role="user"] > [data-component="text-part"] {
   align-self: flex-end;
   max-width: 90%;
-  background: light-dark(#f4f4f4, #2f2f2f);
+  background: light-dark(#e8f3fe, #253849);
+  color: light-dark(#223f60, #d8eaff);
   padding: 10px 16px;
-  border-radius: 18px;
+  border-radius: 16px;
+  font-size: var(--web-message-font-size, 14px);
+  line-height: 1.65;
 }
 .web-subagent-detail pre {
   max-width: 100%;
@@ -757,7 +818,7 @@
   flex: none;
 }
 .web-subagents-list {
-  padding: 12px clamp(16px, 7%, 64px) 28px;
+  padding: 8px 12px 28px;
   scrollbar-gutter: stable;
 }
 .web-subagents-row {

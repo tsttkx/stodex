@@ -98,6 +98,7 @@ export async function mockStodexServer(page: Page | BrowserContext, config: Mock
     if (path === "/session/status") return json(route, config.sessionStatus ?? {})
     if (path === "/api/permission/request" || path === "/api/question/request") return json(route, { data: [] })
     if (/^\/api\/session\/[^/]+\/agent-tasks$/.test(path)) return json(route, { data: [] })
+    if (/^\/api\/session\/[^/]+\/shell$/.test(path)) return json(route, { data: [] })
     if (/^\/api\/session\/[^/]+\/message$/.test(path)) return json(route, { data: [], cursor: {} })
     if (/^\/api\/session\/[^/]+\/message\/[^/]+$/.test(path))
       return json(route, { _tag: "NotFoundError" }, undefined, 404)

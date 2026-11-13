@@ -1421,3 +1421,18 @@
   font-size: var(--web-message-font-size, 13px);
   line-height: max(20px, 1.5em);
 }
+
+[data-component="web-layout"] {
+  .web-turn-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-block: 10px 4px;
+    color: var(--web-chat-body);
+    font-size: 13px;
+    line-height: 20px;
+    text-align: start;
+    > svg { flex: none; margin-top: 2px; color: var(--icon-critical-base); }
+    > span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  }
+}

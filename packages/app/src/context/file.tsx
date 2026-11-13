@@ -191,11 +191,11 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       const key = `${directory}\n${file}`
       ensure(file)
 
-      const current = store.file[file]
-      if (!options?.force && current?.loaded) return Promise.resolve()
-
       const pending = inflight.get(key)
       if (pending) return pending
+      // Viewer mounts and tab activation can request the same failed file again.
+      // Only an explicit retry or a filesystem change should restart that request.
+      if (!options?.force && (store.file[file]?.loaded || store.file[file]?.error)) return Promise.resolve()
 
       setLoading(file)
 
@@ -210,23 +210,24 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
             // filesystem API's containment and real-path checks.
             const external = /^(?:[a-z]:\/|\/)/i.test(file)
             const target = external ? file.slice(file.lastIndexOf("/") + 1) : file
-            const location = external ? { directory: parent || "/" } : {}
-            const [result, content] = await Promise.all([
-              client.file.list({ ...location, path: external ? "." : parent }),
-              client.file.read({ ...location, path: target }),
-            ])
+            const location = external ? { directory: /^[a-z]:$/i.test(parent) ? parent + "/" : parent || "/" } : {}
             const windows = /^[a-z]:/i.test(directory)
-            if (
-              !result.data?.some(
-                (node) =>
-                  node.type === "file" &&
-                  (windows
-                    ? path.normalize(external ? node.absolute : node.path).toLowerCase() === file.toLowerCase()
-                    : path.normalize(external ? node.absolute : node.path) === file),
+            // Listing a deleted directory also fails in older servers. Walk from
+            // the workspace root so stale historical links never request it.
+            const segments = external ? [target] : file.split("/")
+            for (let index = 0; index < segments.length; index++) {
+              const result = await client.file.list({ ...location, path: segments.slice(0, index).join("/") || "." })
+              const name = segments[index]!
+              if (
+                !result.data?.some(
+                  (node) =>
+                    node.type === (index === segments.length - 1 ? "file" : "directory") &&
+                    (windows ? node.name.toLowerCase() === name.toLowerCase() : node.name === name),
+                )
               )
-            )
-              throw new Error(language.t("web.fileCard.unavailable"))
-            return content
+                throw new Error(language.t("web.fileCard.unavailable"))
+            }
+            return client.file.read({ ...location, path: target })
           }
           return client.file.read({ path: file })
         })
@@ -429,7 +430,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
           touchFileContent(key, approxBytes(content))
           evictContent(new Set([key]))
         }
-        return load(key)
+        return load(key, { force: !!store.file[key]?.error })
       },
       edit,
       save,

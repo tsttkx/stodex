@@ -15,7 +15,9 @@ async function setup(page: Page) {
     pageMessages: () => ({
       items: [userMessage(), assistantMessage([textPart("prt_editor_toolbar", "[HTML](docs/demo.html)")])],
     }),
-    fileList: () => [
+    fileList: (parent) => parent === "." ? [
+      { name: "docs", path: "docs", absolute: session().directory + "/docs", type: "directory", ignored: false },
+    ] : [
       {
         name: "demo.html",
         path: "docs/demo.html",

@@ -17,6 +17,7 @@ import { WebSessionCard } from "./web-session-card"
 import { WebSessionCardSection } from "./web-session-card-section"
 import { createWebWorkflowQuery, WebWorkflowCard } from "./web-workflow-card"
 import { WebSubagentIcon } from "./web-subagent-icon"
+import { WebSubagentHeading, WebSubagentLoading } from "./web-subagent-heading"
 import "./web-subagents.css"
 
 const Detail = lazy(() =>
@@ -323,7 +324,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       >
         <button ref={cardToggle} type="button" data-action="subagents-toggle" onClick={() => open()}>
           <span class="web-subagents-avatars" aria-hidden="true">
-            <For each={subagentEntries().slice(0, 4)}>{(entry) => <WebSubagentIcon seed={entry.key} />}</For>
+            <For each={subagentEntries().slice(0, 4)}>{(entry) => <WebSubagentIcon seed={entry.name} />}</For>
           </span>
           <span>
             {queryError() && !subagentEntries().length
@@ -407,7 +408,8 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
       </Show>
       <Show when={!state.workflow}>
         <Show
-          when={state.selected}
+          when={state.selected?.childID}
+          keyed
           fallback={
             <div
               class="web-subagents-list"
@@ -483,7 +485,7 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
                                   })
                                 }}
                               >
-                                <WebSubagentIcon seed={key} />
+                                <WebSubagentIcon seed={entry().name} />
                                 <strong>{entry().name}</strong>
                                 <Show when={rowStatus() !== "completed"}>
                                   <span class="web-subagents-state">{label()}</span>
@@ -527,18 +529,35 @@ function SessionSubagents(props: Props & { current: () => boolean }) {
             </div>
           }
         >
-          {(selected) => (
-            <Suspense fallback={<p role="status">{language.t("common.loading")}</p>}>
-              <Detail
-                sdk={props.sdk}
-                sync={props.sync}
-                task={() => byID().get(selected().childID) ?? selected()}
-                tasks={all}
-                current={() => props.current() && props.opened}
-                onBack={back}
-              />
-            </Suspense>
-          )}
+          {(childID) => {
+            const selected = state.selected!
+            return (
+              <Suspense
+                fallback={
+                  <div class="web-subagent-detail">
+                    <WebSubagentHeading
+                      seed={selected.name}
+                      name={selected.name}
+                      description={selected.description}
+                      model={props.sync.session.data.info[childID]?.model?.id || selected.model || selected.agent}
+                      variant={props.sync.session.data.info[childID]?.model?.variant}
+                      onBack={back}
+                    />
+                    <WebSubagentLoading />
+                  </div>
+                }
+              >
+                <Detail
+                  sdk={props.sdk}
+                  sync={props.sync}
+                  task={() => byID().get(childID) ?? selected}
+                  tasks={all}
+                  current={() => props.current() && props.opened}
+                  onBack={back}
+                />
+              </Suspense>
+            )
+          }}
         </Show>
       </Show>
     </aside>

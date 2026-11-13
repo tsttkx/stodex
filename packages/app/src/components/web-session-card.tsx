@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { useCommand } from "@/context/command"
 import { createMemo, createUniqueId, For, Show, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -59,9 +60,11 @@ export function WebSessionCard(
     refetchInterval: props.visible ? 3000 : false,
     retry: false,
   }))
+  const runningShells = createMemo(() => shells.data?.filter((shell) => shell.status === "running") ?? [])
+  const selectedShell = () => runningShells().find((shell) => shell.id === state.shell)
   const output = useQuery(() => ({
     queryKey: [props.sdk.scope, props.sdk.directory, "web-shell-output", props.sessionID, state.shell],
-    enabled: props.visible && !!state.shell,
+    enabled: props.visible && !!selectedShell(),
     queryFn: async ({ signal }) =>
       (
         await props.sdk.client.v2.session.shellOutput(
@@ -69,13 +72,7 @@ export function WebSessionCard(
           { signal, throwOnError: true },
         )
       ).data.content,
-    refetchInterval:
-      props.visible &&
-      state.shell &&
-      shells.isSuccess &&
-      shells.data.some((item) => item.id === state.shell && item.status === "running")
-        ? 3000
-        : false,
+    refetchInterval: props.visible && selectedShell() ? 3000 : false,
     retry: false,
   }))
   const {
@@ -203,9 +200,9 @@ export function WebSessionCard(
       <WebSessionCardSection
         name="processes"
         title={language.t("web.sessionCard.processes")}
-        when={shells.isSuccess && shells.data.length > 0}
+        when={runningShells().length > 0}
       >
-        <For each={shells.data ?? []}>
+        <For each={runningShells()}>
           {(shell) => (
             <div class="web-session-card-process">
               <button
@@ -233,9 +230,9 @@ export function WebSessionCard(
             </div>
           )}
         </For>
-        <Show when={state.shell}>
+        <Show when={selectedShell()}>
           <pre class="web-session-card-output" data-scrollable>
-            {output.isPending ? language.t("common.loading") : output.data || language.t("web.sessionCard.noOutput")}
+            {output.isPending ? <WebLoading /> : output.data || language.t("web.sessionCard.noOutput")}
           </pre>
         </Show>
       </WebSessionCardSection>
@@ -253,7 +250,9 @@ export function WebSessionCard(
             class="web-session-add-source"
             aria-label={language.t("web.sessionCard.addSource")}
             onClick={() => document.querySelector<HTMLInputElement>('[data-action="prompt-attach-file"]')?.click()}
-          ><WebSessionCardIcon kind="plus" /></button>
+          >
+            <WebSessionCardIcon kind="plus" />
+          </button>
         }
       >
         <For each={sources().slice(0, 3)}>
@@ -277,9 +276,9 @@ export function WebSessionCard(
           <span>{language.t("web.sessionCard.showAll")}</span>
         </button>
       </WebSessionCardSection>
-      <Show when={shells.error || output.error || state.error}>
+      <Show when={shells.error || selectedShell() && output.error || state.error}>
         <div role="alert">
-          {state.error || formatServerError(shells.error || output.error, language.t)}
+          {state.error || formatServerError(shells.error || selectedShell() && output.error, language.t)}
           <button
             onClick={() => {
               setState("error", "")

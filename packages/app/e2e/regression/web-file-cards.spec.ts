@@ -51,12 +51,12 @@ async function setup(page: Page, attached = false, pages = 2, thinking = false, 
         ]),
       ],
     }),
-    fileList: () =>
-      ["docs/notes.txt", "docs/report.pdf"].map((path) => ({
+    fileList: (parent) =>
+      (parent === "." ? ["docs"] : ["docs/notes.txt", "docs/report.pdf"]).map((path) => ({
         name: path.split("/").at(-1),
         path,
         absolute: `${current.directory}/${path}`,
-        type: "file",
+        type: path === "docs" ? "directory" : "file",
         ignored: false,
       })),
     fileContent: (path) =>
@@ -124,7 +124,11 @@ test("file cards match the reference, open text once, download original bytes an
     radius: getComputedStyle(node).borderRadius,
     border: getComputedStyle(node).borderTopWidth,
   }))
-  expect(style).toEqual({ height: 66, radius: "12px", border: "1px" })
+  // Native display scaling can round a one-pixel border down to a physical pixel.
+  expect(Math.abs(style.height - 66)).toBeLessThanOrEqual(1)
+  expect(style.radius).toBe("12px")
+  expect(parseFloat(style.border)).toBeGreaterThan(0)
+  expect(parseFloat(style.border)).toBeLessThanOrEqual(1)
   await card.getByRole("button", { name: "项目说明.txt 文本文档" }).click()
   await expect(page.locator('[data-component="web-file-preview"] pre')).toHaveText("原始文本\n\n第二段\n")
   await expect(page.locator('[data-slot="session-review-v2-sidebar-tree"]')).toHaveCount(0)

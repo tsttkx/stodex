@@ -1,3 +1,4 @@
+import { WebLoading } from "@/components/web-loading"
 import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { createVirtualizer, elementScroll } from "@tanstack/solid-virtual"
@@ -14,7 +15,9 @@ import { useLanguage } from "@/context/language"
 import { usePermission } from "@/context/permission"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
 import { WebSubagentIcon } from "./web-subagent-icon"
-import { WebSubagentMessage } from "./web-subagent-message"
+import { WebSubagentMessage, WebSubagentTurnState } from "./web-subagent-message"
+import { scrollWheelOwner } from "@stodex-ai/ui/scroll-view"
+import { WebJumpToLatest } from "./web-turn-state"
 import { childImageGroups } from "@/pages/session/timeline/web-tool-files"
 import { getRelativeTime } from "@/utils/time"
 import { formatContextTokens } from "@/utils/web-context-format"
@@ -957,8 +960,12 @@ export function DialogWebWorkflows(props: {
                   <Show when={state.detailError}>
                     <p role="alert">{state.detailError}</p>
                   </Show>
-                  <Show when={state.detailLoading}>
-                    <p role="status">{language.t("common.loading")}</p>
+                  <Show when={state.detailLoading && (!props.onClose || !transcript().length)}>
+                    <Show when={props.onClose} fallback={<WebLoading />}>
+                      <div class="web-subagent-loading" role="status" aria-label={language.t("common.loading")}>
+                        <span class="web-loading-ring" aria-hidden="true" />
+                      </div>
+                    </Show>
                   </Show>
                   <Show when={child().sessionId} keyed fallback={<p>{language.t("web.workflow.noTranscript")}</p>}>
                     {(id) => (
@@ -982,6 +989,7 @@ export function DialogWebWorkflows(props: {
                             sync={sync}
                             sessionID={id}
                             messages={transcript()}
+                            scrollHistory={!!props.onClose}
                             renderMessage={
                               props.onClose
                                 ? (message, imageGroups) => {
@@ -1109,6 +1117,7 @@ export function WorkflowTranscript(props: {
   sync: ServerSync
   sessionID: string
   messages: Message[]
+  scrollHistory?: boolean
   onLoad: () => void
   onError: (sessionID: string, error: unknown) => void
   renderMessage?: (message: Message, imageGroups: () => ReturnType<typeof childImageGroups>) => JSX.Element
@@ -1134,6 +1143,23 @@ export function WorkflowTranscript(props: {
   const [state, setState] = createStore({
     viewport: undefined as HTMLDivElement | undefined,
     toolOpen: {} as Record<string, boolean | undefined>,
+    jump: false,
+    following: false,
+  })
+  let scrollFrame: number | undefined
+  const scheduleScrollState = () => {
+    if (scrollFrame !== undefined) return
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = undefined
+      const viewport = state.viewport
+      if (!viewport?.isConnected) return
+      const distance = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
+      setState("jump", distance > 300)
+      if (downward && distance <= 1) setState("following", true)
+    })
+  }
+  onCleanup(() => {
+    if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame)
   })
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLElement>({
     get count() {
@@ -1143,11 +1169,17 @@ export function WorkflowTranscript(props: {
     // wait until mount before the virtualizer binds its resize observer.
     getScrollElement: () => (state.viewport?.isConnected ? state.viewport : null),
     estimateSize: () => 160,
+    onChange: scheduleScrollState,
     get getItemKey() {
       const messages = props.messages
       return (index: number) => messages[index]?.id ?? `removed:${index}`
     },
-    anchorTo: "start",
+    get anchorTo() {
+      return state.following || props.scrollHistory && props.sync.session.history.loading(props.sessionID) ? "end" : "start"
+    },
+    get followOnAppend() {
+      return state.following
+    },
     scrollToFn: (offset, options, instance) => {
       // Prepending must expose the new height before restoring the visible row.
       if (content) content.style.height = `${instance.getTotalSize()}px`
@@ -1164,8 +1196,9 @@ export function WorkflowTranscript(props: {
   // Virtual item objects change on measurement; a visible message must keep
   // its DOM and Markdown layout while preceding rows acquire their real height.
   const rows = createMemo(() => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)))
+  type PrependRequest = { sessionID: string; anchor?: { key: string; offset: number } }
   const pending = {
-    current: undefined as { sessionID: string; anchor?: { key: string; offset: number } } | undefined,
+    current: undefined as PrependRequest | undefined,
   }
   const updateAnchor = () => {
     const viewport = state.viewport
@@ -1177,13 +1210,20 @@ export function WorkflowTranscript(props: {
   const loadOlder = async () => {
     const selectedID = props.sessionID
     const viewport = state.viewport
-    if (!viewport || props.sync.session.history.loading(selectedID)) return
-    const request: NonNullable<typeof pending.current> = { sessionID: selectedID }
+    if (
+      !viewport ||
+      pending.current ||
+      props.sync.session.history.loading(selectedID) ||
+      !props.sync.session.history.more(selectedID)
+    )
+      return
+    const request: PrependRequest = { sessionID: selectedID }
     pending.current = request
-    updateAnchor()
     props.onLoad()
-    // The load button is disabled now and removed after the final page.
-    viewport.focus({ preventScroll: true })
+    updateAnchor()
+    if (!props.scrollHistory) {
+      viewport.focus({ preventScroll: true })
+    }
     await props.sync.session.history
       .loadMore(selectedID)
       .then(() => {
@@ -1203,18 +1243,91 @@ export function WorkflowTranscript(props: {
         if (pending.current === request) pending.current = undefined
       })
   }
+  let previousTop = 0
+  let scrollIntent = false
+  let downward = false
+  let touchY = 0
+  const nearTop = () => {
+    if (props.scrollHistory && scrollIntent && state.viewport && state.viewport.scrollTop <= 64) {
+      scrollIntent = false
+      void loadOlder()
+    }
+  }
+  onMount(() => {
+    const viewport = state.viewport
+    if (!viewport) return
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || scrollWheelOwner(viewport, event.target, event.deltaY) !== viewport) return
+      scrollIntent = !!props.scrollHistory && event.deltaY < 0
+      downward = event.deltaY > 0
+      if (event.deltaY < 0) setState("following", false)
+      nearTop()
+    }
+    const start = (event: TouchEvent) => {
+      downward = false
+      setState("following", false)
+      touchY = event.touches[0]?.clientY ?? 0
+    }
+    const move = (event: TouchEvent) => {
+      const next = event.touches[0]?.clientY ?? touchY
+      if (scrollWheelOwner(viewport, event.target, touchY - next) !== viewport) return
+      scrollIntent = next > touchY
+      downward = next < touchY
+      if (scrollIntent) setState("following", false)
+      touchY = next
+      nearTop()
+    }
+    viewport.addEventListener("wheel", wheel, { passive: true })
+    viewport.addEventListener("touchstart", start, { passive: true })
+    viewport.addEventListener("touchmove", move, { passive: true })
+    onCleanup(() => {
+      viewport.removeEventListener("wheel", wheel)
+      viewport.removeEventListener("touchstart", start)
+      viewport.removeEventListener("touchmove", move)
+    })
+  })
   return (
     <>
-      <Show when={props.sync.session.history.more(props.sessionID)}>
+      <Show when={!props.scrollHistory && props.sync.session.history.more(props.sessionID)}>
         <button disabled={props.sync.session.history.loading(props.sessionID)} onClick={() => void loadOlder()}>
           {language.t("web.workflow.older")}
         </button>
+      </Show>
+      {/* Cached history also revalidates in the background; only a user-requested
+          prepend belongs to the loading indicator above the conversation. */}
+      <Show when={props.scrollHistory && props.sync.session.history.loading(props.sessionID) && pending.current}>
+        <div
+          class="web-subagent-history-loading"
+          role="status"
+          aria-label={language.t("session.messages.loadingEarlier")}
+        >
+          <span class="web-loading-ring" aria-hidden="true" />
+        </div>
       </Show>
       <div
         ref={(element) => setState("viewport", element)}
         class="web-workflow-transcript"
         data-session-id={props.sessionID}
-        onScroll={updateAnchor}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          downward = ["End", "ArrowDown", "PageDown", " "].includes(event.key)
+          setState("following", event.key === "End")
+          scrollIntent = ["Home", "ArrowUp", "PageUp"].includes(event.key)
+          nearTop()
+        }}
+        onPointerDown={(event) => {
+          downward = false
+          setState("following", false)
+          if (event.target === event.currentTarget) scrollIntent = true
+        }}
+        onScroll={(event) => {
+          scheduleScrollState()
+          updateAnchor()
+          if (!props.scrollHistory) return
+          const top = event.currentTarget.scrollTop
+          if (top < previousTop) nearTop()
+          previousTop = top
+        }}
         tabindex={0}
       >
         <div ref={content} style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative", width: "100%" }}>
@@ -1276,7 +1389,18 @@ export function WorkflowTranscript(props: {
             }}
           </For>
         </div>
+        <Show when={props.renderMessage && !props.messages.length}>
+          <WebSubagentTurnState sync={props.sync} sessionID={props.sessionID} messages={props.messages} />
+        </Show>
       </div>
+      <Show when={props.renderMessage && state.jump}>
+        <div class="web-subagent-latest" data-slot="subagent-jump-to-latest">
+          <WebJumpToLatest onClick={() => {
+            setState("following", true)
+            virtualizer.scrollToEnd()
+          }} />
+        </div>
+      </Show>
     </>
   )
 }
