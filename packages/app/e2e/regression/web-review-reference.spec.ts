@@ -48,6 +48,38 @@ async function setup(page: Page, files = changes) {
 
 test.use({ viewport: { width: 1440, height: 1000 } })
 
+test("changes toolbar stays on one line through panel resizing and preserves overflow actions", async ({ page }, info) => {
+  await setup(page, changes.map(file => ({ ...file, additions: 123456789, deletions: 987654321 })))
+  const panel = page.locator(".web-review-panel")
+  const toolbar = panel.locator(".web-review-toolbar")
+  const actions = toolbar.locator(".web-review-actions")
+  const handle = page.getByRole("separator", { name: "审查和文件", exact: true })
+  const width = async () => (await panel.boundingBox())!.width
+  for (const target of [510, 440, 436, 415, 365, 325, 500]) {
+    await dragColumn(page, handle, await width() - target)
+    await expect.poll(async () => Math.abs(await width() - target), { message: `Drag the workbench to ${target}px` }).toBeLessThanOrEqual(2)
+    await expect.poll(() => toolbar.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const scope = el.querySelector(".web-review-mode")!.getBoundingClientRect()
+      const tools = el.querySelector(".web-review-actions")!.getBoundingClientRect()
+      return Math.abs(scope.top + scope.height / 2 - tools.top - tools.height / 2) < 1 &&
+        scope.right <= tools.left && tools.right <= rect.right && el.scrollWidth <= el.clientWidth &&
+        [...el.querySelectorAll("button")].every(button => button.getBoundingClientRect().height <= 34)
+    })).toBe(true)
+    if (target !== 415) continue
+    await toolbar.screenshot({ path: info.outputPath("changes-415.png") })
+    await actions.getByRole("button", { name: "更多选项" }).click()
+    await page.getByRole("menuitemcheckbox", { name: "自动换行" }).click()
+    await page.keyboard.press("Escape")
+    await actions.getByRole("button", { name: "更多选项" }).click()
+    await expect(page.getByRole("menuitemcheckbox", { name: "自动换行" })).toBeChecked()
+    await page.getByRole("menuitem", { name: /改用统一差异视图/ }).click()
+    await expect(page.locator('[data-component="dropdown-menu-content"]')).toHaveCount(0)
+  }
+  await expect(actions.getByRole("button", { name: "自动换行" })).toHaveAttribute("aria-pressed", "true")
+  await expect(actions.locator("[data-diff-layout]")).toHaveAttribute("data-diff-layout", "unified")
+})
+
 test("review opening production benchmark", async ({ page }) => {
   const start = Date.now()
   await setup(page)

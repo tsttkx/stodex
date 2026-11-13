@@ -223,6 +223,16 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
     props.state.expandMode() === "expand" &&
     visible().length > 0 &&
     visible().every((diff) => session.view().review.open().includes(diff.file))
+  const compactToolbar = () => state.bodyWidth < 440
+  const toggleExpansion = () => {
+    const collapse = allExpanded()
+    batch(() => {
+      props.state.setExpandMode(collapse ? "collapse" : "expand")
+      session.view().review.setOpen(collapse ? [] : visible().map((diff) => diff.file))
+    })
+  }
+  const cycleLayout = () => setState("diffStyle", (style) => style === "auto" ? "unified" : style === "unified" ? "split" : "auto")
+  const layoutLabel = () => language.t(state.diffStyle === "auto" ? "web.review.diffAuto" : state.diffStyle === "unified" ? "web.review.diffSplit" : "web.review.diffAutomatic")
   onMount(() => {
     const observer = new ResizeObserver(([entry]) => setState("wide", entry.contentRect.width >= 900))
     if (scroller) observer.observe(scroller)
@@ -288,11 +298,11 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
         <div class="web-review-mode">
           <DropdownMenu>
             <DropdownMenu.Trigger class="web-review-scope" aria-label={language.t("web.review.scope")}>
-              {state.extra === "commit"
+              <span>{state.extra === "commit"
                 ? state.commit.slice(0, 7)
                 : !state.extra && props.mode === "turn" && props.selectedTurn
                   ? language.t("web.review.mode.selectedTurn")
-                  : label(state.extra ?? props.mode ?? "git")}
+                  : label(state.extra ?? props.mode ?? "git")}</span>
               <Icon name="chevron-down" size="small" />
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
@@ -377,6 +387,17 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content>
+                <Show when={compactToolbar()}>
+                  <DropdownMenu.CheckboxItem checked={state.wrap} onChange={value => setState("wrap", value)}>
+                    {language.t("web.review.wrap")}
+                    <DropdownMenu.ItemIndicator><Icon name="check" size="small" /></DropdownMenu.ItemIndicator>
+                  </DropdownMenu.CheckboxItem>
+                  <DropdownMenu.Item disabled={!visible().length} onSelect={toggleExpansion}>
+                    {language.t(allExpanded() ? "web.review.collapseDiffs" : "web.review.expandDiffs")}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item onSelect={cycleLayout}>{layoutLabel()}</DropdownMenu.Item>
+                  <DropdownMenu.Separator />
+                </Show>
                 <DropdownMenu.Item onSelect={() => void copyDiffs(diffs())}>
                   {language.t("web.review.copyAll")}
                 </DropdownMenu.Item>
@@ -415,41 +436,29 @@ export function WebReviewPanel(props: ReviewPanelV2Props) {
               </span>
             </Show>
           </WebReviewToolbarButton>
-          <WebReviewToolbarButton
-            label={language.t("web.review.wrap")}
-            aria-pressed={state.wrap}
-            onClick={() => setState("wrap", !state.wrap)}
-          >
-            <WebReviewToolbarIcon kind="wrap" />
-          </WebReviewToolbarButton>
-          <WebReviewToolbarButton
-            label={language.t(allExpanded() ? "web.review.collapseDiffs" : "web.review.expandDiffs")}
-            disabled={!visible().length}
-            onClick={() => {
-              const collapse = allExpanded()
-              batch(() => {
-                props.state.setExpandMode(collapse ? "collapse" : "expand")
-                session.view().review.setOpen(collapse ? [] : visible().map((diff) => diff.file))
-              })
-            }}
-          >
-            <WebReviewToolbarIcon kind="expand" />
-          </WebReviewToolbarButton>
-          <WebReviewToolbarButton
-            label={language.t(
-              state.diffStyle === "auto"
-                ? "web.review.diffAuto"
-                : state.diffStyle === "unified"
-                  ? "web.review.diffSplit"
-                  : "web.review.diffAutomatic",
-            )}
-            data-diff-layout={state.diffStyle}
-            onClick={() =>
-              setState("diffStyle", (style) => (style === "auto" ? "unified" : style === "unified" ? "split" : "auto"))
-            }
-          >
-            <WebReviewToolbarIcon kind="diff" layout={state.diffStyle} />
-          </WebReviewToolbarButton>
+          <Show when={!compactToolbar()}>
+            <WebReviewToolbarButton
+              label={language.t("web.review.wrap")}
+              aria-pressed={state.wrap}
+              onClick={() => setState("wrap", !state.wrap)}
+            >
+              <WebReviewToolbarIcon kind="wrap" />
+            </WebReviewToolbarButton>
+            <WebReviewToolbarButton
+              label={language.t(allExpanded() ? "web.review.collapseDiffs" : "web.review.expandDiffs")}
+              disabled={!visible().length}
+              onClick={toggleExpansion}
+            >
+              <WebReviewToolbarIcon kind="expand" />
+            </WebReviewToolbarButton>
+            <WebReviewToolbarButton
+              label={layoutLabel()}
+              data-diff-layout={state.diffStyle}
+              onClick={cycleLayout}
+            >
+              <WebReviewToolbarIcon kind="diff" layout={state.diffStyle} />
+            </WebReviewToolbarButton>
+          </Show>
           <WebReviewToolbarButton
             label={language.t("web.review.showFiles")}
             aria-expanded={state.tree}
