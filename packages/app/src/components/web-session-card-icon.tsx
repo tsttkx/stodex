@@ -91,7 +91,9 @@ export function WebSessionCardIcon(props: {
           <path d="m10.4 2.4 3.2 3.2M2 14l1-4L10.7 2.3a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L6 13l-4 1Z" />
         </Match>
         <Match when={props.kind === "context"}>
-          <path d="M4 2H2v12h2M12 2h2v12h-2M5 5h6M5 8h4M5 11h6" />
+          <circle cx="2" cy="2" r="1" fill="currentColor" stroke="none" />
+          <path d="M2 5v6.5A2.5 2.5 0 0 0 4.5 14H8M6 2h5.5A2.5 2.5 0 0 1 14 4.5V11M6 6h4M6 9h2.5" />
+          <circle cx="14" cy="14" r="1" fill="currentColor" stroke="none" />
         </Match>
         <Match when={props.kind === "changes"}>
           <rect x="2" y="2" width="12" height="12" rx="2.5" />

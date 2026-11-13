@@ -35,7 +35,6 @@
   --text-shimmer-duration: 850ms;
   --text-shimmer-spread: 3.2ch;
   --text-shimmer-base-color: var(--web-chat-muted, var(--text-weak));
-  --text-shimmer-peak-color: light-dark(#d4d4d4, #f2f2f2);
 }
 .web-compact-error {
   margin-top: 4px;

@@ -1676,7 +1676,7 @@ export const dict = {
   "web.compaction.notEnough": "可压缩的消息不足。请继续对话后再尝试压缩。",
   "web.compaction.summary": "压缩摘要",
   "web.compaction.viewSummary": "查看摘要",
-  "web.compaction.running": "正在压缩会话…",
+  "web.compaction.running": "正在压缩上下文 · 可能需要几分钟",
   "web.compaction.failed": "压缩失败",
   "web.compaction.interrupted": "压缩已中断",
   "web.compaction.historyKept": "摘要未保存，原始对话记录仍然保留。",

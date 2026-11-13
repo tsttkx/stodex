@@ -1549,7 +1549,7 @@ export function MessageTimeline(props: {
                 >
                   <div class="web-compaction-notice">
                     <WebSessionCardIcon kind="context" />
-                    <span>{language.t("ui.messagePart.compaction")}</span>
+                    <span>{language.t("web.activity.autoCompacted")}</span>
                   </div>
                 </Show>
               </div>

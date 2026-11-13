@@ -24,6 +24,9 @@
   container: web-chat-timeline / inline-size;
   font-family: var(--font-family-sans);
   letter-spacing: 0;
+  [data-slot="session-turn-thinking"] .web-compact-status [data-component="text-shimmer"] {
+    --text-shimmer-peak-color: #fff;
+  }
 
   @container web-chat-timeline (min-width: 900px) {
     [data-component="web-task-notification"] {

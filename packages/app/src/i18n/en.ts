@@ -1709,7 +1709,7 @@ export const dict = {
   "web.compaction.notEnough": "Not enough messages to compact. Send a few more messages first, then try again.",
   "web.compaction.summary": "Compact summary",
   "web.compaction.viewSummary": "View summary",
-  "web.compaction.running": "Compacting conversation…",
+  "web.compaction.running": "Compacting context · This may take a few minutes",
   "web.compaction.failed": "Compaction failed",
   "web.compaction.interrupted": "Compaction interrupted",
   "web.compaction.historyKept": "The summary was not saved. Original conversation history is still available.",

@@ -49,8 +49,15 @@ test("active compaction reuses thinking text shimmer without a progress bar or d
   await timeline.transport.writeRaw(compactEvent("started", { timestamp: Date.now() - 73_000 }))
   const progress = page.locator('[data-component="compact-progress"]')
   const shimmer = progress.locator('[data-component="text-shimmer"]')
-  await expect(shimmer).toHaveAttribute("aria-label", "正在压缩会话…")
+  await expect(shimmer).toHaveAttribute("aria-label", "正在压缩上下文 · 可能需要几分钟")
   await expect(shimmer).toHaveAttribute("data-active", "true")
+  const sweep = shimmer.locator('[data-slot="text-shimmer-char-shimmer"]')
+  await expect(sweep).toHaveCSS("animation-iteration-count", "infinite")
+  await expect(sweep).toHaveCSS("background-image", /rgb\(255, 255, 255\)/)
+  await expect(progress.locator('[data-activity-icon="context"] circle')).toHaveCount(2)
+  const position = await sweep.evaluate(element => getComputedStyle(element).backgroundPosition)
+  await timeline.settle(8)
+  expect(await sweep.evaluate(element => getComputedStyle(element).backgroundPosition)).not.toBe(position)
   expect(
     await progress.evaluate(
       (element) =>
@@ -85,6 +92,7 @@ test("active compaction reuses thinking text shimmer without a progress bar or d
   expect(await probe.evaluate((stop) => stop())).toBe(0)
   expect((await progress.boundingBox())!.height).toBeLessThanOrEqual(40)
   await page.screenshot({ path: test.info().outputPath("compact-reference.png") })
+  await progress.screenshot({ path: test.info().outputPath("compact-running-row.png") })
   await page.locator('[contenteditable="true"]').first().fill("Draft stays editable during compaction")
   expect(requests).toEqual([])
   const viewport = page.locator('[data-component="session-timeline"] .scroll-view__viewport')
@@ -102,20 +110,25 @@ test("active compaction reuses thinking text shimmer without a progress bar or d
   await expect(page.locator('[data-component="compact-progress"]')).toHaveCount(1)
 })
 
-test("the reference status line fits narrow widths without wrapping into controls", async ({ page }) => {
-  const timeline = await setupTimeline(page, {
-    settings: { newLayoutDesigns: true },
-    viewport: { width: 480, height: 800 },
-    reducedMotion: true,
+for (const [locale, width, caption] of [
+  ["en", 480, "Compacting context · This may take a few minutes"],
+  ["zh", 390, "正在压缩上下文 · 可能需要几分钟"],
+] as const)
+  test(`the reference status line fits ${width}px in ${locale} without wrapping into controls`, async ({ page }) => {
+    const timeline = await setupTimeline(page, {
+      settings: { newLayoutDesigns: true },
+      viewport: { width, height: 800 },
+      reducedMotion: true,
+      locale,
+    })
+    await timeline.transport.writeRaw(compactEvent("started"))
+    const progress = page.locator('[data-component="compact-progress"]')
+    await expect(progress).toContainText(caption)
+    expect(await progress.evaluate((element) => !!element.closest('[data-slot="session-turn-thinking"]'))).toBe(true)
+    await expect(progress.getByRole("progressbar")).toHaveCount(0)
+    expect(await progress.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await page.screenshot({ path: test.info().outputPath("compact-narrow.png") })
   })
-  await timeline.transport.writeRaw(compactEvent("started"))
-  const progress = page.locator('[data-component="compact-progress"]')
-  await expect(progress).toContainText("Compacting conversation")
-  expect(await progress.evaluate((element) => !!element.closest('[data-slot="session-turn-thinking"]'))).toBe(true)
-  await expect(progress.getByRole("progressbar")).toHaveCount(0)
-  expect(await progress.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-  await page.screenshot({ path: test.info().outputPath("compact-narrow.png") })
-})
 
 test("completion leaves one durable reference notice in the message stream", async ({ page }) => {
   const prompt = userMessage()
@@ -151,6 +164,8 @@ test("completion leaves one durable reference notice in the message stream", asy
   )
   const notice = page.locator(".web-compaction-notice")
   await expect(notice).toHaveText("上下文已自动压缩")
+  await expect(notice.locator('[data-activity-icon="context"] circle')).toHaveCount(2)
+  expect(await notice.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
   await expect(page.locator('[data-component="compact-progress"]')).toHaveCount(0)
   await expect(notice).toHaveCount(1)
   await page.evaluate(() => {
@@ -164,6 +179,7 @@ test("completion leaves one durable reference notice in the message stream", asy
   await expect(notice).toHaveCount(1)
   await expect(notice).toBeVisible()
   await page.screenshot({ path: test.info().outputPath("compact-completed-reference.png") })
+  await notice.screenshot({ path: test.info().outputPath("compact-completed-row.png") })
 })
 
 for (const interrupted of [false, true]) {

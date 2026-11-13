@@ -77,6 +77,7 @@ test("completed compact shows the new estimate and a durable expandable summary 
   } }))
   for (let index = 0; index < 2; index++) {
     const boundary = page.locator(".web-compaction-notice")
+    await expect(boundary).toHaveText("Context automatically compacted")
     await boundary.getByRole("button", { name: "View summary" }).click()
     await expect(page.locator('[data-component="compact-summary"]')).toContainText(summary)
     if (index === 0) await page.screenshot({ path: test.info().outputPath("compact-summary.png") })
@@ -127,7 +128,7 @@ test("focus reaches compact and duplicate commands do not dispatch prompts or a 
   await editor.press("Enter")
   await expect(page.locator('[data-component="compact-progress"]')).toBeVisible()
   await state.transport.send(state.event("delta", { text: "Summary token stream" }))
-  await expect(page.locator('[data-component="compact-progress"]')).toContainText("Compacting conversation")
+  await expect(page.locator('[data-component="compact-progress"]')).toContainText("Compacting context · This may take a few minutes")
   await expect(page.locator('[data-component="compact-progress"] [role="progressbar"]')).toHaveCount(0)
   await editor.fill("/compact")
   await editor.press("Enter")

@@ -18,7 +18,7 @@ export function WebCompactionNotice(props: { message: Message; auto?: boolean })
       <WebSessionCardIcon kind="context" />
       <Show
         when={summary()}
-        fallback={<span>{language.t(props.auto ? "web.activity.autoCompacted" : "ui.messagePart.compaction")}</span>}
+        fallback={<span>{language.t("web.activity.autoCompacted")}</span>}
       >
         {(value) => (
           <button
@@ -37,7 +37,7 @@ export function WebCompactionNotice(props: { message: Message; auto?: boolean })
               ))
             }}
           >
-            {language.t(props.auto ? "web.activity.autoCompacted" : "ui.messagePart.compaction")}
+            {language.t("web.activity.autoCompacted")}
           </button>
         )}
       </Show>
@@ -97,9 +97,7 @@ export function WebCompactionProgressView(props: { value: WebCompactionProgress;
               ? "web.compaction.running"
               : props.value.status === "failed"
                 ? "web.compaction.failed"
-                : props.value.reason === "auto"
-                  ? "web.activity.autoCompacted"
-                  : "ui.messagePart.compaction",
+                : "web.activity.autoCompacted",
           )}
           active={props.value.status === "running"}
         />
