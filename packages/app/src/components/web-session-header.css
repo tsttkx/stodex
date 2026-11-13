@@ -75,6 +75,34 @@
   z-index: 80;
   max-height: min(680px, calc(100dvh - 80px));
   overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-weak-base) transparent;
+  @supports selector(::-webkit-scrollbar) {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+    &::-webkit-scrollbar {
+      width: 12px;
+      height: 12px;
+    }
+    &::-webkit-scrollbar-button {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+    &::-webkit-scrollbar-track,
+    &::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    &::-webkit-scrollbar-thumb {
+      border: 4px solid transparent;
+      border-radius: 9999px;
+      background: var(--border-weak-base) padding-box;
+    }
+    &::-webkit-scrollbar-thumb:hover,
+    &::-webkit-scrollbar-thumb:active {
+      background-color: var(--border-strong-base);
+    }
+  }
 }
 .web-session-card-popup .web-session-card {
   max-height: none;
