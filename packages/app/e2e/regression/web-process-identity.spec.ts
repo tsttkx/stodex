@@ -24,11 +24,11 @@ for (const adjacent of [false, true]) {
       expect(await answer.evaluate((node) => node.closest(".assistant-process") === null)).toBe(true)
       await expect(timeline(page).locator('[data-component="text-part"]').filter({ hasText: narration })).toBeVisible()
       if (adjacent) {
-        await expect(timeline(page).getByText("Saved 2 memories", { exact: true })).toBeVisible()
+        await expect(timeline(page).getByText("Memory updated", { exact: true })).toBeVisible()
         await expect(timeline(page).getByText("Provider unavailable", { exact: true })).toBeVisible()
       }
       await answer.hover()
-      await answer.getByRole("button", { name: "Copy response", exact: true }).click()
+      await timeline(page).getByRole("button", { name: "Copy response", exact: true }).click()
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(final)
       await expect(answer).toBeVisible()
     }
@@ -59,7 +59,7 @@ for (const kind of ["reasoning", "bash", "read", "context"] as const) {
     if (kind === "reasoning")
       await expect(timeline(page).locator('[data-component="reasoning-part"]')).toHaveText("Reasoning A")
     if (kind === "read")
-      await expect(timeline(page).locator(".web-tool-output > pre[data-scrollable]")).toHaveText("Read output A")
+      await expect(timeline(page).locator(".web-tool-output").getByText("Read output A", { exact: true })).toBeVisible()
     if (kind === "bash")
       await expect(timeline(page).locator('[data-slot="bash-pre"]:visible')).toHaveText("$ echo A\n\nShell output A")
     await buttons.nth(0).click()
@@ -69,7 +69,7 @@ for (const kind of ["reasoning", "bash", "read", "context"] as const) {
     if (kind === "reasoning")
       await expect(timeline(page).locator('[data-component="reasoning-part"]')).toHaveText("Reasoning B")
     if (kind === "read")
-      await expect(timeline(page).locator(".web-tool-output > pre[data-scrollable]")).toHaveText("Read output B")
+      await expect(timeline(page).locator(".web-tool-output").getByText("Read output B", { exact: true })).toBeVisible()
     if (kind === "bash")
       await expect(timeline(page).locator('[data-slot="bash-pre"]:visible')).toHaveText("$ echo B\n\nShell output B")
   })

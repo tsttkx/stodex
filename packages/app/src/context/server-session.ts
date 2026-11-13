@@ -571,30 +571,35 @@ export function createServerSession(
         onAttempt?.()
         return loadSessionV2Page(client, await resolve(sessionID), limit, before)
       })
-      page.items.forEach((item) => {
-        if (!page.projectedIDs.has(item.info.id)) return
-        const compact = webCompaction(item.info)
-        const progress = data.session_compaction[sessionID]
-        if (compact && progress?.messageID === item.info.id && progress.status === "running")
-          setData("session_compaction", sessionID, { ...progress, status: "completed", chars: compact.summary.length })
-        if (item.info.role === "user" && optimistic.get(sessionID)?.has(item.info.id)) {
-          const canonical = new Set(item.parts.map((part) => part.id))
-          const optimisticIDs = new Set(
-            optimistic
-              .get(sessionID)!
-              .get(item.info.id)!
-              .parts.map((part) => part.id),
-          )
-          clearOptimistic(sessionID, item.info.id)
-          setData("part", item.info.id, (parts = []) =>
-            parts.filter((part) => !optimisticIDs.has(part.id) || canonical.has(part.id)),
-          )
-        }
-        const ids = item.parts.map((part) => part.id)
-        setData("part_order", item.info.id, [
-          ...ids,
-          ...(data.part_order[item.info.id] ?? []).filter((id) => !ids.includes(id)),
-        ])
+      batch(() => {
+        page.items.forEach((item) => {
+          if (!page.projectedIDs.has(item.info.id)) return
+          const compact = webCompaction(item.info)
+          const progress = data.session_compaction[sessionID]
+          if (compact && progress?.messageID === item.info.id && progress.status === "running")
+            setData("session_compaction", sessionID, { ...progress, status: "completed", chars: compact.summary.length })
+          if (item.info.role === "user" && optimistic.get(sessionID)?.has(item.info.id)) {
+            const canonical = new Set(item.parts.map((part) => part.id))
+            const optimisticIDs = new Set(
+              optimistic
+                .get(sessionID)!
+                .get(item.info.id)!
+                .parts.map((part) => part.id),
+            )
+            clearOptimistic(sessionID, item.info.id)
+            setData("part", item.info.id, (parts = []) =>
+              parts.filter((part) => !optimisticIDs.has(part.id) || canonical.has(part.id)),
+            )
+          }
+          const ids = item.parts.map((part) => part.id)
+          const canonical = new Set(ids)
+          const current = data.part_order[item.info.id] ?? []
+          const order = [...ids, ...current.filter((id) => !canonical.has(id))]
+          // Replacing an unchanged order invalidates every history consumer. Commit
+          // real order changes together so one snapshot causes one reactive update.
+          if (current.length === order.length && current.every((id, index) => id === order[index])) return
+          setData("part_order", item.info.id, order)
+        })
       })
       return {
         session: page.items.map((item) => cleanMessage(item.info)).sort((a, b) => cmp(a.id, b.id)),

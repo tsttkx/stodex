@@ -1,7 +1,7 @@
 import { WebDirectoryUnavailable } from "@/components/web-directory-unavailable"
 import { DiffChanges } from "@stodex-ai/ui/diff-changes"
 import { WebFileLinksProvider } from "@/components/web-file-card"
-import { recordedFilePaths } from "@/utils/web-file-link"
+import { createRecordedFilePaths } from "@/utils/recorded-file-paths"
 import { SessionFileView } from "@/pages/session/file-tabs"
 import { WebSessionLoading } from "@/components/web-session-loading"
 import { webDirectoryStatus } from "@/utils/web-directory-status"
@@ -718,12 +718,23 @@ export default function Page() {
   const lastUserMessage = timeline.lastUserMessage
   const messages = timeline.messages
   const messagesReady = timeline.ready
-  const referenceFiles = createMemo(() => [...new Set([
-    ...diffs().map(diff => diff.file),
-    ...(info()?.summary?.diffs ?? []).map(diff => diff.file),
-    ...messages().flatMap(message => message.role === "user" ? (message.summary?.diffs ?? []).map(diff => diff.file) : []),
-    ...recordedFilePaths(messages().flatMap(message => sync().session.parts(message.id))),
-  ].filter((path): path is string => !!path))], [], { equals: (a, b) => a.length === b.length && a.every((path, index) => path === b[index]) })
+  const recordedFiles = createRecordedFilePaths(messages, (id) => sync().session.parts(id))
+  const referenceFiles = createMemo(
+    () => [
+      ...new Set(
+        [
+          ...diffs().map((diff) => diff.file),
+          ...(info()?.summary?.diffs ?? []).map((diff) => diff.file),
+          ...messages().flatMap((message) =>
+            message.role === "user" ? (message.summary?.diffs ?? []).map((diff) => diff.file) : [],
+          ),
+          ...recordedFiles(),
+        ].filter((path): path is string => !!path),
+      ),
+    ],
+    [],
+    { equals: (a, b) => a.length === b.length && a.every((path, index) => path === b[index]) },
+  )
   const sessionSync = timeline.resource
   const userMessages = timeline.userMessages
   const visibleUserMessages = timeline.visibleUserMessages

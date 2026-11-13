@@ -619,12 +619,13 @@ export function MessageTimeline(props: {
     },
   })
   const resizeItem = virtualizer.resizeItem
-  let resizeAnchorScheduled = false
+  let resizeAnchorFrame: number | undefined
   const anchorResizedBottom = () => {
-    if (resizeAnchorScheduled || props.hasScrollGesture()) return
-    resizeAnchorScheduled = true
-    queueMicrotask(() => {
-      resizeAnchorScheduled = false
+    if (resizeAnchorFrame !== undefined || props.hasScrollGesture()) return
+    // ResizeObserver runs before paint. Re-entering scroll reconciliation in a
+    // microtask forces another layout in the same delivery; settle once per frame.
+    resizeAnchorFrame = requestAnimationFrame(() => {
+      resizeAnchorFrame = undefined
       if (!props.shouldAnchorBottom() || props.hasScrollGesture()) return
       virtualizer.scrollToEnd()
     })
@@ -650,7 +651,7 @@ export function MessageTimeline(props: {
       })
     }
     resizeItem(index, size)
-    if (root && props.shouldAnchorBottom()) anchorResizedBottom()
+    if (root && size !== previous && props.shouldAnchorBottom()) anchorResizedBottom()
   }
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) => {
     if (props.shouldAnchorBottom()) return false
@@ -725,6 +726,7 @@ export function MessageTimeline(props: {
   })
 
   onCleanup(() => {
+    if (resizeAnchorFrame !== undefined) cancelAnimationFrame(resizeAnchorFrame)
     clearPrependAnchor()
     timelineCache.delete(ownerSessionKey)
     timelineCache.set(ownerSessionKey, { measurements: virtualizer.takeSnapshot(), toolOpen: { ...toolOpen } })
