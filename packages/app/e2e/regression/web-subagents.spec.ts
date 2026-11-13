@@ -76,6 +76,12 @@ const readOutputs = [
   "export const legacy = true\n",
 ]
 
+const contextOutputs = [
+  { name: "glob", input: { pattern: "**/*.md", path: "docs" }, output: "docs/design.md\ndocs/README.md" },
+  { name: "grep", input: { pattern: "TODO", path: "src" }, output: "src/index.ts:12: TODO verify input" },
+  { name: "list", input: { path: "src" }, output: "src/index.ts\nsrc/utils.ts" },
+]
+
 const nativePatch = {
   applied: [
     { type: "add", resource: "RESULT.md", target: `${session().directory}/RESULT.md` },
@@ -359,31 +365,47 @@ async function setup(
         const reply = messages[1]
         if (reply?.type === "assistant")
           reply.content = [
-            // Exact native input shapes from the real oh-my-pi Luna subagent.
-            { path: "packages/utils/package.json", offset: 1, limit: 200 },
-            { path: "packages/utils/src/abortable.ts", offset: 1, limit: 200 },
-            { filePath: "src/legacy.ts", path: "src/ignored.ts", offset: 1, limit: 200 },
-          ].map((input, index) => ({
-            type: "tool",
-            id: `call_native_read_${index}`,
-            name: "read",
-            provider: { executed: false },
-            time: { created: 1700000001100 + index, completed: 1700000001200 + index },
-            state: {
-              status: "completed",
-              input,
-              // Native read persists text-page content without text blocks.
-              content: [],
-              outputPaths: [],
-              structured: {
-                type: "text-page",
-                content: readOutputs[index]!,
-                mime: "text/plain",
-                offset: 1,
-                truncated: false,
+            ...[
+              // Exact native input shapes from the real oh-my-pi Luna subagent.
+              { path: "packages/utils/package.json", offset: 1, limit: 200 },
+              { path: "packages/utils/src/abortable.ts", offset: 1, limit: 200 },
+              { filePath: "src/legacy.ts", path: "src/ignored.ts", offset: 1, limit: 200 },
+            ].map((input, index) => ({
+              type: "tool" as const,
+              id: `call_native_read_${index}`,
+              name: "read",
+              provider: { executed: false },
+              time: { created: 1700000001100 + index, completed: 1700000001200 + index },
+              state: {
+                status: "completed" as const,
+                input,
+                // Native read persists text-page content without text blocks.
+                content: [],
+                outputPaths: [],
+                structured: {
+                  type: "text-page",
+                  content: readOutputs[index]!,
+                  mime: "text/plain",
+                  offset: 1,
+                  truncated: false,
+                },
               },
-            },
-          }))
+            })),
+            ...contextOutputs.map((item, index) => ({
+              type: "tool" as const,
+              id: `call_native_${item.name}`,
+              name: item.name,
+              provider: { executed: false },
+              time: { created: 1700000001110 + index, completed: 1700000001210 + index },
+              state: {
+                status: "completed" as const,
+                input: item.input,
+                content: [{ type: "text" as const, text: item.output }],
+                outputPaths: [],
+                structured: {},
+              },
+            })),
+          ]
       }
       if (id === childA && options.nested) {
         const reply = messages[1]
@@ -756,41 +778,86 @@ test("native question and retry events update the child while runtime idle canno
   expect(writes(data.state.requests)).toEqual([])
 })
 
-test("child read tools expand durable native output and preserve filenames and legacy filePath titles after reload", async ({
-  page,
-}) => {
-  await setup(page, { reads: true })
-  for (const reload of [false, true]) {
-    if (reload) {
-      await page.reload()
-      // The persisted tab must load without toggling the details menu again.
-      await expect(page.locator(panelSelector)).toBeVisible()
-      await expect(page.locator('[data-component="session-panel-row"]')).toHaveAttribute("data-subagents-open", "true")
+for (const [colorScheme, width] of [
+  ["light", 1440],
+  ["dark", 1440],
+  ["light", 390],
+  ["dark", 390],
+] as const)
+  test(`child context tools use shared framed output in ${colorScheme} mode at ${width}px after reload`, async ({
+    page,
+    context,
+  }) => {
+    await page.emulateMedia({ colorScheme })
+    await page.setViewportSize({ width, height: 1000 })
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await setup(page, { reads: true })
+    for (const reload of [false, true]) {
+      if (reload) {
+        await page.reload()
+        // Desktop tabs persist; narrow layouts reopen through the same overlay entry point.
+        if (width >= 768) {
+          await expect(page.locator(panelSelector)).toBeVisible()
+          await expect(page.locator('[data-component="session-panel-row"]')).toHaveAttribute(
+            "data-subagents-open",
+            "true",
+          )
+        }
+      }
+      const panel = await open(page)
+      await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
+      const detail = page.locator(detailSelector)
+      await detail.locator(".web-subagent-work-toggle").click()
+      const triggers = detail.locator(".web-tool-row")
+      await expect(triggers).toHaveCount(6)
+      await expect(triggers.nth(0)).toHaveText(/Read.*package.json/)
+      await expect(triggers.nth(1)).toHaveText(/Read.*abortable.ts/)
+      await expect(triggers.nth(2)).toHaveText(/Read.*legacy.ts/)
+      const items = [
+        ...readOutputs.map((output, index) => ({
+          id: `call_native_read_${index}`,
+          output,
+          title: ["package.json", "abortable.ts", "legacy.ts"][index],
+        })),
+        ...contextOutputs.map((item) => ({ id: `call_native_${item.name}`, output: item.output, title: "Plain text" })),
+      ]
+      for (const [index, item] of items.entries()) {
+        const output = detail.locator(`[data-timeline-part-id="${item.id}"] .web-output-box`)
+        await expect(output).toBeHidden()
+        await triggers.nth(index).click()
+        await expect(output).toBeVisible()
+        await expect(output).toHaveCSS("border-top-style", "solid")
+        // Chrome rounds a one-pixel border to the device-pixel grid at Windows display scales.
+        const border = await output.evaluate((node) => parseFloat(getComputedStyle(node).borderTopWidth))
+        expect(border).toBeGreaterThan(0)
+        expect(border).toBeLessThanOrEqual(1)
+        await expect(output).toHaveCSS("border-radius", "9px")
+        await expect(output).toHaveCSS(
+          "background-color",
+          colorScheme === "light" ? "rgb(243, 244, 244)" : "rgb(36, 36, 38)",
+        )
+        await expect(output.locator(".web-output-title > span")).toHaveText(item.title!)
+        await expect(output.locator("pre")).toHaveText(item.output)
+        await expect(output.getByRole("button", { name: "Copy result", exact: true })).toHaveCount(1)
+        if (index === 1)
+          expect(await output.locator("pre").evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true)
+        if (!reload && colorScheme === "light" && width === 1440) {
+          await output.getByRole("button", { name: "Copy result", exact: true }).click()
+          await expect
+            .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n")))
+            .toBe(item.output)
+        }
+        expect(await detail.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+        if (!reload && index === 0)
+          await page.screenshot({ path: test.info().outputPath(`framed-tool-${colorScheme}-${width}.png`) })
+        await triggers.nth(index).click()
+        await expect(output).toBeHidden()
+      }
+      await expect(detail).not.toContainText("ignored.ts")
+      await detail.locator('[data-action="subagent-back"]').click()
+      await expect(page).toHaveURL(href(sessionID))
     }
-    const panel = await open(page)
-    await panel.locator(`[data-subagent-session-id="${childA}"]`).click()
-    const detail = page.locator(detailSelector)
-    await detail.locator(".web-subagent-work-toggle").click()
-    const triggers = detail.locator(".web-tool-row")
-    await expect(triggers).toHaveCount(3)
-    await expect(triggers).toHaveText([/Read.*package.json/, /Read.*abortable.ts/, /Read.*legacy.ts/])
-    for (const index of [0, 1, 2]) {
-      const output = detail.locator(
-        `[data-timeline-part-id="call_native_read_${index}"] [data-component="tool-output"]`,
-      )
-      await expect(output).toBeHidden()
-      await triggers.nth(index).click()
-      await expect(output).toBeVisible()
-      await expect(output.locator("pre")).toHaveText(readOutputs[index]!)
-      if (index === 1) expect(await output.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true)
-      await triggers.nth(index).click()
-      await expect(output).toBeHidden()
-    }
-    await expect(detail).not.toContainText("ignored.ts")
-    await detail.locator('[data-action="subagent-back"]').click()
-    await expect(page).toHaveURL(href(sessionID))
-  }
-})
+  })
 
 for (const source of ["snapshot", "live"] as const) {
   test(`native apply_patch ${source} results expose clickable modified and added diffs and survive reload`, async ({

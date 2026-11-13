@@ -9,6 +9,7 @@ import type { ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
 import { visibleRevertParts } from "@/utils/session-revert"
 import {
+  WebContextGroup,
   WebToolStep,
   WebThinkingStep,
   WebEditDiff,
@@ -171,20 +172,34 @@ export function WebSubagentMessage(props: {
                   }
                 >
                   {(tool) => (
-                    <WebToolStep
-                      part={tool()}
-                      open={toolOpen(part.id)}
-                      onOpenChange={(open) => setToolOpen(part.id, open)}
-                      onOpenFile={() => setToolOpen(part.id, true)}
+                    <Show
+                      when={["read", "glob", "grep", "list"].includes(tool().tool)}
+                      fallback={
+                        <WebToolStep
+                          part={tool()}
+                          open={toolOpen(part.id)}
+                          onOpenChange={(open) => setToolOpen(part.id, open)}
+                          onOpenFile={() => setToolOpen(part.id, true)}
+                        >
+                          <Part
+                            part={part}
+                            message={props.message}
+                            virtualizeDiff
+                            toolOpen={true}
+                            onToolOpenChange={(open) => setToolOpen(part.id, open)}
+                          />
+                        </WebToolStep>
+                      }
                     >
-                      <Part
-                        part={part}
-                        message={props.message}
-                        virtualizeDiff
-                        toolOpen={true}
-                        onToolOpenChange={(open) => setToolOpen(part.id, open)}
+                      <WebContextGroup
+                        parts={[tool()]}
+                        inline
+                        open={toolOpen(partTextKey(part))}
+                        onOpenChange={(open) => setToolOpen(partTextKey(part), open)}
+                        partOpen={(item) => toolOpen(partTextKey(item))}
+                        onPartOpenChange={(item, open) => setToolOpen(partTextKey(item), open)}
                       />
-                    </WebToolStep>
+                    </Show>
                   )}
                 </Show>
               }
