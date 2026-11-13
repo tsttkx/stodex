@@ -142,7 +142,7 @@ export default function WebFileEditor(props: {
   return (
     <div data-component="web-file-editor">
       <div data-slot="editor-toolbar">
-        <span class="min-w-0 truncate" title={props.path}>
+        <span data-slot="editor-path" class="min-w-0 truncate" title={props.path}>
           {props.path}
         </span>
         <span data-slot="editor-save-state" role="status">

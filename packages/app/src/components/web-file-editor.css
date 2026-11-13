@@ -39,3 +39,7 @@
     color: var(--text-weak);
   }
 }
+
+[data-component="web-file-workbench"] [data-component="web-file-editor"] [data-slot="editor-path"] {
+  display: none;
+}
