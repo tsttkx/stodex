@@ -22,22 +22,23 @@ async function choose(page: Page, value: number) {
   await page.getByRole("button", { name: "关闭", exact: true }).click()
 }
 
-test("old servers keep font changes locally without attempting an unsupported write", async ({ page }) => {
+test("an empty configuration saves local preferences and subsequent edits once", async ({ page }) => {
   await setup(page)
-  const writes: unknown[] = []
+  const writes: number[] = []
   let reads = 0
   await page.route("**/global/config", route => {
-    if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON())
+    if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON().fonts.messageFontSize)
     if (route.request().headers()["cache-control"] === "no-cache") reads++
-    return route.fulfill({ json: {} })
+    return route.fulfill({ json: writes.length ? { fonts: { messageFontSize: writes.at(-1) } } : {} })
   })
   await page.goto(url)
-  await expect.poll(() => reads).toBeGreaterThan(0)
+  await expect.poll(() => writes).toEqual([18])
   await choose(page, 22)
+  await expect.poll(() => writes).toEqual([18, 22])
   await page.reload()
   await expect(message(page)).toHaveCSS("font-size", "22px")
   await expect.poll(() => reads).toBeGreaterThan(1)
-  expect(writes).toEqual([])
+  expect(writes).toEqual([18, 22])
 })
 
 test("failed font writes survive reload and retry ahead of the old server value", async ({ page }) => {

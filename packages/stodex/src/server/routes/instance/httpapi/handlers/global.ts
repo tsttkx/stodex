@@ -92,7 +92,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* (ctx: { request: HttpServerRequest.HttpServerRequest }) {
       const info = yield* config.getGlobal(ctx.request.headers["cache-control"] === "no-cache")
-      // An empty object advertises support without writing defaults to disk.
+      // Keep unset preferences empty without writing defaults to disk.
       return { ...info, fonts: info.fonts ?? {} }
     })
 

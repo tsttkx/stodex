@@ -166,10 +166,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       if (!client) return
       let active = true
       let writing = false
-      let support: "loading" | "unavailable" | "legacy" | "supported" = "loading"
+      let configState: "loading" | "unavailable" | "ready" = "loading"
       // Serialize writes from text inputs and coalesce edits while a write is in flight.
       const flush = async () => {
-        if (writing || support !== "supported") return
+        if (writing || configState !== "ready") return
         writing = true
         try {
           while (active && store.pendingFonts && Object.keys(store.pendingFonts).length) {
@@ -189,24 +189,20 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       }
       saveFont = (patch) => {
         setStore("pendingFonts", previous => ({ ...previous, ...patch }))
-        if (support === "unavailable") void load()
+        if (configState === "unavailable") void load()
         else void flush()
       }
       const load = async () => {
-        support = "loading"
+        configState = "loading"
         const result = await client.global.config.get({ headers: { "Cache-Control": "no-cache" }, throwOnError: true }).catch(() => undefined)
         if (!active) return
         if (!result?.data) {
-          support = "unavailable"
+          configState = "unavailable"
           if (Object.keys(store.pendingFonts ?? {}).length) props.onFontSaveError?.()
           return
         }
-        const fonts = result.data.fonts
-        if (!fonts) {
-          support = "legacy"
-          return
-        }
-        support = "supported"
+        const fonts = result.data.fonts ?? {}
+        configState = "ready"
         const migrate: Fonts = {}
         for (const key of ["messageFontSize", "mono", "sans", "terminal"] as const) {
           if (store.pendingFonts?.[key] !== undefined) continue
